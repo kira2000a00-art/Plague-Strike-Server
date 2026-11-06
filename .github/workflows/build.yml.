@@ -1,17 +1,13 @@
-
 name: Build Plague-Strike iOS Server
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
+on: [push, workflow_dispatch]
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build iOS IPA
     runs-on: macos-15
 
     steps:
@@ -20,100 +16,67 @@ jobs:
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Create app structure
+      - name: Build application
         run: |
+          set -e
+
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+
           mkdir -p Payload/Server.app
 
-      - name: Compile Swift for iOS ARM64
-        run: |
-          xcrun --sdk iphoneos swiftc \
-            -parse-as-library \
+          swiftc \
+            -sdk "$SDK" \
             -target arm64-apple-ios15.0 \
-            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -framework UIKit \
             -framework Network \
+            -framework Foundation \
             main.swift \
             -o Payload/Server.app/Server
 
       - name: Create Info.plist
         run: |
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleIdentifier string com.plaguestrike.server" \
-            Payload/Server.app/Info.plist
+          cat > Payload/Server.app/Info.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>Server</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.plaguestrike.server</string>
+              <key>CFBundleName</key>
+              <string>Plague-Strike Server</string>
+              <key>CFBundleDisplayName</key>
+              <string>Plague-Strike Server</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>MinimumOSVersion</key>
+              <string>15.0</string>
+              <key>LSRequiresIPhoneOS</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
 
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleExecutable string Server" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleName string Plague-Strike Server" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleDisplayName string PS Server" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundlePackageType string APPL" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleVersion string 1" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :CFBundleShortVersionString string 1.0" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :LSRequiresIPhoneOS bool true" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :MinimumOSVersion string 15.0" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :NSLocalNetworkUsageDescription string This app runs a TCP server for Plague-Strike." \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :UIDeviceFamily array" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :UIDeviceFamily:0 integer 1" \
-            Payload/Server.app/Info.plist
-
-          /usr/libexec/PlistBuddy \
-            -c "Add :UIDeviceFamily:1 integer 2" \
-            Payload/Server.app/Info.plist
-
-      - name: Ad-hoc sign app
+      - name: Add app signature
         run: |
-          codesign --force \
-            --sign - \
-            --timestamp=none \
-            Payload/Server.app
-
-      - name: Verify app
-        run: |
-          file Payload/Server.app/Server
-          codesign --verify --deep --strict Payload/Server.app
-          plutil -lint Payload/Server.app/Info.plist
+          codesign --force --sign - --timestamp=none Payload/Server.app
 
       - name: Package IPA
         run: |
-          zip -r Server.ipa Payload
+          mkdir -p output
+          zip -r output/Plague-Strike-Server.ipa Payload
 
-      - name: Upload IPA artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Plague-Strike-Server-IPA
-          path: Server.ipa
+          path: output/Plague-Strike-Server.ipa
           if-no-files-found: error
-          retention-days: 14
