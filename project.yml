@@ -1,0 +1,26 @@
+name: PlagueStrikeServer
+
+options:
+  deploymentTarget:
+    iOS: "15.0"
+
+targets:
+  PlagueStrikeServer:
+    type: application
+    platform: iOS
+
+    sources:
+      - path: main.swift
+
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.plaguestrike.server
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+
+    info:
+      properties:
+        CFBundleDisplayName: "Plague-Strike Server"
+        NSLocalNetworkUsageDescription: "Plague-Strike Server uses the local network for TCP connections."
