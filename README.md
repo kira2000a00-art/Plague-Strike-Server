@@ -1,0 +1,2 @@
+# Plague-Strike-Server
+Private
