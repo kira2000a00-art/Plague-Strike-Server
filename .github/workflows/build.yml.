@@ -1,6 +1,10 @@
 name: Build Plague-Strike iOS Server
 
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,69 +18,60 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: Check Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
+          xcode-select -p
 
-      - name: Build application
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          test -f project.yml
+          test -f main.swift
+          xcodegen generate --spec project.yml
+
+      - name: Build iOS application
         run: |
           set -e
 
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcodebuild \
+            -project PlagueStrikeServer.xcodeproj \
+            -scheme PlagueStrikeServer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
 
-          mkdir -p Payload/Server.app
-
-          swiftc \
-            -sdk "$SDK" \
-            -target arm64-apple-ios15.0 \
-            -framework UIKit \
-            -framework Network \
-            -framework Foundation \
-            main.swift \
-            -o Payload/Server.app/Server
-
-      - name: Create Info.plist
+      - name: Package unsigned IPA
         run: |
-          cat > Payload/Server.app/Info.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleExecutable</key>
-              <string>Server</string>
-              <key>CFBundleIdentifier</key>
-              <string>com.plaguestrike.server</string>
-              <key>CFBundleName</key>
-              <string>Plague-Strike Server</string>
-              <key>CFBundleDisplayName</key>
-              <string>Plague-Strike Server</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>CFBundleVersion</key>
-              <string>1</string>
-              <key>CFBundleShortVersionString</key>
-              <string>1.0</string>
-              <key>MinimumOSVersion</key>
-              <string>15.0</string>
-              <key>LSRequiresIPhoneOS</key>
-              <true/>
-          </dict>
-          </plist>
-          EOF
+          set -e
 
-      - name: Add app signature
-        run: |
-          codesign --force --sign - --timestamp=none Payload/Server.app
+          APP_PATH="$PWD/build/Build/Products/Release-iphoneos/PlagueStrikeServer.app"
 
-      - name: Package IPA
-        run: |
-          mkdir -p output
-          zip -r output/Plague-Strike-Server.ipa Payload
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+
+          mkdir -p Payload output
+          cp -R "$APP_PATH" Payload/
+
+          cd Payload
+          /usr/bin/zip -qry \
+            "$GITHUB_WORKSPACE/output/Plague-Strike-Server-unsigned.ipa" .
+
+          cd "$GITHUB_WORKSPACE"
+
+          test -s output/Plague-Strike-Server-unsigned.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Plague-Strike-Server-IPA
-          path: output/Plague-Strike-Server.ipa
+          path: output/Plague-Strike-Server-unsigned.ipa
           if-no-files-found: error
+          retention-days: 7
