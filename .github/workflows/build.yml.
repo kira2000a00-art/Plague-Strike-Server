@@ -1,0 +1,119 @@
+
+name: Build Plague-Strike iOS Server
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Create app structure
+        run: |
+          mkdir -p Payload/Server.app
+
+      - name: Compile Swift for iOS ARM64
+        run: |
+          xcrun --sdk iphoneos swiftc \
+            -parse-as-library \
+            -target arm64-apple-ios15.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -framework UIKit \
+            -framework Network \
+            main.swift \
+            -o Payload/Server.app/Server
+
+      - name: Create Info.plist
+        run: |
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleIdentifier string com.plaguestrike.server" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleExecutable string Server" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleName string Plague-Strike Server" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleDisplayName string PS Server" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundlePackageType string APPL" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleVersion string 1" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleShortVersionString string 1.0" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :LSRequiresIPhoneOS bool true" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :MinimumOSVersion string 15.0" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :NSLocalNetworkUsageDescription string This app runs a TCP server for Plague-Strike." \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :UIDeviceFamily array" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :UIDeviceFamily:0 integer 1" \
+            Payload/Server.app/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Add :UIDeviceFamily:1 integer 2" \
+            Payload/Server.app/Info.plist
+
+      - name: Ad-hoc sign app
+        run: |
+          codesign --force \
+            --sign - \
+            --timestamp=none \
+            Payload/Server.app
+
+      - name: Verify app
+        run: |
+          file Payload/Server.app/Server
+          codesign --verify --deep --strict Payload/Server.app
+          plutil -lint Payload/Server.app/Info.plist
+
+      - name: Package IPA
+        run: |
+          zip -r Server.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Plague-Strike-Server-IPA
+          path: Server.ipa
+          if-no-files-found: error
+          retention-days: 14
