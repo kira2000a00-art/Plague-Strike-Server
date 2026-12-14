@@ -1,0 +1,39 @@
+# Plague-Strike Zombie — Server Directory
+
+Initial backend foundation for the community dedicated-server browser.
+
+## Current scope
+
+- `src/contracts.ts`: internal API contracts for normalized server records.
+- `src/steam-client.ts`: server-side HTTP adapter for Valve's `ISteamApps/GetServerList/v1/`.
+- `src/directory.ts`: validation of normalized records and browser filtering/sorting.
+- `src/directory.test.ts`: unit tests for record validation and directory filters.
+- `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
+
+## Security rules
+
+- The Steam Publisher Web API key is a backend secret only.
+- Never put the Publisher API key in a game client, mobile app, repository, or public configuration.
+- The Steam API endpoint is fixed in the adapter; callers cannot provide an arbitrary URL.
+- Do not return raw Steam upstream payloads to clients.
+- Validate and normalize all upstream data before it enters the public directory response.
+
+## Development
+
+Requires Node.js 22 or newer.
+
+```sh
+npm install
+npm run typecheck
+npm test
+```
+
+## Important integration limitation
+
+Valve's public `GetServerList` reference documents the endpoint and request parameters (`key`, `filter`, `limit`), but does not define a complete response JSON schema. Therefore the current Steam adapter returns `unknown`; it intentionally does not guess upstream field names.
+
+Before implementing the Steam-to-`PSServer` mapper, capture and review a real, authorized response fixture from the project's Steam application and dedicated server. Then add fixture-based tests for the exact observed response.
+
+## Verification status
+
+Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified.
