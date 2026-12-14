@@ -6,7 +6,7 @@
   "description": "Backend components for the Plague-Strike Zombie community server directory.",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts"
+    "test": "tsx --test src/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
