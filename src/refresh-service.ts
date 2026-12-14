@@ -10,6 +10,8 @@ export interface RefreshableServerDirectoryStore {
 export interface NormalizedServerList {
   servers: PSServer[];
   truncated?: boolean;
+  /** Set only when the upstream response explicitly proves the directory is empty. */
+  allowEmpty?: boolean;
 }
 
 export interface ServerDirectoryRefreshOptions {
@@ -29,6 +31,7 @@ export type ServerDirectoryRefreshResult =
  * undocumented Steam response fields are assumed by this module.
  *
  * A failed fetch/normalization never replaces the last known-good snapshot.
+ * Empty snapshots require an explicit allowEmpty signal from a verified mapper.
  * The store is responsible for durable persistence in a production adapter.
  */
 export function createServerDirectoryRefresher(
@@ -57,6 +60,9 @@ export function createServerDirectoryRefresher(
         normalized = options.normalize(payload);
         if (!normalized || !Array.isArray(normalized.servers)) {
           throw new TypeError("Normalizer must return a server array.");
+        }
+        if (normalized.servers.length === 0 && normalized.allowEmpty !== true) {
+          throw new TypeError("An empty directory requires explicit upstream confirmation.");
         }
 
         servers = normalized.servers.map(parsePSServer);
