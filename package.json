@@ -1,0 +1,16 @@
+{
+  "name": "plague-strike-server-directory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Backend components for the Plague-Strike Zombie community server directory.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/**/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
