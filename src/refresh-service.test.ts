@@ -134,7 +134,7 @@ test("an explicitly normalized empty list is a valid snapshot", async () => {
   const refresh = createServerDirectoryRefresher({
     store,
     fetchPayload: async () => ({ verifiedEmpty: true }),
-    normalize: () => ({ servers: [] }),
+    normalize: () => ({ servers: [], allowEmpty: true }),
     now: () => 1_900_000_000_000,
   });
 
@@ -144,6 +144,32 @@ test("an explicitly normalized empty list is a valid snapshot", async () => {
     generatedAt: 1_900_000_000_000,
   });
   assert.equal(store.snapshot?.servers.length, 0);
+});
+
+
+test("an unconfirmed empty result cannot erase the last known-good snapshot", async () => {
+  const previous: PSServerDirectoryResponse = {
+    schemaVersion: 1,
+    generatedAt: 1_700_000_000_000,
+    stale: false,
+    truncated: false,
+    servers: [server],
+  };
+  const store = createStore(previous);
+  const refresh = createServerDirectoryRefresher({
+    store,
+    fetchPayload: async () => ({}),
+    normalize: () => ({ servers: [] }),
+  });
+
+  assert.deepEqual(await refresh(), {
+    status: "failed",
+    reason: "invalid_payload",
+  });
+  assert.equal(store.snapshot?.generatedAt, previous.generatedAt);
+  assert.equal(store.snapshot?.servers.length, 1);
+  assert.equal(store.snapshot?.stale, true);
+  assert.equal(store.saves, 0);
 });
 
 test("concurrent refresh calls do not overlap", async () => {
