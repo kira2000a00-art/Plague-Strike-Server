@@ -8,6 +8,8 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/steam-client.ts`: server-side HTTP adapter for Valve's `ISteamApps/GetServerList/v1/`.
 - `src/refresh-service.ts`: provider-neutral refresh orchestration with validation, overlap protection, last-known-good snapshot preservation, and explicit confirmation before accepting an empty directory.
 - `src/refresh-service.test.ts`: tests for refresh success/failure, malformed data, duplicate IDs, empty lists, concurrency, and storage errors.
+- `src/file-store.ts`: atomic JSON-file snapshot storage for self-hosted deployments with a persistent local volume.
+- `src/file-store.test.ts`: persistence, corruption handling, validation, stale marking, and concurrent-write tests.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
 - `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
@@ -38,4 +40,4 @@ Before implementing the Steam-to-`PSServer` mapper, capture and review a real, a
 
 ## Verification status
 
-Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The refresh service has no production storage adapter yet; its store interface must be backed by a durable implementation before deployment.
+Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The file-backed store provides durable local-volume persistence for self-hosted deployments. It is not suitable for ephemeral/serverless filesystems unless a persistent volume is mounted. Cloud/database adapters remain separate future implementations.
