@@ -6,7 +6,7 @@ Initial backend foundation for the community dedicated-server browser.
 
 - `src/contracts.ts`: internal API contracts for normalized server records.
 - `src/steam-client.ts`: server-side HTTP adapter for Valve's `ISteamApps/GetServerList/v1/`.
-- `src/refresh-service.ts`: provider-neutral refresh orchestration with validation, overlap protection, and last-known-good snapshot preservation.
+- `src/refresh-service.ts`: provider-neutral refresh orchestration with validation, overlap protection, last-known-good snapshot preservation, and explicit confirmation before accepting an empty directory.
 - `src/refresh-service.test.ts`: tests for refresh success/failure, malformed data, duplicate IDs, empty lists, concurrency, and storage errors.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
