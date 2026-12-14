@@ -6,6 +6,8 @@ Initial backend foundation for the community dedicated-server browser.
 
 - `src/contracts.ts`: internal API contracts for normalized server records.
 - `src/steam-client.ts`: server-side HTTP adapter for Valve's `ISteamApps/GetServerList/v1/`.
+- `src/refresh-service.ts`: provider-neutral refresh orchestration with validation, overlap protection, and last-known-good snapshot preservation.
+- `src/refresh-service.test.ts`: tests for refresh success/failure, malformed data, duplicate IDs, empty lists, concurrency, and storage errors.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
 - `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
@@ -32,8 +34,8 @@ npm test
 
 Valve's public `GetServerList` reference documents the endpoint and request parameters (`key`, `filter`, `limit`), but does not define a complete response JSON schema. Therefore the current Steam adapter returns `unknown`; it intentionally does not guess upstream field names.
 
-Before implementing the Steam-to-`PSServer` mapper, capture and review a real, authorized response fixture from the project's Steam application and dedicated server. Then add fixture-based tests for the exact observed response.
+Before implementing the Steam-to-`PSServer` mapper, capture and review a real, authorized response fixture from the project's Steam application and dedicated server. Then add fixture-based tests for the exact observed response. The refresh service is already structured to accept that future normalizer as an injected function; it does not guess Valve field names.
 
 ## Verification status
 
-Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified.
+Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The refresh service has no production storage adapter yet; its store interface must be backed by a durable implementation before deployment.
