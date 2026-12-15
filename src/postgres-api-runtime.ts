@@ -28,6 +28,7 @@ import { createReservationIssuer } from "./reservation-issuer.js";
 import { createTrustedReservationCommandResolver } from "./trusted-reservation-command.js";
 import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
+import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -136,7 +137,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     [config.matchmakerServiceKeyId]: {
       secret: config.matchmakerServiceSecret,
       principalId: "matchmaker",
-      permissions: ["reservation:issue"],
+      permissions: ["reservation:issue", "match:allocate"],
     },
   };
   for (const serverKey of config.dedicatedServerServiceKeys) {
@@ -165,6 +166,11 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   });
   const reservationIssueHandler = createReservationIssueHttpHandler({
     gateway: reservationGateway,
+  });
+
+  const matchAllocationHandler = createMatchAllocationHttpHandler({
+    authenticator: serviceAuthenticator,
+    store: allocationStore,
   });
 
   const grantPublicKeyPem = createPublicKey(config.admissionGrantPrivateKeyPem)
@@ -216,6 +222,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
     reservationIssue: reservationIssueHandler,
+    matchAllocation: matchAllocationHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     authenticate,
     csrf,
