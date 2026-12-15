@@ -170,6 +170,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     );
   } finally {
     if (serverInstanceId) {
+      await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
     }
     await pool.end();
