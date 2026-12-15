@@ -110,6 +110,14 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     assert.equal(operatorRetry.attempt, 1);
     assert.equal(await operations.complete(deadLetterOperationId, operatorRetry.leaseToken), true);
     assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "not_dead_letter");
+    assert.deepEqual(await operations.getSummary(), {
+      pending: 0,
+      processing: 0,
+      completed: 3,
+      deadLetter: 0,
+      expiredLeases: 0,
+      oldestPendingAgeSeconds: null,
+    });
   } finally {
     if (serverIds.length) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
