@@ -23,7 +23,7 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 }
 
 function positiveInteger(value: string, name: string, min: number, max: number): number {
-  if (!/^\d+$/.test(value)) throw new Error(`${name} must be an integer.`);
+  if (!/^\\d+$/.test(value)) throw new Error(`${name} must be an integer.`);
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     throw new Error(`${name} must be between ${min} and ${max}.`);
@@ -54,7 +54,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   let database: URL;
   try { database = new URL(databaseUrl); } catch { throw new Error("DATABASE_URL must be a valid PostgreSQL URL."); }
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") {
-    throw new Error("DATABASE_URL must use postgres:// or postgresql://.");
+    throw new Error("DATABASE_URL must be a valid PostgreSQL URL using postgres:// or postgresql://.");
   }
 
   const sslValue = required(env, "DATABASE_SSL").toLowerCase();
