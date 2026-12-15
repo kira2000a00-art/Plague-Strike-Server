@@ -31,6 +31,14 @@ test("parses valid production environment and exact origins", () => {
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
 });
 
+test("defaults the API listener to loopback unless deployment explicitly overrides it", () => {
+  const env = validEnv();
+  delete env.HOST;
+  assert.equal(parseServerEnvironment(env).host, "127.0.0.1");
+  env.HOST = "0.0.0.0";
+  assert.equal(parseServerEnvironment(env).host, "0.0.0.0");
+});
+
 test("requires explicit database TLS choice", () => {
   const env = validEnv();
   delete env.DATABASE_SSL;
