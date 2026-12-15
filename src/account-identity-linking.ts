@@ -1,4 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+export class AccountLinkProofError extends Error {
+  constructor(readonly reason: "invalid" | "unavailable") {
+    super(reason === "invalid" ? "Platform proof is invalid." : "Platform verifier is unavailable.");
+    this.name = "AccountLinkProofError";
+  }
+}
+
 export type AccountLinkProvider = "steam" | "eos" | "apple" | "google";
 export type SupportedPlatformProvider = AccountLinkProvider;
 
@@ -200,10 +207,13 @@ export function createAccountIdentityLinkingService(dependencies: {
           ? { nonce: createHash("sha256").update(input.challengeToken, "utf8").digest("base64url") }
           : {}),
       });
-      if (proofResult.status !== "verified" ||
+      if (proofResult.status === "unavailable") {
+        throw new AccountLinkProofError("unavailable");
+      }
+      if (proofResult.status === "invalid" ||
           typeof proofResult.providerSubject !== "string" ||
           !/^[A-Za-z0-9._:-]{1,256}$/.test(proofResult.providerSubject)) {
-        throw new Error("Platform proof could not be verified.");
+        throw new AccountLinkProofError("invalid");
       }
       return dependencies.store.completeUnlink({
         challengeId: input.challengeId,
