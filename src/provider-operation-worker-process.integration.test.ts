@@ -95,7 +95,7 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
     await writeFile(adapterPath, adapterSource, "utf8");
 
     const migrationNames = (await readdir(new URL("../migrations/", import.meta.url)))
-      .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     const migrations = await Promise.all(migrationNames.map(async name => ({
       version: name.slice(0, name.indexOf("_")),
       name,
@@ -178,7 +178,7 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
       return result.rows[0]?.status === "completed" && result.rows[0]?.attempts === 2;
     }, 10_000, "recovered operation completion");
 
-    const calls = (await readFile(callLogPath, "utf8")).trim().split("\\n");
+    const calls = (await readFile(callLogPath, "utf8")).trim().split("\n");
     assert.deepEqual(calls, ["executed", "reconciled"]);
 
     secondWorker.kill("SIGTERM");
