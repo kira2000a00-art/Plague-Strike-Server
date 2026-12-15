@@ -130,6 +130,7 @@ npm test
 - `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login, Steam/Apple/Google account link/unlink API, token handling, UE integration boundaries and device/store release gates.
 - `docs/architecture/040-ue58-provider-neutral-auth-client.md`: UE 5.8 provider-neutral C++ client boundary, exact HTTP contract, nonce rules, secure storage requirements and implementation status.
 - `docs/architecture/041-ue-cross-platform-psz-auth-architecture.md`: earlier UE cross-platform auth blueprint, retained as historical design context.
+- `docs/architecture/042-cross-platform-account-deletion-release-contract.md`: Apple/Google store requirements, in-app/external deletion entry points, data-removal workflow and release gates.
 - `docs/architecture/042-pre-release-readiness-gates.md`: current implementation, deployment, legal, data-retention and account-deletion release gates; distinguishes tested repository code from production-ready services.
 - `ue-client-reference/`: transfer-ready C++ HTTP client and coordinator for login, identity linking/listing/unlink, plus native-provider/credential-vault interfaces. Reference source only; not compiled by Unreal Build Tool or device-tested.
 
