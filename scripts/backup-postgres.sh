@@ -15,16 +15,23 @@ output="${BACKUP_DIR%/}/psz-${timestamp}.dump"
 temporary="${output}.partial"
 checksum_temporary="${output}.sha256.partial"
 checksum_file="${output}.sha256"
+lock_directory="${output}.lock"
 
-if [[ -e "$output" || -e "$checksum_file" || -e "$temporary" || -e "$checksum_temporary" ]]; then
-  echo "Backup destination already exists; refusing to overwrite it." >&2
+if ! mkdir -- "$lock_directory"; then
+  echo "Another backup is using this destination; refusing to continue." >&2
   exit 1
 fi
 
 cleanup() {
   rm -f -- "$temporary" "$checksum_temporary"
+  rmdir -- "$lock_directory" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+if [[ -e "$output" || -e "$checksum_file" || -e "$temporary" || -e "$checksum_temporary" ]]; then
+  echo "Backup destination already exists; refusing to overwrite it." >&2
+  exit 1
+fi
 
 pg_dump --format=custom --no-owner --no-privileges --file="$temporary" "$DATABASE_URL"
 pg_restore --list "$temporary" >/dev/null
