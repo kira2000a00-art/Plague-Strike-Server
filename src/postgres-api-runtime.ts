@@ -115,7 +115,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     platformVerifiers: { steam: steamVerifier },
   });
 
-  const admissionStore = new PostgresAdmissionStore(config.pool);
+  const admissionStore = new PostgresAdmissionStore(config.pool, config.serverHeartbeatMaxAgeSeconds);
   const allocationStore = new PostgresMatchAllocationStore(
     config.pool,
     config.serverHeartbeatMaxAgeSeconds,
