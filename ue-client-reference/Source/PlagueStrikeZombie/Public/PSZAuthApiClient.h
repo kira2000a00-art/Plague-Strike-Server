@@ -57,10 +57,28 @@ struct FPSZAccountLinkResult
     bool bLinked = false;
 };
 
+struct FPSZLinkedIdentity
+{
+    FString Provider;
+    FString LinkedAt;
+};
+
+struct FPSZLinkedIdentityList
+{
+    TArray<FPSZLinkedIdentity> Identities;
+};
+
+struct FPSZAccountUnlinkResult
+{
+    bool bUnlinked = false;
+};
+
 using FPSZLoginChallengeCallback = TFunction<void(TPSZApiResult<FPSZLoginChallenge>&&)>;
 using FPSZLoginSessionCallback = TFunction<void(TPSZApiResult<FPSZLoginSession>&&)>;
 using FPSZAccountLinkChallengeCallback = TFunction<void(TPSZApiResult<FPSZAccountLinkChallenge>&&)>;
 using FPSZAccountLinkCallback = TFunction<void(TPSZApiResult<FPSZAccountLinkResult>&&)>;
+using FPSZLinkedIdentityListCallback = TFunction<void(TPSZApiResult<FPSZLinkedIdentityList>&&)>;
+using FPSZAccountUnlinkCallback = TFunction<void(TPSZApiResult<FPSZAccountUnlinkResult>&&)>;
 
 /**
  * Provider-neutral client for the PSZ HTTPS authentication API.
@@ -91,7 +109,11 @@ public:
         const FString& SteamWebApiTicket,
         FPSZLoginSessionCallback Callback) const;
 
-    // Account-link calls require an authenticated PSZ Bearer token.
+    // Linked-identity management requires the current authenticated PSZ session.
+    void ListLinkedIdentities(
+        const FString& SessionToken,
+        FPSZLinkedIdentityListCallback Callback) const;
+
     void StartAccountLink(
         EPSZIdentityProvider Provider,
         const FString& SessionToken,
@@ -104,6 +126,19 @@ public:
         const FString& ChallengeToken,
         const FString& ProviderProof,
         FPSZAccountLinkCallback Callback) const;
+
+    void StartAccountUnlink(
+        EPSZIdentityProvider Provider,
+        const FString& SessionToken,
+        FPSZAccountLinkChallengeCallback Callback) const;
+
+    void CompleteAccountUnlink(
+        EPSZIdentityProvider Provider,
+        const FString& SessionToken,
+        const FString& ChallengeId,
+        const FString& ChallengeToken,
+        const FString& ProviderProof,
+        FPSZAccountUnlinkCallback Callback) const;
 
 private:
     using FJsonHttpCallback = TFunction<void(
