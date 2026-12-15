@@ -46,7 +46,6 @@ const REGIONS: readonly DedicatedServerRegion[] = [
   "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
 ];
 const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
-const ADMISSION_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
 const SERVER_INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
