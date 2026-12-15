@@ -11,14 +11,15 @@
 - HMAC service-request authentication and PostgreSQL nonce replay store, with separate matchmaker and per-server permissions;
 - Steam proof verification and read-only canonical platform identity lookup;
 - active match allocation lookup with Dedicated Server status and heartbeat freshness checks;
+- optional HMAC-authenticated Dedicated Server orchestrator control routes, enabled only by a separate key pair;
 - ES256 Admission Grant signing and verification, AES-256-GCM encrypted token persistence, and atomic one-time grant consumption;
 - unified Fetch API router and Node.js HTTP listener.
 
 ## Required configuration
 
-Supply a live PostgreSQL `Pool`, exact public HTTPS origin, exact allowed HTTPS browser origins, Steam Publisher API key and AppID, existing session/rate-limit secrets, a trusted client-key resolver, an unencrypted PKCS#8 P-256 private key for ES256 Admission Grants, a separate Base64-encoded 32-byte token-encryption key, grant issuer/audience/key ID/lifetime, matchmaker HMAC key ID and secret, and server heartbeat freshness threshold.
+Supply a live PostgreSQL `Pool`, exact public HTTPS origin, exact allowed HTTPS browser origins, Steam Publisher API key and AppID, existing session/rate-limit secrets, a trusted client-key resolver, an unencrypted PKCS#8 P-256 private key for ES256 Admission Grants, a separate Base64-encoded 32-byte token-encryption key, grant issuer/audience/key ID/lifetime, matchmaker HMAC key ID and secret, server heartbeat freshness threshold, and (optionally) a separate orchestrator HMAC key ID/secret pair.
 
-The matchmaker service key receives `reservation:issue` and `match:allocate`. Each configured Dedicated Server key is mapped to one exact `server_instance_id` and receives only `admission:redeem`. The API overwrites `x-psz-runtime-client-key` using the trusted resolver; PostgreSQL rate limiters consume only that internal header.
+The matchmaker service key receives `reservation:issue` and `match:allocate`. Each configured Dedicated Server key is mapped to one exact `server_instance_id` and receives only `admission:redeem`. The orchestrator principal receives only `server:register`, `server:maintenance`, `server:drain`, and `server:terminate`. It is distinct from the matchmaker and per-server principals. If both orchestrator environment variables are absent, these routes return 404; if only one is supplied, startup configuration fails. The API overwrites `x-psz-runtime-client-key` using the trusted resolver; PostgreSQL rate limiters consume only that internal header.
 
 ## Operational requirements
 
@@ -30,4 +31,4 @@ The matchmaker service key receives `reservation:issue` and `match:allocate`. Ea
 - Configure the trusted proxy chain before using forwarded client addresses.
 - Store all secrets in a secret manager; never commit them or expose the Steam Publisher API key or admission signing key to clients.
 - The runtime has not been deployed. CI uses test keys and test doubles; no live Steam API credentials, production database, or UE Dedicated Server have been exercised.
-- A production matchmaking allocator, capacity reservation, server provisioning, and deployment of per-server secrets remain separate integration tasks.
+- The orchestrator adapter only records provider-created instances; it does not create or terminate cloud resources. Hosting-provider API integration, external scheduling, secure delivery of returned heartbeat tokens, and UE heartbeat/drain code remain separate integration tasks.
