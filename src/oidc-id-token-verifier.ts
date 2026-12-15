@@ -86,7 +86,7 @@ export class OidcIdTokenVerifier implements AccountLinkProofVerifier {
 
     try {
       const { payload } = await jwtVerify(idToken, this.jwks, {
-        algorithms: PROVIDER_CONFIG[this.provider].algorithms,
+        algorithms: [...PROVIDER_CONFIG[this.provider].algorithms],
         issuer: this.issuer as string | string[],
         audience: this.audience,
         requiredClaims: ["sub", "nonce", "iat", "exp"],
