@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
+import { createServiceRequestAuthenticator, createServiceRequestSigner } from "./service-request-auth.js";
+
+const secret = "dedicated-server-orchestrator-secret-at-least-32-bytes";
+const serverId = "10000000-0000-4000-8000-000000000001";
+const registration = {
+  providerServerId: "provider-instance-1001",
+  region: "europe",
+  buildId: "psz-0.1.0",
+  gamePort: 7777,
+  maxPlayers: 16,
+};
+
+function setup(options: { permissions?: string[] } = {}) {
+  const nonces = new Set<string>();
+  const signer = createServiceRequestSigner({ keyId: "orchestrator-v1", secret });
+  const authenticator = createServiceRequestAuthenticator({
+    keys: {
+      "orchestrator-v1": {
+        secret,
+        principalId: "server-orchestrator",
+        permissions: options.permissions ?? [
+          "server:register", "server:maintenance", "server:drain", "server:terminate",
+        ],
+      },
+    },
+    nonceStore: {
+      async claim(principalId, nonce) {
+        const key = principalId + ":" + nonce;
+        if (nonces.has(key)) return false;
+        nonces.add(key);
+        return true;
+      },
+    },
+  });
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const registry = {
+    async provision(command: unknown) {
+      calls.push({ method: "provision", args: [command] });
+      return { serverInstanceId: serverId, heartbeatToken: "pszsrv_" + "A".repeat(43), status: "provisioning" as const };
+    },
+    async markStale(options: unknown) {
+      calls.push({ method: "markStale", args: [options] });
+      return 3;
+    },
+    async markDraining(id: string) {
+      calls.push({ method: "markDraining", args: [id] });
+      return "draining" as const;
+    },
+    async markTerminated(id: string) {
+      calls.push({ method: "markTerminated", args: [id] });
+      return "terminated" as const;
+    },
+  };
+  const handler = createDedicatedServerControlHttpHandler({
+    authenticator,
+    registry,
+    staleAfterSeconds: 30,
+  });
+  function request(path: string, body: unknown, permission?: string) {
+    const raw = JSON.stringify(body);
+    const signed = signer.sign({ method: "POST", path, body: raw });
+    return new Request("https://api.example" + path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-psz-service-key-id": signed.keyId,
+        "x-psz-service-timestamp": signed.timestamp,
+        "x-psz-service-nonce": signed.nonce,
+        "x-psz-service-signature": signed.signature,
+      },
+      body: raw,
+    });
+  }
+  return { handler, request, calls };
+}
+
+test("orchestrator registers a provider-created server and receives its heartbeat credential once", async () => {
+  const { handler, request, calls } = setup();
+  const response = await handler(request("/internal/servers/register", registration));
+  assert.equal(response.status, 201);
+  const result = await response.json() as Record<string, unknown>;
+  assert.equal(result.serverInstanceId, serverId);
+  assert.equal(result.status, "provisioning");
+  assert.match(String(result.heartbeatToken), /^pszsrv_[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
+});
+
+test("orchestrator sweep and lifecycle transitions require exact permissions and empty command bodies", async () => {
+  const { handler, request, calls } = setup();
+  const sweep = await handler(request("/internal/servers/sweep-stale", {}));
+  assert.equal(sweep.status, 200);
+  assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
+  const drain = await handler(handlerRequest("/internal/servers/" + serverId + "/drain"));
+  assert.equal(drain.status, 200);
+  assert.deepEqual(await drain.json(), { status: "draining", serverInstanceId: serverId });
+  const terminate = await handler(request("/internal/servers/" + serverId + "/terminate", {}));
+  assert.equal(terminate.status, 200);
+  assert.deepEqual(await terminate.json(), { status: "terminated", serverInstanceId: serverId });
+  assert.deepEqual(calls.map(x => x.method), ["markStale", "markDraining", "markTerminated"]);
+  assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, limit: 1000 }]);
+
+  function handlerRequest(path: string) { return request(path, {}); }
+});
+
+test("orchestrator endpoint rejects missing credentials, wrong permissions and replay", async () => {
+  const { handler, request } = setup({ permissions: ["server:register"] });
+  const noCredentials = await handler(new Request("https://api.example/internal/servers/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(registration),
+  }));
+  assert.equal(noCredentials.status, 401);
+
+  const forbidden = await handler(request("/internal/servers/sweep-stale", {}));
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
+
+  const authorizedSetup = setup();
+  const first = authorizedSetup.request("/internal/servers/sweep-stale", {});
+  const signedHeaders = Object.fromEntries(first.headers.entries());
+  const raw = "{}";
+  const signed = createServiceRequestSigner({ keyId: "orchestrator-v1", secret }).sign({
+    method: "POST", path: "/internal/servers/sweep-stale", body: raw,
+  });
+  const replayRequest = () => new Request("https://api.example/internal/servers/sweep-stale", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": signed.keyId,
+      "x-psz-service-timestamp": signed.timestamp,
+      "x-psz-service-nonce": signed.nonce,
+      "x-psz-service-signature": signed.signature,
+    },
+    body: raw,
+  });
+  assert.equal((await authorizedSetup.handler(replayRequest())).status, 200);
+  const replay = await authorizedSetup.handler(replayRequest());
+  assert.equal(replay.status, 409);
+  assert.deepEqual(await replay.json(), { error: "SERVICE_REQUEST_REPLAYED" });
+  assert.ok(signedHeaders["x-psz-service-key-id"]);
+});
+
+test("orchestrator rejects browser requests, malformed registration and extra action fields", async () => {
+  const { handler, request } = setup();
+  const browser = request("/internal/servers/register", registration);
+  const browserRequest = new Request(browser.url, {
+    method: "POST",
+    headers: { ...Object.fromEntries(browser.headers.entries()), origin: "https://game.example" },
+    body: JSON.stringify(registration),
+  });
+  assert.equal((await handler(browserRequest)).status, 403);
+
+  assert.equal((await handler(request("/internal/servers/register", {
+    ...registration,
+    providerServerId: "../attacker",
+  }))).status, 400);
+  assert.equal((await handler(request("/internal/servers/sweep-stale", { force: true }))).status, 400);
+  assert.equal((await handler(request("/internal/servers/not-a-uuid/drain", {}))).status, 404);
+});
+
+test("orchestrator reports safe conflicts and unavailable registry operations", async () => {
+  const base = setup();
+  const conflictHandler = createDedicatedServerControlHttpHandler({
+    authenticator: (base.handler as unknown as { authenticator: never }).authenticator,
+    registry: {
+      async provision() { throw new Error("database detail"); },
+      async markStale() { throw new Error("database detail"); },
+      async markDraining() { return "invalid_state"; },
+      async markTerminated() { return "still_in_use"; },
+    },
+    staleAfterSeconds: 30,
+  });
+  const drain = await conflictHandler(base.request("/internal/servers/" + serverId + "/drain", {}));
+  assert.equal(drain.status, 409);
+  assert.deepEqual(await drain.json(), { error: "SERVER_STATE_CONFLICT" });
+  const terminate = await conflictHandler(base.request("/internal/servers/" + serverId + "/terminate", {}));
+  assert.equal(terminate.status, 409);
+  assert.deepEqual(await terminate.json(), { error: "SERVER_STILL_IN_USE" });
+  const register = await conflictHandler(base.request("/internal/servers/register", registration));
+  assert.equal(register.status, 503);
+  assert.deepEqual(await register.json(), { error: "SERVER_CONTROL_UNAVAILABLE" });
+});
