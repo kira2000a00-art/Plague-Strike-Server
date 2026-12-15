@@ -4,7 +4,7 @@
 
 This is a private control-plane adapter for a trusted hosting orchestrator. It records and manages Dedicated Server instances after an external provider has created them. It does not call a cloud API, create VMs, build images, install Unreal Server binaries, assign public IPs, or terminate provider resources.
 
-The route is opt-in. It is composed only when both SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET are present. The two values are optional as a pair for backward-compatible deployment; if one is supplied without the other, configuration fails. The secret must contain at least 32 UTF-8 bytes and the key ID must be unique from matchmaker and per-server keys.
+The route is opt-in. It is composed only when both SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET are present. The two values are optional as a pair for backward-compatible deployment; if one is supplied without the other, configuration fails. The secret must contain at least 32 UTF-8 bytes and the key ID must be unique from the matchmaker key.
 
 The orchestrator principal receives only:
 - server:register
@@ -13,7 +13,7 @@ The orchestrator principal receives only:
 - server:terminate
 - server:credential:rotate
 
-It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server (admission:redeem). All calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
+It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server process credential (admission workload identity). Orchestrator and matchmaker calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
 
 ## Endpoints
 
@@ -43,7 +43,7 @@ POST /internal/servers/{serverInstanceId}/rotate-admission-credential
 
 The body must be exactly `{}`. The caller needs `server:credential:rotate`. The registry locks the server row, increments `process_generation`, generates a new independent `pszproc_` credential, and replaces the stored SHA-256 digest in one transaction. The response returns the new raw credential and generation exactly once with `Cache-Control: no-store`. The prior credential is invalidated immediately; the heartbeat credential and heartbeat sequence are unchanged. Terminated instances cannot be re-enrolled.
 
-The orchestrator must deliver the new credential only to the intended replacement process through its secret-delivery mechanism. This API does not itself restart the process or deliver secrets to a provider. The credential is not yet wired into the player-grant redemption handler in this slice; that integration must compare the authenticated generation atomically during redemption before process fencing is complete.
+The orchestrator must deliver the new credential only to the intended replacement process through its secret-delivery mechanism. This API does not itself restart the process or deliver secrets to a provider. The credential is used by the private player-grant redemption handler. The handler resolves its active generation, and the PostgreSQL consumption transaction locks the server row and compares that generation atomically before consuming the reservation. Match allocations and admission reservations retain the generation they were created for.
 
 ### Trigger stale-server reconciliation
 
@@ -83,7 +83,7 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 
 ## Status and error behavior
 
-- 201: server registered; raw heartbeat credential returned once.
+- 201: server registered; raw heartbeat and process admission credentials returned once.
 - 200: stale sweep completed, server drained, or provider termination already confirmed by the outbox.
 - 202: provider termination durably queued; operation ID is returned for tracking.
 - 503 `PROVIDER_TERMINATION_REQUIRES_OPERATOR`: provider termination exhausted its retry policy and requires an explicit operator retry.
