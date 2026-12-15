@@ -74,7 +74,7 @@ export function createReservationIssueHttpHandler(dependencies: {
     }
 
     const declaredLength = request.headers.get("content-length");
-    if (declaredLength !== null && (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+    if (declaredLength !== null && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
     const body = await readBoundedBody(request, MAX_BODY_BYTES);
