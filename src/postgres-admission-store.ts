@@ -133,13 +133,28 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       await client.query("BEGIN");
       transactionOpen = true;
 
+      // Lock the authoritative server row first. Credential rotation takes the
+      // same lock, so a stale process cannot race a successful redemption.
+      const server = await client.query<{ process_generation: string; status: string }>(
+        "SELECT process_generation, status FROM server_instances " +
+        "WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId],
+      );
+      const serverRow = server.rows[0];
+      if (!serverRow || serverRow.status === "terminated" ||
+          Number(serverRow.process_generation) !== command.serverProcessGeneration) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "reservation_mismatch" };
+      }
+
       const reservationUpdate = await client.query<{ reservation_id: string }>(
         "UPDATE admission_reservations " +
         "SET status = 'consumed', consumed_at = clock_timestamp(), protected_grant_token = NULL " +
         "WHERE reservation_id = $1 AND account_id = $2 AND match_id = $3 " +
-        "AND server_instance_id = $4 AND status = 'reserved' " +
+        "AND server_instance_id = $4 AND server_process_generation = $5 AND status = 'reserved' " +
         "AND expires_at > clock_timestamp() RETURNING reservation_id",
-        [command.reservationId, command.accountId, command.matchId, command.serverInstanceId],
+        [command.reservationId, command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration],
       );
 
       if (reservationUpdate.rowCount !== 1) {
