@@ -48,7 +48,7 @@ export class PostgresProviderOperationStore {
       " WHERE (status = 'pending' AND available_at <= clock_timestamp()) " +
       " OR (status = 'processing' AND locked_until <= clock_timestamp()) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
-      " FOR UPDATE SKIP LOCKED LIMIT $1" +
+      " LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_operations AS operation SET status = 'processing', " +
       " attempts = operation.attempts + 1, worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
       " locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
