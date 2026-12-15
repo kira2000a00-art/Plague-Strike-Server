@@ -21,7 +21,9 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       );
       return { status: "created" };
     } catch (error) {
-      if (isUniqueViolation(error)) return { status: "allocation_request_conflict" };
+      if (isUniqueViolationForConstraint(error, "admission_reservations_allocation_request_id_uidx")) {
+        return { status: "allocation_request_conflict" };
+      }
       throw error;
     }
   }
@@ -122,4 +124,9 @@ export type CreateReservationResult =
 
 export interface ReservationCreationStore {
   createReservation(command: CreateReservationCommand): Promise<CreateReservationResult>;
+}
+
+function isUniqueViolationForConstraint(error: unknown, constraint: string): boolean {
+  return isUniqueViolation(error) && "constraint" in error &&
+    (error as { constraint?: unknown }).constraint === constraint;
 }
