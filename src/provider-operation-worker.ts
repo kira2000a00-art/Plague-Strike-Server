@@ -67,11 +67,6 @@ export async function processProviderOperationBatch(input: {
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
       });
-      if (await input.store.complete(operation.operationId, operation.leaseToken)) {
-        result.completed += 1;
-      } else {
-        result.leaseLost += 1;
-      }
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
@@ -83,6 +78,18 @@ export async function processProviderOperationBatch(input: {
       if (failure === "retry_scheduled") result.retryScheduled += 1;
       else if (failure === "dead_letter") result.deadLettered += 1;
       else result.leaseLost += 1;
+      continue;
+    }
+    try {
+      if (await input.store.complete(operation.operationId, operation.leaseToken)) {
+        result.completed += 1;
+      } else {
+        result.leaseLost += 1;
+      }
+    } catch {
+      // Provider may already have completed. Let the lease expire; the same
+      // operation ID will be retried and the adapter must reconcile idempotently.
+      result.leaseLost += 1;
     }
   }
   return result;
