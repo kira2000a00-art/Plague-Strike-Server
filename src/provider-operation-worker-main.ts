@@ -9,47 +9,68 @@ import {
 import { runProviderOperationWorker } from "./provider-operation-worker-runtime.js";
 
 interface ProviderAdapterModule {
-  createDedicatedServerProviderAdapter?: () => DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>;
+  createDedicatedServerProviderAdapter?: (input: { signal: AbortSignal }) =>
+    DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>;
 }
 
-async function loadProviderAdapter(modulePath: string): Promise<DedicatedServerProviderAdapter> {
+async function loadProviderAdapter(modulePath: string, signal: AbortSignal): Promise<DedicatedServerProviderAdapter> {
   const loaded = await import(pathToFileURL(modulePath).href) as ProviderAdapterModule;
   if (typeof loaded.createDedicatedServerProviderAdapter !== "function") {
     throw new Error("Provider adapter module must export createDedicatedServerProviderAdapter().");
   }
-  const adapter = await loaded.createDedicatedServerProviderAdapter();
+  const adapter = await loaded.createDedicatedServerProviderAdapter({ signal });
   if (!adapter || typeof adapter.terminateServer !== "function") {
     throw new Error("Provider adapter does not implement terminateServer().");
   }
   return adapter;
 }
 
-async function main(): Promise<void> {
-  const environment = parseProviderOperationWorkerEnvironment(process.env);
-  const provider = await loadProviderAdapter(environment.adapterModulePath);
-  const pool = new Pool({
-    connectionString: environment.databaseUrl,
-    max: environment.poolMax,
-    connectionTimeoutMillis: 5_000,
-    idleTimeoutMillis: 30_000,
-    ssl: environment.databaseSsl
-      ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
-      : false,
-  });
-  const abort = new AbortController();
+/** Installs shutdown handlers before any asynchronous worker startup work begins. */
+export function installProviderWorkerShutdownHandlers(
+  controller: AbortController,
+  writeLog: (entry: Record<string, string>) => void = entry =>
+    process.stdout.write(JSON.stringify(entry) + "\\n"),
+): () => void {
   const onSignal = (signal: string) => {
-    if (abort.signal.aborted) return;
-    process.stdout.write(JSON.stringify({ event: "provider_worker_shutdown_requested", signal }) + "\n");
-    abort.abort();
+    if (controller.signal.aborted) return;
+    writeLog({ event: "provider_worker_shutdown_requested", signal });
+    controller.abort();
   };
-
   const onSigint = () => onSignal("SIGINT");
   const onSigterm = () => onSignal("SIGTERM");
+  process.once("SIGINT", onSigint);
+  process.once("SIGTERM", onSigterm);
+  return () => {
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+  };
+}
+
+async function main(): Promise<void> {
+  const abort = new AbortController();
+  const removeShutdownHandlers = installProviderWorkerShutdownHandlers(abort);
+  let pool: Pool | undefined;
 
   try {
+    const environment = parseProviderOperationWorkerEnvironment(process.env);
+    if (abort.signal.aborted) return;
+
+    const provider = await loadProviderAdapter(environment.adapterModulePath, abort.signal);
+    if (abort.signal.aborted) return;
+
+    pool = new Pool({
+      connectionString: environment.databaseUrl,
+      max: environment.poolMax,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      ssl: environment.databaseSsl
+        ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
+        : false,
+    });
+
     await pool.query("SELECT 1");
-    process.once("SIGINT", onSigint);
-    process.once("SIGTERM", onSigterm);
+    if (abort.signal.aborted) return;
+
     const store = new PostgresProviderOperationStore(pool);
     await runProviderOperationWorker({
       store,
@@ -57,10 +78,11 @@ async function main(): Promise<void> {
       config: toWorkerRuntimeConfig(PostgresProviderOperationStore.createWorkerId(), environment),
       signal: abort.signal,
     });
+  } catch (error) {
+    if (!abort.signal.aborted) throw error;
   } finally {
-    process.removeListener("SIGINT", onSigint);
-    process.removeListener("SIGTERM", onSigterm);
-    await pool.end();
+    removeShutdownHandlers();
+    if (pool) await pool.end();
   }
 }
 
@@ -68,6 +90,6 @@ main().catch(() => {
   process.stderr.write(JSON.stringify({
     event: "provider_worker_startup_failed",
     errorCode: "startup_failed",
-  }) + "\n");
+  }) + "\\n");
   process.exitCode = 1;
 });
