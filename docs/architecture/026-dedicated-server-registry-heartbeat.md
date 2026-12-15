@@ -47,7 +47,7 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Drain and termination
 
-- POST /internal/servers/{serverInstanceId}/drain changes a non-terminated instance to draining. The allocator only selects ready instances, so no new match is assigned. Existing active allocations remain resolvable so players already assigned to the server can complete admission.
+- POST /internal/servers/{serverInstanceId}/drain changes an instance in provisioning, starting, ready, allocated, in_match or unhealthy state to draining. Offline instances cannot be drained because their process is not known to be reachable. The allocator only selects ready instances, so no new match is assigned. Existing active allocations remain resolvable so players already assigned to the server can complete admission.
 - POST /internal/servers/{serverInstanceId}/terminate is accepted only from draining or offline, and only when the registry reports zero connected players and no unexpired match allocations or reserved admissions. Expired allocations/reservations are transitioned to their expired state in the same transaction.
 - Successful termination changes the registry status to terminated and replaces the stored heartbeat-token digest, invalidating the old bearer token. Repeated drain/terminate requests are idempotent.
 - These routes update the control-plane registry only. The orchestrator must separately stop/delete the provider VM after the API confirms termination. No provider API is currently integrated.
