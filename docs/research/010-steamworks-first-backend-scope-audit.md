@@ -4471,3 +4471,237 @@ Do not mark these as selected:
 - NIST SP 800-61 Rev. 3: https://csrc.nist.gov/pubs/sp/800/61/r3/final
 
 Section status: research/design only; no production infrastructure changes or attack simulation performed.
+
+
+## 27. Unreal Engine Dedicated Server Security, Isolation and Instance Trust Audit
+
+### 27.1 Scope and security objective
+
+This section audits the security boundary around a future UE 5.8 Linux Dedicated Server instance. It covers host/process isolation, filesystem and configuration protection, server-instance identity, authenticated readiness/heartbeat, admission binding, update integrity and compromise containment.
+
+The objective is not to claim that a container makes an Unreal process trustworthy. The objective is to ensure that:
+- a game process receives only the authority and data required for one assigned match;
+- one compromised match process cannot directly control the host, neighboring matches, the backend database, the cloud account or the deployment control plane;
+- the backend can distinguish a genuine, currently assigned server instance from a client, stale process, replayed message or unrelated server;
+- only approved immutable server artifacts can be launched, and an update cannot silently replace a running match with unreviewed code;
+- the matchmaker fails closed for new admissions when server identity or assignment cannot be verified.
+
+This is a design audit. The repository inspected here is the Node.js/PostgreSQL server-directory backend. Its root contains backend source, migrations, scripts and CI configuration, but no Unreal project, UE target, Linux Dedicated Server binary, container image or hosting deployment. No UE process isolation or runtime server identity is currently implemented or testable in this repository.
+
+### 27.2 Existing source findings and strict limits
+
+The following are source-backed observations from the current `main` branch, not claims about a deployed production service:
+
+- `src/service-request-auth.ts` implements an HMAC-SHA-256 request-signing/authentication design. The canonical message binds a key ID, HTTP method, exact request target, timestamp, nonce and SHA-256 body digest. The verifier checks a bounded clock skew, uses timing-safe signature comparison, checks permissions configured on the receiving side, and claims the nonce through a shared nonce-store interface.
+- The service authentication model maps a key to a backend principal and a permission list. The caller does not get to choose its own principal or permissions in the signed request.
+- `src/trusted-reservation-command.ts` resolves a player identity from a verified Steam/EOS proof and obtains the active allocation from trusted backend state. Client-supplied account, match or server IDs are not accepted as authority by this resolver.
+- `src/server-config.ts` requires explicit backend secrets and validates minimum secret length, HTTPS origins, database SSL choice and trusted proxy addresses. Those are API-runtime settings, not a Dedicated Server deployment secret manager.
+- `src/server.ts` starts the Node API and handles SIGINT/SIGTERM for that API process. This is not evidence that an Unreal Dedicated Server handles provider termination signals correctly.
+- The current repository CI runs Node type-check, build, tests and a disposable PostgreSQL backup/restore check. It does not build, scan, sign, package, deploy or test a UE Dedicated Server artifact.
+
+Important limitations:
+- The service HMAC code is not automatically used by a UE server. No UE client/server integration or production key provisioning is present here.
+- The reservation resolver shown above is not proof that a launched server process is genuine, isolated, uncompromised or assigned to the match it claims.
+- A valid service credential proves possession of that credential under the configured verifier. It does not prove the process image, host kernel, container boundary or gameplay binary is uncompromised.
+- No production instance registry, certificate authority, hardware-backed attestation, short-lived server credential issuer, hosting-provider identity binding or UE heartbeat consumer has been demonstrated by this repository audit.
+
+### 27.3 Isolation unit: one match, one server workload
+
+Initial production target:
+- Run one official match per Dedicated Server process and per independently isolated workload.
+- Prefer a separate container or stronger VM/microVM boundary per match. Select the exact isolation technology only after a UE 5.8 Linux prototype demonstrates compatibility and the provider's security model is reviewed.
+- Do not run unrelated matches as separate processes under one shared privileged supervisor identity with broad filesystem, credential or network access.
+- Do not treat a process boundary alone as sufficient isolation between mutually untrusted workloads sharing the same host kernel.
+- Keep the host agent/orchestrator, artifact pull credentials, cloud control-plane credentials and deployment signing authority outside the game container/process.
+- Never mount the Docker/container runtime socket, host root filesystem, host process namespace, host network namespace, cloud credential directory or orchestration control socket into the game workload.
+- Do not run the game workload as privileged and do not grant `CAP_SYS_ADMIN`. Drop all Linux capabilities unless a documented UE runtime requirement proves a specific capability is necessary.
+- Apply a restrictive seccomp profile and AppArmor/SELinux policy where supported; test compatibility instead of disabling the whole profile by default.
+- Apply CPU, memory, PID-count, file-descriptor, disk and network limits to each workload. A match must not be able to exhaust host resources or starve unrelated matches.
+- Use provider-level isolation and separate host pools for workloads with materially different trust levels. Community-hosted servers must not receive the same infrastructure credentials or control-plane privileges as official PSZ servers.
+
+A container is a defense-in-depth boundary, not a substitute for host patching, kernel isolation, network policy, or per-instance credentials. Rootless containers and user namespaces are candidates, but their port-forwarding, UDP networking, cgroup and provider compatibility must be verified for the selected hosting stack.
+
+### 27.4 Linux account, filesystem and process hardening
+
+The Dedicated Server runtime must:
+- run as a dedicated non-root UID/GID with no interactive shell and no reusable human login credential;
+- have no sudo rule, setuid helper, package manager, compiler, debugger or build tool in the production runtime image unless a specific audited runtime dependency requires it;
+- use an immutable/read-only application root filesystem; expose only explicitly required writable paths such as a bounded temporary directory and per-instance log/output directory;
+- mount configuration and approved content read-only; never permit the game process to modify its executable, shared libraries, startup scripts, trust roots or deployment manifest;
+- use restrictive ownership and permissions for every writable directory; never share writable paths between matches;
+- avoid hostPath mounts and broad shared volumes; if persistent data is required, scope it to the single instance and match, and validate every path and file name;
+- keep core dumps disabled or tightly controlled because process memory may contain credentials, player data and match state; crash diagnostics must be deliberately redacted and access-controlled;
+- avoid logging bearer tokens, HMAC secrets, private keys, reservation credentials, raw platform proofs or complete environment dumps;
+- use a minimal, pinned runtime base image and rebuild it for security updates; do not install packages dynamically when a match starts;
+- use systemd sandboxing for non-container deployments where applicable, including options such as `NoNewPrivileges=`, `ProtectSystem=`, `ProtectHome=`, `PrivateTmp=`, `PrivateDevices=`, `RestrictSUIDSGID=`, `RestrictNamespaces=` and narrowly scoped writable paths. Each option must be checked against the actual UE runtime; unsupported or incompatible restrictions must be documented rather than silently removed.
+
+Memory protection is defense in depth, not a promise that a compromised process cannot read its own secrets. Keep sensitive credentials short-lived, minimize their scope and lifetime, and avoid putting them in command-line arguments or crash-visible logs.
+
+### 27.5 Network boundary and cloud metadata protection
+
+For each official match workload:
+- expose only the exact UDP gameplay endpoint/port allocated to that instance, plus narrowly defined outbound dependencies needed for authentication, telemetry or lifecycle;
+- do not expose SSH, RCON, database ports, Docker API, Kubernetes API, provider control APIs or administrative web panels to players or the public game network;
+- do not allow a match process to reach PostgreSQL, secret-manager administration endpoints, orchestration APIs, other match containers or host management services;
+- deny access to cloud instance metadata endpoints from the game workload unless a provider requires a documented, tightly scoped alternative. Prefer the host agent or workload identity mechanism to obtain scoped credentials without exposing general cloud credentials to the game process;
+- enforce egress policy at the host/provider network layer, not only inside Unreal code. Allowlist destinations where operationally feasible and monitor unexpected outbound connections;
+- validate any URL, hostname or address supplied through configuration or player-controlled content to prevent server-side request forgery and access to internal services;
+- bind the process to the assigned interface/port and reject unexpected port or endpoint changes;
+- use provider firewall rules and network policy to prevent one match from scanning or reaching another match.
+
+The exact UDP port range, transport, relay and DDoS provider remain open decisions from the earlier transport/infrastructure audits. Do not invent a universal port list before the UE 5.8 transport prototype and hosting provider are selected.
+
+### 27.6 Dedicated Server identity, heartbeat and readiness
+
+The backend must authenticate a server instance independently from player authentication and independently from a container-running signal.
+
+Proposed lifecycle:
+1. The trusted allocator creates an allocation record with a unique allocation ID, intended match ID, region, approved server build digest, gameplay protocol version and expiry.
+2. The hosting control plane launches the exact approved image digest in a fresh workload boundary.
+3. A trusted host agent or narrowly scoped bootstrap service obtains a short-lived, per-instance credential after verifying the allocation through the control plane.
+4. The game process receives only the instance-scoped credential required for its own server-to-backend calls. It must not receive provider account keys, global HMAC keys, database credentials, Steam Publisher keys or secrets for other instances.
+5. The process reports readiness only after UE networking, required map/content, match configuration and server-side admission validation are initialized.
+6. The backend validates the credential, allocation state, instance ID, boot ID, build digest, protocol version, match binding, timestamp and anti-replay sequence before accepting readiness or heartbeat.
+7. The backend marks the allocation ready only after all required checks pass. A provider reporting that a container is running is not sufficient.
+8. On drain, the backend stops new admissions, allows the active match to finish or applies the documented termination policy, records the final result, revokes instance credentials and terminates the workload.
+
+Heartbeat/admission messages should bind at least:
+- server instance ID and unique boot ID (new for every process start);
+- allocation ID and match ID;
+- approved artifact/image digest and gameplay protocol version;
+- message type and canonical payload digest;
+- monotonic sequence or unique nonce, plus bounded timestamp;
+- credential key ID and signature/authentication context.
+
+Reject stale, duplicated, out-of-order, expired, wrong-match, wrong-build and revoked-instance messages. Do not accept a server-provided player count, match ID, build identity or readiness claim as trusted merely because it appears in a heartbeat; compare it with allocator-owned state.
+
+A successful heartbeat proves that a holder of the current instance credential sent an accepted message. It does not, by itself, prove that the running binary is untampered. Stronger workload attestation is a separate provider/platform capability and must not be claimed until implemented and independently verified.
+
+### 27.7 Credential design and server impersonation resistance
+
+Required design:
+- issue a unique credential per server instance/boot, not one global shared secret embedded in the game build;
+- prefer short-lived asymmetric workload credentials or mutually authenticated TLS certificates issued after allocation verification; if HMAC remains the prototype, use a unique per-instance secret with strict permission scope and explicit expiry/revocation;
+- store signing authority only in the trusted backend/control plane or protected host agent, never in the client build, public repository, container image, command line or shared config;
+- bind the credential to one instance, one allocation and one permitted operation set; do not let a server credential create allocations, change global sanctions, access player account administration or query arbitrary matches;
+- support overlap-safe rotation, immediate revocation and rejection of revoked key IDs; record issuance, use, rotation and revocation events without recording plaintext secrets;
+- use one-time or narrowly scoped admission grants bound to the expected match and server instance. A grant for match A must not be replayable against match B or another server;
+- keep player authentication distinct from server workload authentication. A player's Steam/EOS proof must not authenticate a server process, and a server credential must not authenticate a player;
+- treat IP allowlisting as a secondary network control, not identity proof. Dynamic hosting addresses and shared NAT make IP-only server identity insufficient.
+
+The current `service-request-auth.ts` HMAC/nonce implementation is a reusable backend pattern to study, not a completed Dedicated Server credential solution. The actual server principal registry, per-instance issuer, expiry/revocation store, UE signer, transport binding and hosting integration are absent from the inspected repository.
+
+### 27.8 Configuration, secrets and content integrity
+
+- Separate public gameplay configuration from secret configuration. Maps, rotation settings and bounded gameplay values may be delivered as typed, validated configuration; credentials and signing keys must use a dedicated secret-delivery channel.
+- Validate configuration against a versioned schema and strict allowlist. Reject unknown fields, arbitrary file paths, shell fragments, executable paths, URLs to internal services and unbounded values.
+- Bind the effective match configuration to the allocation and record its immutable revision/hash for audit.
+- Do not allow a web panel or community-server owner to upload or execute arbitrary server binaries, scripts, plugins or shell commands on official infrastructure.
+- Download artifacts only from the approved registry using immutable digests; verify signatures/provenance before launch. A mutable tag such as `latest` is not a release identity.
+- Keep runtime image, cooked game content and configuration provenance linked to the release manifest defined in section 21.
+- Treat maps, mods and community content as untrusted input. Official servers should load only approved content packages from an allowlisted manifest. Community server content must remain isolated from official matchmaking and official server credentials.
+- Do not hot-patch executable files inside a running container. Replace the workload with a newly verified artifact through the controlled release process.
+
+### 27.9 Update, restart and rollback safety
+
+- Only the trusted orchestrator may request a server update. The game process cannot self-update or choose its next executable.
+- Verify image digest, signature/provenance, source revision, UE/toolchain identity, gameplay protocol and release manifest before launch.
+- Stage a new server artifact in a non-production environment; run compatibility, startup, network, admission, resource and security tests before promotion.
+- Drain an existing match before replacement unless an emergency security incident requires immediate termination.
+- Keep rollback targets immutable and previously verified. Rollback must not restore revoked credentials or re-enable a known-compromised image.
+- On suspected artifact compromise, revoke the digest from deployment policy, stop new allocations, quarantine affected instances, rotate relevant credentials and preserve limited forensic evidence.
+- Never pass untrusted user-controlled strings directly to a shell, container runtime or orchestration API. The allocator accepts typed, validated fields and maps them to fixed launch templates.
+
+### 27.10 Compromise containment and failure policy
+
+If one match process is compromised:
+1. Mark the instance and allocation as quarantined; stop new player admissions.
+2. Revoke that instance's credential and admission grants.
+3. Isolate the workload network and stop or preserve it according to the incident evidence policy.
+4. Do not revoke unrelated match credentials or expose global control-plane credentials to the affected host/process.
+5. Check for lateral movement attempts, unexpected egress, filesystem writes, process creation, credential access and cross-instance traffic.
+6. Rebuild the workload from a known-good immutable artifact on a clean host when host integrity is uncertain.
+7. Rotate only credentials within the demonstrated or reasonably suspected blast radius; rotate broader infrastructure credentials if host/control-plane compromise cannot be excluded.
+8. Reconcile allocations, player sessions and match results before allowing replacement capacity.
+
+Availability rules:
+- If the backend cannot verify instance identity, assignment or sanction/admission state, fail closed for new admissions.
+- Do not fall back to player-hosted/P2P matches.
+- An already-running match may continue only if its local authoritative simulation remains sound and the incident policy permits it; it must not gain new authority because the control plane is unavailable.
+- If the host itself is compromised, process/container isolation on that host is no longer a sufficient trust boundary; evacuate or terminate affected workloads.
+
+### 27.11 Required acceptance tests before production
+
+Host/process isolation:
+- verify the process UID/GID is non-root and has no sudo or interactive login;
+- verify no Docker/container runtime socket, host root, host PID namespace, host network namespace or orchestration credentials are mounted;
+- verify read-only root filesystem and that only declared writable paths are writable;
+- verify capability drop, no-new-privileges, seccomp and AppArmor/SELinux policy with the actual UE binary;
+- verify CPU, memory, PID, disk, file descriptor and network limits under load;
+- verify one match cannot read or modify another match's files, memory, configuration or credentials;
+- verify process/container compromise cannot reach the database, metadata service, cloud control plane or other match workloads.
+
+Identity/admission:
+- reject missing, expired, revoked, malformed and wrong-instance credentials;
+- reject a valid credential used for a different allocation or match;
+- reject replayed nonce/sequence, stale heartbeat, wrong boot ID and duplicate readiness;
+- reject an unapproved build digest or incompatible gameplay protocol;
+- prove that a player credential cannot authenticate a server and a server credential cannot authenticate a player;
+- verify that a container-running event alone never marks a match ready;
+- verify credential rotation and revocation during a live fleet rollout.
+
+Artifact/update:
+- reject mutable/unapproved image tags and digest mismatch;
+- reject unsigned or invalidly attested artifacts according to the selected release policy;
+- reject configuration schema violations, path traversal, shell injection and internal URL/SSRF attempts;
+- verify safe drain, termination, replacement and rollback;
+- verify that a compromised or revoked artifact cannot be relaunched by autoscaling.
+
+Incident/failure:
+- simulate one compromised match workload and verify neighboring matches and backend remain isolated;
+- simulate host compromise and verify the control plane can quarantine the host and revoke its workloads;
+- simulate backend/credential-issuer outage and verify no unsafe new admission;
+- verify logs and crash artifacts do not expose credentials or unnecessary player data;
+- conduct a documented incident exercise and record evidence, decisions and recovery results.
+
+### 27.12 Decisions still open
+
+Do not mark these as selected or implemented:
+- hosting provider and whether it offers a suitable per-match VM, microVM or container isolation boundary;
+- rootless container feasibility with the chosen UDP networking and provider;
+- systemd versus container runtime deployment model;
+- exact Linux distribution, kernel baseline, CIS benchmark profile and patch cadence;
+- per-instance asymmetric credential issuer, certificate authority and key storage;
+- whether provider workload identity or remote attestation is available and worth its cost/complexity;
+- exact UDP port allocation and egress allowlist;
+- crash dump policy and forensic retention;
+- workload resource limits based on measured UE 5.8 server profiling;
+- artifact signing/provenance implementation and registry;
+- match drain timeout and emergency termination policy.
+
+### 27.13 Implementation sequence
+
+1. Build the first UE 5.8 Linux Dedicated Server and measure its actual runtime dependencies; do not copy a generic container profile blindly.
+2. Select the hosting isolation primitive and document host, workload, agent, backend and player trust boundaries.
+3. Create a minimal non-root runtime image with read-only root, bounded writable paths, dropped capabilities and tested syscall policy.
+4. Implement allocator-owned server instance and boot identity records.
+5. Implement per-instance credential issuance, expiry, rotation and revocation.
+6. Bind readiness, heartbeat, allocation, build digest, protocol and admission to the same server-instance identity.
+7. Add host-level egress and metadata protections plus resource quotas.
+8. Add signed immutable artifact promotion and safe drain/replace/rollback.
+9. Run the full acceptance matrix, including isolation and compromise simulations, on the selected provider.
+10. Approve production only after independent review and recorded test evidence.
+
+### Official references reviewed
+
+- Epic Games, Setting Up Dedicated Servers (the currently surfaced setup article is explicitly UE 5.9, not UE 5.8; used only for general dedicated-server concepts, not as a UE 5.8 build procedure): https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-dedicated-servers-in-unreal-engine
+- Epic Games, Networking Overview for Unreal Engine (currently surfaced as UE 5.9): https://dev.epicgames.com/documentation/en-us/unreal-engine/networking-overview-for-unreal-engine
+- Kubernetes, Configure a Security Context for a Pod or Container: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/
+- Docker, Engine security: https://docs.docker.com/engine/security/
+- Docker, Rootless mode: https://docs.docker.com/engine/security/rootless/
+- Docker, User namespace remapping: https://docs.docker.com/engine/security/userns-remap/
+- Docker, Seccomp security profiles: https://docs.docker.com/engine/security/seccomp/
+- systemd.exec sandboxing options: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
+- OWASP Secrets Management Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html
+
+Section status: research/design only. Backend source patterns were inspected; no UE 5.8 Dedicated Server code, Linux image, host policy, credential issuer, workload identity, provider integration, isolation test or compromise simulation has been implemented or executed.
