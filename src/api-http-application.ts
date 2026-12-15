@@ -7,6 +7,7 @@ export interface ApiHttpApplicationDependencies {
   sessions(request: Request): Promise<Response>;
   accountLinks(request: Request): Promise<Response>;
   reservationIssue?(request: Request): Promise<Response>;
+  matchAllocation?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
@@ -126,6 +127,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
         return finish(json({ error: "AUTHENTICATION_REQUIRED" }, 401));
       }
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
+    }
+
+    if (url.pathname === "/internal/matches/allocate") {
+      if (!dependencies.matchAllocation) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.matchAllocation(request));
     }
 
     if (url.pathname === "/internal/admission/redeem") {
