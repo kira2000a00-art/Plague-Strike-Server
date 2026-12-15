@@ -38,8 +38,8 @@ Invalid provider proofs, missing account links, absent/expired allocations, and 
 ## Deployment requirements and remaining work
 
 - Implement and configure actual Steam and EOS proof verifiers; never accept a client-provided provider subject as proof.
-- Implement the canonical account identity store and secure account-linking workflow.
-- Configure a PostgreSQL connection with migrations 001–004 applied in order.
+- The canonical account identity lookup is implemented in `PostgresPlayerAccountIdentityStore`; the secure account-linking workflow is still required.
+- Configure a PostgreSQL connection with migrations 001–005 applied in order. Migration 005 provides the read-only canonical provider identity mapping used by the resolver.
 - Restrict allocation writes to the matchmaking service database role; game clients receive no database credentials.
 - Implement the allocator, server capacity/health checks, allocation cancellation/expiry worker, and allocation-to-reservation state transition.
 - Integrate the HTTP route, TLS, rate limiting, and secret management.
