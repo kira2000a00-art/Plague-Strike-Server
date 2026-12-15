@@ -123,6 +123,35 @@ test(
           ].includes(reused.protectedGrantToken));
         }
       });
+      await t.test("consumption erases the encrypted response token", async () => {
+        const command = {
+          reservationId: "reservation-clear-token",
+          allocationRequestId: "allocator-request-clear-token",
+          accountId: "psz-account-clear",
+          matchId: "match-clear",
+          serverInstanceId: "PS-CLEAR-1",
+          expiresAtSeconds: now + 120,
+        };
+        assert.deepEqual(
+          await store.createOrGetReservation(command, "d".repeat(64), "encrypted-envelope"),
+          { status: "created" },
+        );
+        const consumed = await store.consumeGrant({
+          grantId: "jti-clear-token",
+          accountId: command.accountId,
+          matchId: command.matchId,
+          serverInstanceId: command.serverInstanceId,
+          reservationId: command.reservationId,
+          grantExpiresAtSeconds: now + 90,
+          nowSeconds: now,
+        });
+        assert.deepEqual(consumed, { status: "consumed" });
+        const row = await pool.query(
+          "SELECT protected_grant_token FROM admission_reservations WHERE reservation_id = $1",
+          [command.reservationId],
+        );
+        assert.equal(row.rows[0]?.protected_grant_token, null);
+      });
       const base: ConsumeGrantCommand = {
         grantId: "jti-concurrent-001",
         accountId: "psz-account-1",
