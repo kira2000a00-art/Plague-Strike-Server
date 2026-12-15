@@ -122,7 +122,7 @@ Use the matching provider value for the challenge. On success the server atomica
 
 Linking an identity does not create a second PSZ account and does not silently change the current account. Keep the current PSZ session. If linking fails, show a clear retry or conflict state without exposing provider tokens or challenge secrets.
 
-The current API does not yet expose a complete linked-identities listing or unlink endpoint. Do not build a UI that implies those operations exist.
+The API exposes the authenticated linked-identities list and proof-verified unlink endpoints described in section 11. Do not display provider subject identifiers.
 
 ## UE integration boundaries
 
@@ -171,4 +171,41 @@ Response:
 
 The response intentionally omits provider subject identifiers (SteamID, Apple subject, Google subject). The account ID is always derived from the authenticated PSZ session. Responses are marked `Cache-Control: no-store`.
 
-Unlinking is not exposed yet. It must use a separate short-lived, one-use, provider-bound challenge and fresh proof from the provider being removed. The server must serialize unlink against other identity changes, refuse removal of the last usable sign-in identity, and append an audit event. A client-side confirmation dialog or an old PSZ session alone is not sufficient proof to unlink an external identity. Do not implement unlink as a direct DELETE of a provider name.
+Unlinking uses a separate short-lived, one-use, provider-bound challenge and fresh proof from the provider being removed. The server serializes link/unlink mutations per PSZ account, refuses removal of the last linked sign-in identity, and writes an `unlinked` audit event in the same PostgreSQL transaction as the deletion.
+
+### Start an unlink challenge
+
+`POST /v1/account-links/unlink-challenges`
+
+Body:
+
+```json
+{ "provider": "apple" }
+```
+
+The response contains `challengeId`, `challengeToken`, `provider`, `expiresAt` and provider-specific proof context:
+- Steam: pass `steamTicketIdentity` exactly to `GetAuthTicketForWebApi`.
+- Apple: pass raw `providerNonce` (equal to `challengeToken`) to AuthenticationServices; the signed ID token nonce claim is its SHA-256 Base64URL digest.
+- Google: pass the returned SHA-256 Base64URL `providerNonce` to Credential Manager `setNonce()`.
+
+### Complete unlink
+
+`POST /v1/account-links/unlink-challenges/{challengeId}/complete`
+
+Body:
+
+```json
+{
+  "provider": "apple",
+  "challengeToken": "<challengeToken>",
+  "platformProof": "<fresh provider ticket or signed ID token>"
+}
+```
+
+Possible results:
+- `200 { "status": "unlinked" }`: identity removed and audit event committed.
+- `409 LAST_SIGN_IN_IDENTITY`: operation refused; identity remains linked.
+- `404 IDENTITY_NOT_LINKED`: verified provider identity is not linked to this PSZ account.
+- `409 CHALLENGE_INVALID_OR_EXPIRED`: challenge invalid, expired, mismatched or already consumed.
+
+A challenge is consumed when the last-identity guard or identity-not-linked condition is reached. Start a new challenge for any later attempt. Never implement unlink as a direct DELETE by provider name. The PSZ session remains active after unlink; any future sign-in using that removed provider will no longer resolve to this account unless explicitly linked again.
