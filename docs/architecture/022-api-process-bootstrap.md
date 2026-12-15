@@ -14,6 +14,10 @@ This is a process bootstrap, not a deployment. It does not provision PostgreSQL,
 - `PUBLIC_ORIGIN`: exact public HTTPS origin of the API.
 - `ALLOWED_ORIGINS`: comma-separated exact HTTPS browser origins.
 - `STEAM_PUBLISHER_API_KEY`, `STEAM_APP_ID`.
+- `ADMISSION_GRANT_PRIVATE_KEY_PEM`, `ADMISSION_GRANT_KEY_ID`, `ADMISSION_GRANT_ISSUER`, `ADMISSION_GRANT_AUDIENCE`.
+- `ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64`: canonical Base64 encoding of a dedicated 32-byte AES-256-GCM key; do not reuse the JWT signing key.
+- `MATCHMAKER_SERVICE_KEY_ID`, `MATCHMAKER_SERVICE_SECRET`: service-to-service HMAC credentials; the configured principal receives only `reservation:issue`.
+- Optional `ADMISSION_GRANT_LIFETIME_SECONDS` (default `90`, range 1–300), `ADMISSION_PROTOCOL_VERSION` (default `1`), and `SERVER_HEARTBEAT_MAX_AGE_SECONDS` (default `30`, range 5–3600).
 - `SESSION_BINDING_PEPPER`, `CSRF_SECRET`, `STEAM_RATE_LIMIT_PEPPER`, `SESSION_RATE_LIMIT_PEPPER`, `ACCOUNT_LINK_RATE_LIMIT_PEPPER`: independent secrets of at least 32 UTF-8 bytes.
 - Optional `HOST` (default `127.0.0.1`), `PORT` (default `8080`), `PG_POOL_MAX` (default `10`), and `TRUSTED_PROXY_IPS` (comma-separated exact IP addresses; empty by default).
 
@@ -21,7 +25,7 @@ Never commit real environment values. Keep production secrets in a secret manage
 
 ## Database and migrations
 
-The process checks that PostgreSQL accepts a query before opening the HTTP listener. It does not verify that all migrations are applied and does not apply migrations automatically. Apply reviewed migrations 001–013 as a separate deployment step before starting the service.
+The process checks that PostgreSQL accepts a query before opening the HTTP listener. It does not verify that all migrations are applied and does not apply migrations automatically. Apply reviewed migrations 001–015 as a separate deployment step before starting the service.
 
 ## TLS and network boundary
 
@@ -50,3 +54,7 @@ The proxy must append the address it actually observed to the right side of `X-F
 - `npm run dev` runs the TypeScript entrypoint for local development.
 
 The bootstrap and proxy resolver are covered by configuration, unit, and CI tests. No live PostgreSQL, Steam Publisher API, TLS terminator, or production deployment is implied by those tests.
+
+## Private reservation issuance
+
+The runtime registers `POST /internal/reservations`. Only the configured matchmaker service can call it using the HMAC protocol. The body contains a verified Steam ticket proof; the API resolves the linked PSZ account and current server-side allocation itself. The route is not a browser endpoint and does not enable EOS. A successful response contains a short-lived ES256 Admission Grant, persisted encrypted at rest. A complete matchmaking allocator and Dedicated Server redemption service are not included in this process bootstrap.
