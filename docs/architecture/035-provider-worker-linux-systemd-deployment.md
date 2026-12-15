@@ -6,7 +6,8 @@ This document packages the existing standalone Node.js provider worker as a Linu
 
 The service assumes this filesystem layout:
 
-- application release: `/opt/plague-strike/server`
+- immutable application releases: `/opt/plague-strike/releases/<release-id>`
+- active release symlink: `/opt/plague-strike/current`
 - trusted provider adapter: `/opt/plague-strike/providers/provider-adapter.mjs`
 - environment file: `/etc/plague-strike/provider-worker.env`
 - service identity: `psz-worker:psz-worker`
@@ -47,12 +48,12 @@ Create a dedicated system account and directories (adapt ownership to the releas
 
 ```sh
 sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-worker
-sudo install -d -o root -g root -m 0755 /opt/plague-strike/server
+sudo install -d -o root -g root -m 0755 /opt/plague-strike/releases
 sudo install -d -o root -g root -m 0755 /opt/plague-strike/providers
 sudo install -d -o root -g psz-worker -m 0750 /etc/plague-strike
 ```
 
-Install the reviewed application release and provider adapter as root-owned, non-writable by the service account. Copy `ops/systemd/provider-worker.env.example` to `/etc/plague-strike/provider-worker.env`, replace placeholders, and restrict access:
+Install each reviewed application build into a new, immutable directory under `/opt/plague-strike/releases/<release-id>`; do not overwrite a release directory. The `current` symlink is switched only by the release-switch script below. Install the provider adapter separately as root-owned, non-writable by the service account. Copy `ops/systemd/provider-worker.env.example` to `/etc/plague-strike/provider-worker.env`, replace placeholders, and restrict access:
 
 ```sh
 sudo chown root:psz-worker /etc/plague-strike/provider-worker.env
@@ -88,6 +89,35 @@ The unit:
 The worker must not require local writable state. Provider adapter code and configuration must remain root-owned. If a future adapter requires a local writable directory, document the exact need and grant only that path; do not remove filesystem hardening globally.
 
 `TimeoutStopSec=360s` is an operational ceiling, not a guarantee that an arbitrary adapter will stop. The adapter must honor AbortSignal and finish provider requests within the configured operation timeout. Align the systemd stop timeout with the maximum batch/shutdown duration after measuring the actual adapter behavior.
+
+
+## Versioned release and rollback
+
+Use a unique release ID for every build (for example, the full Git commit SHA). Never modify a release directory after it has been activated. Prepare a release directory containing the complete built application: `dist/`, `package.json`, production `node_modules/`, and any runtime files required by the worker. Apply migrations separately and only with a reviewed, backward-compatible migration plan.
+
+Example preparation from a clean checkout (run in a build environment, not as the service account):
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm prune --omit=dev
+```
+
+Copy the resulting complete release into `/opt/plague-strike/releases/<release-id>` as root-owned files. Ensure the provider adapter at `/opt/plague-strike/providers/provider-adapter.mjs` remains present and matches the adapter contract expected by this release. Do not overwrite an existing release ID.
+
+After installing the service unit and environment file, switch to a prepared release:
+
+```sh
+sudo scripts/switch-provider-worker-release.sh <release-id>
+```
+
+The script validates the release layout, serializes concurrent switch attempts with `flock`, atomically replaces the `current` symlink, restarts the service, and checks that systemd reports it active. If activation fails, it attempts to restore the previous symlink and restart the previous release. If no previous release exists, it stops the service and removes the `current` symlink. Inspect the journal and worker registry after every switch; an active systemd state is not proof that the provider API or cloud operations work correctly.
+
+Keep at least one known-good previous release until the new release has passed operational observation. Manual rollback is performed by running the same script with the previous release ID. Do not delete a release while it is active or while a rollback may still be required.
+
+The switch script does not run database migrations, change provider adapters, or guarantee compatibility between application code and schema. Use expand/contract database migrations: deploy schema changes that remain compatible with both old and new code, switch and observe the worker, and only remove old schema elements in a later release after all consumers have moved. Never automatically roll back schema migrations as part of an application rollback.
 
 ## Operations
 
@@ -135,7 +165,7 @@ This is a static consistency check. It does not parse the unit with systemd, pro
 - No actual Linux host or systemd service has been installed or started.
 - No real provider adapter or cloud provider has been selected.
 - No provider credentials, production database, firewall rules, DNS, TLS endpoint, backup schedule or alert destination has been configured.
-- The unit has not been exercised on a real target distribution.
+- The unit and release-switch script have not been exercised on a real target distribution.
 - The 360-second shutdown allowance must be validated against a real provider adapter and expected batch duration.
 
 This repository template is a reviewable starting point. It is not evidence of a live deployment.
