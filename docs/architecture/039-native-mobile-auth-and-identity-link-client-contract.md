@@ -1,0 +1,147 @@
+# Native Mobile Authentication and Identity-Link Client Contract
+
+Status: backend API contract and provider-specific protocol verified in CI; Unreal Engine client implementation and device testing are not yet performed.
+
+## Purpose
+
+Define the exact native-client sequence for iOS and Android to:
+
+1. Sign in with Apple or Google and obtain one canonical Plague-Strike Zombie (PSZ) account.
+2. Link Steam, Apple, or Google identities to that already-authenticated PSZ account without account merging by email.
+3. Preserve the same PSZ session model across platforms.
+
+This document describes the current backend endpoints. It does not assert that native UE SDK integrations already exist.
+
+## First login: Apple or Google
+
+### 1. Request a server challenge
+
+Send an HTTPS request with an empty JSON object:
+
+- `POST /v1/auth/apple/challenge`
+- `POST /v1/auth/google/challenge`
+
+Headers: `Content-Type: application/json`.
+
+Native clients should not send browser cookies or an Authorization header to these public login endpoints. The response contains:
+
+- `challengeId`: UUID identifying this attempt.
+- `nonce`: 256-bit cryptographically random Base64URL nonce.
+- `expiresAt`: server expiry (five minutes).
+
+The challenge is provider-bound and stored in PostgreSQL. A challenge is single-use.
+
+### 2. Start the provider SDK flow with the correct nonce semantics
+
+Do not pass the same representation to both providers.
+
+**iOS / Sign in with Apple**
+
+- Keep the raw server `nonce` for this sign-in attempt.
+- Compute SHA-256 over its UTF-8 bytes and encode the digest as unpadded Base64URL.
+- Set that digest as `ASAuthorizationAppleIDRequest.nonce`.
+- Obtain the Apple identity token from the successful AuthenticationServices credential.
+- Submit that ID token to PSZ. The backend computes the same digest from its stored raw nonce before comparing the signed token claim.
+
+Apple's AuthenticationServices flow expects the nonce hash in the request. See Apple's [Sign in with Apple authentication documentation](https://developer.apple.com/documentation/signinwithapple/authenticating-users-with-sign-in-with-apple) and [identity-token verification guidance](https://developer.apple.com/documentation/signinwithapple/verifying-a-user).
+
+**Android / Google Credential Manager**
+
+- Pass the raw server `nonce` directly to `setNonce()` on the Google ID-token request.
+- Configure the request with the registered server/Web client ID expected by the backend.
+- Obtain the Google ID token.
+- Submit that ID token to PSZ. The backend requires the token nonce to equal the original raw server nonce.
+
+See Google's [Credential Manager Sign in with Google implementation](https://developer.android.com/identity/sign-in/credential-manager-siwg-implementation) and [backend authentication guidance](https://developers.google.com/identity/sign-in/android/backend-auth).
+
+### 3. Complete PSZ login
+
+Send:
+
+- Apple: `POST /v1/auth/apple`
+- Google: `POST /v1/auth/google`
+
+Body contains exactly `challengeId` and `idToken`.
+
+Native requests without an Origin receive a PSZ session token in the JSON response. The backend verifies the provider signature, fixed issuer, configured audience, expiry, issued-at time, subject and challenge nonce before consuming the challenge and resolving/creating the canonical account.
+
+A successful response includes `accountId`, `isNewAccount`, `token`, `sessionId` and `expiresAt`.
+
+The session token is a PSZ credential. Store it only in the platform's protected credential storage (iOS Keychain / Android Keystore-backed storage through an appropriate native integration). Never log it, include it in analytics, crash reports, URLs or screenshots. Send it to authenticated PSZ endpoints only as `Authorization: Bearer <token>`.
+
+A failed or timed-out completion may have consumed the challenge. Start a fresh provider flow and request a new challenge; do not blindly replay a previously submitted ID token.
+
+## Link Steam, Apple or Google to the signed-in PSZ account
+
+The linking endpoints require an existing PSZ session. For native clients use the Bearer token returned by PSZ login and omit browser Origin/cookie credentials. The server obtains the account ID and session binding from the authenticated session; request JSON cannot select an account.
+
+### 1. Start a link challenge
+
+`POST /v1/account-links/challenges`
+
+Headers:
+
+- `Authorization: Bearer <PSZ session token>`
+- `Content-Type: application/json`
+
+Body:
+
+```json
+{ "provider": "steam" }
+```
+
+The provider can be `steam`, `apple` or `google`, but only if its verifier is configured. The response includes `challengeId`, `challengeToken`, `provider`, `expiresAt`, and a provider-specific field:
+
+- Steam: `steamTicketIdentity`. Pass this exact identity to Steam `GetAuthTicketForWebApi`.
+- Apple: `providerNonce` is SHA-256(Base64URL) of the returned raw `challengeToken`. Pass the raw `challengeToken` as `ASAuthorizationAppleIDRequest.nonce`; Apple hashes it and returns the digest in the ID token.
+- Google: pass the returned `providerNonce` directly to Credential Manager `setNonce()`.
+
+### 2. Obtain proof from the selected provider
+
+- Steam: retrieve a Web API authentication ticket using the exact `steamTicketIdentity`.
+- Apple: complete AuthenticationServices using the raw `challengeToken` as the request nonce; retain the resulting signed ID token.
+- Google: complete Credential Manager using the response `providerNonce`; retain the resulting signed ID token.
+
+### 3. Complete linking
+
+`POST /v1/account-links/challenges/{challengeId}/complete`
+
+Body contains exactly:
+
+```json
+{
+  "provider": "steam",
+  "challengeToken": "<challengeToken returned by PSZ>",
+  "platformProof": "<provider ticket or signed ID token>"
+}
+```
+
+Use the matching provider value for the challenge. On success the server atomically consumes the challenge and inserts the verified provider subject under the authenticated PSZ account. A provider identity already linked to another account returns `409 IDENTITY_CONFLICT`; do not offer an automatic email merge. Expired, mismatched or replayed challenges fail.
+
+### 4. Session and UI behavior
+
+Linking an identity does not create a second PSZ account and does not silently change the current account. Keep the current PSZ session. If linking fails, show a clear retry or conflict state without exposing provider tokens or challenge secrets.
+
+The current API does not yet expose a complete linked-identities listing or unlink endpoint. Do not build a UI that implies those operations exist.
+
+## UE integration boundaries
+
+The UE client should expose a provider-neutral PSZ auth interface to gameplay/UI, while platform-specific native code owns the provider SDK calls:
+
+- Common UE layer: challenge HTTP requests, strict response parsing, PSZ session storage bridge, authenticated requests, error mapping and account-link UI state.
+- iOS native bridge: AuthenticationServices and Keychain.
+- Android native bridge: Credential Manager / Google Identity and protected token storage.
+- PC: existing Steam authentication path and Steam ticket flow for linking.
+
+Do not implement identity token signature verification in the client as a replacement for backend verification. Do not accept client-supplied account IDs, provider subjects, email addresses or local "verified" flags.
+
+## Release gates
+
+- Register and configure the actual Apple bundle/App ID and Google server/Web client ID values as exact backend audiences.
+- Verify Apple Sign in capability, bundle identifier and entitlement configuration.
+- Verify Google OAuth client configuration, package name and signing certificate fingerprints.
+- Confirm the native SDK's actual ID-token nonce claim matches the documented provider-specific representation.
+- Test first login, returning login, already-linked identity, cross-account identity conflict, expired challenge, replay, network interruption, logout and session revocation on real devices.
+- Complete store-policy review, account-deletion UX and privacy disclosures before public release.
+
+A successful backend CI run is not evidence that Apple/Google console setup, mobile SDK integration, store approval or device testing has occurred.
