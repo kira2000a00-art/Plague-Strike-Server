@@ -67,7 +67,7 @@ Install and enable the unit:
 ```sh
 sudo install -o root -g root -m 0644 ops/systemd/psz-provider-worker.service /etc/systemd/system/psz-provider-worker.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now psz-provider-worker.service
+sudo systemctl enable psz-provider-worker.service
 ```
 
 Do not enable the service until the real adapter module, database permissions, migrations, and secret injection have been verified. The example adapter path is intentionally not supplied by this repository.
@@ -110,7 +110,7 @@ Copy the resulting complete release into `/opt/plague-strike/releases/<release-i
 After installing the service unit and environment file, switch to a prepared release:
 
 ```sh
-sudo scripts/switch-provider-worker-release.sh <release-id>
+sudo bash scripts/switch-provider-worker-release.sh <release-id>
 ```
 
 The script validates the release layout, serializes concurrent switch attempts with `flock`, atomically replaces the `current` symlink, restarts the service, and checks that systemd reports it active. If activation fails, it attempts to restore the previous symlink and restart the previous release. If no previous release exists, it stops the service and removes the `current` symlink. Inspect the journal and worker registry after every switch; an active systemd state is not proof that the provider API or cloud operations work correctly.
@@ -156,7 +156,7 @@ Run the repository's static deployment-template checks before packaging a releas
 npm run verify:deployment
 ```
 
-The check verifies the expected systemd identity, paths, compiled worker entry point, restart/shutdown behavior, required hardening directives, PostgreSQL TLS setting, and placeholder-only environment example. The GitHub Actions workflow runs this check on pushes and pull requests.
+The check verifies the expected systemd identity, paths, compiled worker entry point, restart/shutdown behavior, required hardening directives, PostgreSQL TLS setting, and placeholder-only environment example. The GitHub Actions workflow runs this check on pushes and pull requests and validates the release-switch script's Bash syntax with `bash -n`.
 
 This is a static consistency check. It does not parse the unit with systemd, prove that the target host supports every directive, validate file ownership or permissions on a deployed host, or exercise service startup. On the target Linux distribution, run `systemd-analyze verify /etc/systemd/system/psz-provider-worker.service` after installing the unit and before enabling it.
 
@@ -165,7 +165,7 @@ This is a static consistency check. It does not parse the unit with systemd, pro
 - No actual Linux host or systemd service has been installed or started.
 - No real provider adapter or cloud provider has been selected.
 - No provider credentials, production database, firewall rules, DNS, TLS endpoint, backup schedule or alert destination has been configured.
-- The unit and release-switch script have not been exercised on a real target distribution.
+- The unit and release-switch script have not been exercised on a real target distribution or host.
 - The 360-second shutdown allowance must be validated against a real provider adapter and expected batch duration.
 
 This repository template is a reviewable starting point. It is not evidence of a live deployment.
