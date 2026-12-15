@@ -1,7 +1,9 @@
 -- Opaque PSZ account sessions. Store only SHA-256 hashes of 256-bit random tokens.
 CREATE TABLE IF NOT EXISTS account_sessions (
   id UUID PRIMARY KEY,
-  account_id TEXT NOT NULL CHECK (account_id ~ '^[A-Za-z0-9._:-]{1,256}$'),
+  account_id TEXT NOT NULL CHECK (
+    length(account_id) BETWEEN 1 AND 256 AND account_id !~ '[^A-Za-z0-9._:-]'
+  ),
   token_hash CHAR(64) NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   created_at TIMESTAMPTZ NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL,

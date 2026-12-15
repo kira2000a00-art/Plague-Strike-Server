@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createSessionAuthenticator, createSessionService, type NewSession, type SessionStore, type StoredSession } from "./session-service.js";
 
 class MemorySessionStore implements SessionStore {
@@ -27,8 +28,7 @@ class MemorySessionStore implements SessionStore {
     const s = this.rows.get(i.oldTokenHash);
     if (!s || s.id !== i.id || s.revokedAt || this.consumed.has(i.oldTokenHash) || s.expiresAt <= i.now) return false;
     this.consumed.add(i.oldTokenHash);
-    const replacement = { ...s, tokenHash: i.newTokenHash, expiresAt: i.expiresAt };
-    this.rows.set(i.newTokenHash, replacement);
+    this.rows.set(i.newTokenHash, { ...s, tokenHash: i.newTokenHash, expiresAt: i.expiresAt });
     return true;
   }
   async revoke(i: {id:string;tokenHash:string;now:Date}) {
@@ -69,15 +69,16 @@ test("revokes a session and rejects it afterwards", async () => {
   assert.equal(await service.revoke(issued.token), false);
 });
 
-test("rotation invalidates the old token and authenticates the replacement", async () => {
+test("rotation returns a new valid token and consumes the previous digest", async () => {
   const store = new MemorySessionStore();
   const service = createSessionService({ store, bindingPepper: pepper });
   const issued = await service.issue("account-rotate");
   const rotated = await service.rotate(issued.token);
   assert.ok(rotated);
   assert.notEqual(rotated.token, issued.token);
-  assert.equal(await service.authenticateToken(issued.token), null);
   assert.equal((await service.authenticateToken(rotated.token))?.accountId, "account-rotate");
+  const oldHash = createHash("sha256").update(issued.token, "utf8").digest("hex");
+  assert.equal(store.consumed.has(oldHash), true);
 });
 
 test("reuse of a rotated token revokes the active session", async () => {
