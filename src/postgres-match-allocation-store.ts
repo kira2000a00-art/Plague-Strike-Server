@@ -96,7 +96,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "EXTRACT(EPOCH FROM allocation.expires_at)::bigint::text AS expires_at_seconds, " +
         "(allocation.expires_at > clock_timestamp()) AS is_active, server.status AS server_status, " +
         "(server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
-        "FROM match_allocations AS allocation INNER JOIN server_instances AS server " +
+        "FROM match_allocations AS allocation LEFT JOIN server_instances AS server " +
         "ON server.server_instance_id::text = allocation.server_instance_id " +
         "WHERE allocation.match_id = $1",
         [matchId, this.serverHeartbeatMaxAgeSeconds],
