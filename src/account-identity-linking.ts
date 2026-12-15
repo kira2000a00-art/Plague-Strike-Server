@@ -11,7 +11,11 @@ export interface AccountLinkProofVerifier {
   >;
 }
 
-function isAccountLinkProvider(value: unknown): value is AccountLinkProvider {\n  return value === "steam" || value === "eos" || value === "apple" || value === "google";\n}\n\nconst ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+function isAccountLinkProvider(value: unknown): value is AccountLinkProvider {
+  return value === "steam" || value === "eos" || value === "apple" || value === "google";
+}
+
+const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 const SESSION_BINDING_PATTERN = /^[a-f0-9]{64}$/;
 const PROOF_MAX_LENGTH = 12 * 1024;
 
