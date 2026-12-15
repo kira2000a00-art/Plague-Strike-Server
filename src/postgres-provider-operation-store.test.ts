@@ -18,7 +18,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
   const serverIds: string[] = [];
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
-      .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     const migrations = await Promise.all(names.map(async name => ({
       version: name.slice(0, name.indexOf("_")),
       name,
