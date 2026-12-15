@@ -142,11 +142,15 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         [command.serverInstanceId],
       );
       const serverRow = server.rows[0];
-      if (!serverRow || serverRow.status === "terminated" ||
-          Number(serverRow.process_generation) !== command.serverProcessGeneration) {
+      if (!serverRow || serverRow.status === "terminated") {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "reservation_mismatch" };
+      }
+      if (Number(serverRow.process_generation) !== command.serverProcessGeneration) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "stale_process" };
       }
 
       const reservationUpdate = await client.query<{ reservation_id: string }>(
