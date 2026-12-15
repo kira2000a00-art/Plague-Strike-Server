@@ -103,7 +103,7 @@ The backend is authoritative. The client must never decide or submit a provider 
 
 - Native bridge owns AuthenticationServices authorization and cancellation callbacks.
 - For first login, backend returns a raw random nonce. Hash its UTF-8 bytes with SHA-256 and encode unpadded Base64URL before assigning the value to `ASAuthorizationAppleIDRequest.nonce`.
-- For account linking, backend returns `providerNonce` equal to the raw `challengeToken`. Pass that raw value as the Apple request nonce; AuthenticationServices hashes it. The signed ID token nonce claim is SHA-256(Base64URL) of the challenge token.
+- For account linking and unlinking, backend returns `providerNonce` equal to the raw `challengeToken`. Pass that raw value as the Apple request nonce; AuthenticationServices hashes it. The signed ID token nonce claim is SHA-256(Base64URL) of the challenge token.
 - Return the signed identity token to the shared layer; do not perform trust decisions in the native bridge.
 - Store PSZ session credentials in Keychain through a narrow native storage adapter.
 
@@ -111,7 +111,7 @@ The backend is authoritative. The client must never decide or submit a provider 
 
 - Native bridge owns Credential Manager / Google sign-in request and cancellation callbacks.
 - For first login, pass the raw server nonce to the Google ID-token request's `setNonce()`.
-- For account linking, pass the returned digest `providerNonce` to `setNonce()`; the backend returns SHA-256(Base64URL) of the raw challenge token.
+- For account linking and unlinking, pass the returned digest `providerNonce` to `setNonce()`; the backend returns SHA-256(Base64URL) of the raw challenge token.
 - Return the signed ID token to the shared layer.
 - Store PSZ session credentials using Android protected storage, with Keystore-backed encryption where appropriate.
 
