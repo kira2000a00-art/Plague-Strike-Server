@@ -55,6 +55,14 @@ public:
 
     void LinkSteam(FPSZAccountLinkFlowCallback Callback);
 
+    void ListLinkedIdentities(FPSZLinkedIdentityListCallback Callback);
+
+    void UnlinkMobileProvider(
+        EPSZIdentityProvider Provider,
+        FPSZAccountLinkFlowCallback Callback);
+
+    void UnlinkSteam(FPSZAccountLinkFlowCallback Callback);
+
     /** Clears this device's local token only; it does not revoke the server session. */
     bool ClearLocalSession();
 
@@ -70,5 +78,9 @@ private:
 
     void FinishLinkResult(
         TPSZApiResult<FPSZAccountLinkResult>&& ApiResult,
+        FPSZAccountLinkFlowCallback Callback);
+
+    void FinishUnlinkResult(
+        TPSZApiResult<FPSZAccountUnlinkResult>&& ApiResult,
         FPSZAccountLinkFlowCallback Callback);
 };
