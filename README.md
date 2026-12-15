@@ -18,11 +18,16 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/admission.ts`: provider-neutral dedicated-server admission orchestration and replay-store contract.
 - `src/postgres-admission-store.ts`: PostgreSQL store that creates reservations with allocation-request uniqueness and atomically consumes reservations and globally unique admission grant IDs.
 - `src/reservation-issuer.ts`: internal reservation issuer binding authenticated player identity and trusted match allocation to an ES256 admission grant; not a public endpoint.
+- `src/service-request-auth.ts`: HMAC-SHA-256 backend request signer/authenticator with timestamp checks, per-principal permissions, constant-time signature comparison, and nonce replay protection.
+- `src/postgres-service-request-nonce-store.ts`: shared PostgreSQL atomic nonce store for replay protection across backend instances.
+- `migrations/003_service_request_nonces.sql`: replay-protection nonce table.
+- `src/service-request-auth.test.ts`: request signature, body/method/path tampering, timestamp, authorization, replay, and fail-closed tests.
+- `docs/architecture/006-service-to-service-authentication.md`: service authentication protocol, key rotation, replay protection, integration order, and limitations.
 - `migrations/001_admission_store.sql`: initial PostgreSQL schema for reservations and consumed grants.
 - `migrations/002_reservation_allocation_request.sql`: unique idempotency key for trusted allocation requests.
 - `src/reservation-issuer.test.ts`: issuance binding, duplicate allocation, signer failure, and malformed allocation tests.
 - `docs/architecture/005-reservation-issuance.md`: reservation issuance flow, trust boundary, migration order, and limitations.
-- `src/postgres-admission-store.test.ts`: real PostgreSQL integration tests for cross-client concurrency, replay rollback, identity mismatch, and expiry.
+- `src/postgres-admission-store.test.ts`: real PostgreSQL integration tests for cross-client admission concurrency, service-request nonce uniqueness/expiry, replay rollback, identity mismatch, and expiry.
 - `docs/architecture/004-postgres-admission-store.md`: PostgreSQL schema, transaction flow, CI test scope, and deployment limitations.
 - `src/jose-admission.ts`: ES256 JWT admission-grant signing and verification adapter using a configured private/public key pair.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
