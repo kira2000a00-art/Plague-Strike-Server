@@ -800,3 +800,58 @@ The current `privacy-policy` repository and `delete-account` repository were ins
 **Result:** the legal pages currently describe a pre-release/manual request process, and the backend currently has no operational deletion workflow. The wording is appropriately qualified as pre-release; it must not be presented as a live self-service deletion feature. Before launch, implement and test an authenticated deletion workflow, add an in-app initiation route for mobile, inventory every account-owned data store/provider, and define retention/deletion behavior for backups and narrowly retained security/legal records.
 
 **Scope of this check:** repository source and page text were inspected. No live email was sent, no account was deleted, no backend code was changed, and no end-to-end deletion test was run.
+
+
+## 8. Sanctions, bans and enforcement boundary audit (2026-12-15)
+
+### A. What the current backend actually enforces
+
+Inspected `src/admission.ts`, `src/postgres-admission-store.ts`, `src/trusted-reservation-command.ts`, `migrations/001_admission_store.sql`, the admission contract and the dedicated-server admission security review.
+
+Implemented in source:
+- Admission grants are validated for signature-verifier result, issuer, audience, time window, canonical PSZ account, provider and provider subject, match ID and server instance.
+- PostgreSQL admission consumption is transactional. A reservation is changed from `reserved` to `consumed` and a unique grant ID (`jti`) is inserted in the same transaction. Reuse/replay is rejected.
+- Trusted reservation resolution obtains the platform subject from a provider verifier, resolves the already-linked canonical PSZ account and reads an active allocation. It does not accept client-supplied account/match/server identifiers as authority.
+- Admission fails closed when the verifier or admission store is unavailable.
+
+Not found in the inspected `main` runtime:
+- No sanctions/bans table, sanction domain service, sanction API route or sanction enforcement worker.
+- No global PSZ account ban check in trusted reservation resolution or admission authorization.
+- No community-server-local ban store or server-admin ban enforcement API.
+- No report/review/appeal workflow, evidence retention model, sanction expiry scheduler or moderation audit trail.
+- No account deletion/re-registration or identity-link lifecycle integration with sanctions.
+
+**Conclusion:** the backend has a reservation/admission replay defence, but that is not a ban system. A validly authenticated account can currently pass the inspected admission logic if it has a valid allocation and grant; the inspected code contains no sanction lookup that would reject a globally sanctioned account. This is a source-scope finding, not a claim about any uninspected external service.
+
+### B. Required sanction scopes for PSZ
+
+Preserve the project's intended distinction between two independent authorities:
+
+1. **Community-server sanction (local scope):** a server owner/admin may ban or restrict a player on that particular community server. It must not automatically ban the player from other community servers or official PSZ services.
+2. **Developer-issued global sanction:** the PSZ operator may restrict an account from the whole game and/or official online services for substantiated serious violations such as confirmed cheating, compromise or threats to service security. The scope and duration must be explicit and reviewable.
+
+These scopes must not share an ambiguous `banned=true` flag. Every sanction needs an explicit issuer, scope, target, reason code, creation time, optional expiry, status, evidence/reference, and audit history.
+
+### C. Canonical account and identity rules
+
+- Attach global sanctions to the canonical PSZ `account_id`, not only to SteamID, EOS PUID, Apple subject, Google subject, device ID or display name. A sanction must follow the same PSZ account when the player uses another already-linked provider identity.
+- Resolve the provider proof to the canonical account first, then check global sanctions before issuing a match reservation and again at the authoritative admission boundary. The second check protects against a sanction issued after matchmaking allocated the player.
+- Never trust a client-supplied account ID or a platform identifier without successful provider verification.
+- Linking another provider identity must not clear or bypass an account-level global sanction.
+- Do not silently merge two canonical accounts to evade identity conflicts. Any future account merge must transfer or reconcile sanctions under an explicit, audited policy.
+- Account deletion must not silently erase a legally/security-justified sanction record or make a still-valid global restriction disappear. Define a narrow retained pseudonymous record, legal basis, access controls and retention period before launch; do not retain the entire deleted profile by default.
+- A community-server ban remains scoped to that server's stable server ID and must not be promoted to a global sanction by the server owner.
+
+### D. Enforcement and lifecycle requirements before production
+
+1. Add a dedicated sanction domain model with separate global and per-community-server scopes; use explicit states such as active, expired, revoked and appealed rather than a single boolean.
+2. Add a global-sanction check to the trusted reservation issuance path and the dedicated-server admission path. Define fail-closed behavior if the authoritative sanction store is unavailable on official servers.
+3. Give each community server an isolated local ban namespace keyed by stable server ID; server admins must not gain write access to global sanctions.
+4. Add authenticated, permission-checked admin operations, reason codes, expiry, audit events and appeal/review support. Protect against unauthorized admin escalation.
+5. Specify reconnect behavior, temporary bans, permanent bans, expiry clock source, revocation propagation and cache invalidation. A cache must never extend a revoked sanction beyond the documented propagation bound.
+6. Integrate account deletion with sanction retention so deletion cannot become an automatic ban-evasion mechanism, while honoring applicable deletion obligations.
+7. Test alternate linked identities, new device login, relinking, concurrent sanction issuance during matchmaking, sanction after reservation but before join, expired/revoked sanctions, store outage, server-local ban isolation and account deletion.
+
+### E. Verification status
+
+Direct source and migration inspection only. No sanction system was implemented or tested in this change. No production account or server was banned. No UE 5.8 integration, live provider authentication, community server runtime, or deployment was available for verification. This section records missing functionality and a proposed security boundary; it does not claim the project already enforces these rules.
