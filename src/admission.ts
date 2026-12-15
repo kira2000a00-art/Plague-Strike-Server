@@ -70,6 +70,7 @@ export interface ConsumeGrantCommand {
   matchId: string;
   serverInstanceId: string;
   reservationId: string;
+  grantExpiresAtSeconds: number;
   nowSeconds: number;
 }
 
@@ -235,6 +236,7 @@ export function createAdmissionService(dependencies: {
           matchId: claims.match_id,
           serverInstanceId: claims.server_instance_id,
           reservationId: claims.reservation_id,
+          grantExpiresAtSeconds: claims.exp,
           nowSeconds,
         });
       } catch {
