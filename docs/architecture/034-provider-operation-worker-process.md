@@ -42,8 +42,9 @@ Optional:
 - PROVIDER_WORKER_LEASE_SECONDS — 10–900, default 120. Must exceed operation timeout by at least 10 seconds.
 - PROVIDER_WORKER_OPERATION_TIMEOUT_MS — 1000–300000, default 60000.
 - PROVIDER_WORKER_MAX_ATTEMPTS — 1–100, default 12.
+- PROVIDER_WORKER_HEARTBEAT_INTERVAL_MS — 1000–20000, default 10000.
 
-The API and worker must use the same PostgreSQL database and schema migrations 001–016.
+The API and worker must use the same PostgreSQL database and schema migrations 001–017.
 
 ## Build and run
 
