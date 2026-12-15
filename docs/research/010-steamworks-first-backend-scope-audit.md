@@ -118,3 +118,96 @@ The chosen owner must be authoritative for process lifecycle, health, capacity, 
 - Epic — Online Subsystem Session Interface: https://dev.epicgames.com/documentation/en-us/unreal-engine/online-subsystem-session-interface-in-unreal-engine
 
 **Document status:** research and implementation-scope recommendation only. It does not authorize removal of code or claim that any Steam/EOS/UE integration has been tested.
+
+
+## Hosting comparison — researched 2026-12-15
+
+### Option 1: Edgegap managed on-demand hosting
+
+**What it removes from our operations**
+- We do not operate Kubernetes control planes or game-server nodes for the on-demand Edge Cloud path.
+- Edgegap accepts a Linux game-server container, starts an instance for a deployment, supplies an externally reachable host/port, and supports a lifecycle in which the game server can terminate its own deployment.
+- Edgegap's hosted Matchmaker is optional. Their own guide explicitly supports using an existing backend / Steam Lobby flow to call the deployment API instead.
+- Edgegap advertises 615+ Edge Cloud locations and on-demand deployments. Treat the count and performance figures as vendor claims, not independently measured guarantees for our UE server.
+
+**Published list pricing observed on 2026-12-15 (USD; verify again before purchase)**
+- Free trial: $0, no credit card, 1.5 vCPU available, 1 app / 2 versions, usage caps. Trial capacity is not a production budget.
+- Edge Cloud: $0.00115 per vCPU-minute, plus $0.10 per GB monthly egress. No active deployments means no game-server compute charge under the published model; a payment card is required for paid usage.
+- Private Fleet: $280 per host/month with 12-month term, or $350 month-to-month. A host lists 16 vCPU total / 14.7 usable and 6 TB egress included. This is reserved capacity, so it is a recurring commitment and is not aligned with the current no-fixed-server-bill preference unless sustained usage later justifies it.
+- Separate managed Matchmaking / Server Browser cluster tiers: Hobbyist $0.0312/hour (vendor estimate about $22/month at continuous use); Studio $0.146/hour (about $105/month); Enterprise $0.548/hour (about $395/month). This is a separate service charge, not included in the per-minute game-server compute price. We do not need to buy it if we keep our own queue or use another matchmaker.
+- Edgegap's public calculator says estimates depend on actual vCPU, players per match, egress, peak/low-tide CCU and fleet ratio; its simplified estimate may differ by about ±3% from its full spreadsheet model. Real usage still requires UE profiling and traffic measurements.
+
+**Transparent unit-cost examples (compute only; exclude egress, taxes, minimums, backend, matchmaking, and any extra services)**
+- 1 vCPU server for 60 minutes: 1 × 60 × $0.00115 = **$0.069**.
+- 2 vCPU server for 60 minutes: 2 × 60 × $0.00115 = **$0.138**.
+- 2 vCPU server for 90 minutes: 2 × 90 × $0.00115 = **$0.207**.
+- 100 matches/month × 2 vCPU × 60 minutes: 100 × 2 × 60 × $0.00115 = **$13.80/month** compute.
+- 1,000 such matches/month: **$138/month** compute.
+These are arithmetic illustrations, not a forecast for Plague-Strike Zombie. We do not yet know actual UE 5.8 server vCPU consumption, match length, player count, bandwidth/egress or regional demand. The 0.25–4 vCPU deployment range advertised by Edgegap must be checked against our actual server profile and current plan limits.
+
+**Risks / validation gates**
+- Vendor dependency, service availability, actual region coverage/latency from our target player locations, UDP behavior, DDoS terms, deployment limits, startup time under load, container image limits, logs/metrics export, billing alerts and termination behavior all need a prototype and contract review.
+- A vendor's statement that a container can start quickly is not a measured cold-start result for our UE 5.8 server build.
+- Confirm the exact Edgegap UE integration/version and Linux server requirements. Do not add an SDK or plugin until the pinned UE 5.8 compatibility is verified.
+- Ensure Edgegap API credentials remain backend-only. The game client must never receive deployment API credentials. If using Edgegap's hosted Matchmaker, review its client token model and trust boundary before adopting it.
+
+### Option 2: Self-managed Agones on Kubernetes
+
+**What it provides**
+- Agones is an open-source game-server hosting/orchestration system built on Kubernetes.
+- It manages GameServer/Fleet lifecycle, health/readiness, allocation and autoscaling integration. GameServerAllocation atomically selects a matching GameServer and changes it to Allocated.
+- It is a lifecycle/orchestration component, not a free hosting provider, not a player matchmaking algorithm, and not a cloud compute grant.
+
+**Cost model**
+- Agones software is open source; Kubernetes compute and operations are not free.
+- Budget must include worker-node compute (including warm capacity), Kubernetes control plane if charged by the provider, persistent disks, public IP/load-balancer/networking, bandwidth/egress, image registry/storage, logs/metrics, backups, DDoS protection, monitoring, upgrades, security patching and engineering/on-call time.
+- There is no honest single monthly Agones price without selecting a cloud/region, node type/count, warm spare policy, network pattern and measured UE server density. Do not compare "free Agones" against Edgegap's all-in managed service price.
+- A self-managed cluster can become cheaper at sustained high utilization or when we already operate Kubernetes, but that break-even point is unknown until we benchmark our actual dedicated server and traffic.
+
+**Operational risks**
+- We would own Kubernetes upgrades, node failures, cluster networking, autoscaling delays, capacity buffers, security, observability, incident response and regional redundancy.
+- Agones allocation is useful only after GameServer processes have been provisioned and are healthy; it does not create physical compute from nothing.
+- Agones has more control and portability but materially more operational work than a managed on-demand provider.
+
+### Direct comparison for this project
+
+| Criterion | Edgegap on-demand | Self-managed Agones |
+|---|---|---|
+| Upfront infrastructure work | Lower; containerize and integrate API/SDK | High; Kubernetes + Agones + cloud networking |
+| Idle game-server compute | Published Edge Cloud model says no active deployment = no compute charge | Usually pay for warm nodes/capacity even when match servers are idle |
+| Match allocation | Optional hosted Matchmaker or our own backend | Agones allocation API; our matchmaker remains separate |
+| Lifecycle/health | Managed by provider platform | Agones + our cluster operations |
+| Control / portability | Provider-specific deployment API and platform | Greater infrastructure control; Kubernetes dependency |
+| Fixed monthly bill | Can avoid reserved fleet and optional Matchmaker; egress still billed | Cloud baseline and operational overhead generally remain |
+| Operational burden | Lower, but vendor dependency and service limits | Much higher; we own production operations |
+| Best fit | First playable prototype / early low and variable traffic | Later stage with stable demand, DevOps capacity and proven cost advantage |
+
+### Provisional recommendation (not vendor selection)
+
+For the first real UE 5.8 Linux Dedicated Server prototype, **test Edgegap's free trial/on-demand path first**, while retaining Steamworks for Steam identity, friends/lobbies and platform integration. Keep our own matchmaking logic only if it provides required PSZ-specific party/ranked/sanction rules; call Edgegap deployment API from a trusted backend service, not from the client. Do not purchase the managed Matchmaker tier unless the prototype proves we need it.
+
+Do not deploy Agones now. Revisit Agones only after real production-like measurements show that sustained server utilization makes self-managed capacity cheaper enough to pay for Kubernetes operations, or when we have the staff/automation to operate it safely.
+
+This is a prototype-first recommendation, not a final vendor commitment. We have not created an Edgegap account, accepted terms, entered payment details, deployed a container, measured UE server performance or tested real client connectivity.
+
+## Concrete prototype plan — no paid commitment
+
+1. Build the project's pinned UE 5.8 Linux Dedicated Server target once a development PC/build environment is available.
+2. Containerize the server and run it locally with the required UDP port, environment configuration, graceful SIGTERM handling and clean match shutdown.
+3. Deploy one test instance through Edgegap's free trial, in a region chosen by measured client latency (not assumed geography).
+4. Connect two test clients; validate server-authoritative gameplay, UDP path, external port mapping, join/reconnect behavior, logs and shutdown.
+5. Measure server CPU/RAM, image size, cold-start distribution, match duration, network egress and cost per match. Repeat under concurrent deployments and failure cases.
+6. Keep matchmaking/party logic outside Edgegap initially; have our backend call the provider deployment API with server-only credentials. Validate allocation idempotency, timeouts, duplicate requests, deployment failure and cleanup.
+7. Compare the measured monthly workload against a real cloud quote for Agones including idle/warm nodes, control plane, networking, egress, observability and engineering time.
+8. Only then approve a provider, update the architecture decision record and implement the minimum integration adapter.
+
+## Additional provider references
+
+- Edgegap pricing: https://edgegap.com/resources/pricing
+- Edgegap usage calculator and assumptions: https://edgegap.com/resources/pricing/calculator
+- Edgegap Unreal integration: https://edgegap.com/integration/unreal-engine
+- Edgegap custom-engine container / deployment API and optional Matchmaker: https://edgegap.com/integration/custom-engine
+- Agones overview: https://agones.dev/site/docs/overview/
+- Agones GameServerAllocation: https://agones.dev/site/docs/reference/gameserverallocation/
+
+**Pricing snapshot note:** public prices are dynamic and may change. All figures above were read on 2026-12-15; re-check the vendor's pricing page and written quote before any spending decision.
