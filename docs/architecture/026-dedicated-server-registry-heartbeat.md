@@ -30,7 +30,7 @@ The process reports only:
 
 The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A sequence not greater than the last accepted sequence is rejected as replay.
 
-The registry preserves allocator-owned allocated and in_match states when a server sends an ordinary starting or ready heartbeat. It accepts draining and unhealthy so the process can report that it should no longer receive matches.
+The registry preserves allocator-owned allocated, in_match and draining states when a server sends an ordinary starting or ready heartbeat. An offline server cannot return directly to ready: it must report starting first, then ready. This prevents a stale instance from silently re-entering the allocation pool. It accepts draining and unhealthy so the process can report that it should no longer receive matches.
 
 ## Stale-server handling
 
