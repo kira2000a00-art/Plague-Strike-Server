@@ -7,11 +7,11 @@ Maintenance is an explicit, separate CLI operation. It is not started by the API
 Commands:
 
 - `npm run maintenance -- --dry-run`: report eligible row counts; performs no writes.
-- `npm run maintenance -- --apply`: delete eligible rows in bounded batches.
+- `npm run maintenance -- --apply`: delete eligible rows in bounded batches and mark stale Dedicated Server registry rows offline.
 
 The command requires the same explicit `DATABASE_URL` and `DATABASE_SSL=true|false` configuration as migrations. Production must use database TLS with certificate verification. Use a dedicated maintenance credential with only the privileges needed for the listed tables when operational roles are introduced.
 
-Each table is processed in batches of at most 1,000 rows, up to 100 batches per table per invocation. PostgreSQL `FOR UPDATE SKIP LOCKED` permits concurrent maintenance workers without blocking each other on the same rows. A later invocation can continue if the batch ceiling is reached.
+Each cleanup table is processed in batches of at most 1,000 rows, up to 100 batches per table per invocation. The server sweep marks at most 1,000 stale instances per invocation and never deletes server registry rows. Its threshold is SERVER_HEARTBEAT_MAX_AGE_SECONDS (default 30; valid range 5–3600 seconds). PostgreSQL `FOR UPDATE SKIP LOCKED` permits concurrent maintenance workers without blocking each other on the same rows. A later invocation can continue if the batch ceiling is reached.
 
 ## Approved retention windows
 
@@ -40,10 +40,10 @@ No retention policy has been inferred for those records. They remain until an ex
 - Dry-run is separate from apply; apply must be explicitly selected.
 - Table names and predicates are a fixed source-code allowlist; no SQL identifiers come from environment or command-line input.
 - Deletions use database time and small batches.
-- The API process never invokes this command.
+- The API process never invokes this command. Schedule the CLI externally if automatic stale-server detection is required; no scheduler is installed or configured by this repository.
 - Run `--dry-run` first and retain a verified database backup before the first production `--apply`.
 - This tool is not a backup system and does not replace point-in-time recovery, backup encryption, off-site storage or restore drills.
 
 ## Validation
 
-CI uses an isolated PostgreSQL 16 service. The integration test seeds expired and unexpired rows, previews the plan, applies cleanup and verifies that only rows beyond the documented retention windows are removed, including the session-token cascade.
+CI uses an isolated PostgreSQL 16 service. The integration test seeds expired and unexpired rows, previews the plan, applies cleanup and verifies that only rows beyond the documented retention windows are removed, including the session-token cascade. Dedicated Server maintenance tests verify that stale provisioning and draining instances become offline while fresh ready instances remain unchanged.
