@@ -97,7 +97,7 @@ test(
       );
       assert.equal(await store.findLinkedIdentity("psz-account-1", "eos"), null);
       await assert.rejects(
-        () => store.findLinkedIdentity("client-supplied-account", "steam"),
+        () => store.findLinkedIdentity("client supplied account", "steam"),
         /Invalid account identity lookup/,
       );
 
