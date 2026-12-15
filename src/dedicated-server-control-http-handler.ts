@@ -113,7 +113,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     }
     const declaredLength = request.headers.get("content-length");
     if (declaredLength !== null &&
-        (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+        (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
     const body = await readBoundedBody(request);
@@ -132,7 +132,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       permission = "server:maintenance";
       action = "sweep";
     } else {
-      const match = /^\\/internal\\/servers\\/([0-9a-f-]{36})\\/(drain|terminate)$/.exec(route);
+      const match = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate)$/.exec(route);
       if (!match || !SERVER_ID.test(match[1]!)) return json({ error: "NOT_FOUND" }, 404);
       serverInstanceId = match[1]!;
       action = match[2] as "drain" | "terminate";
