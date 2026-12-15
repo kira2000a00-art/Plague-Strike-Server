@@ -25,7 +25,7 @@ The authenticated matchmaker submits a roster that it has already formed:
 }
 ```
 
-The API does not accept a server ID from the request. It selects one healthy ready server matching region and build, with enough available capacity for the complete roster, then atomically creates all per-player allocation rows and transitions the server to allocated.
+The API does not accept a server ID from the request. It selects one healthy ready server matching region and build, with enough available capacity for the complete roster, then atomically creates all per-player allocation rows and transitions the server to allocated. Servers marked draining are excluded from new matches; their already-created allocations remain resolvable for admission and match completion.
 
 ## Responses
 
