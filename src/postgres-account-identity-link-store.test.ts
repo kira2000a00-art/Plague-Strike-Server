@@ -29,6 +29,7 @@ test(
         "007_account_link_provider_binding.sql",
         "018_mobile_identity_providers.sql",
         "019_mobile_auth_challenges.sql",
+        "020_account_identity_unlinking.sql",
       ]) {
         const migration = await readFile(
           new URL("../migrations/" + migrationName, import.meta.url),
@@ -154,6 +155,68 @@ test(
         [challengeId],
       );
       assert.equal(audit.rows[0]?.count, 1);
+
+      // Add a second sign-in identity, then unlink it with fresh provider proof.
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('apple', 'apple-subject-for-unlink', 'psz-account-1')",
+      );
+      const unlinkChallengeId = randomUUID();
+      const unlinkTokenHash = createHash("sha256").update("unlink-token-1").digest();
+      await store.createUnlinkChallenge({
+        challengeId: unlinkChallengeId,
+        tokenHash: unlinkTokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
+        provider: "apple",
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      assert.deepEqual(await store.completeUnlink({
+        challengeId: unlinkChallengeId,
+        tokenHash: unlinkTokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
+        provider: "apple",
+        providerSubject: "apple-subject-for-unlink",
+      }), { status: "unlinked" });
+      assert.equal(await store.findLinkedIdentity("psz-account-1", "apple"), null);
+      assert.deepEqual(await store.completeUnlink({
+        challengeId: unlinkChallengeId,
+        tokenHash: unlinkTokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
+        provider: "apple",
+        providerSubject: "apple-subject-for-unlink",
+      }), { status: "challenge_invalid" });
+      const unlinkAudit = await pool.query(
+        "SELECT count(*)::int AS count FROM account_identity_audit_events " +
+        "WHERE challenge_id = $1 AND action = 'unlinked' AND provider_subject = $2",
+        [unlinkChallengeId, "apple-subject-for-unlink"],
+      );
+      assert.equal(unlinkAudit.rows[0]?.count, 1);
+
+      const lastIdentityChallengeId = randomUUID();
+      const lastIdentityTokenHash = createHash("sha256").update("unlink-token-last").digest();
+      await store.createUnlinkChallenge({
+        challengeId: lastIdentityChallengeId,
+        tokenHash: lastIdentityTokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
+        provider: "steam",
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      assert.deepEqual(await store.completeUnlink({
+        challengeId: lastIdentityChallengeId,
+        tokenHash: lastIdentityTokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
+        provider: "steam",
+        providerSubject: "76561198000000001",
+      }), { status: "last_identity" });
+      assert.deepEqual(
+        await store.findLinkedIdentity("psz-account-1", "steam"),
+        { provider: "steam", providerSubject: "76561198000000001" },
+      );
 
       const conflictChallengeId = randomUUID();
       const conflictTokenHash = createHash("sha256").update("c".repeat(32)).digest();
