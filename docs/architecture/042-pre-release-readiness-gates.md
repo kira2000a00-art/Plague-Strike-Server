@@ -47,6 +47,7 @@ Current backend retention behavior must be reconciled with the final public Priv
 | Successful identity link/unlink audit events | No automatic expiry or deletion task | Approve a retention period and lawful purpose before production |
 | Canonical account and linked provider identities | No account-deletion endpoint or automated erasure workflow | Define deletion, unlinking, legal/security exceptions and transaction ordering |
 | Gameplay, inventory, progression, moderation, anti-cheat and transaction data | Not yet represented by a complete live-game data model in this backend | Define data categories, retention and deletion behavior before those systems collect real player data |
+| Community server-local bans, reports and appeals | Not stored in this backend; may be held by independently operated Dedicated Servers | Define operator roles, retention and deletion-request routing; central PSZ account deletion cannot automatically erase third-party server records. |
 | Backups | Production backup system and retention are not configured here | Define backup retention and deletion propagation before launch |
 
 The maintenance CLI does not schedule itself. A trusted external scheduler must be deployed and monitored. The CLI intentionally does not delete audit records without an approved retention policy.
