@@ -23,7 +23,7 @@ export interface AccountLinkRateLimit {
 }
 
 export interface AccountLinkHttpHandlerDependencies {
-  service: Pick<AccountIdentityLinkingService, "start" | "finish"> & Partial<Pick<AccountIdentityLinkingService, "list">>;
+  service: Pick<AccountIdentityLinkingService, "start" | "finish"> & Partial<Pick<AccountIdentityLinkingService, "list" | "startUnlink" | "finishUnlink">>;
   authenticate(request: Request): Promise<AuthenticatedAccountLinkSession | null>;
   /** Must validate the application's CSRF token against the authenticated session. */
   verifyCsrf(request: Request, session: AuthenticatedAccountLinkSession): Promise<boolean>;
@@ -154,8 +154,14 @@ export function createAccountIdentityLinkHttpHandler(
     const listRoute = url.pathname === "/v1/account-links";
     const startRoute = url.pathname === "/v1/account-links/challenges";
     const finishMatch = /^\/v1\/account-links\/challenges\/([^/]+)\/complete$/.exec(url.pathname);
-    if (!listRoute && !startRoute && !finishMatch) return json({ error: "NOT_FOUND" }, 404);
-    if (listRoute ? request.method !== "GET" : request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    const unlinkStartRoute = url.pathname === "/v1/account-links/unlink-challenges";
+    const unlinkFinishMatch = /^\/v1\/account-links\/unlink-challenges\/([^/]+)\/complete$/.exec(url.pathname);
+    if (!listRoute && !startRoute && !finishMatch && !unlinkStartRoute && !unlinkFinishMatch) {
+      return json({ error: "NOT_FOUND" }, 404);
+    }
+    if (listRoute ? request.method !== "GET" : request.method !== "POST") {
+      return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    }
 
     const origin = request.headers.get("origin");
     if (origin !== null && !allowedOrigins.has(origin)) {
@@ -196,7 +202,7 @@ export function createAccountIdentityLinkHttpHandler(
       }
     }
 
-    const action = startRoute ? "start" : "finish";
+    const action = startRoute || unlinkStartRoute ? "start" : "finish";
     let allowed: boolean;
     try {
       allowed = await dependencies.rateLimit.consume({ accountId: session.accountId, action, request });
@@ -213,23 +219,29 @@ export function createAccountIdentityLinkHttpHandler(
       .update(session.sessionBindingSecret, "utf8")
       .digest("hex");
 
-    if (startRoute) {
+    if (startRoute || unlinkStartRoute) {
       if (!hasExactKeys(body, ["provider"]) || !validProvider(body.provider, enabledProviders)) {
         return json({ error: "INVALID_REQUEST", message: "A configured provider is required." }, 400);
       }
       try {
-        const result = await dependencies.service.start({
+        const input = {
           accountId: session.accountId,
           sessionBindingHash,
           provider: body.provider,
-        });
+        };
+        if (unlinkStartRoute) {
+          if (!dependencies.service.startUnlink) return json({ error: "IDENTITY_UNLINK_UNAVAILABLE" }, 503);
+          const result = await dependencies.service.startUnlink(input);
+          return json(result, 201);
+        }
+        const result = await dependencies.service.start(input);
         return json(result, 201);
       } catch {
         return json({ error: "ACCOUNT_LINK_UNAVAILABLE" }, 503);
       }
     }
 
-    const challengeId = finishMatch?.[1] ?? "";
+    const challengeId = (unlinkFinishMatch ?? finishMatch)?.[1] ?? "";
     if (!CHALLENGE_ID_PATTERN.test(challengeId) ||
         !hasExactKeys(body, ["provider", "challengeToken", "platformProof"]) ||
         !validProvider(body.provider, enabledProviders) ||
@@ -241,14 +253,23 @@ export function createAccountIdentityLinkHttpHandler(
     const provider = body.provider;
 
     try {
-      const result = await dependencies.service.finish({
+      const input = {
         accountId: session.accountId,
         sessionBindingHash,
         challengeId,
         challengeToken: body.challengeToken,
         provider,
         platformProof: body.platformProof,
-      });
+      };
+      if (unlinkFinishMatch) {
+        if (!dependencies.service.finishUnlink) return json({ error: "IDENTITY_UNLINK_UNAVAILABLE" }, 503);
+        const result = await dependencies.service.finishUnlink(input);
+        if (result.status === "unlinked") return json({ status: "unlinked" }, 200);
+        if (result.status === "last_identity") return json({ error: "LAST_SIGN_IN_IDENTITY" }, 409);
+        if (result.status === "identity_missing") return json({ error: "IDENTITY_NOT_LINKED" }, 404);
+        return json({ error: "CHALLENGE_INVALID_OR_EXPIRED" }, 409);
+      }
+      const result = await dependencies.service.finish(input);
       if (result.status === "linked") return json({ status: "linked" }, 200);
       if (result.status === "identity_conflict") return json({ error: "IDENTITY_CONFLICT" }, 409);
       return json({ error: "CHALLENGE_INVALID_OR_EXPIRED" }, 409);
