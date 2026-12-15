@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresAccountIdentityLinkStore } from "./postgres-account-identity-link-store.js";
+import { PostgresMobileAuthChallengeStore } from "./postgres-mobile-auth-challenge-store.js";
+import { PostgresOidcAccountStore } from "./postgres-oidc-account-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -34,6 +36,46 @@ test(
         );
         await pool.query(migration);
       }
+
+      await pool.query("CREATE TABLE accounts (account_id TEXT PRIMARY KEY)");
+      const mobileChallenges = new PostgresMobileAuthChallengeStore(pool);
+      const mobileChallenge = await mobileChallenges.create("apple", "n".repeat(43));
+      assert.equal(mobileChallenge.provider, "apple");
+      assert.equal((await mobileChallenges.findActive({
+        challengeId: mobileChallenge.challengeId,
+        provider: "apple",
+      }))?.nonce, "n".repeat(43));
+      assert.equal(await mobileChallenges.consume({
+        challengeId: mobileChallenge.challengeId,
+        provider: "apple",
+        nonce: "n".repeat(43),
+      }), true);
+      assert.equal(await mobileChallenges.consume({
+        challengeId: mobileChallenge.challengeId,
+        provider: "apple",
+        nonce: "n".repeat(43),
+      }), false);
+      assert.equal(await mobileChallenges.findActive({
+        challengeId: mobileChallenge.challengeId,
+        provider: "apple",
+      }), null);
+      const oidcAccounts = new PostgresOidcAccountStore(pool);
+      const appleAccount = await oidcAccounts.findOrCreate({
+        proposedAccountId: "psz-apple-account",
+        provider: "apple",
+        providerSubject: "apple-subject-1",
+      });
+      assert.deepEqual(appleAccount, { accountId: "psz-apple-account", created: true });
+      assert.deepEqual(await oidcAccounts.findOrCreate({
+        proposedAccountId: "psz-apple-account-race",
+        provider: "apple",
+        providerSubject: "apple-subject-1",
+      }), { accountId: "psz-apple-account", created: false });
+      assert.deepEqual(await oidcAccounts.findOrCreate({
+        proposedAccountId: "psz-google-account",
+        provider: "google",
+        providerSubject: "google-subject-1",
+      }), { accountId: "psz-google-account", created: true });
 
       const store = new PostgresAccountIdentityLinkStore(pool);
       const token = "b".repeat(32);
