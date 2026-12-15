@@ -1019,3 +1019,139 @@ Direct repository tree, migration list, router, runtime composition, contracts a
 No payment provider was configured or contacted. No purchase was made, no money moved, no entitlement granted/revoked, no mobile app review was submitted, and no payment integration test was run. The architecture above is a researched proposal only.
 
 **Conclusion:** retain the PSZ canonical account model, but build commerce as a separate provider-verified subsystem. Steam, Apple and Google each confirm their own transaction; PSZ backend owns the unified account-level entitlement ledger and applies grants only after trusted verification. EOS Ecom is not the cross-store solution.
+
+
+## 11. Community-server operations, monetization and authority boundaries (2026-12-15)
+
+### A. Existing implementation and evidence boundary
+
+The current repository distinguishes two server concepts:
+
+- `src/directory.ts` and the Steam-derived refresh/snapshot path normalize and filter community server listings. The normalized directory record contains Steam server identity, display name, address/ports, map, game mode, version, player counts, password flag, region, tags and last-seen time.
+- `src/dedicated-server-registry.ts` plus migration `014_dedicated_server_registry.sql` model official PSZ dedicated-server instances provisioned by trusted control-plane code. The registry stores provider instance identity, region, build, port, capacity, status and a hashed heartbeat token; it does not model community owners, staff, server-local permissions, server subscriptions, server shops or local ban records.
+
+The directory parser is a discovery/metadata layer, not proof of ownership or authorization. A Steam server ID/listing must never by itself grant an account administrative rights over that server.
+
+The inspected repository contains no community-server owner claim/verification flow, server-owner role model, delegated admin permissions, local server configuration API, paid server subscription, donation processing, community store, perk entitlement, community payment ledger, or community-ban persistence/API. The existing official server registry is not a substitute for those systems.
+
+**Status:** these capabilities are not implemented in the inspected repository. This is a repository-scope finding; it does not rule out external tools or systems not present in this repository.
+
+### B. What the official platform documentation establishes
+
+1. **Community hosting is an intended Steamworks model.** Valve's Game Servers documentation explicitly says a developer may host dedicated servers itself or allow the community to host them. It describes the Steam server browser and points developers to separate instructions for distributing dedicated-server files. This establishes support for community-hosted dedicated servers; it does not, by itself, establish blanket permission for every possible paid perk, resale, subscription or monetization scheme. Source: https://partner.steamgames.com/doc/features/multiplayer/game_servers
+2. **Dedicated-server distribution has its own Steamworks setup.** Valve documents a separate TOOL App ID and dedicated-server redistributables for distributing server software through Steam. Source: https://partner.steamgames.com/doc/sdk/uploading/distributing_gs
+3. **Do not treat the general Steam Subscriber Agreement as a complete community-server monetization ruling.** Its general restrictions discuss personal/non-commercial use and commercial exploitation, but the exact permissions applicable to a developer-authorized dedicated-server program, server operators and a specific paid-perk model require review of the applicable Steamworks agreements/rules and, where ambiguous, written Valve clarification. Source: https://store.steampowered.com/subscriber_agreement/
+4. **Apple mobile clients:** Apple guideline 3.1.1 generally requires IAP when an app unlocks in-app features, functionality, digital content or premium access. Guideline 3.1.3(b) permits qualifying multiplatform services to let users access content/features acquired elsewhere, including consumables in multiplatform games, provided those items are also available as IAP in the app. Regional external-purchase entitlements and storefront rules are separate and must not be assumed. Source: https://developer.apple.com/app-store/review/guidelines/
+5. **Google Play mobile clients:** Play-distributed apps that require or accept payment for access to in-app features/services/digital goods generally must use Google Play Billing unless a stated exception or enrolled program applies. The policy explicitly covers items, subscriptions, app functionality/content and cloud services; it also restricts in-app links/calls to action that lead to other payment methods outside eligible programs. Source: https://support.google.com/googleplay/android-developer/answer/9858738
+6. **Important unresolved classification:** a payment made directly to an independently operated community server owner may be different from a payment collected or facilitated by the PSZ app/developer. But if the PSZ mobile app advertises, links to, processes or unlocks paid digital perks in the app, store rules may apply. The exact arrangement must be reviewed against the current storefront policy and legal structure before enabling it. This audit does not conclude that external server-owner payments are automatically permitted or prohibited.
+
+### C. Recommended authority model
+
+Keep four separate authority domains. Do not let one role silently inherit another:
+
+1. **PSZ developer/operator:** controls official matchmaking, official server fleet, global account sanctions, global PSZ commerce catalog and global game entitlements.
+2. **Community server owner:** controls only the specific registered community server(s) they have proven authority over. May configure allowed server settings, appoint/revoke staff and apply local moderation actions within the published PSZ rules.
+3. **Community server staff:** receive only delegated permissions from that server's owner, such as mute, kick, temporary ban or map/vote management. Permissions should be individually scoped and revocable.
+4. **Player:** owns their canonical PSZ account and globally verified PSZ entitlements. A community server may grant access to its own local features, but must not rewrite or impersonate the player's global PSZ inventory, wallet, account identity or official progression.
+
+A community server owner must not be able to:
+- issue or revoke global PSZ bans/sanctions;
+- ban a player from unrelated community servers or official matchmaking;
+- grant global PSZ cosmetics, Battle Pass levels, premium currency or achievements;
+- change official matchmaking rating, official match results or official progression;
+- inspect private account/payment credentials or unrelated account data;
+- use a community-server credential to call official control-plane provisioning or global administration APIs.
+
+The server's local moderation scope should be keyed by a stable PSZ-issued `community_server_id`, not by a mutable display name, IP address, Steam listing text or owner-supplied identifier.
+
+### D. Monetization models: classification and recommendation
+
+The following are product architecture options, not existing functionality or final legal approval.
+
+| Model | Scope | Recommendation |
+|---|---|---|
+| Owner pays hosting provider | Real-world hosting service outside PSZ gameplay economy | Allow as independent operator activity, subject to hosting/provider terms. PSZ need not process the payment. |
+| Voluntary donation to server owner with no gameplay entitlement | Support for that community operator | Potentially simplest, but do not add in-app purchase links or imply special in-game benefits. Confirm legal/payment and storefront treatment for the actual flow. |
+| Paid queue priority / reserved slot / VIP access | Access advantage on one community server | Defer. It is an in-app digital access benefit; mobile store payment rules and clear disclosure must be addressed. Must be local to that server only. |
+| Server-local cosmetic tag, chat badge or visual effect | Cosmetic feature on one community server | Possible future candidate only if technically isolated and storefront-compliant. It must not become a global PSZ cosmetic entitlement unless separately purchased/granted through the official PSZ catalog. |
+| Server-local gameplay perks (extra health, damage, speed, weapons, immunity, faster progression) | Gameplay advantage on one community server | Do not support in the standard competitive ruleset. It undermines fair play and creates inconsistent balance. If custom gameplay is ever allowed, isolate it in clearly labelled custom-rule servers and exclude those servers from official ranking/progression. |
+| Community-server currency/shop | Local economy | Defer. If ever introduced, currency must be server-local, non-transferable to PSZ wallet, non-redeemable for global goods and unavailable on official servers. Requires fraud, refund, ledger and platform-policy review. |
+| Community owner sells global PSZ items or premium currency | Global account economy | Prohibit. Only PSZ-controlled provider-verified commerce may grant global entitlements or currency. |
+| Community owner charges for admin/moderator status | Authority over other users | Prohibit paid moderation authority. Server owner may appoint staff, but administrative power must be granted by role, audited and revocable—not sold as a player perk. |
+
+**Recommended initial launch:** community servers may be independently hosted and moderated, with no integrated paid perks, server shop, community currency or in-app donation/payment flow. Owners can cover their own hosting costs independently, but PSZ should not present or facilitate payments until the precise model has been cleared for Steam, Apple and Google distribution.
+
+### E. Separate server-local entitlements from PSZ-wide commerce
+
+If a later version supports paid or earned community perks, create a separate namespace and data model. Do not reuse `account_entitlements` or `account_currency_ledger` for server-local benefits.
+
+Suggested future logical entities:
+
+- `community_servers`: PSZ-issued stable server ID, verified owner account, listing metadata, lifecycle state and policy version.
+- `community_server_memberships`: owner/staff account, role, grantor, granted-at, revoked-at and server scope.
+- `community_server_permissions`: explicit permission keys, role bindings and immutable permission version.
+- `community_server_sanctions`: account, server ID, sanction type, reason code, expiry, issuer and appeal/review state.
+- `community_server_entitlements`: account, server ID, local perk ID, source and effective interval; no global PSZ entitlement side effects.
+- `community_server_transactions`: only if PSZ itself later processes a compliant local purchase; provider, order, account, server ID, status and idempotency key.
+- `community_server_audit_events`: append-only records for ownership changes, staff changes, permission edits, moderation, perk grants/revocations and configuration changes.
+
+Do not add these tables until the owner lifecycle, billing model and mobile policy are decided. In particular, do not let community-server-local balances be converted into PSZ premium currency or global cosmetics.
+
+### F. Server ownership verification and secure administration
+
+Before an owner dashboard exists, define an ownership proof that cannot be satisfied by editing a public server name or copying a SteamID from a listing. Candidate flow:
+
+1. A signed-in PSZ account requests registration and receives a pending PSZ server ID.
+2. The operator starts the dedicated server with a one-time, server-scoped claim secret or performs an equivalent challenge through a trusted server control channel.
+3. The backend verifies the challenge and binds the instance to the account/organization that completed it.
+4. The backend issues a server-specific credential with only that server's allowed scopes; raw credentials are shown once, stored hashed where possible, rotated and revocable.
+5. Ownership transfer requires re-verification, confirmation by the current owner where available, audit logging and a recovery path.
+6. Staff accounts receive short-lived or revocable role assignments; they never receive the owner's root credential.
+
+Do not use a Steam server listing, server name, IP address or player presence as sole proof of control. A compromised community server credential must not be able to provision official PSZ servers, issue global sanctions or access another server's local data.
+
+### G. Policy, disclosure and operational controls
+
+Every listed community server should expose consistent, machine-readable and user-visible labels for:
+- official vs community-operated status;
+- owner/operator identity or public organization name;
+- region, mode, map and capacity;
+- password/whitelist status;
+- custom gameplay rules and whether official progression/ranking is disabled;
+- whether local perks exist, what they do, price/renewal terms where applicable, and who receives the payment;
+- local moderation policy and a route to report abuse.
+
+The PSZ client should not imply that a community server is operated, endorsed or financially backed by PSZ merely because it appears in the browser. Provide a report path for impersonation, fraud, malware links, abusive server configuration and misleading purchase claims.
+
+For any future paid local perk:
+- clearly identify the seller and the exact server scope;
+- disclose price, duration, renewal/cancellation, refund terms and what happens if the server closes or changes owner;
+- do not imply the perk transfers to other servers or official modes;
+- never request or collect Steam/Apple/Google passwords or payment credentials;
+- use provider-authoritative transaction verification and idempotent grants if PSZ processes the transaction;
+- define chargeback/refund handling and revoke only the affected local entitlement;
+- review Apple/Google rules for every in-app promotion, link, purchase and unlock flow before shipping mobile builds.
+
+### H. Required tests before enabling owner tools or community monetization
+
+- A user cannot claim a server by changing its name, tags, IP metadata or Steam listing.
+- Server A's owner/staff credential cannot read or modify Server B.
+- A server-local ban affects only that server and cannot block official matches or unrelated community servers.
+- A community owner cannot issue/revoke global sanctions or grant global cosmetics/currency.
+- Removing an owner/staff role revokes effective access promptly, including active sessions/tokens.
+- Ownership transfer requires proof and creates an immutable audit event.
+- Forged, replayed, expired and cross-server admin requests are rejected.
+- Local entitlement grants are idempotent, expire correctly and cannot be redeemed on another server.
+- A community-server failure/closure does not corrupt PSZ global inventory, account state or official progression.
+- Mobile store purchase flows, external links, refunds, regional eligibility and reviewer access are tested against current Apple/Google requirements.
+- Custom gameplay servers are visibly labelled and excluded from official ranking/progression where their rules alter competitive balance.
+
+### I. Audit conclusion and verification status
+
+The inspected backend currently has a Steam-derived community directory and a separate official dedicated-server registry. It does not yet have community ownership verification, staff/permission management, local ban storage, community store, donation flow, paid perks or local entitlement ledger.
+
+Valve's documentation confirms community-hosted dedicated servers are a supported hosting model, but the reviewed documentation does not settle every commercial paid-perk scenario. Apple and Google impose payment rules on digital access/features inside their mobile apps; the precise treatment of a third-party server owner's independent transaction depends on the actual purchase and app flow and needs review before launch.
+
+**Recommendation:** launch community servers as independently hosted and locally moderated, but without an integrated community economy. Preserve strict server-local authority and keep official PSZ account commerce/global sanctions under developer control. Revisit donations or local cosmetics only after the exact business flow and storefront compliance are reviewed. No community monetization feature is implemented or approved by this audit.
+
+**Verification performed:** inspected the current PR branch tree, community directory parser, official dedicated-server registry source and migration 014; reviewed the current official Valve Game Servers and dedicated-server distribution documentation, Apple App Store Review Guidelines, Google Play Payments policy and Steam Subscriber Agreement. No live community server, payment flow, store submission, Valve partner approval or legal opinion was tested or obtained.
