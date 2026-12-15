@@ -40,6 +40,7 @@ Current backend retention behavior must be reconciled with the final public Priv
 | Data | Current repository behavior | Release decision still required |
 |---|---|---|
 | Expired/revoked PSZ sessions and token-digest history | Eligible for cleanup 30 days after the latest of idle expiry, absolute expiry or revocation | Configure the external maintenance scheduler and confirm this period in the policy |
+| Apple provider refresh/access credentials | Not stored by the current ID-token-only login flow; future authorization-code exchange must use encrypted server-side storage | Define key management, refresh validation, revocation, retention and deletion on unlink/account deletion before enabling Sign in with Apple. |
 | Apple/Google first-login challenges | Five-minute challenge lifetime; stored nonce and challenge state eligible for cleanup 24 hours after expiry | Confirm the grace period and scheduler |
 | Account-link and account-unlink challenges | Eligible for cleanup 24 hours after challenge expiry | Confirm the grace period and scheduler |
 | Authentication/account-link rate-limit windows | Eligible for cleanup after 24 hours | Confirm operational retention |
