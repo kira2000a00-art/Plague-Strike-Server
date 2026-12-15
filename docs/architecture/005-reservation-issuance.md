@@ -2,7 +2,7 @@
 
 ## Scope
 
-The backend now composes the reservation issuer into a private HTTP route at `POST /internal/reservations`. The route is not a player-facing endpoint and is not exposed through browser CORS.
+The backend composes the reservation issuer into two distinct HTTP routes:\n\n- `POST /internal/reservations`: private matchmaker-to-backend route authenticated with service HMAC.\n- `POST /v1/admission/grant`: player-facing route authenticated with a PSZ session.\n\nThe private route remains service-to-service and rejects browser Origin requests. The player route derives the canonical account from the session, reads the linked Steam identity and active allocation from trusted PostgreSQL state, and accepts only `buildId` plus `protocolVersion` from the client.
 
 ## Runtime flow
 
@@ -27,7 +27,7 @@ The backend now composes the reservation issuer into a private HTTP route at `PO
 
 ## Required migrations
 
-Apply migrations 001–015 in order before starting the runtime. The API process does not run migrations automatically. Migration 014 provides the Dedicated Server registry used by the heartbeat eligibility check; migration 015 adds encrypted idempotent issuance persistence.
+Apply migrations 001–021 in order before starting the runtime. Migration 021 adds the `admission` action to the shared session/account/client rate-limit bucket constraint. The API process does not run migrations automatically. Migration 014 provides the Dedicated Server registry used by the heartbeat eligibility check; migration 015 adds encrypted idempotent issuance persistence.
 
 ## Remaining work
 
