@@ -64,6 +64,11 @@ Required work:
 
 ### Stage 2 — Establish Dedicated Server identity and one-time admission
 
+**First sub-slice:** [Draft PR #7](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/7) adds a separate admission workload credential for each process generation. Registration creates generation 1 and returns a raw credential once; PostgreSQL stores only its SHA-256 digest. An orchestrator-only rotation endpoint atomically increments the generation and replaces the digest without changing the independent heartbeat credential. Termination clears the admission credential digest.
+
+PR #7 is Draft. CI has not yet started or been confirmed. This sub-slice does **not** yet switch the redemption endpoint to process credentials, bind signed grants to a generation, or atomically compare the current generation during grant consumption. Stage 2 remains incomplete.
+
+
 - Create an authenticated enrollment path for an orchestrator to register a server process against a PSZ instance and provider resource.
 - Give each process generation a separately scoped workload credential with rotation and revocation. Do not reuse heartbeat credentials for admission redemption.
 - Add process-generation/fencing checks so an old or replaced process cannot continue acting as the current match server.
@@ -134,6 +139,6 @@ No production secrets, provider accounts, cloud resources, billing or deployment
 
 ## Immediate next implementation slice
 
-Complete and verify the **Stage 1 player-facing session-authenticated issuance route**. Persistence/idempotency and encrypted response recovery already exist on `main`; the remaining route must use the authenticated PSZ session as canonical account authority, read the verified linked Steam identity and active allocation, enforce build/protocol compatibility, apply CSRF/Bearer rules and shared rate limits, and reuse the existing idempotent issuer.
+Keep Stage 1 in [Draft PR #6](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/6) pending review/merge; its CI run #732 passed. In parallel, complete Stage 2 process fencing: switch redemption to the current process-scoped admission credential, add `server_process_generation` to signed grant claims, and compare that generation atomically in the PostgreSQL consume transaction. Do not claim server process fencing until the redemption integration and concurrency/replacement tests pass.
 
 Keep PR #5 separate from production runtime changes. Do not merge the research branch automatically.
