@@ -60,7 +60,7 @@ The body must be exactly {}. Termination is allowed only when:
 
 Expired allocation and reservation rows are transitioned to expired inside the same transaction. The server row is locked, so new allocations and reservation issuance serialize against termination. Successful termination sets status terminated and replaces the stored heartbeat-token digest, invalidating the prior heartbeat bearer. Repeating a successful termination is idempotent.
 
-The orchestrator must only stop/delete the provider resource after receiving 200 terminated. This endpoint changes registry state; it does not stop the provider VM itself.
+The registry transition and a `terminate_server` provider operation are committed atomically in one PostgreSQL transaction. The raw provider action is performed later by a leased outbox worker, outside the database transaction. The endpoint returns 202 `termination_queued` with an operation ID while provider work is pending; it returns 200 `terminated` only when the corresponding provider operation is already completed. A dead-lettered operation returns 503 `PROVIDER_TERMINATION_REQUIRES_OPERATOR`. The API itself never calls a provider SDK.
 
 ## Reservation/termination race protection
 
@@ -75,7 +75,9 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 ## Status and error behavior
 
 - 201: server registered; raw heartbeat credential returned once.
-- 200: stale sweep completed, server drained, or server terminated.
+- 200: stale sweep completed, server drained, or provider termination already confirmed by the outbox.
+- 202: provider termination durably queued; operation ID is returned for tracking.
+- 503 `PROVIDER_TERMINATION_REQUIRES_OPERATOR`: provider termination exhausted its retry policy and requires an explicit operator retry.
 - 400: malformed body or registration fields.
 - 401/403: missing/invalid HMAC or missing permission.
 - 404: unknown server ID/route.
@@ -83,6 +85,20 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 - 409 SERVER_NOT_DRAINED: termination requested before drain/offline.
 - 409 SERVER_STILL_IN_USE: active players, allocations or reservations remain.
 - 503: registry/database operation unavailable; internal errors are not returned.
+
+### Retry a dead-lettered provider operation
+
+POST /internal/provider-operations/{operationId}/retry
+
+The body must be exactly {} and the caller needs server:maintenance. This operation requeues only a dead-lettered item, resets its attempt counter, and preserves the same operation ID. A completed, pending or currently leased item cannot be requeued through this route. Operators must first inspect the provider's actual resource state. The provider adapter must treat repeated termination for the same operation ID as idempotent, including the case where the provider resource is already absent.
+
+## Durable provider operation outbox
+
+Migration 016 creates provider_operations. A successful registry termination and insertion of the provider termination operation happen in the same PostgreSQL transaction. This prevents a crash between committing the server state and recording the provider action.
+
+Workers claim bounded batches with FOR UPDATE SKIP LOCKED and a per-operation lease. Expired leases can be reclaimed by another worker. Completion and failure require the current lease token and an unexpired lease, preventing a stale worker from acknowledging work claimed by another worker. Failures store only a bounded error code, never raw provider responses or secrets. Retry delay grows exponentially from five seconds and is capped at one hour; after 12 failed attempts the item enters dead_letter. The operator retry route explicitly resets attempts after external inspection.
+
+The worker calls a provider-neutral adapter contract. It sends operationId as the provider idempotency key. A worker crash after the provider accepted termination but before PostgreSQL acknowledgement can cause the same operation to be delivered again; exactly-once external side effects cannot be guaranteed by PostgreSQL alone, so the selected provider adapter must implement idempotent termination/reconciliation by operationId and providerServerId.
 
 ## Maintenance scheduling
 
@@ -95,11 +111,11 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 
 ## Deployment requirements not yet completed
 
-- Select and integrate a hosting provider API.
+- Select and integrate a hosting provider API and implement `DedicatedServerProviderAdapter.terminateServer` with provider-side idempotency/reconciliation.
 - Store the orchestrator HMAC key and each returned heartbeat token in a secret manager.
 - Provision Dedicated Server images/builds and securely inject server identity and heartbeat token.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
-- Add provider termination acknowledgement and idempotent reconciliation.
+- Run the outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
 - Implement heartbeat and graceful drain in the Unreal Dedicated Server process.
 - Test with a real provider-created server and production TLS/network policy.
 
