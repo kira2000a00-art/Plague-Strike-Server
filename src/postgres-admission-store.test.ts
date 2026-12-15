@@ -34,6 +34,26 @@ test(
       await pool.query(reservationMigration);
       const store = new PostgresAdmissionStore(pool);
       const now = Math.floor(Date.now() / 1000);
+
+      await t.test("reservation creation is protected by a unique allocation request ID", async () => {
+        const command = {
+          reservationId: "reservation-allocation-1",
+          allocationRequestId: "allocator-request-1",
+          accountId: "psz-account-allocation",
+          matchId: "match-allocation",
+          serverInstanceId: "PS-ALLOC-1",
+          expiresAtSeconds: now + 120,
+        };
+        assert.deepEqual(await store.createReservation(command), { status: "created" });
+        assert.deepEqual(await store.createReservation({
+          ...command, reservationId: "reservation-allocation-duplicate",
+        }), { status: "allocation_request_conflict" });
+        const rows = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(rows.rows[0]?.count, 1);
+      });
       const base: ConsumeGrantCommand = {
         grantId: "jti-concurrent-001",
         accountId: "psz-account-1",
