@@ -72,7 +72,7 @@ Before implementing the endpoint, define a data inventory and a deletion/retenti
 - support requests and operational audit records;
 - data held by any analytics, hosting or other processors.
 
-Delete or de-identify data that must be removed. Retain only records with a documented legal, security, fraud-prevention or operational basis, for a defined period, and disclose those exceptions in the Privacy Policy. Where a processor holds account data, send and track the corresponding deletion request.
+Delete or de-identify data that must be removed. Retain only records with a documented legal, security, fraud-prevention or operational basis, for a defined period, and disclose those exceptions in the Privacy Policy. Where a processor holds account data, send and track the corresponding deletion request. Community-operated Dedicated Servers may hold separate local ban lists, player identifiers, reports or appeals outside PSZ-controlled infrastructure. Before launch, define the operators' roles, what records they may retain, how a deletion request is routed to them, and what PSZ can or cannot erase centrally; do not promise that deleting a PSZ account erases third-party server records automatically.
 
 ### Server workflow requirements
 
