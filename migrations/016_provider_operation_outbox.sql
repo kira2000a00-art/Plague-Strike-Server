@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS provider_operations (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   completed_at TIMESTAMPTZ,
   CONSTRAINT provider_operations_lease_consistency CHECK (
-    (status = 'processing' AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
-    OR (status <> 'processing' AND locked_by IS NULL AND locked_until IS NULL)
+    (status = 'processing' AND worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
+    OR (status <> 'processing' AND worker_id IS NULL AND locked_by IS NULL AND locked_until IS NULL)
   ),
   CONSTRAINT provider_operations_completion_consistency CHECK (
     (status = 'completed' AND completed_at IS NOT NULL)
