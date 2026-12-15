@@ -31,6 +31,8 @@ export interface ServerEnvironment {
   admissionTokenEncryptionKey: Uint8Array;
   matchmakerServiceKeyId: string;
   matchmakerServiceSecret: string;
+  serverOrchestratorServiceKeyId?: string;
+  serverOrchestratorServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
   dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
@@ -118,6 +120,20 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(matchmakerServiceKeyId)) {
     throw new Error("MATCHMAKER_SERVICE_KEY_ID has an invalid format.");
   }
+  const orchestratorKeyIdRaw = env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID?.trim();
+  const orchestratorSecretRaw = env.SERVER_ORCHESTRATOR_SERVICE_SECRET?.trim();
+  if (Boolean(orchestratorKeyIdRaw) !== Boolean(orchestratorSecretRaw)) {
+    throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET must be configured together.");
+  }
+  if (orchestratorKeyIdRaw && !/^[A-Za-z0-9._-]{1,64}$/.test(orchestratorKeyIdRaw)) {
+    throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID has an invalid format.");
+  }
+  if (orchestratorKeyIdRaw && orchestratorKeyIdRaw === matchmakerServiceKeyId) {
+    throw new Error("Server orchestrator and matchmaker service key IDs must be unique.");
+  }
+  if (orchestratorSecretRaw && Buffer.byteLength(orchestratorSecretRaw, "utf8") < 32) {
+    throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 UTF-8 bytes.");
+  }
   let dedicatedServerServiceKeys: DedicatedServerServiceKey[] = [];
   const dedicatedKeysRaw = env.DEDICATED_SERVER_SERVICE_KEYS_JSON?.trim();
   if (dedicatedKeysRaw) {
@@ -127,7 +143,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     if (!Array.isArray(parsed) || parsed.length > 256) {
       throw new Error("DEDICATED_SERVER_SERVICE_KEYS_JSON must be an array with at most 256 entries.");
     }
-    const seenKeyIds = new Set<string>([matchmakerServiceKeyId]);
+    const seenKeyIds = new Set<string>([matchmakerServiceKeyId, ...(orchestratorKeyIdRaw ? [orchestratorKeyIdRaw] : [])]);
     dedicatedServerServiceKeys = parsed.map((entry, index) => {
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
         throw new Error(`DEDICATED_SERVER_SERVICE_KEYS_JSON[${index}] must be an object.`);
@@ -182,6 +198,10 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     ),
     matchmakerServiceKeyId,
     matchmakerServiceSecret: secret(env, "MATCHMAKER_SERVICE_SECRET"),
+    ...(orchestratorKeyIdRaw && orchestratorSecretRaw ? {
+      serverOrchestratorServiceKeyId: orchestratorKeyIdRaw,
+      serverOrchestratorServiceSecret: orchestratorSecretRaw,
+    } : {}),
     serverHeartbeatMaxAgeSeconds: positiveInteger(
       env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
       "SERVER_HEARTBEAT_MAX_AGE_SECONDS", 5, 3600,
