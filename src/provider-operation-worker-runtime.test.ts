@@ -101,6 +101,43 @@ test("worker backs off after database errors and exits cleanly when shutdown is 
   assert.ok(logs.some(entry => entry.event === "provider_worker_stopped"));
 });
 
+test("worker reports degraded health on cycle failure and recovers after a successful cycle", async () => {
+  const controller = new AbortController();
+  const healthStates: Array<{ health: string; errorCode?: string }> = [];
+  let claims = 0;
+  await runProviderOperationWorker({
+    config,
+    signal: controller.signal,
+    workerRegistry: {
+      async start() {},
+      async heartbeat(_workerId, health, errorCode) {
+        healthStates.push({ health, ...(errorCode ? { errorCode } : {}) });
+        if (health === "healthy" && healthStates.some(state => state.health === "degraded")) {
+          controller.abort();
+        }
+      },
+      async stop() {},
+    },
+    store: {
+      async claim() {
+        claims += 1;
+        if (claims === 1) throw new Error("database unavailable");
+        return [];
+      },
+      async complete() { return true; },
+      async fail() { return "retry_scheduled" as const; },
+      async getSummary() { return summary(); },
+    },
+    provider: { async terminateServer() {} },
+  });
+
+  assert.deepEqual(healthStates, [
+    { health: "degraded", errorCode: "worker_cycle_failed" },
+    { health: "healthy" },
+  ]);
+  assert.equal(claims, 2);
+});
+
 test("worker rejects lease settings that cannot cover operation timeout", async () => {
   const controller = new AbortController();
   await assert.rejects(runProviderOperationWorker({
