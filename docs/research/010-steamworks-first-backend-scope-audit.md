@@ -211,3 +211,92 @@ This is a prototype-first recommendation, not a final vendor commitment. We have
 - Agones GameServerAllocation: https://agones.dev/site/docs/reference/gameserverallocation/
 
 **Pricing snapshot note:** public prices are dynamic and may change. All figures above were read on 2026-12-15; re-check the vendor's pricing page and written quote before any spending decision.
+
+
+## Cross-platform PC / Android / iOS findings — researched 2026-12-15
+
+### Confirmed platform facts
+
+- UE 5.8 exposes an Online Subsystem EOS plugin in its plugin/API documentation. The EOS SDK itself has official Android and iOS integration guides. This establishes platform availability at SDK/plugin level, not a tested UE 5.8 shipping integration.
+- Epic's EOS Game Services Connect flow supports external identity providers including Steam, Google and Apple. Epic states that players do not need an Epic Games account to use EOS Game Services. This can provide a shared EOS Product User ID (PUID) for linked identities across platforms.
+- EOS multiplayer services are platform-agnostic by default; Epic describes Lobbies and Sessions as cross-platform services.
+- Epic specifically states that games using dedicated servers must use EOS Sessions; dedicated servers cannot use EOS Lobbies. Lobbies may still be useful for pre-match party/group UX, while the actual dedicated match uses a Session.
+- EOS Social Overlay is not available on Android or iOS. The game must supply its own mobile friends/party/invite UI and call the relevant EOS SDK APIs.
+- Unreal Steam Online Subsystem documentation lists Windows, macOS and Linux as supported platforms. UE 5.8 Steam Sockets documentation says builds outside those operating systems strip Steam Sockets and fall back to Unreal's standard network protocol. Therefore Steam Sockets must not be the only transport configured for Android/iOS clients.
+- UE 5.8 Android requirements page lists Android 8+, 64-bit ARM devices, Android SDK target 35 (minimum compile target 34), NDK r27c and OpenJDK 21. The UE 5.8 iOS requirements page lists iOS/iPadOS 17+ SDK target and requires a compatible macOS/Xcode toolchain. These are toolchain/device baselines, not a promise that every phone will run the game at acceptable performance.
+
+### Account model: important distinction
+
+The user's preferred experience is one persistent Plague-Strike Zombie identity across Steam PC and mobile, without a separate Epic Games account requirement.
+
+EOS Connect can link a Steam identity on PC with Google or Apple identity on mobile and resolve them to one EOS PUID, provided the title configures the identity providers and implements the account-linking flow correctly. This is a documented route to cross-platform progression and sessions.
+
+However, this is **not the same as a Steam-only account on mobile**. Mobile users would authenticate with a supported mobile identity provider (for example Apple or Google), then link it to the same EOS game identity used by the Steam player. A pure Steam-only login experience on iOS/Android has not been proven by the sources reviewed here. Do not promise that Steamworks mobile authentication is available as it is on desktop. If the product requirement remains literally "Steam account only, no Apple/Google/EOS-linked identity", obtain Valve confirmation and prototype a supported mobile web/OpenID or other authorized flow before committing.
+
+No Epic Games account is required for the EOS Game Services Connect route described by Epic; do not accidentally design this as mandatory Epic account registration.
+
+### Matchmaking, parties and dedicated-server flow
+
+Recommended responsibility split for a cross-platform release:
+
+1. EOS Connect authenticates the platform identity and maps linked Steam / Google / Apple identities to the game's EOS PUID.
+2. EOS Lobby can represent a cross-platform pre-match party if required. Because the Social Overlay is absent on mobile, implement the party UI in PSZ itself.
+3. EOS Session represents the actual dedicated-server match. The dedicated server remains authoritative for gameplay. The Session should carry the server join information and match metadata required by the clients.
+4. A dedicated hosting provider or our own control plane starts and allocates the server process. EOS Sessions do not provision cloud compute.
+5. Our backend remains only where PSZ-specific authority is required: global sanctions, ranked queue/party policy if not covered by selected EOS services, account-link recovery/support, canonical records/progression if not delegated to EOS, and trusted hosting orchestration if we own that responsibility.
+
+Do not use EOS P2P/listen-server functionality for official matches. The existence of EOS P2P does not change the product requirement for dedicated authoritative servers.
+
+### Network transport decision
+
+- Keep the standard Unreal IP/UDP Dedicated Server path as the cross-platform baseline candidate. It is not dependent on Steamworks being present on mobile.
+- Steam PC may use Steam's platform services and may use Steam Sockets/SDR where appropriate, but this must not be assumed to work for mobile clients.
+- EOS SDK includes cross-platform online services, but do not assume that configuring EOS Sessions automatically solves all dedicated-server transport, firewall, NAT, relay, or hosting concerns. Validate the exact client-to-server transport and public UDP path.
+- Ask Valve whether the PSZ mobile clients can be eligible for Steam Datagram Relay using the required non-Steam access arrangement. Until written confirmation and a real test, treat this as unavailable for mobile.
+
+### Mobile UX / platform caveats
+
+- Since EOS Social Overlay is unavailable on Android/iOS, friend search, friend lists, invites, party membership, cross-platform join flows and relevant error states need an in-game UI.
+- Do not duplicate Steam's native PC social UI unnecessarily. Use Steam's native UI on PC where it is reliable, and bridge to a common party/session model only where cross-platform parties require it.
+- Epic's documentation notes platform-specific crossplay restrictions and requires the game/server to enforce compatibility at join time. PSZ must validate platform eligibility and crossplay preference server-side if we expose such settings.
+- Voice chat must be evaluated separately; do not assume mobile EOS voice is fully production-ready merely because the SDK supports mobile. Test audio permissions, background/foreground transitions, Bluetooth routing, interruptions and device matrix.
+
+### UE 5.8 mobile build constraints
+
+- Android UE 5.8 toolchain baseline found in Epic documentation: Android 8+, 64-bit ARM; target SDK 35 recommended / SDK 34 minimum for compilation; NDK r27c; OpenJDK 21.0.3; Android Studio Koala 2024.1.2 Patch 1. Validate the exact toolchain bundled/recommended for the pinned UE 5.8 build before setup.
+- iOS UE 5.8 requires a Mac and Xcode toolchain; the current requirements page lists iOS/iPadOS 17+ target SDK, macOS Sequoia 15.x, Xcode 26.1.1 and base SDK 26. This means the planned Windows development PC alone is not sufficient to produce the final iOS App Store build. A Mac build machine or suitable remote Mac build service will be required.
+- Mobile quality must be profiled on physical low/mid/high tier devices. A successful package build does not prove acceptable FPS, thermals, battery use, memory stability or network behavior.
+
+### Prototype gates before architecture is frozen
+
+1. Confirm exact UE 5.8 plugin availability and buildability for OSS EOS / EOS SDK on Windows, Android and iOS. Record engine/plugin versions and any required source patches.
+2. Build one small UE 5.8 test client for Windows and Android, plus iOS when a Mac build environment is available.
+3. Implement EOS Connect login using Steam on Windows and Google/Apple on mobile; link both to the same EOS PUID and verify that the same test profile/progression is resolved on each device.
+4. Test cross-platform party creation/invite/join using our own UI on mobile (no Social Overlay dependency).
+5. Create an EOS Session for a Linux Dedicated Server and verify clients from all three platforms can discover/join the same authoritative match.
+6. Validate standard UDP transport, firewall/NAT behavior, reconnect, packet loss and regional latency. Do not use player-hosted P2P as a fallback.
+7. Test crossplay restrictions and server-side admission checks.
+8. Test mobile voice separately; if unreliable or not needed at launch, ship text/ping party communication first rather than block crossplay on voice.
+9. Only after these tests decide which Steam/EOS/native platform interfaces and custom backend modules remain.
+
+### Current recommendation
+
+For the intended PC + Android + iOS crossplay, EOS Connect + EOS Sessions is now a strong candidate for the shared cross-platform identity/session layer, while Steamworks remains the native PC platform integration. Use the standard Unreal UDP Dedicated Server path as the cross-platform transport baseline candidate. Keep the PSZ backend small and game-specific.
+
+This recommendation is **not yet a final implementation decision**: UE 5.8 builds, identity linking, EOS Session-to-Dedicated-Server join, mobile performance and live cross-platform networking have not been tested. The exact Steam-only mobile login preference also remains unresolved; EOS Connect can share a linked Steam/Google/Apple identity but does not magically turn the mobile app into a Steamworks desktop client.
+
+### Official references reviewed
+
+- Epic — UE 5.8 OnlineSubsystemEOS API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemEOS?application_version=5.8
+- Epic — UE 5.8 Steam Sockets: https://dev.epicgames.com/documentation/unreal-engine/using-steam-sockets-in-unreal-engine
+- Epic — UE 5.8 Android requirements (5.8 row): https://dev.epicgames.com/documentation/unreal-engine/android-development-requirements-for-unreal-engine
+- Epic — UE 5.8 iOS requirements (current page identifies UE 5.8): https://dev.epicgames.com/documentation/unreal-engine/ios-ipados-and-tvos-development-requirements-for-unreal-engine
+- Epic — EOS Identity Provider Management: https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/identity-provider-management
+- Epic — EOS Overview / Connect / Game Services: https://dev.epicgames.com/docs/epic-online-services/eos-overview
+- Epic — EOS Crossplay Introduction: https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/crossplay/crossplay-introduction
+- Epic — EOS Crossplay Restrictions / mobile overlay caveat: https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/crossplay/crossplay-restrictions
+- Epic — EOS Lobbies and Sessions; dedicated server uses Sessions: https://dev.epicgames.com/docs/epic-online-services/multiplayer/lobbies-and-sessions/lobbies-and-sessions-introduction
+- Epic — EOS SDK for Android: https://dev.epicgames.com/docs/epic-online-services/platforms/android
+- Epic — EOS SDK for iOS: https://dev.epicgames.com/docs/epic-online-services/platforms/i-os
+
+**Cross-platform research status:** official documentation reviewed; no UE 5.8 multi-platform build, account-link test, mobile session test or dedicated-server crossplay test has been run.
