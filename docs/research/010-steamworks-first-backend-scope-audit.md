@@ -2882,3 +2882,340 @@ Section status: research/design only. No workflow, game repository, build runner
 - GitHub — Manage deployments: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments
 - Docker — GitHub Actions cache: https://docs.docker.com/build/ci/github-actions/cache
 - Sigstore — Signing containers with keyless OIDC: https://docs.sigstore.dev/cosign/signing/signing_with_containers/
+
+
+---
+
+## 21. Unified release manifest, platform build identity and client/server compatibility policy
+
+### A. Objective and governing rule
+
+PSZ needs one release-control plane across Windows/Steam, Android, iOS, Linux Dedicated Server and PSZ Backend, while retaining separate platform-specific binaries and distribution channels.
+
+The shared release identity must not imply that all platforms ship simultaneously or share the same binary. Store review, staged rollout and client installation timing are outside PSZ's direct control.
+
+Core rule:
+- A release manifest describes an approved set of compatible artifacts.
+- Every installed client reports its actual platform build and compatibility identifiers.
+- Every server reports its actual server build, protocol and content compatibility identifiers.
+- PSZ Backend/matchmaker selects only an explicitly allowed client/server combination.
+- The Dedicated Server independently validates the authenticated player's assigned match and protocol before admission.
+- Unknown, revoked, unsupported or mismatched versions fail closed for new official matches.
+
+Do not use a marketing version string (for example, 1.2.0) as the sole compatibility or security control.
+
+### B. Version dimensions
+
+Use separate identifiers with non-overlapping meanings:
+
+1. release_id: immutable PSZ release-catalog identifier shared by a coordinated release train.
+2. client_semver: user-facing application version (SemVer-style, e.g. 1.2.0); not a security credential.
+3. platform_build_id: platform-specific immutable build identifier:
+   - Steam: Steam AppID + branch + Steam BuildID, plus source commit/build manifest.
+   - Android: package name + versionCode + versionName + artifact hash.
+   - iOS: bundle identifier + CFBundleShortVersionString + CFBundleVersion + App Store build identity where available.
+4. server_build_id: immutable Linux Dedicated Server build identity.
+5. server_image_digest: exact OCI image digest deployed for that server build.
+6. protocol_id: explicit PSZ gameplay wire-protocol identifier; exact-match by default.
+7. protocol_compatibility_group: optional reviewed compatibility group only if compatibility tests prove multiple protocol builds interoperable.
+8. content_schema_id: version for replicated gameplay/content data structures and serialization semantics; separate from cosmetic asset package version.
+9. backend_api_contract: declared minimum and maximum supported backend API contract versions, or a single exact contract version if ranges cannot be safely supported.
+10. feature_capabilities: explicit capability identifiers, not arbitrary client claims. Backend derives trusted capability policy from registered build metadata.
+11. engine_build: exact UE version/changelist and build configuration for diagnostics and reproducibility.
+12. source_commit, artifact_sha256, toolchain_id, built_at, provenance/attestation reference.
+
+Platform-native identifiers are not interchangeable:
+- Steam BuildID is not the PSZ release ID or gameplay protocol ID.
+- Android versionCode is a store update ordering value, not a network protocol.
+- iOS build number is not a server compatibility guarantee.
+- Container digest identifies the exact server image, not the client/server protocol.
+- EOS PUID/session ID and SteamID are identity/session references, not build identifiers.
+
+### C. Canonical release manifest
+
+Proposed conceptual JSON document (schema must be versioned and validated before implementation):
+
+\`\`\`json
+{
+  "manifest_schema": 1,
+  "release_id": "psz-release-2027-0001",
+  "channel": "production",
+  "release_state": "approved",
+  "created_at": "2027-01-15T12:00:00Z",
+  "artifacts": {
+    "windows_steam": {
+      "app_id": "<configured Steam AppID>",
+      "branch": "public",
+      "steam_build_id": "<Steam BuildID>",
+      "client_version": "1.0.0",
+      "source_commit": "<full commit SHA>",
+      "artifact_sha256": "<hash>"
+    },
+    "android": {
+      "package_name": "<configured application ID>",
+      "version_code": "<integer>",
+      "version_name": "1.0.0",
+      "artifact_sha256": "<hash>"
+    },
+    "ios": {
+      "bundle_id": "<configured bundle ID>",
+      "version": "1.0.0",
+      "build_number": "<build number>",
+      "artifact_sha256": "<hash>"
+    },
+    "linux_server": {
+      "server_build_id": "<immutable build ID>",
+      "image_digest": "sha256:<digest>",
+      "engine_build": "UE-5.8-<exact changelist>",
+      "source_commit": "<full commit SHA>",
+      "artifact_sha256": "<hash>"
+    }
+  },
+  "compatibility": {
+    "protocol_id": "psz-net-1",
+    "protocol_compatibility_group": "psz-net-1",
+    "content_schema_id": "psz-content-1",
+    "backend_api_min": 1,
+    "backend_api_max": 1,
+    "minimum_client_builds": {
+      "windows_steam": "<registered build identity>",
+      "android": "<registered build identity>",
+      "ios": "<registered build identity>"
+    },
+    "allowed_server_builds": ["<registered server build identity>"]
+  },
+  "rollout": {
+    "matchmaking_enabled": false,
+    "minimum_client_policy": "block_unsupported",
+    "regions": [],
+    "cohort": "internal"
+  }
+}
+\`\`\`
+
+All placeholder values above are illustrative and are not real PSZ AppIDs, package IDs, build numbers, hashes or release decisions. Production manifest must be generated by trusted release automation, validated against a strict schema, signed/attested, stored immutably and referenced by digest.
+
+### D. Compatibility matrix and admission rules
+
+Backend maintains an explicit compatibility matrix rather than inferring compatibility from version ordering.
+
+At minimum, evaluate:
+- platform and registered platform build;
+- client protocol ID and compatibility group;
+- client content schema;
+- server build ID, server protocol and server content schema;
+- backend API contract;
+- required feature capabilities;
+- release state and revocation status;
+- region/mode availability.
+
+Default policy:
+- Exact protocol match.
+- Exact content schema match where replicated data or gameplay semantics can differ.
+- Backend API contract must fall inside the server/client-supported range.
+- Only server builds explicitly approved for the requested release/channel can receive new matches.
+- Unknown build IDs are rejected for official matchmaking.
+- A client-supplied version string is telemetry only until verified against trusted platform/build evidence or registered client attestation. Never treat a freely editable client string as proof of a genuine binary.
+- Client cannot choose its server build, protocol group, match ID, region entitlement or compatibility override.
+- Dedicated Server receives a server-scoped trusted allocation and validates the protocol/build and one-time admission grant itself; Backend compatibility approval does not replace server-side admission checks.
+
+Do not introduce broad backward compatibility preemptively. Add a compatibility-group exception only after automated integration tests cover every supported client/server pair and a release owner explicitly approves it.
+
+### E. Release states and lifecycle
+
+Proposed release state machine:
+- DRAFT: manifest being assembled; no matchmaking.
+- BUILT: artifacts and hashes exist; not yet security/test approved.
+- VERIFIED: build provenance, checksums, SBOM/security checks and required test evidence passed.
+- STAGING: deployed to test environment; no public production assignment.
+- APPROVED: authorized for production rollout but not necessarily enabled in every region.
+- CANARY: limited production cohort/region receives new matches.
+- ACTIVE: approved for normal new-match assignment.
+- PAUSED: no new assignments; existing matches may finish if safe.
+- DEPRECATED: replacement exists; no new matches except explicitly grandfathered policy.
+- REVOKED: security/critical integrity issue; no new admission, with explicit active-match response policy.
+- RETIRED: no longer supported or deployed.
+
+Every transition must be authorized, timestamped, reason-coded and append-only audited. A release cannot jump from DRAFT directly to ACTIVE. A revoked server build must not re-enter service merely because an old image digest is still available.
+
+### F. Rollout by distribution channel
+
+#### Steam / Windows
+- Use Steam branches for internal, closed beta and public release channels.
+- Steam branch identifies a distribution track; Steam BuildID identifies the build set live on that branch.
+- PSZ release catalog separately maps the Steam BuildID to client protocol, content schema, server build and Backend contract.
+- Promote a tested build to the public branch only after release approval.
+- Steam branch selection is a distribution mechanism, not a matchmaking compatibility policy.
+
+Valve documents public/private branches and notes that a build must be manually set live on the default branch. Steam's ISteamApps exposes beta branch BuildID information.
+
+#### Android / Google Play
+- Use internal/closed testing before production.
+- For subsequent app updates, use staged rollout where appropriate and monitor crash/ANR and feedback.
+- Google Play can halt a staged rollout; users already receiving a release may remain on that version.
+- First production release does not support staged rollout in the same way as an update.
+- PSZ Backend must continue supporting the old client only while its compatibility entry remains approved; once disabled, unsupported clients are blocked from new official matches with a clear update-required response.
+
+#### iOS / App Store
+- Use TestFlight/internal testing before App Store release.
+- Apple phased release for app updates is a seven-day schedule for automatic updates: 1%, 2%, 5%, 10%, 20%, 50%, 100%.
+- Users can manually download the update during phased release, so actual installed versions will not follow a strict cohort boundary.
+- Apple permits pausing phased release for up to 30 days; this is a store distribution control, not a server-side rollback.
+- PSZ must tolerate old and new approved clients coexisting during the rollout window, or deliberately block the old version after a communicated cutoff.
+
+Store staged rollout percentages are not reliable PSZ canary cohorts for matchmaker assignment. PSZ canary policy must be based on the actual registered client build/version and server allocation; store rollout and backend rollout are separate controls.
+
+### G. Rollout sequence and gates
+
+Proposed controlled rollout:
+1. Build all intended artifacts and generate the release manifest.
+2. Verify hashes, provenance/signature, SBOM, vulnerability scan and source/toolchain identity.
+3. Run automated protocol compatibility matrix tests against candidate clients and server.
+4. Deploy candidate server image to staging and complete real client/server smoke matches.
+5. Release platform clients to internal/test channels.
+6. Enable a small PSZ-controlled canary cohort/region for new matches, using only the exact tested manifest.
+7. Monitor server crash rate, failed joins, handshake failures, tick stability, latency, packet loss, backend errors, result persistence and disconnect rate.
+8. Pause rollout on predefined thresholds; stop new matches on the failing server build.
+9. Expand cohort/regions only after a review gate.
+10. Promote the same verified server image digest; do not rebuild between staging and production.
+11. Mark previous release deprecated after its supported client population and active matches are drained.
+12. Retire old artifacts only after retention and rollback windows expire.
+
+The actual canary percentages and thresholds are not chosen in this audit. They must be based on expected population and observed telemetry, not invented fixed numbers.
+
+### H. Version mismatch behavior
+
+Define machine-readable rejection reasons:
+- CLIENT_BUILD_UNKNOWN
+- CLIENT_BUILD_REVOKED
+- CLIENT_UPDATE_REQUIRED
+- PROTOCOL_MISMATCH
+- CONTENT_SCHEMA_MISMATCH
+- SERVER_BUILD_NOT_APPROVED
+- BACKEND_API_INCOMPATIBLE
+- RELEASE_PAUSED
+- REGION_NOT_ENABLED
+
+Client-facing UI should translate these into concise localized messages and, where available, open the relevant official store update page. Do not expose internal security rules, secrets, full server topology or anti-cheat details.
+
+Before match admission:
+- Backend checks client build registration and policy.
+- Matchmaker chooses an explicitly compatible server build.
+- Reservation/grant binds account, match, server, release, protocol and expiry.
+- Dedicated Server verifies the grant and its own allocation, then checks protocol/build compatibility before spawning a player.
+- If any required metadata is missing or contradictory, reject admission; never silently downgrade protocol or fall back to P2P/listen-server.
+
+During an active match:
+- Do not hot-swap server binary or mutate protocol.
+- Keep the match on its assigned immutable server build if it remains safe.
+- If the build is revoked for a critical security/integrity issue, execute the documented emergency cancellation/evacuation policy rather than pretending the match can safely continue.
+
+### I. Rollback and compatibility retention
+
+Server/backend rollback:
+- Stop assigning new matches to the bad server build.
+- Route new matches to the previous approved server image digest and compatible release manifest.
+- Preserve active matches where safe.
+- Do not automatically roll back destructive database migrations; use expand/contract schema changes and backward-compatible API windows.
+- Retain prior signed manifests, SBOMs, image digests and provenance records.
+
+Client rollback:
+- Steam users may use an approved beta branch only if deliberately published and supported; do not assume ordinary public users can be silently downgraded.
+- Google Play and Apple App Store rollouts can be halted/paused, but an already-installed client is not automatically reverted to an older version.
+- A client hotfix requires a new store build and review/distribution process.
+- Backend may temporarily continue to allow a previous client build only if its protocol/security policy remains approved.
+- If old client build is unsafe or incompatible, block new official matches and show an update-required message; never weaken server admission to accommodate it.
+
+### J. Backend data model and API design (proposed, not implemented)
+
+Potential tables/entities:
+- release_manifests: immutable manifest identity, schema version, digest, signature/provenance reference, state, created/approved/revoked timestamps.
+- release_artifacts: platform, artifact type, platform-native build ID, source commit, artifact hash, image digest, protocol/content/backend compatibility fields.
+- release_compatibility_rules: explicit client-build/server-build compatibility relation, region/mode, effective time, approval/revocation.
+- release_rollouts: manifest, channel, region/cohort, percentage or explicit allowlist, state, start/pause/resume/end.
+- release_deployments: provider deployment ID, region, server build/image digest, readiness state, rollout linkage.
+- release_audit_events: actor, action, previous/new state, reason, timestamp, immutable metadata.
+- client_build_observations: bounded, privacy-minimized observed build identity and platform; do not use this table as sole proof of binary integrity.
+
+Potential APIs:
+- GET /v1/releases/current?platform=...&channel=... — public-safe latest supported release metadata.
+- POST /v1/releases/client-report — client reports installed version/build for diagnostics; untrusted until validated.
+- Internal authenticated POST /v1/releases/manifests — publish verified manifest.
+- Internal authenticated POST /v1/releases/{id}/approve, /pause, /revoke.
+- Internal authenticated POST /v1/releases/compatibility-rules.
+- Matchmaker-only query for eligible server builds and exact client/server compatibility.
+- Server-authenticated heartbeat includes immutable server build ID, image digest/build manifest ID and protocol ID.
+
+No public API should accept client-supplied arbitrary compatibility overrides. Administrative mutations require privileged role, step-up authentication where available, strict audit and deny-by-default authorization.
+
+### K. Client update enforcement and availability policy
+
+- Client may fetch a signed/public-safe release metadata document to display update availability.
+- Do not build an unrestricted in-game binary updater that downloads and executes arbitrary PC code; use Steam and the official mobile stores for client binaries.
+- Server containers update only through the trusted deployment pipeline and provider control plane.
+- Separate update_recommended from update_required.
+- A client can continue to use non-critical menus/offline/training features where safe, even if it is blocked from official online matches.
+- Critical security revocation may block online access immediately; communicate the reason without disclosing exploit details.
+- Do not promise instant store updates: store review, staged rollout and user update settings create version skew.
+
+### L. Required tests and acceptance criteria
+
+Manifest:
+- Reject missing/unknown schema versions, duplicate artifact identities, malformed hashes, mutable image tags, invalid protocol IDs and unsigned/untrusted manifests.
+- Verify manifest signature/provenance and every artifact hash.
+- Ensure the manifest's image digest maps to the expected server build and source commit.
+- Ensure platform-native build identifiers cannot collide across platforms.
+
+Compatibility:
+- Test every allowed client platform/build against every allowed server build.
+- Reject mismatched protocol, content schema, backend API contract, unknown/revoked builds and unsupported region/mode.
+- Verify client-reported strings cannot override trusted build registry.
+- Verify server validates allocation and one-time admission grant independently.
+- Test rollback to previous approved server digest without database schema downgrade.
+- Test active-match handling during pause, deprecation and critical revocation.
+
+Rollout:
+- Steam branch promotion maps to correct Steam BuildID.
+- Android staged rollout halt/resume does not cause unsupported clients to be silently admitted.
+- iOS phased release coexistence is handled; manually updated users are not assumed to follow random automatic-update cohorts.
+- Canary pause stops new assignments while active matches follow policy.
+- Failed readiness/crash/handshake thresholds prevent expansion.
+- Store rollout and PSZ backend rollout remain independently controllable.
+
+Operations:
+- Audit all manifest approvals, compatibility changes, rollouts, pauses, revocations and rollbacks.
+- Ensure no secrets or private endpoints appear in public manifest.
+- Ensure manifest and deployment history are retained for the defined rollback/support window.
+
+### M. Repository-specific status and implementation boundary
+
+Current backend repo has no release manifest/catalog, client build registry, compatibility matrix, rollout controller, release APIs or version admission integration identified in the previous source audits.
+- The existing reservation/admission design can be extended to bind release/protocol/server build metadata, but it does not currently implement this release policy.
+- Current Steam authentication verifies a Steam identity, not a cryptographically trustworthy game binary version.
+- No Android/iOS app identifiers, store build numbers, Steam AppID or production release IDs are configured in the audited repository.
+- No UE client/server build, real protocol matrix test, store staged rollout, App Store phased release, production canary or rollback test has been performed.
+- This section is a design proposal, not an implemented release system.
+
+Implementation order:
+1. Define and validate a versioned release-manifest schema in the future game/release repository.
+2. Generate manifests from the CI pipeline in section 20 and bind every artifact hash/digest to its source commit.
+3. Add immutable backend release catalog and admin-only approval/revocation.
+4. Add explicit client/server compatibility registry and matchmaker selection.
+5. Bind release/protocol/server build fields into reservation grants and server admission.
+6. Add version mismatch response codes and localized client update UI.
+7. Test compatibility matrix across Windows, Android, iOS and Linux server.
+8. Add canary rollout, monitoring, pause and rollback only after reliable telemetry and provider lifecycle controls exist.
+
+Section status: research/design only. No release schema, migration, API, workflow, store release, compatibility enforcement, canary or rollback has been implemented or tested.
+
+### Official references reviewed
+
+- Epic — Network Version and Determining Network Compatibility (FNetworkVersion overrides and compatibility behavior): https://dev.epicgames.com/community/learning/knowledge-base/7yB9/unreal-engine-network-version-and-determining-network-compatibility
+- Epic — UE 5.8 Command-Line Arguments Reference (networkversionoverride reference): https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-command-line-arguments-reference?application_version=5.8
+- Valve — Steamworks Branches (Betas): https://partner.steamgames.com/doc/store/application/branches
+- Valve — ISteamApps (GetBetaInfo / branch BuildID): https://partner.steamgames.com/doc/api/isteamapps
+- Google Play — Prepare and roll out a release: https://support.google.com/googleplay/android-developer/answer/9859348
+- Google Play — Release app updates with staged rollouts: https://support.google.com/googleplay/android-developer/answer/6346149
+- Apple — Release a version update in phases: https://developer.apple.com/help/app-store-connect/update-your-app/release-a-version-update-in-phases
+- Apple — App Store Version Phased Releases API: https://developer.apple.com/documentation/appstoreconnectapi/app-store-version-phased-releases
+- Apple — PhasedReleaseState: https://developer.apple.com/documentation/appstoreconnectapi/phasedreleasestate
