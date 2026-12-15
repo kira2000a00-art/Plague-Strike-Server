@@ -209,5 +209,7 @@ Possible results:
 - `409 LAST_SIGN_IN_IDENTITY`: operation refused; identity remains linked.
 - `404 IDENTITY_NOT_LINKED`: verified provider identity is not linked to this PSZ account.
 - `409 CHALLENGE_INVALID_OR_EXPIRED`: challenge invalid, expired, mismatched or already consumed.
+- `401 PLATFORM_PROOF_INVALID`: the fresh provider proof is invalid or does not match the challenge; restart provider authorization rather than retrying the same proof.
+- `503 PLATFORM_PROVIDER_UNAVAILABLE`: the provider verifier could not complete verification; retry later with bounded backoff.
 
 A challenge is consumed when the last-identity guard or identity-not-linked condition is reached. Start a new challenge for any later attempt. Never implement unlink as a direct DELETE by provider name. The PSZ session remains active after unlink; any future sign-in using that removed provider will no longer resolve to this account unless explicitly linked again.
