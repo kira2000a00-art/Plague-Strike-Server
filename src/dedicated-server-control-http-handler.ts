@@ -138,13 +138,13 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       permission = "server:maintenance";
       action = "sweep";
     } else {
-      const retryMatch = /^\\/internal\\/provider-operations\\/([0-9a-f-]{36})\\/retry$/.exec(route);
+      const retryMatch = /^\/internal\/provider-operations\/([0-9a-f-]{36})\/retry$/.exec(route);
       if (retryMatch && SERVER_ID.test(retryMatch[1]!)) {
         operationId = retryMatch[1]!;
         permission = "server:maintenance";
         action = "retry_operation";
       } else {
-        const serverMatch = /^\\/internal\\/servers\\/([0-9a-f-]{36})\\/(drain|terminate)$/.exec(route);
+        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate)$/.exec(route);
         if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
         serverInstanceId = serverMatch[1]!;
         action = serverMatch[2] as "drain" | "terminate";
