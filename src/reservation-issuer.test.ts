@@ -6,7 +6,7 @@ import type { CreateReservationCommand, CreateReservationResult, ReservationCrea
 import type { ReservationTokenProtector } from "./reservation-token-protector.js";
 
 const identity = { accountId: "psz-account-1", provider: "steam" as const, providerSubject: "76561198000000001" };
-const allocation = { allocationRequestId: "alloc-1", matchId: "match-1", serverInstanceId: "PS-10001" };
+const allocation = { allocationRequestId: "alloc-1", matchId: "match-1", serverInstanceId: "PS-10001", serverProcessGeneration: 1 };
 
 class FakeStore implements ReservationCreationStore {
   records = new Map<string, { fingerprint: string; reservationId: string; protectedToken: string; expiresAtSeconds: number }>();
