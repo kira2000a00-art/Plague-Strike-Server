@@ -108,3 +108,31 @@ test("adds credentialed CORS headers only for exact allowlisted origins", async 
   const serverToServer = await app(new Request("https://api.example/health/live"));
   assert.equal(serverToServer.headers.get("access-control-allow-origin"), null);
 });
+
+test("routes private reservation issuance only when the runtime explicitly provides the handler", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/internal/reservations", {
+    method: "POST",
+  }))).status, 404);
+
+  const appWithReservation = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    reservationIssue: async request => new Response(JSON.stringify({
+      method: request.method,
+      path: new URL(request.url).pathname,
+    }), { headers: { "content-type": "application/json" } }),
+  });
+  const response = await appWithReservation(new Request("https://api.example/internal/reservations", {
+    method: "POST",
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    method: "POST",
+    path: "/internal/reservations",
+  });
+});
