@@ -298,3 +298,48 @@ test("native Apple and Google identity linking uses the authenticated Bearer acc
     assert.deepEqual(await finish.json(), { status: "linked" });
   }
 });
+
+
+test("unlink endpoints require authenticated session, CSRF for cookies, and map last-identity guard", async () => {
+  const calls: string[] = [];
+  const handler = createAccountIdentityLinkHttpHandler({
+    service: {
+      async list() { return []; },
+      async start() { throw new Error("not used"); },
+      async finish() { throw new Error("not used"); },
+      async startUnlink(input) {
+        calls.push("start:" + input.provider + ":" + input.accountId);
+        return {
+          challengeId: "123e4567-e89b-42d3-a456-426614174000",
+          challengeToken: "a".repeat(43),
+          provider: input.provider,
+          steamTicketIdentity: "psz-unlink-123e4567-e89b-42d3-a456-426614174000",
+          providerNonce: null,
+          expiresAt: "2026-01-01T00:05:00.000Z",
+        };
+      },
+      async finishUnlink(input) {
+        calls.push("finish:" + input.provider + ":" + input.accountId);
+        return { status: "last_identity" as const };
+      },
+    },
+    authenticate: async () => session,
+    verifyCsrf: async () => true,
+    rateLimit: { async consume(input) { calls.push("rate:" + input.action); return true; } },
+    allowedOrigins: ["https://game.example"],
+    enabledProviders: ["steam"],
+  });
+  const start = await handler(post("/v1/account-links/unlink-challenges", { provider: "steam" }));
+  assert.equal(start.status, 201);
+  const started = await start.json() as { challengeId: string; challengeToken: string };
+  const finish = await handler(post(
+    "/v1/account-links/unlink-challenges/" + started.challengeId + "/complete",
+    { provider: "steam", challengeToken: started.challengeToken, platformProof: "fresh-ticket" },
+  ));
+  assert.equal(finish.status, 409);
+  assert.deepEqual(await finish.json(), { error: "LAST_SIGN_IN_IDENTITY" });
+  assert.deepEqual(calls, [
+    "rate:start", "start:steam:" + session.accountId,
+    "rate:finish", "finish:steam:" + session.accountId,
+  ]);
+});
