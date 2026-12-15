@@ -50,3 +50,34 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client-16
+          pg_dump --version
+          pg_restore --version
+
+      - name: Back up and restore the disposable CI database
+        env:
+          PGPASSWORD: psz_test_password
+          BACKUP_DIR: ${{ runner.temp }}/psz-backups
+        run: |
+          bash scripts/backup-postgres.sh
+          backup_file="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'psz-*.dump' -print -quit)"
+          test -n "$backup_file"
+          (cd "$BACKUP_DIR" && sha256sum -c "$(basename "$backup_file").sha256")
+          pg_restore --list "$backup_file" >/dev/null
+
+          createdb --host localhost --port 5432 --username psz_test --template template0 psz_restore_test
+          restore_url='postgres://psz_test:psz_test_password@localhost:5432/psz_restore_test'
+          pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+            --dbname="$restore_url" "$backup_file"
+
+          restored_migrations="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
+            --command='SELECT count(*) FROM public.schema_migrations')"
+          test "$restored_migrations" = "13"
+          restored_accounts="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
+            --command="SELECT to_regclass('public.accounts') IS NOT NULL")"
+          test "$restored_accounts" = "t"
+          echo "Backup archive restored and verified in disposable database."
