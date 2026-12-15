@@ -13,7 +13,7 @@ The configured module must export:
 - createDedicatedServerProviderAdapter(): DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>
 - the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<void>
 
-The adapter module is executable code loaded into the worker process. Only deploy code from a controlled, reviewed artifact location. Do not point this variable at a user-writable directory or downloaded/unverified source.
+The adapter module is executable code loaded into the worker process. Its factory receives the worker startup AbortSignal. Only deploy code from a controlled, reviewed artifact location. Do not point this variable at a user-writable directory or downloaded/unverified source.
 
 The provider adapter must:
 - use operationId as the provider idempotency key or equivalent reconciliation key;
