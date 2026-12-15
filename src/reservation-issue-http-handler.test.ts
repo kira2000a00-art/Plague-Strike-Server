@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
+import type { ReservationIssueGatewayRequest } from "./reservation-issue-gateway.js";
 
 const issued = {
   status: "issued" as const,
@@ -20,7 +21,7 @@ test("private HTTP adapter forwards exact method, path, raw body and service aut
   let captured: unknown;
   const handler = createReservationIssueHttpHandler({
     gateway: {
-      async issue(input) {
+      async issue(input: ReservationIssueGatewayRequest) {
         captured = input;
         return issued;
       },
