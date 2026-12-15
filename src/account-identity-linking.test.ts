@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { createAccountIdentityLinkingService, type AccountIdentityLinkStore } from "./account-identity-linking.js";
+
+const accountId = "psz-account-1";
+const sessionBindingHash = "a".repeat(64);
+const challengeId = "123e4567-e89b-42d3-a456-426614174000";
+
+function createHarness(result: { status: "verified"; providerSubject: string } | { status: "invalid" } =
+  { status: "verified", providerSubject: "76561198000000000" }) {
+  const calls: unknown[] = [];
+  const store: AccountIdentityLinkStore = {
+    async createChallenge(challenge) { calls.push({ type: "create", challenge }); },
+    async completeLink(input) { calls.push({ type: "complete", input }); return { status: "linked" }; },
+  };
+  const verifier = {
+    provider: "steam" as const,
+    async verifyProof(_proof: string, context?: { ticketIdentity?: string }) {
+      calls.push({ type: "verify", context });
+      return result;
+    },
+  };
+  return {
+    calls,
+    service: createAccountIdentityLinkingService({
+      store,
+      platformVerifiers: { steam: verifier },
+      now: () => new Date("2026-01-01T00:00:00.000Z"),
+    }),
+  };
+}
+
+test("start binds a short-lived challenge to the authenticated account and session", async () => {
+  const { service, calls } = createHarness();
+  const started = await service.start({ accountId, sessionBindingHash, provider: "steam" });
+  assert.equal(started.provider, "steam");
+  assert.match(started.steamTicketIdentity ?? "", /^psz-link-[0-9a-f-]{36}$/);
+  assert.equal(new Date(started.expiresAt).getTime(), Date.parse("2026-01-01T00:05:00.000Z"));
+  const created = calls[0] as { type: string; challenge: { accountId: string; sessionBindingHash: string; tokenHash: Buffer } };
+  assert.equal(created.type, "create");
+  assert.equal(created.challenge.accountId, accountId);
+  assert.equal(created.challenge.sessionBindingHash, sessionBindingHash);
+  assert.equal(created.challenge.tokenHash.length, 32);
+});
+
+test("finish verifies Steam ticket using the challenge-specific identity and passes only verified subject", async () => {
+  const { service, calls } = createHarness();
+  const token = "A".repeat(43);
+  const result = await service.finish({
+    accountId, sessionBindingHash, challengeId,
+    challengeToken: token, provider: "steam", platformProof: "ab".repeat(32),
+  });
+  assert.deepEqual(result, { status: "linked" });
+  const verified = calls.find((call) => (call as { type: string }).type === "verify") as { context: { ticketIdentity: string } };
+  assert.equal(verified.context.ticketIdentity, `psz-link-${challengeId}`);
+  const completed = calls.find((call) => (call as { type: string }).type === "complete") as {
+    input: { providerSubject: string; tokenHash: Buffer; accountId: string; sessionBindingHash: string };
+  };
+  assert.equal(completed.input.providerSubject, "76561198000000000");
+  assert.deepEqual(completed.input.tokenHash, createHash("sha256").update(token).digest());
+  assert.equal(completed.input.accountId, accountId);
+  assert.equal(completed.input.sessionBindingHash, sessionBindingHash);
+});
+
+test("unverified platform proof never reaches the link store", async () => {
+  const { service, calls } = createHarness({ status: "invalid" });
+  await assert.rejects(() => service.finish({
+    accountId, sessionBindingHash, challengeId,
+    challengeToken: "A".repeat(43), provider: "steam", platformProof: "ab".repeat(32),
+  }));
+  assert.equal(calls.some((call) => (call as { type: string }).type === "complete"), false);
+});
+
+test("rejects client-selected identity/account fields through the strict service input contract", async () => {
+  const { service, calls } = createHarness();
+  await assert.rejects(() => service.start({
+    accountId: "../attacker", sessionBindingHash, provider: "steam",
+  }));
+  assert.equal(calls.length, 0);
+});
+
+test("rejects malformed completion proof before provider verification", async () => {
+  const { service, calls } = createHarness();
+  await assert.rejects(() => service.finish({
+    accountId, sessionBindingHash, challengeId,
+    challengeToken: "short", provider: "steam", platformProof: "bad",
+  }));
+  assert.equal(calls.length, 0);
+});
