@@ -24,6 +24,7 @@ test(
       for (const migrationName of [
         "005_account_platform_identities.sql",
         "006_account_identity_linking.sql",
+        "007_account_link_provider_binding.sql",
       ]) {
         const migration = await readFile(
           new URL("../migrations/" + migrationName, import.meta.url),
@@ -43,6 +44,7 @@ test(
         tokenHash,
         accountId: "psz-account-1",
         sessionBindingHash: sessionHash,
+        provider: "steam",
         expiresAt: new Date(Date.now() + 60_000),
       });
 
