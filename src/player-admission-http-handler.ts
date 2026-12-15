@@ -58,7 +58,7 @@ async function readBody(request: Request): Promise<unknown> {
   const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/json") throw new TypeError("Unsupported media type.");
   const declaredLength = request.headers.get("content-length");
-  if (declaredLength !== null && (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+  if (declaredLength !== null && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
     throw new RangeError("Request body is too large.");
   }
   if (!request.body) throw new TypeError("Request body is required.");
