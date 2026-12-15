@@ -1,6 +1,6 @@
 # Canonical platform account mapping
 
-The trusted reservation resolver does not create PSZ accounts and does not trust account IDs from a client. For match admission, it currently accepts only the configured Steam/EOS proof contract and asks `PostgresPlayerAccountIdentityStore` to resolve the verified pair (provider, provider subject). Apple/Google identities are used by the account-login layer and are not accepted as Dedicated Server admission proofs; see architecture documents 036 and 039.
+The trusted reservation resolver does not create PSZ accounts and does not trust account IDs from a client. For match admission, it currently resolves only through proof verifiers wired into the API runtime: Steam is wired; EOS is not currently wired. It asks `PostgresPlayerAccountIdentityStore` to resolve the verified pair (provider, provider subject). Apple/Google identities are used by the account-login layer and are not accepted as Dedicated Server admission proofs; see architecture documents 036 and 039.
 
 The database enforces:
 - one PSZ account per provider subject;
