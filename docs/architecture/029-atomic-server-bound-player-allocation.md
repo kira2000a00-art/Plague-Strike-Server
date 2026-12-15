@@ -2,20 +2,20 @@
 
 ## Implemented store behavior
 
-`PostgresMatchAllocationStore.createAllocation` now performs a single PostgreSQL transaction for each player-to-match/server allocation:
+`PostgresMatchAllocationStore.allocateMatch` now accepts an already-formed match roster and atomically selects one ready server by region/build, then inserts every player's allocation in one PostgreSQL transaction. It locks the match ID, player accounts in stable order, and selected server row. Concurrent match allocations cannot claim the same final ready server or split one match across servers.
 
-1. Acquires a transaction-scoped advisory lock for the player account.
-2. Locks the selected `server_instances` row with `FOR UPDATE`.
-3. Requires a fresh heartbeat within the configured `SERVER_HEARTBEAT_MAX_AGE_SECONDS`.
-4. Expires the player's previous allocation if its expiry has passed.
-5. Returns an allocated server to `ready` only when it has zero connected players and no unexpired player allocations.
-6. Accepts only `ready` or `allocated` server states. A `ready` server transitions to `allocated` in the same transaction as the first player allocation.
-7. Allows additional players only for the same match already bound to that server.
-8. Enforces the conservative capacity rule: connected player count plus unexpired player allocations must remain below `max_players`.
-9. Rejects allocations that are already expired according to the database clock.
-10. Commits the player allocation; any unique conflict or failed precondition is fail-closed.
+`PostgresMatchAllocationStore.createAllocation` remains available for trusted single-player allocation into an already-selected server. It uses the same match/account/server lock ordering and enforces the same health, match-binding, and capacity rules.
 
-The server-row lock serializes concurrent requests targeting the same server. The account advisory lock and partial unique index prevent one account from receiving concurrent active allocations.
+1. Serializes requests for the match ID and rejects a match ID already allocated.
+2. Locks all player account IDs in stable sorted order and expires each account's stale allocation.
+3. Selects one `ready` server matching the requested region/build, with a fresh heartbeat, zero connected players, and enough capacity for the complete roster; selection uses `FOR UPDATE SKIP LOCKED`.
+4. Transitions that server to `allocated` and inserts all player allocation rows in the same transaction.
+5. Rejects duplicate account/request IDs and any unique conflict; transaction rollback leaves the server unallocated.
+6. Rejects expired requests using the database clock.
+
+For single-player allocation, the store locks the match ID, account, and target server; it requires a fresh heartbeat, permits only `ready` or same-match `allocated` state, and uses the same capacity check. A server with an active allocation cannot be assigned to a different match. It returns to `ready` only after prior reservations expire and the heartbeat reports zero connected players.
+
+The server-row lock serializes concurrent requests targeting the same server. Match and account advisory locks prevent one match from being split across servers and one account from receiving concurrent active allocations.
 
 ## Why capacity is conservative
 
@@ -23,10 +23,10 @@ An allocation row remains active for its configured expiry even after the admiss
 
 ## What this does not implement
 
-- It does not select a server by region, build, latency, playlist, party size, or skill.
+- It selects by region and build only. It does not measure latency or apply playlist, party policy, skill, anti-cheat, or cross-region fallback rules.
 - It does not provision a cloud/Agones/Edgegap server or confirm that the provider instance is ready.
 - It does not create matchmaking tickets, group parties, or form matches.
-- It does not reserve an entire match's capacity as one atomic match-level allocation object.
+- It does not persist a separate match-level allocation object; the roster is represented by per-player rows committed atomically.
 - It does not release a server when a match ends or reconcile crashes beyond the existing expiry/heartbeat checks.
 - It does not expose a public or service-authenticated allocation endpoint.
 - It does not run inside an Unreal Dedicated Server.
@@ -36,7 +36,10 @@ The method is a persistence primitive for a trusted allocator. No production all
 ## Tests
 
 The PostgreSQL integration test covers:
-- transition from ready to allocated;
+- atomic selection by region/build and transition from ready to allocated;
+- full roster allocation in one transaction;
+- concurrent match requests competing for the final ready server;
+- prevention of match splitting across multiple servers;
 - multiple player allocations for the same match;
 - rejection of a different match on the same allocated server;
 - rejection beyond max_players;
