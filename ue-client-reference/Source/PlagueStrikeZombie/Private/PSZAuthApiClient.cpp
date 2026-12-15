@@ -104,7 +104,8 @@ void FPSZAuthApiClient::SendJson(
     }
 
     FString BodyString;
-    if (!SerializeJson(Body, BodyString))
+    const bool bHasBody = !Verb.Equals(TEXT("GET"), ESearchCase::IgnoreCase);
+    if (bHasBody && !SerializeJson(Body, BodyString))
     {
         Callback(0, false, nullptr);
         return;
@@ -116,9 +117,12 @@ void FPSZAuthApiClient::SendJson(
     Request->SetURL(ApiBaseUrl + Path);
     Request->SetVerb(Verb);
     Request->SetHeader(TEXT("Accept"), TEXT("application/json"));
-    Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
     Request->SetHeader(TEXT("Cache-Control"), TEXT("no-store"));
-    Request->SetContentAsString(BodyString);
+    if (bHasBody)
+    {
+        Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+        Request->SetContentAsString(BodyString);
+    }
     Request->SetTimeout(15.0f);
 
     if (!BearerToken.IsEmpty())
@@ -275,6 +279,54 @@ void FPSZAuthApiClient::CompleteSteamLogin(
         });
 }
 
+void FPSZAuthApiClient::ListLinkedIdentities(
+    const FString& SessionToken,
+    FPSZLinkedIdentityListCallback Callback) const
+{
+    if (SessionToken.IsEmpty())
+    {
+        TPSZApiResult<FPSZLinkedIdentityList> Result;
+        Result.Error.Code = TEXT("PSZ_SESSION_REQUIRED");
+        Callback(MoveTemp(Result));
+        return;
+    }
+
+    SendJson(TEXT("/v1/account-links"), TEXT("GET"), MakeObject(), SessionToken,
+        [Callback = MoveTemp(Callback)](
+            int32 Status, bool bTransport, const TSharedPtr<FJsonObject>& Json) mutable
+        {
+            TPSZApiResult<FPSZLinkedIdentityList> Result;
+            Result.Error.HttpStatus = Status;
+            Result.Error.bTransportFailure = !bTransport;
+
+            const TArray<TSharedPtr<FJsonValue>>* Identities = nullptr;
+            if (bTransport && Status == 200 && Json.IsValid() &&
+                Json->TryGetArrayField(TEXT("identities"), Identities) && Identities)
+            {
+                for (const TSharedPtr<FJsonValue>& Value : *Identities)
+                {
+                    const TSharedPtr<FJsonObject> Identity = Value.IsValid() ? Value->AsObject() : nullptr;
+                    FPSZLinkedIdentity Entry;
+                    if (!ReadString(Identity, TEXT("provider"), Entry.Provider) ||
+                        !ReadString(Identity, TEXT("linkedAt"), Entry.LinkedAt) ||
+                        Entry.Provider.IsEmpty() || Entry.LinkedAt.IsEmpty())
+                    {
+                        Result.Error.Code = TEXT("UNEXPECTED_RESPONSE");
+                        Callback(MoveTemp(Result));
+                        return;
+                    }
+                    Result.Value.Identities.Add(MoveTemp(Entry));
+                }
+                Result.bSuccess = true;
+            }
+            else
+            {
+                Result.Error.Code = bTransport ? ReadErrorCode(Json) : TEXT("NETWORK_ERROR");
+            }
+            Callback(MoveTemp(Result));
+        });
+}
+
 void FPSZAuthApiClient::StartAccountLink(
     EPSZIdentityProvider Provider,
     const FString& SessionToken,
@@ -363,6 +415,104 @@ void FPSZAuthApiClient::CompleteAccountLink(
             {
                 Result.bSuccess = true;
                 Result.Value.bLinked = true;
+            }
+            else
+            {
+                Result.Error.Code = bTransport ? ReadErrorCode(Json) : TEXT("NETWORK_ERROR");
+            }
+            Callback(MoveTemp(Result));
+        });
+}
+
+
+void FPSZAuthApiClient::StartAccountUnlink(
+    EPSZIdentityProvider Provider,
+    const FString& SessionToken,
+    FPSZAccountLinkChallengeCallback Callback) const
+{
+    const FString ProviderName = ProviderToApiString(Provider);
+    if (ProviderName.IsEmpty() || SessionToken.IsEmpty())
+    {
+        TPSZApiResult<FPSZAccountLinkChallenge> Result;
+        Result.Error.Code = TEXT("INVALID_ARGUMENT");
+        Callback(MoveTemp(Result));
+        return;
+    }
+
+    TSharedRef<FJsonObject> Body = MakeObject();
+    Body->SetStringField(TEXT("provider"), ProviderName);
+
+    SendJson(TEXT("/v1/account-links/unlink-challenges"), TEXT("POST"), Body, SessionToken,
+        [Callback = MoveTemp(Callback), ProviderName](
+            int32 Status, bool bTransport, const TSharedPtr<FJsonObject>& Json) mutable
+        {
+            TPSZApiResult<FPSZAccountLinkChallenge> Result;
+            Result.Error.HttpStatus = Status;
+            Result.Error.bTransportFailure = !bTransport;
+
+            if (bTransport && Status == 201 &&
+                ReadString(Json, TEXT("challengeId"), Result.Value.ChallengeId) &&
+                ReadString(Json, TEXT("challengeToken"), Result.Value.ChallengeToken) &&
+                ReadString(Json, TEXT("provider"), Result.Value.Provider) &&
+                ReadString(Json, TEXT("expiresAt"), Result.Value.ExpiresAt))
+            {
+                Json->TryGetStringField(TEXT("providerNonce"), Result.Value.ProviderNonce);
+                Json->TryGetStringField(TEXT("steamTicketIdentity"), Result.Value.SteamTicketIdentity);
+                Result.bSuccess = Result.Value.Provider == ProviderName;
+                if (!Result.bSuccess)
+                {
+                    Result.Error.Code = TEXT("PROVIDER_MISMATCH");
+                }
+            }
+            else
+            {
+                Result.Error.Code = bTransport ? ReadErrorCode(Json) : TEXT("NETWORK_ERROR");
+            }
+            Callback(MoveTemp(Result));
+        });
+}
+
+void FPSZAuthApiClient::CompleteAccountUnlink(
+    EPSZIdentityProvider Provider,
+    const FString& SessionToken,
+    const FString& ChallengeId,
+    const FString& ChallengeToken,
+    const FString& ProviderProof,
+    FPSZAccountUnlinkCallback Callback) const
+{
+    const FString ProviderName = ProviderToApiString(Provider);
+    if (ProviderName.IsEmpty() || SessionToken.IsEmpty() ||
+        ChallengeId.IsEmpty() || ChallengeToken.IsEmpty() || ProviderProof.IsEmpty())
+    {
+        TPSZApiResult<FPSZAccountUnlinkResult> Result;
+        Result.Error.Code = TEXT("INVALID_ARGUMENT");
+        Callback(MoveTemp(Result));
+        return;
+    }
+
+    TSharedRef<FJsonObject> Body = MakeObject();
+    Body->SetStringField(TEXT("provider"), ProviderName);
+    Body->SetStringField(TEXT("challengeToken"), ChallengeToken);
+    Body->SetStringField(TEXT("platformProof"), ProviderProof);
+
+    const FString Path = TEXT("/v1/account-links/unlink-challenges/") +
+        ChallengeId + TEXT("/complete");
+
+    SendJson(Path, TEXT("POST"), Body, SessionToken,
+        [Callback = MoveTemp(Callback)](
+            int32 Status, bool bTransport, const TSharedPtr<FJsonObject>& Json) mutable
+        {
+            TPSZApiResult<FPSZAccountUnlinkResult> Result;
+            Result.Error.HttpStatus = Status;
+            Result.Error.bTransportFailure = !bTransport;
+
+            FString UnlinkStatus;
+            if (bTransport && Status == 200 &&
+                ReadString(Json, TEXT("status"), UnlinkStatus) &&
+                UnlinkStatus == TEXT("unlinked"))
+            {
+                Result.bSuccess = true;
+                Result.Value.bUnlinked = true;
             }
             else
             {
