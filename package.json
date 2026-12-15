@@ -12,7 +12,8 @@
     "dev": "tsx src/server.ts",
     "migrate": "tsx src/migrate.ts",
     "migrate:build": "node dist/migrate.js",
-    "maintenance": "tsx src/maintenance.ts"
+    "maintenance": "tsx src/maintenance.ts",
+    "worker:provider-operations": "node dist/provider-operation-worker-main.js"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
