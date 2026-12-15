@@ -46,11 +46,12 @@ class FakeVerifier implements AdmissionGrantVerifier {
 class FakeAtomicAdmissionStore implements AdmissionStore {
   readonly consumed = new Set<string>();
   readonly reservations = new Map<string, {
-    accountId: string; matchId: string; serverInstanceId: string; expiresAt: number;
+    accountId: string; matchId: string; serverInstanceId: string; serverProcessGeneration: number; expiresAt: number;
   }>([[claims.reservation_id, {
     accountId: claims.sub,
     matchId: claims.match_id,
     serverInstanceId: claims.server_instance_id,
+    serverProcessGeneration: claims.server_process_generation,
     expiresAt: NOW + 100,
   }]]);
   unavailable = false;
@@ -60,7 +61,8 @@ class FakeAtomicAdmissionStore implements AdmissionStore {
     const reservation = this.reservations.get(command.reservationId);
     if (!reservation || reservation.accountId !== command.accountId ||
       reservation.matchId !== command.matchId ||
-      reservation.serverInstanceId !== command.serverInstanceId) {
+      reservation.serverInstanceId !== command.serverInstanceId ||
+      reservation.serverProcessGeneration !== command.serverProcessGeneration) {
       return { status: "reservation_mismatch" };
     }
     if (reservation.expiresAt <= command.nowSeconds) return { status: "reservation_expired" };
@@ -192,6 +194,16 @@ test("rejects a grant for another match", async () => {
   verifier.result = { status: "verified", payload: { ...claims, match_id: "match-other" } };
   assert.deepEqual(await service.admit("signed-token", context), {
     admitted: false, reason: "wrong_match",
+  });
+});
+
+test("rejects a grant for a stale process generation", async () => {
+  const { service } = setup();
+  assert.deepEqual(await service.admit("signed-token", {
+    ...context,
+    serverProcessGeneration: 2,
+  }), {
+    admitted: false, reason: "stale_server_process",
   });
 });
 
