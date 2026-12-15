@@ -36,7 +36,7 @@ The sweep is not scheduled automatically. The production worker schedule and thr
 
 provisioning → starting → ready → allocated → in_match → draining → terminated
 
-Exceptional states include unhealthy and offline. This milestone persists the vocabulary but does not yet implement the allocator's atomic ready → allocated transition or the match lifecycle.
+Exceptional states include unhealthy and offline. The PostgreSQL match-allocation store now performs an atomic ready → allocated transition for a specific, already-selected server. It serializes writes on the account and server rows, requires a fresh heartbeat, prevents a second match from using an allocated server, and conservatively counts connected players plus live allocation records against max_players. This is a safe persistence primitive, not a complete server-selection allocator or match lifecycle.
 
 ## Database and operations
 
