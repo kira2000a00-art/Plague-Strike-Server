@@ -16,13 +16,17 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/file-backed-handler.test.ts`: end-to-end in-process test from persisted snapshot to HTTP response.
 - `src/http-handler.ts`: framework-neutral read-only HTTP API for server list and status; storage read failures return a generic HTTP 503 without leaking internal errors.
 - `src/admission.ts`: provider-neutral dedicated-server admission orchestration and replay-store contract.
+- `src/postgres-admission-store.ts`: transactional PostgreSQL store that atomically consumes reservations and globally unique admission grant IDs.
+- `migrations/001_admission_store.sql`: initial PostgreSQL schema for reservations and consumed grants.
+- `src/postgres-admission-store.test.ts`: real PostgreSQL integration tests for cross-client concurrency, replay rollback, identity mismatch, and expiry.
+- `docs/architecture/004-postgres-admission-store.md`: PostgreSQL schema, transaction flow, CI test scope, and deployment limitations.
 - `src/jose-admission.ts`: ES256 JWT admission-grant signing and verification adapter using a configured private/public key pair.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
 - `src/jose-admission.test.ts`: cryptographic sign/verify, wrong-key, protected-type, audience, and issuer/lifetime tests using ephemeral test keys.
 - `docs/architecture/002-admission-backend-contract.md`: admission trust boundaries and atomic store contract.
 - `docs/architecture/003-jose-admission-grants.md`: JOSE profile, key format, algorithm, and remaining security work.
-- `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
+- `.github/workflows/ci.yml`: automated TypeScript and unit tests, including integration tests against a disposable PostgreSQL 16 service.
 
 ## Security rules
 
@@ -50,4 +54,4 @@ Before implementing the Steam-to-`PSServer` mapper, capture and review a real, a
 
 ## Verification status
 
-Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The file-backed store provides durable local-volume persistence for self-hosted deployments. It is not suitable for ephemeral/serverless filesystems unless a persistent volume is mounted. Cloud/database adapters remain separate future implementations.
+Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The file-backed store provides durable local-volume persistence for self-hosted deployments. It is not suitable for ephemeral/serverless filesystems unless a persistent volume is mounted. The PostgreSQL admission adapter is tested against a disposable CI database; no production database host or credentials have been configured.
