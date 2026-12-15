@@ -25,6 +25,8 @@ async function main(): Promise<void> {
       allowedOrigins: config.allowedOrigins,
       steamPublisherApiKey: config.steamPublisherApiKey,
       steamAppId: config.steamAppId,
+      ...(config.appleIdTokenAudience ? { appleIdTokenAudience: config.appleIdTokenAudience } : {}),
+      ...(config.googleIdTokenAudience ? { googleIdTokenAudience: config.googleIdTokenAudience } : {}),
       sessionBindingPepper: config.sessionBindingPepper,
       csrfSecret: config.csrfSecret,
       steamRateLimitPepper: config.steamRateLimitPepper,
