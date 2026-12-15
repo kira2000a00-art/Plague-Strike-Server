@@ -91,7 +91,7 @@ function serviceAuthError(status: string): Response {
 export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
-  operations: Pick<PostgresProviderOperationStore, "retryDeadLetter">;
+  operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
 }) {
@@ -128,7 +128,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation";
+    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation" | "operation_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -137,6 +137,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     } else if (route === "/internal/servers/sweep-stale") {
       permission = "server:maintenance";
       action = "sweep";
+    } else if (route === "/internal/provider-operations/summary") {
+      permission = "server:maintenance";
+      action = "operation_summary";
     } else {
       const retryMatch = /^\/internal\/provider-operations\/([0-9a-f-]{36})\/retry$/.exec(route);
       if (retryMatch && SERVER_ID.test(retryMatch[1]!)) {
@@ -173,6 +176,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json(provisioned, 201);
       }
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (action === "operation_summary") {
+        return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
+      }
       if (action === "retry_operation") {
         const retried = await dependencies.operations.retryDeadLetter(operationId!);
         if (retried === "not_found") return json({ error: "PROVIDER_OPERATION_NOT_FOUND" }, 404);
