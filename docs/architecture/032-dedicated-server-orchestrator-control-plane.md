@@ -11,6 +11,7 @@ The orchestrator principal receives only:
 - server:maintenance
 - server:drain
 - server:terminate
+- server:credential:rotate
 
 It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server (admission:redeem). All calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
 
@@ -32,9 +33,17 @@ Request:
 }
 ~~~
 
-The API validates the strict request schema, creates a UUID registry identity, generates a random 256-bit heartbeat bearer token, and stores only its SHA-256 digest. The raw heartbeat token is returned once in the 201 response with Cache-Control: no-store. The orchestrator must securely deliver it to the correct Dedicated Server process secret store. The endpoint does not accept a client-supplied serverInstanceId.
+The API validates the strict request schema, creates a UUID registry identity, generates independent random 256-bit heartbeat and admission workload credentials, and stores only their SHA-256 digests. The initial process generation is 1. Both raw credentials are returned once in the 201 response with Cache-Control: no-store. The orchestrator must securely deliver them to the correct Dedicated Server process secret store; they have different purposes and must not be reused. The endpoint does not accept a client-supplied serverInstanceId.
 
 A providerServerId uniqueness conflict or database failure fails closed; no fake instance is returned.
+
+### Rotate the active process admission credential
+
+POST /internal/servers/{serverInstanceId}/rotate-admission-credential
+
+The body must be exactly `{}`. The caller needs `server:credential:rotate`. The registry locks the server row, increments `process_generation`, generates a new independent `pszproc_` credential, and replaces the stored SHA-256 digest in one transaction. The response returns the new raw credential and generation exactly once with `Cache-Control: no-store`. The prior credential is invalidated immediately; the heartbeat credential and heartbeat sequence are unchanged. Terminated instances cannot be re-enrolled.
+
+The orchestrator must deliver the new credential only to the intended replacement process through its secret-delivery mechanism. This API does not itself restart the process or deliver secrets to a provider. The credential is not yet wired into the player-grant redemption handler in this slice; that integration must compare the authenticated generation atomically during redemption before process fencing is complete.
 
 ### Trigger stale-server reconciliation
 
