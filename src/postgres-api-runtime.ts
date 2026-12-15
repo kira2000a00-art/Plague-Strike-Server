@@ -100,7 +100,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
   const accountLinkHandler = createAccountIdentityLinkHttpHandler({
     service: accountLinking,
     authenticate,
-    verifyCsrf: (request, session) => csrf.verify(request, session),
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
     rateLimit: accountLinkRateLimit,
     allowedOrigins: origins,
     enabledProviders: ["steam"],
