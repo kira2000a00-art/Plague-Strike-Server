@@ -254,6 +254,9 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
       if (sql.includes("INSERT INTO service_request_nonces")) {
         return { rows: [{ nonce: "claimed" }], rowCount: 1 };
       }
+      if (sql.includes("admission_credential_hash")) {
+        return { rows: [{ process_generation: "1" }], rowCount: 1 };
+      }
       throw new Error("Unexpected pool query: " + sql);
     },
     async connect() {
