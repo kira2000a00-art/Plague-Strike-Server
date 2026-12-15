@@ -4,9 +4,13 @@ import type {
   AdmissionStore,
 } from "./admission.js";
 import { createAdmissionService, parseAdmissionGrantClaims } from "./admission.js";
-import type { createServiceRequestAuthenticator } from "./service-request-auth.js";
+import type { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import type { ServiceRequestNonceStore } from "./service-request-auth.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
+const SERVER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PROCESS_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
+const NONCE_PATTERN = /^[A-Za-z0-9_-]{22,128}$/;
 
 async function readBoundedBody(request: Request): Promise<Uint8Array | null> {
   if (!request.body) return null;
@@ -51,21 +55,25 @@ function json(body: unknown, status: number): Response {
 }
 
 /**
- * Private Dedicated Server admission endpoint. The HMAC-authenticated service
- * principal is the server instance identity; the signed grant is a short-lived
- * bearer capability and is consumed atomically in the shared admission store.
+ * Private Dedicated Server admission endpoint. A process-generation-scoped
+ * bearer credential authenticates the caller; a shared nonce store rejects
+ * exact request replays. TLS/private networking is mandatory in deployment.
  */
 export function createDedicatedServerAdmissionHttpHandler(dependencies: {
-  authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
+  registry: Pick<PostgresDedicatedServerRegistry, "authenticateAdmissionCredential">;
+  nonceStore: ServiceRequestNonceStore;
   verifier: AdmissionGrantVerifier;
   store: AdmissionStore;
   policy: AdmissionPolicy;
+  now?: () => number;
 }) {
   const admission = createAdmissionService({
     verifier: dependencies.verifier,
     store: dependencies.store,
     policy: dependencies.policy,
+    now: dependencies.now,
   });
+  const now = dependencies.now ?? (() => Math.floor(Date.now() / 1000));
 
   return async function handleDedicatedServerAdmission(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
@@ -73,39 +81,50 @@ export function createDedicatedServerAdmissionHttpHandler(dependencies: {
     const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (contentType !== "application/json") return json({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
 
-    const keyId = request.headers.get("x-psz-service-key-id");
-    const timestamp = request.headers.get("x-psz-service-timestamp");
-    const nonce = request.headers.get("x-psz-service-nonce");
-    const signature = request.headers.get("x-psz-service-signature");
-    if (!keyId || !timestamp || !nonce || !signature) {
-      return json({ error: "SERVICE_AUTH_REQUIRED" }, 401);
+    const serverInstanceId = request.headers.get("x-psz-server-instance-id");
+    const processCredential = request.headers.get("x-psz-process-credential");
+    const timestampText = request.headers.get("x-psz-process-timestamp");
+    const nonce = request.headers.get("x-psz-process-nonce");
+    if (!serverInstanceId || !SERVER_ID_PATTERN.test(serverInstanceId) ||
+        !processCredential || !PROCESS_CREDENTIAL_PATTERN.test(processCredential) ||
+        !timestampText || !/^\\d{1,12}$/.test(timestampText) ||
+        !nonce || !NONCE_PATTERN.test(nonce)) {
+      return json({ error: "PROCESS_AUTH_REQUIRED" }, 401);
+    }
+    const timestamp = Number(timestampText);
+    if (!Number.isSafeInteger(timestamp) || Math.abs(now() - timestamp) > 30) {
+      return json({ error: "PROCESS_AUTH_EXPIRED" }, 401);
     }
 
     const declaredLength = request.headers.get("content-length");
     if (declaredLength !== null &&
-        (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+        (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
     const body = await readBoundedBody(request);
     if (!body || body.byteLength === 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
 
-    const url = new URL(request.url);
-    const auth = await dependencies.authenticator.authenticate({
-      method: request.method,
-      path: url.pathname + url.search,
-      body,
-      headers: { keyId, timestamp, nonce, signature },
-    }, "admission:redeem");
-
-    if (auth.status !== "authenticated") {
-      switch (auth.status) {
-        case "invalid": return json({ error: "SERVICE_AUTH_INVALID" }, 401);
-        case "expired": return json({ error: "SERVICE_AUTH_EXPIRED" }, 401);
-        case "forbidden": return json({ error: "SERVICE_PERMISSION_DENIED" }, 403);
-        case "replayed": return json({ error: "SERVICE_REQUEST_REPLAYED" }, 409);
-        case "unavailable": return json({ error: "SERVICE_AUTH_UNAVAILABLE" }, 503);
-      }
+    let processGeneration: number | null;
+    try {
+      processGeneration = await dependencies.registry.authenticateAdmissionCredential(
+        serverInstanceId, processCredential,
+      );
+    } catch {
+      return json({ error: "PROCESS_AUTH_UNAVAILABLE" }, 503);
     }
+    if (processGeneration === null) return json({ error: "PROCESS_AUTH_INVALID" }, 401);
+
+    let nonceClaimed: boolean;
+    try {
+      nonceClaimed = await dependencies.nonceStore.claim(
+        "dedicated-server:" + serverInstanceId + ":" + processGeneration,
+        nonce,
+        timestamp + 31,
+      );
+    } catch {
+      return json({ error: "PROCESS_AUTH_UNAVAILABLE" }, 503);
+    }
+    if (!nonceClaimed) return json({ error: "PROCESS_REQUEST_REPLAYED" }, 409);
 
     let parsed: unknown;
     try {
@@ -132,13 +151,17 @@ export function createDedicatedServerAdmissionHttpHandler(dependencies: {
     if (verified.status !== "verified") return json({ error: "ADMISSION_REJECTED" }, 401);
     const claims = parseAdmissionGrantClaims(verified.payload);
     if (!claims) return json({ error: "ADMISSION_REJECTED" }, 401);
-    if (claims.server_instance_id !== auth.principal.id) {
+    if (claims.server_instance_id !== serverInstanceId) {
       return json({ error: "ADMISSION_WRONG_SERVER" }, 403);
+    }
+    if (claims.server_process_generation !== processGeneration) {
+      return json({ error: "ADMISSION_STALE_PROCESS" }, 409);
     }
 
     const decision = await admission.admit(record.token, {
       matchId: claims.match_id,
-      serverInstanceId: auth.principal.id,
+      serverInstanceId,
+      serverProcessGeneration: processGeneration,
       identity: {
         accountId: claims.sub,
         provider: claims.identity_provider,
