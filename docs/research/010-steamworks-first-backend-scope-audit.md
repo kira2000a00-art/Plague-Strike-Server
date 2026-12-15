@@ -1313,3 +1313,273 @@ The inspected code confirms that the current API router handles Steam ticket log
 **Recommendation:** design the owner panel as a separate community control plane, with a verified process-based server claim, browser-specific sign-in, mandatory MFA/step-up for privileged actions, server-scoped RBAC and a typed configuration channel. Start with read-only status and safe configuration; defer remote process control and all community payments until a trusted agent/provider integration and separate policy review exist.
 
 **Verification performed:** direct inspection of `src/api-http-application.ts`, `src/postgres-api-runtime.ts`, `src/session-service.ts`, `src/directory.ts`, `src/dedicated-server-registry.ts`, migration `014`, and architecture documents `018` and `026`; review of official Steam Game Servers documentation and OWASP Authorization/MFA guidance. No owner dashboard, browser OpenID flow, MFA, claim protocol, hosting agent, live server claim or role-based API was implemented or tested.
+
+
+## 13. Community Server Control Plane — agent, desired state, command delivery and failure model (2026-12-15)
+
+**Status:** architecture proposal only. This section does not add routes, migrations, an agent binary, a UE plugin, provider integration or production operations.
+
+### A. Decision and scope boundary
+
+The Community Server Control Plane (CSCP) is a management plane for independently hosted community servers. It is not the official PSZ matchmaker, official fleet allocator, game simulation authority or a remote desktop/RCON replacement.
+
+Keep four responsibilities separate:
+
+1. **Web panel:** authenticates a human operator and authorizes a server-scoped action.
+2. **Community Control API:** validates policy, persists desired state and commands, issues server-scoped delivery work and records acknowledgements.
+3. **Community Server Agent (CSA):** optional small process installed by the community operator; initiates outbound connections, authenticates as one registered server, retrieves only work addressed to it, validates it and reports results.
+4. **Unreal Dedicated Server (game process):** remains authoritative for gameplay. It receives only explicitly supported runtime configuration through a narrow local interface; it does not trust panel users or arbitrary backend JSON.
+
+The official PSZ control plane remains separate and private. A community agent credential must never authenticate to official provisioning, official matchmaking, global sanctions, commerce or another community server.
+
+**Stop/go recommendation:** do not build the CSA or new control-plane routes until a UE 5.8 dedicated-server prototype and a hosting/operations decision demonstrate that Steam/provider-native management is insufficient. A community panel can begin as read-only metadata/status only after ownership and browser authentication are solved. This follows the earlier recommendation not to duplicate provider lifecycle functions.
+
+### B. Trust boundaries and data flow
+
+Use an outbound-only agent model for the first design:
+
+- The agent makes HTTPS requests to a fixed PSZ API hostname. The backend does not open inbound connections to a community host.
+- No inbound management port, public RCON, SSH tunnel, shell, file browser, arbitrary executable or arbitrary URL is exposed by PSZ.
+- The operator's firewall needs only outbound connectivity to the documented PSZ endpoint and whatever ports the game server itself requires.
+- The agent authenticates as exactly one community server ID; every API query and response is scoped to that identity.
+- The human panel session and agent credential are different principals with different permissions and token lifetimes.
+- A server's public IP, DNS name, Steam listing or claimed display name is metadata, not an authentication factor.
+- The game traffic/data plane is separate from the management/control plane. A control-plane outage must not silently transfer gameplay authority to a client or make the server accept unverified commands.
+
+This is consistent with NIST SP 800-207's principle that network location alone does not establish trust and its distinction between control-plane and data-plane communications. References: https://csrc.nist.gov/pubs/sp/800/207/final and https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-207.pdf
+
+### C. Component deployment options
+
+Do not assume an embedded UE plugin is the right first implementation.
+
+| Option | Advantages | Risks / limitations | Decision |
+|---|---|---|---|
+| External CSA sidecar/service | Independent update lifecycle; can restart independently of UE; can use OS secret store and durable local queue | Must communicate with UE process through a narrow local IPC contract; packaging/service installation differs by OS | **Preferred prototype candidate** if agent is proven necessary |
+| UE server module/plugin | Direct access to game state and runtime config hooks; fewer moving parts | Ties control-plane networking and credential handling to the game process; UE/plugin compatibility and dedicated-server packaging need testing | Consider only if a required operation cannot be exposed safely through IPC |
+| Hosting-provider API adapter | Provider already owns process lifecycle, health and allocation; no host-installed PSZ agent for those capabilities | Vendor-specific APIs and permissions; does not automatically solve community self-hosting | Prefer for provider-owned lifecycle operations |
+| Direct inbound backend-to-server calls | Superficially simple | Requires exposed ports, inbound firewall/NAT handling, host attack surface and credential distribution | **Reject** |
+
+The CSA must not be a general-purpose privileged daemon. If it runs under a service account, that account should have only the filesystem, process and network permissions needed for the explicitly approved functions. It must not run as root/Administrator merely for convenience.
+
+### D. Enrollment and server identity lifecycle
+
+Use asymmetric per-installation identity rather than a shared fleet secret:
+
+1. An authenticated owner creates a pending community server claim through the panel. The existing section 12 process-claim protocol remains the starting point.
+2. On first start, CSA generates a unique key pair locally. The private key remains on that host, protected by OS file permissions or an available platform secret store; it is never uploaded.
+3. CSA submits the public key and one-time claim proof over HTTPS. The backend validates claim expiry, account binding, server identity evidence and one-time use.
+4. The backend binds the public-key fingerprint to one community server ID and issues a server-specific credential/certificate or accepts signed requests using the registered public key. Do not issue a universal agent API key.
+5. Every request includes server ID, key ID, request timestamp, unique request ID and signature over the canonical method/path/body digest. The server checks key status, signature, time window, request replay and server scope.
+6. Key rotation requires proof from the currently registered agent key plus an owner-authorized workflow; emergency revocation is immediate. Recovery requires a fresh claim proof and owner reauthentication. Never silently accept a new key because the IP changed.
+7. Uninstall/reinstall must not automatically inherit a server identity from copied public config. A new installation must prove control and perform a deliberate re-enrollment or secure key restore.
+
+Transport baseline: TLS with normal certificate validation is mandatory. Mutual TLS is a candidate if the chosen deployment/runtime supports manageable per-server certificates and rotation; it is not assumed to be available in every community host environment. Application-level request signing provides explicit server identity and replay controls even when TLS client certificates are not selected. Do not invent a custom cryptographic primitive: use a maintained, reviewed signing library and standard algorithms after implementation review.
+
+### E. Agent communication pattern
+
+**Preferred initial protocol: bounded HTTPS polling / long polling**, not a permanent inbound callback or a bespoke message broker.
+
+Proposed route families (not current routes):
+- POST /v1/community-agent/heartbeat — agent reports health and current observed state.
+- POST /v1/community-agent/work/poll — agent asks for a bounded batch of work for its own server ID; the API returns only eligible, unexpired work.
+- POST /v1/community-agent/work/:workId/ack — agent reports accepted/rejected/started/applied/failed with a structured result.
+- GET /v1/community-agent/config — optional conditional fetch of the latest desired configuration revision using an ETag/revision cursor.
+- POST /v1/community-agent/config/:revision/report — agent reports validated/applied/failed state for that exact revision.
+
+The agent must not send a client-supplied server ID that overrides the identity bound to its credential.
+
+Polling rules:
+- Use bounded response sizes and a maximum work batch of one or a small fixed number; no unbounded queue drain.
+- Use server-side rate limits, request deadlines, exponential backoff with jitter and a maximum backoff. Respect Retry-After for overload/maintenance.
+- Use an ETag or monotonically increasing cursor for config reads; repeated polls must not create duplicate commands.
+- If a persistent connection is considered later, it must preserve the same authentication, per-server scoping, replay handling and bounded-message rules. It must not become a reason to expose an inbound port on the community host.
+- Agent clock drift must not be the only expiry defense. Backend-issued expiry and server-side receipt state are authoritative; reject stale signed requests outside a documented skew window.
+- A network timeout after command delivery is an **unknown outcome**, not proof of failure. The agent must safely retry the same work ID and the server must deduplicate it.
+
+### F. Command envelope and execution policy
+
+Every future work item should be a typed, versioned envelope. Illustrative logical fields:
+
+- work_id: globally unique opaque identifier.
+- community_server_id: exact target server.
+- kind: enum from a closed allowlist, never a free-form command string.
+- schema_version: command payload schema version.
+- issued_at and expires_at: bounded validity.
+- desired_revision: required for configuration work.
+- idempotency_key: stable across retries.
+- payload: strictly validated fields for that command kind.
+- policy_version: policy used to authorize issuance.
+- signature or authenticated transport envelope: integrity and origin proof.
+
+Initial allowed work should be intentionally narrow:
+- fetch/report server status;
+- validate and apply a known configuration revision;
+- request a safe map-rotation update only if the game server explicitly supports it;
+- request graceful shutdown only after a later lifecycle design proves how it is supervised and what happens to active players.
+
+Defer or reject:
+- shell/PowerShell/Bash commands;
+- arbitrary console/RCON text;
+- arbitrary file read/write/delete or path selection;
+- arbitrary plugin/mod download or execution;
+- arbitrary URL fetch, webhook target or package repository;
+- database queries, host user management, firewall changes or OS updates;
+- start/stop/restart/upgrade until a hosting provider or narrowly scoped supervisor integration is selected and tested.
+
+The agent must validate the command kind, payload schema, target ID, expiry, revision and local capability before execution. Unknown command kinds and newer unsupported schema versions fail closed. The panel must display the precise state rather than implying success when only a command was queued.
+
+### G. Desired-state configuration reconciliation
+
+Treat configuration as **desired state versus observed/applied state**, not as a stream of arbitrary imperative console commands.
+
+1. Owner edits an allowlisted setting in the panel.
+2. API authenticates the user, checks server-scoped permission, validates the schema and checks If-Match/expected revision to prevent stale overwrite.
+3. API writes an immutable config revision and audit event in one transaction.
+4. CSA fetches the new revision, verifies authenticity, target server, build compatibility, schema version and local constraints.
+5. CSA stages the configuration and asks the UE server's narrow local IPC/interface to validate and apply supported live fields. If the field requires restart, mark it restart_required; do not silently restart.
+6. UE process reports the revision it actually applied. CSA reports the result for the exact revision.
+7. Backend records delivery and application separately. Dashboard exposes saved, queued, delivered, validated, applied, restart_required, failed, superseded or unknown as distinct states.
+8. Rollback creates a new revision copied from a previously valid revision; it does not rewrite history or delete the failed revision.
+
+The controller should converge toward the latest valid desired revision. If revision 12 is superseded by revision 13 before delivery, the agent may skip 12 if it has not begun applying it, but must report the skip/supersession. Never apply revisions out of order. The API should preserve history and the current desired revision; the agent reports the last observed applied revision.
+
+This desired-versus-observed control loop is analogous to the controller pattern described in Kubernetes documentation; that is a design reference, not a requirement to deploy Kubernetes or Agones for community servers. References: https://kubernetes.io/docs/concepts/architecture/controller/ and https://kubernetes.io/docs/concepts/extend-kubernetes/operator/
+
+### H. Heartbeat and health model
+
+Heartbeat is telemetry, not proof that gameplay is healthy or cheat-free.
+
+Minimum fields:
+- registered server ID and agent key ID;
+- monotonically increasing heartbeat sequence;
+- agent version and protocol version;
+- UE server process status and game build identifier;
+- map/mode identifiers from a bounded known set;
+- current/max player count with capacity bounds;
+- last applied config revision;
+- process uptime and last successful game-process check;
+- coarse health state and bounded diagnostic code.
+
+Do not send player passwords, Steam tickets, session tokens, full player IPs, arbitrary environment variables, host file paths or raw process command lines.
+
+Backend state should distinguish:
+- online: recent authenticated heartbeat and process health signal;
+- degraded: authenticated agent present but game process/config/health check reports a problem;
+- offline: heartbeat has exceeded a future configured threshold;
+- unclaimed / revoked: enrollment or credential state does not permit management.
+
+Do not choose a fixed heartbeat interval or offline threshold from guesswork. Determine them from expected hosting conditions, API cost, false-offline tolerance and measured network behavior in the prototype. Heartbeat sequence must be monotonic per key; replayed or regressing sequence numbers are rejected. The last accepted sequence and timestamp must be stored atomically.
+
+### I. Reliability, idempotency and failure behavior
+
+| Failure | Required behavior |
+|---|---|
+| Backend/API unavailable | Agent keeps game server running; no fail-open authorization or unsafe fallback; retries with bounded backoff |
+| Agent process stops | UE game server continues; panel reports stale agent/unknown status after configured threshold |
+| UE process crashes | CSA reports process failure if it remains alive; no automatic restart until a separately approved supervisor policy exists |
+| Duplicate work delivery | Same work ID/idempotency key returns prior result; no duplicate side effect |
+| Timeout after apply | Agent queries/reports same work ID and applied revision; does not blindly repeat a non-idempotent action |
+| Config schema mismatch | Reject and report supported schema/build; keep last known-good config |
+| Invalid signature / wrong target / expired work | Reject, record security event, do not execute |
+| Credential revoked | Reject future management requests; agent stops polling and shows re-enrollment required |
+| Database unavailable | No privileged action is acknowledged as persisted; return retryable failure |
+| Agent upgrade failure | Keep previous verified agent version and recover; never run an unsigned update |
+| Clock drift | Use bounded server time checks and replay store; surface clock warning without accepting expired commands |
+
+No control-plane outage may cause the community server to stop accepting normal gameplay traffic by default. The control plane is operational management, not a runtime dependency for each shot, movement update or damage calculation.
+
+### J. Agent update and software supply chain
+
+Agent self-update is a separate privileged feature and must not be bundled into the first prototype.
+
+If introduced later:
+- publish signed release manifests and artifacts;
+- verify signatures against a trust root embedded in the installed agent;
+- pin approved update origins; do not accept arbitrary download URLs from panel payloads;
+- verify version, platform, architecture, hash and minimum compatible protocol;
+- use staged rollout/canary groups and rollback;
+- retain the previous known-good binary;
+- prevent downgrade to a known-vulnerable version except through an explicit recovery procedure;
+- record requested, downloaded, verified, installed and running versions separately;
+- never update the UE game server executable through a generic agent command. Game build rollout belongs to the selected hosting/deployment system.
+
+### K. Proposed additional data model
+
+In addition to section 12's ownership and panel tables, only if the CSA design is approved:
+
+- community_server_agent_keys: server ID, key ID, public key/fingerprint, status, created/rotated/revoked timestamps, last accepted sequence and last use.
+- community_server_agent_sessions (optional): short-lived session/certificate metadata; no long-lived plaintext bearer secrets.
+- community_server_heartbeats: server ID, key ID, sequence, received timestamp, bounded health fields and protocol version.
+- community_server_desired_configs: server ID, current desired revision pointer and schema/build compatibility.
+- community_server_config_revisions: immutable validated revision, author, reason, schema version, payload hash and timestamps.
+- community_server_work_items: work ID, server ID, kind, payload, idempotency key, issued/expiry times, state and attempt count.
+- community_server_work_results: work ID, agent key ID, accepted/started/finished timestamps, result code and redacted bounded details.
+- community_server_agent_versions: installed version, supported protocol range, update status and rollout cohort.
+- community_server_security_events: key rotation/revocation, replay, invalid signature, wrong-server request, claim recovery and policy denial.
+
+Use uniqueness constraints for server/key ID, server/heartbeat sequence, work ID and server/idempotency key. Keep heartbeat retention bounded/aggregated; keep security/audit records under a documented retention policy. Never log private keys, claim secrets, full auth headers or signed payloads containing credentials.
+
+### L. API authorization, resource limits and abuse controls
+
+- Authenticate the agent before reading server state or queueing work; bind identity to a server record server-side.
+- Authorize every object access against the authenticated server ID and every human action against current server-scoped membership/permission.
+- Apply per-server, per-key, per-account and global limits to polling, heartbeat, claim attempts, config writes and moderation operations.
+- Cap request/response body sizes, queue depth, outstanding work, heartbeat metadata cardinality and diagnostic text length.
+- Apply timeouts and circuit breakers to provider calls; set spending alerts/quotas for any API or infrastructure operation that can incur per-request cost.
+- Do not let a community owner select arbitrary callback URLs, which could create SSRF paths.
+- Separate public directory data from private operational telemetry.
+- Redact secrets and sensitive player data in logs and panel output.
+- Keep a versioned inventory of public routes and supported agent protocol versions; retire old protocol versions deliberately.
+
+These controls address OWASP API risks including broken object/function-level authorization, unrestricted resource consumption, SSRF, security misconfiguration and unsafe API consumption. Reference: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+
+### M. Minimum verification matrix before implementation approval
+
+**Identity and enrollment**
+- Claim replay, expiry, wrong account, wrong server, duplicate claim and two-owner race.
+- Private key never leaves host; copied public config cannot impersonate an agent without private key.
+- Key rotation, emergency revocation, reinstall recovery and revoked-key rejection.
+- Agent A cannot read or mutate server B or call official PSZ endpoints.
+
+**Transport and command integrity**
+- Invalid TLS certificate, invalid signature, modified body, wrong method/path, replayed request ID, stale timestamp and regressing sequence.
+- Unknown command, unknown schema, wrong target, expired work, oversized payload and malformed JSON.
+- Duplicate delivery and timeout-after-side-effect produce exactly one logical result.
+- Queue flooding, poll amplification, heartbeat flooding and expensive diagnostic payloads are rate-limited.
+
+**Configuration**
+- Unknown key, wrong type, out-of-range value, unsupported build, stale expected revision and concurrent edits.
+- Revision ordering, supersession, rollback, failed apply and restart-required behavior.
+- UE process crash during apply leaves last known-good config and reports unknown/failed rather than false success.
+- Panel distinguishes saved/delivered/applied/failed.
+
+**Availability and operations**
+- Backend outage, database outage, agent crash, game-process crash, DNS failure, network partition, disk full and clock drift.
+- Control-plane failure does not stop normal game simulation.
+- Agent update tampering, invalid signature, downgrade and interrupted update preserve last known-good agent.
+- Audit trail records sensitive operations and denials without secrets.
+
+**Authorization**
+- IDOR across server IDs; moderator/manager cannot invoke owner-only actions.
+- Revoked member loses access immediately within the documented authorization cache bound.
+- A community credential cannot access official registry, match allocation, global sanctions, commerce or another community server.
+
+### N. Implementation sequence and explicit stop gates
+
+1. **Research/prototype gate:** confirm Steam/provider-native server management does not already cover the intended community UX; test Linux UE 5.8 Dedicated Server packaging and the chosen server identity mechanism.
+2. **Protocol proof:** create a local mock agent/client that can enroll, heartbeat, poll and acknowledge one harmless test work item. No production credentials and no host process-control permissions.
+3. **Security review:** threat model, key lifecycle, replay/idempotency, route authorization and abuse limits reviewed before enabling owner actions.
+4. **Read-only pilot:** status and heartbeat only on an isolated test server; no remote configuration or process actions.
+5. **Configuration pilot:** one harmless allowlisted setting with revision/ack/rollback and explicit UE 5.8 server-side apply hook.
+6. **Limited community beta:** only after installation, upgrade, recovery, support, privacy/retention and operational monitoring are documented.
+7. **Lifecycle control:** start/stop/restart/upgrade only through a separately selected provider adapter or tightly scoped host supervisor, with an independent design and test plan.
+
+Do not add a custom agent just to make the architecture look complete. If Steamworks or the selected hosting provider supplies reliable status/configuration/lifecycle functions, integrate that capability and omit the redundant CSA feature.
+
+### O. Current implementation status and conclusion
+
+At the time of this audit, the repository still has no community server claim API, owner dashboard API, CSA binary/service, agent key registry, heartbeat endpoint for community agents, work queue, config desired-state API, UE local IPC interface, agent update service or provider adapter for community lifecycle management. The existing official dedicated-server registry/heartbeat domain model is not a community agent implementation and must not be relabeled as one.
+
+**Recommended target:** a small outbound-only community agent with per-server asymmetric identity, HTTPS polling, typed allowlisted work, immutable desired-config revisions, idempotent acknowledgements and a fail-safe failure model. Keep gameplay fully operational if the management plane is down. Keep official PSZ orchestration and community self-service control planes isolated.
+
+**Verification performed:** source audit context from sections 11–12; reviewed NIST SP 800-207, OWASP API Security Top 10 (2023), and Kubernetes controller/operator pattern documentation. No agent, UE 5.8 build, live community server, TLS/mTLS deployment, key rotation, command delivery or provider operation was implemented or tested.
