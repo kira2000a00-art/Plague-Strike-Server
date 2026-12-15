@@ -49,12 +49,13 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 - POST /internal/servers/{serverInstanceId}/drain changes an instance in provisioning, starting, ready, allocated, in_match or unhealthy state to draining. Offline instances cannot be drained because their process is not known to be reachable. The allocator only selects ready instances, so no new match is assigned. Existing active allocations remain resolvable so players already assigned to the server can complete admission.
 - POST /internal/servers/{serverInstanceId}/terminate is accepted only from draining or offline, and only when the registry reports zero connected players and no unexpired match allocations or reserved admissions. Expired allocations/reservations are transitioned to their expired state in the same transaction.
-- Successful termination changes the registry status to terminated and replaces the stored heartbeat-token digest, invalidating the old bearer token. Repeated drain/terminate requests are idempotent.
-- These routes update the control-plane registry only. The orchestrator must separately stop/delete the provider VM after the API confirms termination. No provider API is currently integrated.
+- Successful termination changes the registry status to terminated, replaces the stored heartbeat-token digest, and atomically inserts a durable `terminate_server` operation into `provider_operations`. The API returns 202 while that operation is pending; a leased provider worker performs the external action later.
+- The provider operation outbox uses SKIP LOCKED claims, expiring leases, bounded exponential retry, safe error codes and a dead-letter state. Operators can explicitly requeue dead letters after inspecting the provider resource.
+- No provider SDK or worker supervisor is selected/configured yet. The provider adapter must make termination idempotent by operation ID to recover from a crash after provider success but before database acknowledgement.
 
 ## Database and operations
 
-- Migration: migrations/014_dedicated_server_registry.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql and migrations/016_provider_operation_outbox.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
