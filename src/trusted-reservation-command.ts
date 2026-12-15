@@ -92,6 +92,7 @@ export function createTrustedReservationCommandResolver(dependencies: {
 
     const proofResult = await verifier.verifyProof(request.platformProof);
     if (proofResult.status !== "verified" ||
+        typeof proofResult.providerSubject !== "string" ||
         !SUBJECT_PATTERN.test(proofResult.providerSubject)) {
       throw new Error("Platform proof could not be verified.");
     }
@@ -110,7 +111,13 @@ export function createTrustedReservationCommandResolver(dependencies: {
       providerSubject: proofResult.providerSubject,
     };
     const allocation = await dependencies.allocations.findActiveAllocation(accountId);
-    if (!allocation) throw new Error("No active match allocation exists for this account.");
+    if (!allocation || typeof allocation !== "object" ||
+        typeof allocation.allocationRequestId !== "string" ||
+        !ACCOUNT_PATTERN.test(allocation.allocationRequestId) ||
+        typeof allocation.matchId !== "string" || !ACCOUNT_PATTERN.test(allocation.matchId) ||
+        typeof allocation.serverInstanceId !== "string" || !ACCOUNT_PATTERN.test(allocation.serverInstanceId)) {
+      throw new Error("No valid active match allocation exists for this account.");
+    }
 
     return { identity, allocation };
   };
