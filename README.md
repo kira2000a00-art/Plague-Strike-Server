@@ -125,6 +125,8 @@ npm test
 - `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
 - `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple ES256 / Google RS256 verification, provider-specific nonce rules, one-time login challenges, first-login account creation, sessions and remaining deployment limitations.
 - `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login and Steam/Apple/Google account-link request sequence, token handling, UE integration boundaries and device/store release gates.
+- `docs/architecture/040-ue58-provider-neutral-auth-client.md`: UE 5.8 provider-neutral C++ client boundary, exact HTTP contract, nonce rules, secure storage requirements and implementation status.
+- `ue-client-reference/`: transfer-ready C++ HTTP client and native-provider/credential-vault interfaces. Reference source only; not yet compiled by Unreal Build Tool or device-tested.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
