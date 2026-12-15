@@ -2,7 +2,7 @@
 
 ## Implemented store behavior
 
-`PostgresMatchAllocationStore.allocateMatch` now accepts an already-formed match roster and atomically selects one ready server by region/build, then inserts every player's allocation in one PostgreSQL transaction. It locks the match ID, player accounts in stable order, and selected server row. Concurrent match allocations cannot claim the same final ready server or split one match across servers. An exact retry of the same match ID, roster, allocation request IDs and expiry returns the original server assignment; changed payloads or an expired/stale assignment fail closed.
+`PostgresMatchAllocationStore.allocateMatch` now accepts an already-formed match roster and atomically selects one ready server by region/build, then inserts every player's allocation in one PostgreSQL transaction. It locks the match ID, player accounts in stable order, and selected server row. Concurrent match allocations cannot claim the same final ready server or split one match across servers. Draining servers are excluded from new match selection, while existing allocations remain discoverable for reservation issuance and match completion. An exact retry of the same match ID, roster, allocation request IDs and expiry returns the original server assignment; changed payloads or an expired/stale assignment fail closed.
 
 `PostgresMatchAllocationStore.createAllocation` remains available for trusted single-player allocation into an already-selected server. It uses the same match/account/server lock ordering and enforces the same health, match-binding, and capacity rules.
 
@@ -29,7 +29,7 @@ An allocation row remains active for its configured expiry even after the admiss
 - It does not create matchmaking tickets, group parties, or form matches.
 - It does not persist a separate match-level allocation object; the roster is represented by per-player rows committed atomically.
 - It does not release a server when a match ends or reconcile crashes beyond the existing expiry/heartbeat checks.
-- It does not expose a public or service-authenticated allocation endpoint.
+- The private HMAC-authenticated endpoint is documented in docs/architecture/030-internal-match-allocation-endpoint.md; it accepts only an already-formed roster.
 - It does not run inside an Unreal Dedicated Server.
 
 The method is a persistence primitive for a trusted allocator. No production allocator service is selected or deployed.
