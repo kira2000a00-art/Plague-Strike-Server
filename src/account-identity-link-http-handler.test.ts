@@ -254,7 +254,12 @@ test("native Apple and Google identity linking uses the authenticated Bearer acc
     assert.equal(start.status, 201);
     const challenge = await start.json() as { challengeId: string; challengeToken: string; providerNonce: string };
     if (typeof challenge.providerNonce !== "string") throw new Error("Expected provider nonce.");
-    expectedNonce = challenge.providerNonce;
+    expectedNonce = createHash("sha256").update(challenge.challengeToken, "utf8").digest("base64url");
+    if (provider === "apple") {
+      assert.equal(challenge.providerNonce, challenge.challengeToken);
+    } else {
+      assert.equal(challenge.providerNonce, expectedNonce);
+    }
     assert.match(expectedNonce, /^[A-Za-z0-9_-]{43}$/);
     const finish = await handler(postWithoutOrigin(
       `/v1/account-links/challenges/${challenge.challengeId}/complete`,
