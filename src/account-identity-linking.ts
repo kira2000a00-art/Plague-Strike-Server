@@ -10,6 +10,7 @@ export interface AccountLinkChallenge {
   tokenHash: Buffer;
   accountId: string;
   sessionBindingHash: string;
+  provider: SupportedPlatformProvider;
   expiresAt: Date;
 }
 
@@ -85,6 +86,7 @@ export function createAccountIdentityLinkingService(dependencies: {
         tokenHash: createHash("sha256").update(challengeToken, "utf8").digest(),
         accountId: input.accountId,
         sessionBindingHash: input.sessionBindingHash,
+        provider: input.provider,
         expiresAt,
       });
 
@@ -138,3 +140,5 @@ export function createAccountIdentityLinkingService(dependencies: {
     },
   };
 }
+
+export type AccountIdentityLinkingService = ReturnType<typeof createAccountIdentityLinkingService>;
