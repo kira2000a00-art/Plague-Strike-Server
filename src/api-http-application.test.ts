@@ -48,3 +48,21 @@ test("rejects unknown routes and invalid origin configuration", async () => {
     accountLinks: async () => new Response(),
   }));
 });
+
+test("readiness endpoint checks PostgreSQL separately from liveness", async () => {
+  let available = true;
+  const app = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    readinessCheck: async () => { if (!available) throw new Error("database unavailable"); },
+  });
+  assert.equal((await app(new Request("https://api.example/health/live"))).status, 200);
+  assert.equal((await app(new Request("https://api.example/health/ready"))).status, 200);
+  available = false;
+  assert.equal((await app(new Request("https://api.example/health/ready"))).status, 503);
+  assert.equal((await app(new Request("https://api.example/health/live"))).status, 200);
+});
