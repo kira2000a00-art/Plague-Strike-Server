@@ -2,9 +2,10 @@
 
 ## Current implementation
 
-The PostgreSQL API runtime now composes the existing issuance primitives into a private HTTP route:
+The PostgreSQL API runtime composes the issuance primitives into two routes:
 
-`POST /internal/reservations`
+- Private matchmaker route: `POST /internal/reservations`
+- Player route: `POST /v1/admission/grant`
 
 The route requires:
 
@@ -40,6 +41,14 @@ The runtime currently wires only the Steam verifier. EOS is not enabled and requ
 8. Return of the plaintext signed grant to the authenticated matchmaker caller.
 
 The player, match, server, and allocation IDs are never accepted from the request body. The matchmaker must provide a real platform ticket and the allocation must already exist in trusted backend state.
+
+## Player-facing route
+
+The player route uses the existing PSZ session authenticator. Cookie sessions require an allowlisted Origin and a session-bound CSRF token; native Bearer sessions are accepted only without a browser Origin header.
+
+The request body contains exactly `buildId` and `protocolVersion`. The canonical account ID comes from the authenticated session. The route reads an already-linked Steam identity and the active allocation from PostgreSQL, including the assigned server's registered build ID. It rejects build or protocol mismatches before signing and accepts no client-supplied account, match, server, allocation, or provider-subject identifiers.
+
+The route calls the same persisted reservation issuer as the private matchmaker route. Retries against the same active allocation recover the original grant; a draining server may serve an existing issuance retry but cannot receive a new reservation. The route uses the shared account/client admission rate-limit action and returns `no-store` responses.
 
 ## Configuration
 
