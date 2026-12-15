@@ -51,7 +51,10 @@ function setup(options: { permissions?: string[] } = {}) {
     },
     async markTerminated(id: string) {
       calls.push({ method: "markTerminated", args: [id] });
-      return "terminated" as const;
+      return {
+        status: "termination_queued" as const,
+        operationId: "20000000-0000-4000-8000-000000000002",
+      };
     },
   };
   const handler = createDedicatedServerControlHttpHandler({
@@ -98,8 +101,12 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   assert.equal(drain.status, 200);
   assert.deepEqual(await drain.json(), { status: "draining", serverInstanceId: serverId });
   const terminate = await handler(request("/internal/servers/" + serverId + "/terminate", {}));
-  assert.equal(terminate.status, 200);
-  assert.deepEqual(await terminate.json(), { status: "terminated", serverInstanceId: serverId });
+  assert.equal(terminate.status, 202);
+  assert.deepEqual(await terminate.json(), {
+    status: "termination_queued",
+    operationId: "20000000-0000-4000-8000-000000000002",
+    serverInstanceId: serverId,
+  });
   assert.deepEqual(calls.map(x => x.method), ["markStale", "markDraining", "markTerminated"]);
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
