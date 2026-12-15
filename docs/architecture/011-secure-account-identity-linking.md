@@ -58,8 +58,11 @@ create accounts, merge accounts, or transfer an identity.
 - Production rate limiting must be shared across backend instances and should
   combine account and trusted client/network dimensions. Do not trust arbitrary
   forwarding headers unless the reverse proxy strips and rewrites them.
-- Expired-challenge cleanup, account recovery policy, monitoring, and alerting
-  remain deployment tasks.
+- `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()` and
+  `PostgresAccountLinkRateLimiter.cleanupExpiredBuckets()` provide bounded
+  cleanup operations. The host must schedule them from a trusted maintenance
+  worker. Account recovery policy, monitoring, and alerting remain deployment
+  tasks.
 - A trusted adapter must return the canonical account ID and high-entropy
   session binding secret from the server-side session store; the HTTP adapter
   hashes that secret and never accepts either value from request JSON.
