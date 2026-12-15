@@ -105,7 +105,14 @@ test("runtime registers private and player admission endpoints and rejects unaut
   }));
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: "SERVICE_AUTH_REQUIRED" });
-  const playerGrant = await runtime.application(new Request("https://api.example/v1/admission/grant", {\n    method: "POST",\n    headers: { "content-type": "application/json", "origin": "https://game.example" },\n    body: JSON.stringify({ buildId: "psz-0.1.0", protocolVersion: 1 }),\n  }));\n  assert.equal(playerGrant.status, 401);\n  assert.deepEqual(await playerGrant.json(), { error: "AUTHENTICATION_REQUIRED" });\n  const redeem = await runtime.application(new Request("https://api.example/internal/admission/redeem", {
+  const playerGrant = await runtime.application(new Request("https://api.example/v1/admission/grant", {
+    method: "POST",
+    headers: { "content-type": "application/json", "origin": "https://game.example" },
+    body: JSON.stringify({ buildId: "psz-0.1.0", protocolVersion: 1 }),
+  }));
+  assert.equal(playerGrant.status, 401);
+  assert.deepEqual(await playerGrant.json(), { error: "AUTHENTICATION_REQUIRED" });
+  const redeem = await runtime.application(new Request("https://api.example/internal/admission/redeem", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ token: "signed" }),
