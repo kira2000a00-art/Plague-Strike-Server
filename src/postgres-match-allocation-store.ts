@@ -17,8 +17,9 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 /**
- * Shared allocator-state adapter. Only the trusted matchmaking process should
- * receive a write-capable instance; game clients must never write allocations.
+ * Shared allocator-state adapter. Only trusted matchmaking/orchestration code
+ * may create allocations. Every write is serialized against both the account
+ * and target server row, and requires a fresh, ready/allocated server.
  */
 export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore {
   constructor(
@@ -32,8 +33,11 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
   }
 
   async createAllocation(command: CreateMatchAllocationCommand): Promise<CreateMatchAllocationResult> {
-    if (!command.accountId || !command.allocationRequestId || !command.matchId ||
-        !command.serverInstanceId || !Number.isSafeInteger(command.expiresAtSeconds)) {
+    if (typeof command.accountId !== "string" || !command.accountId ||
+        typeof command.allocationRequestId !== "string" || !command.allocationRequestId ||
+        typeof command.matchId !== "string" || !command.matchId ||
+        typeof command.serverInstanceId !== "string" || !command.serverInstanceId ||
+        !Number.isSafeInteger(command.expiresAtSeconds)) {
       throw new TypeError("A valid trusted allocation is required.");
     }
 
@@ -42,16 +46,98 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     try {
       await client.query("BEGIN");
       transactionOpen = true;
-      // Serialize replacement for one account across all API instances.
+
+      // Stable lock order: account first, then server. Concurrent requests for
+      // one account or one server cannot over-allocate either resource.
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         [command.accountId],
       );
+      const serverResult = await client.query<{
+        status: string;
+        current_players: number;
+        max_players: number;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT status, current_players, max_players, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const server = serverResult.rows[0];
+      if (!server || server.heartbeat_fresh !== true) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
       await client.query(
         "UPDATE match_allocations SET status = 'expired' " +
         "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
         [command.accountId],
       );
+
+      // An allocated server can return to ready only after every prior player
+      // reservation expired and the heartbeat reports zero connected players.
+      if (server.status === "allocated" && server.current_players === 0) {
+        await client.query(
+          "UPDATE server_instances SET status = 'ready', updated_at = clock_timestamp() " +
+          "WHERE server_instance_id = $1::uuid AND status = 'allocated' " +
+          "AND NOT EXISTS (SELECT 1 FROM match_allocations " +
+          "WHERE server_instance_id = $1 AND status = 'allocated' " +
+          "AND expires_at > clock_timestamp())",
+          [command.serverInstanceId],
+        );
+      }
+
+      const currentServerResult = await client.query<{
+        status: string;
+        current_players: number;
+        max_players: number;
+      }>(
+        "SELECT status, current_players, max_players FROM server_instances " +
+        "WHERE server_instance_id = $1::uuid",
+        [command.serverInstanceId],
+      );
+      const currentServer = currentServerResult.rows[0];
+      if (!currentServer ||
+          (currentServer.status !== "ready" && currentServer.status !== "allocated")) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      const activeResult = await client.query<{
+        active_count: number;
+        conflicting_match: boolean;
+      }>(
+        "SELECT COUNT(*)::int AS active_count, " +
+        "COALESCE(BOOL_OR(match_id <> $2), false) AS conflicting_match " +
+        "FROM match_allocations WHERE server_instance_id = $1 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()",
+        [command.serverInstanceId, command.matchId],
+      );
+      const active = activeResult.rows[0];
+      if (!active || active.conflicting_match ||
+          currentServer.current_players + active.active_count >= currentServer.max_players) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      if (currentServer.status === "ready") {
+        const transitioned = await client.query(
+          "UPDATE server_instances SET status = 'allocated', updated_at = clock_timestamp() " +
+          "WHERE server_instance_id = $1::uuid AND status = 'ready'",
+          [command.serverInstanceId],
+        );
+        if (transitioned.rowCount !== 1) {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+          return { status: "allocation_conflict" };
+        }
+      }
+
       await client.query(
         "INSERT INTO match_allocations " +
         "(allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
@@ -85,7 +171,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       "ON server.server_instance_id::text = allocation.server_instance_id " +
       "WHERE allocation.account_id = $1 AND allocation.status = 'allocated' " +
       "AND allocation.expires_at > clock_timestamp() " +
-      "AND server.status IN ('ready', 'allocated', 'in_match') " +
+      "AND server.status IN ('allocated', 'in_match') " +
       "AND server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second') " +
       "ORDER BY allocation.created_at DESC LIMIT 1",
       [accountId, this.serverHeartbeatMaxAgeSeconds],
