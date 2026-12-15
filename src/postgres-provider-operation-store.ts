@@ -50,13 +50,13 @@ export class PostgresProviderOperationStore {
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " FOR UPDATE SKIP LOCKED LIMIT $1" +
       ") UPDATE provider_operations AS operation SET status = 'processing', " +
-      " attempts = operation.attempts + 1, locked_by = gen_random_uuid(), " +
+      " attempts = operation.attempts + 1, worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
       " locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
       " updated_at = clock_timestamp() FROM candidates " +
       " WHERE operation.operation_id = candidates.operation_id " +
       " RETURNING operation.operation_id, operation.server_instance_id, operation.provider_server_id, " +
       " operation.operation_type, operation.attempts, operation.locked_by",
-      [limit, leaseSeconds],
+      [limit, leaseSeconds, workerId],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,
@@ -72,7 +72,7 @@ export class PostgresProviderOperationStore {
     if (!UUID.test(operationId) || !UUID.test(leaseToken)) throw new TypeError("Invalid provider operation lease.");
     const result = await this.pool.query(
       "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp(), " +
-      "locked_by = NULL, locked_until = NULL, last_error_code = NULL, updated_at = clock_timestamp() " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = NULL, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
       "AND locked_until > clock_timestamp()",
       [operationId, leaseToken],
@@ -101,7 +101,7 @@ export class PostgresProviderOperationStore {
       "UPDATE provider_operations SET " +
       "status = CASE WHEN attempts >= $4 THEN 'dead_letter' ELSE 'pending' END, " +
       "available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
-      "locked_by = NULL, locked_until = NULL, last_error_code = $5, updated_at = clock_timestamp() " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = $5, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
       "AND locked_until > clock_timestamp() RETURNING status",
       [input.operationId, input.leaseToken, input.retryDelaySeconds, maxAttempts, input.errorCode],
