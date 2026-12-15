@@ -9,4 +9,4 @@ The database enforces:
 
 The admission adapter is intentionally read-only. Account creation and account-login identity management are handled by separate authenticated workflows. Steam/Apple/Google account linking, linked-identity listing, and fresh-proof unlink are now implemented in the account-link service; this does not make Apple/Google tokens valid admission proofs.
 
-Apply migration 005 after migrations 001–004.
+Apply all database migrations in numeric order. Migration 005 is the original account-platform mapping baseline; migration 018 later extends the shared identity table for Apple/Google account-login providers.
