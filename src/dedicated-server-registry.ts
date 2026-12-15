@@ -46,6 +46,7 @@ const REGIONS: readonly DedicatedServerRegion[] = [
   "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
 ];
 const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
+const ADMISSION_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
 const SERVER_INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
@@ -90,8 +91,9 @@ function validateProvisionCommand(command: ProvisionDedicatedServerCommand): voi
   }
 }
 
-function validateHeartbeat(token: string, heartbeat: DedicatedServerHeartbeat): void {
+function validateHeartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): void {
   if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
+      typeof processCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(processCredential) ||
       !heartbeat || typeof heartbeat !== "object" ||
       !Number.isSafeInteger(heartbeat.sequence) || heartbeat.sequence < 0 ||
       !["starting", "ready", "draining", "unhealthy"].includes(heartbeat.status) ||
@@ -199,8 +201,8 @@ export class PostgresDedicatedServerRegistry {
    * Monotonic sequence numbers reject replay across API instances. Heartbeats
    * cannot change provisioned identity, region, build, port or capacity.
    */
-  async heartbeat(token: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
-    validateHeartbeat(token, heartbeat);
+  async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
+    validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -211,8 +213,9 @@ export class PostgresDedicatedServerRegistry {
         max_players: number;
       }>(
         "SELECT server_instance_id, status, heartbeat_sequence, max_players " +
-        "FROM server_instances WHERE heartbeat_token_hash = $1 AND status <> 'terminated' FOR UPDATE",
-        [hashToken(token)],
+        "FROM server_instances WHERE heartbeat_token_hash = $1 AND admission_credential_hash = $2 " +
+        "AND status <> 'terminated' FOR UPDATE",
+        [hashToken(token), hashToken(processCredential)],
       );
       const server = selected.rows[0];
       if (!server) {
