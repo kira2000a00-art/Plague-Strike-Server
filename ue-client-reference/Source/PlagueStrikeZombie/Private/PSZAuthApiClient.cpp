@@ -235,6 +235,46 @@ void FPSZAuthApiClient::CompleteLogin(
         });
 }
 
+void FPSZAuthApiClient::CompleteSteamLogin(
+    const FString& SteamWebApiTicket,
+    FPSZLoginSessionCallback Callback) const
+{
+    if (SteamWebApiTicket.IsEmpty() || SteamWebApiTicket.Len() > 12 * 1024)
+    {
+        TPSZApiResult<FPSZLoginSession> Result;
+        Result.Error.Code = TEXT("INVALID_ARGUMENT");
+        Callback(MoveTemp(Result));
+        return;
+    }
+
+    TSharedRef<FJsonObject> Body = MakeObject();
+    Body->SetStringField(TEXT("platformProof"), SteamWebApiTicket);
+
+    SendJson(TEXT("/v1/auth/steam"), TEXT("POST"), Body, FString(),
+        [Callback = MoveTemp(Callback)](
+            int32 Status, bool bTransport, const TSharedPtr<FJsonObject>& Json) mutable
+        {
+            TPSZApiResult<FPSZLoginSession> Result;
+            Result.Error.HttpStatus = Status;
+            Result.Error.bTransportFailure = !bTransport;
+
+            if (bTransport && Status == 200 &&
+                ReadString(Json, TEXT("accountId"), Result.Value.AccountId) &&
+                ReadString(Json, TEXT("token"), Result.Value.Token) &&
+                ReadString(Json, TEXT("sessionId"), Result.Value.SessionId) &&
+                ReadString(Json, TEXT("expiresAt"), Result.Value.ExpiresAt))
+            {
+                Json->TryGetBoolField(TEXT("isNewAccount"), Result.Value.bIsNewAccount);
+                Result.bSuccess = true;
+            }
+            else
+            {
+                Result.Error.Code = bTransport ? ReadErrorCode(Json) : TEXT("NETWORK_ERROR");
+            }
+            Callback(MoveTemp(Result));
+        });
+}
+
 void FPSZAuthApiClient::StartAccountLink(
     EPSZIdentityProvider Provider,
     const FString& SessionToken,
