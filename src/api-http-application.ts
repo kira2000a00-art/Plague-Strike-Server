@@ -9,6 +9,7 @@ export interface ApiHttpApplicationDependencies {
   reservationIssue?(request: Request): Promise<Response>;
   matchAllocation?(request: Request): Promise<Response>;
   dedicatedServerHeartbeat?(request: Request): Promise<Response>;
+  dedicatedServerControl?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
@@ -133,6 +134,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     if (url.pathname === "/internal/servers/heartbeat") {
       if (!dependencies.dedicatedServerHeartbeat) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.dedicatedServerHeartbeat(request));
+    }
+
+    if (url.pathname.startsWith("/internal/servers/")) {
+      if (!dependencies.dedicatedServerControl) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.dedicatedServerControl(request));
     }
 
     if (url.pathname === "/internal/matches/allocate") {
