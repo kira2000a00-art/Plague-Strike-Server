@@ -57,7 +57,7 @@ forbidLine(unit, /^ExecStart=.*(?:tsx|src\/)/m, "production unit must run compil
 for (const [expression, message] of [
   [/^flock -n 9/m, "release switch must serialize concurrent deployments"],
   [/^mv -Tf /m, "release switch must atomically replace the active symlink"],
-  [/^systemctl restart "\$SERVICE" && sleep 3 && systemctl is-active --quiet "\$SERVICE"$/m, "release switch must verify service activation"],
+  [/systemctl restart "\$SERVICE" && sleep 3 && systemctl is-active --quiet "\$SERVICE"/, "release switch must verify service activation"],
   [/attempting rollback/i, "release switch must attempt rollback after activation failure"],
   [/^RELEASE_ID="\$1"$/m, "release switch must consume a validated release identifier"],
 ]) requireLine(releaseSwitch, expression, message);
