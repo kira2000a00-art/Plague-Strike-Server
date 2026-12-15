@@ -20,6 +20,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issuer.ts`: internal reservation issuer binding a provider-verified player identity and trusted match allocation to an ES256 admission grant; invoked only through the authenticated private service route.
 - `src/reservation-issue-gateway.ts`: framework-neutral gateway that requires authenticated service permission before resolving a trusted player session/allocation and issuing a reservation.
 - `src/dedicated-server-admission-http-handler.ts`: HMAC-authenticated Dedicated Server endpoint that verifies a server-bound ES256 grant and atomically consumes it once.
+- `src/dedicated-server-heartbeat-http-handler.ts`: bearer-token-authenticated Dedicated Server heartbeat endpoint; the registry stores only the SHA-256 token digest and rejects non-increasing sequence numbers.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
