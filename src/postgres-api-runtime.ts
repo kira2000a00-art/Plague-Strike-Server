@@ -15,6 +15,17 @@ import { createSessionHttpHandler } from "./session-http-handler.js";
 import { createSteamAuthHttpHandler } from "./steam-auth-http-handler.js";
 import { createSteamAuthService } from "./steam-auth-service.js";
 import { SteamTicketVerifier } from "./steam-ticket-verifier.js";
+import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
+import { createServiceRequestAuthenticator } from "./service-request-auth.js";
+import { PostgresPlatformIdentityStore } from "./postgres-platform-identity-store.js";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
+import { PostgresAdmissionStore } from "./postgres-admission-store.js";
+import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
+import { createJoseAdmissionGrantIssuer } from "./jose-admission.js";
+import { createReservationIssuer } from "./reservation-issuer.js";
+import { createTrustedReservationCommandResolver } from "./trusted-reservation-command.js";
+import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
+import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -29,16 +40,29 @@ export interface PostgresApiRuntimeConfig {
   steamRateLimitPepper: string;
   sessionRateLimitPepper: string;
   accountLinkRateLimitPepper: string;
+  admissionGrantPrivateKeyPem: string;
+  admissionGrantKeyId: string;
+  admissionGrantIssuer: string;
+  admissionGrantAudience: string;
+  admissionGrantLifetimeSeconds: number;
+  admissionProtocolVersion: number;
+  admissionTokenEncryptionKey: Uint8Array;
+  matchmakerServiceKeyId: string;
+  matchmakerServiceSecret: string;
+  serverHeartbeatMaxAgeSeconds: number;
   getTrustedClientKey(request: IncomingMessage, socket: Socket): string;
   cookieName?: string;
   cookieSameSite?: "Strict" | "Lax";
+  steamTicketFetcher?: typeof fetch;
 }
 
 /**
- * Composes the PostgreSQL stores, Steam verifier, session services, route handlers
- * and Node listener. The caller owns the Pool and must apply migrations beforehand.
+ * Composes authentication and the private Steam-backed reservation issuance
+ * route. The caller owns the Pool and must apply migrations beforehand.
+ * This function is async because the ES256 private key is imported before
+ * the runtime can accept requests.
  */
-export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
+export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
   if (!config.pool) throw new TypeError("A PostgreSQL pool is required.");
   if (typeof config.getTrustedClientKey !== "function") throw new TypeError("A trusted client-key resolver is required.");
   const cookieName = config.cookieName ?? "__Host-psz_session";
@@ -56,6 +80,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
     publisherApiKey: config.steamPublisherApiKey,
     appId: config.steamAppId,
     ticketIdentity: `psz-login-${config.steamAppId}`,
+    ...(config.steamTicketFetcher ? { fetcher: config.steamTicketFetcher } : {}),
   });
   const steamAuth = createSteamAuthService({
     verifier: steamVerifier,
@@ -79,6 +104,53 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
   const accountLinking = createAccountIdentityLinkingService({
     store: new PostgresAccountIdentityLinkStore(config.pool),
     platformVerifiers: { steam: steamVerifier },
+  });
+
+  const admissionStore = new PostgresAdmissionStore(config.pool);
+  const allocationStore = new PostgresMatchAllocationStore(
+    config.pool,
+    config.serverHeartbeatMaxAgeSeconds,
+  );
+  const platformIdentityStore = new PostgresPlatformIdentityStore(config.pool);
+  const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
+  const grantSigner = await createJoseAdmissionGrantIssuer({
+    privateKeyPem: config.admissionGrantPrivateKeyPem,
+    keyId: config.admissionGrantKeyId,
+    issuer: config.admissionGrantIssuer,
+    audience: config.admissionGrantAudience,
+    maxGrantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
+  });
+  const reservationIssuer = createReservationIssuer({
+    store: admissionStore,
+    signer: grantSigner,
+    tokenProtector,
+    issuer: config.admissionGrantIssuer,
+    audience: config.admissionGrantAudience,
+    grantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
+    protocolVersion: config.admissionProtocolVersion,
+  });
+  const serviceAuthenticator = createServiceRequestAuthenticator({
+    keys: {
+      [config.matchmakerServiceKeyId]: {
+        secret: config.matchmakerServiceSecret,
+        principalId: "matchmaker",
+        permissions: ["reservation:issue"],
+      },
+    },
+    nonceStore: new PostgresServiceRequestNonceStore(config.pool),
+  });
+  const trustedCommandResolver = createTrustedReservationCommandResolver({
+    platformVerifiers: { steam: steamVerifier },
+    accounts: platformIdentityStore,
+    allocations: allocationStore,
+  });
+  const reservationGateway = createReservationIssueGateway({
+    authenticator: serviceAuthenticator,
+    resolveTrustedCommand: trustedCommandResolver,
+    issuer: reservationIssuer,
+  });
+  const reservationIssueHandler = createReservationIssueHttpHandler({
+    gateway: reservationGateway,
   });
 
   const steamAuthHandler = createSteamAuthHttpHandler({
@@ -110,6 +182,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
     steamAuth: steamAuthHandler,
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
+    reservationIssue: reservationIssueHandler,
     authenticate,
     csrf,
     allowedOrigins: origins,
@@ -124,7 +197,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
   return {
     server,
     application,
-    services: { sessions, steamAuth, accountLinking },
-    stores: { sessionStore },
+    services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway },
+    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore },
   };
 }
