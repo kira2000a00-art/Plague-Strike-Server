@@ -100,6 +100,8 @@ The following are not implemented and must remain marked as outstanding until ve
 8. Google Play Data Safety deletion declarations and external deletion URL completed in Play Console.
 9. Physical-device tests and current Apple/Google store-policy review.
 
+The concrete PostgreSQL table inventory, foreign-key dependencies and current cleanup behavior are documented in [044 — PostgreSQL account-data inventory and deletion matrix](044-postgres-account-data-inventory-and-deletion-matrix.md). Retention decisions in that matrix remain unapproved until explicitly confirmed.
+
 ## 5. Important distinction
 
 The existing website is an external request channel, not a complete deletion system. The existing identity-unlink endpoint removes one linked sign-in identity while protecting the last usable login; it does not delete the canonical PSZ account or all associated user data.
