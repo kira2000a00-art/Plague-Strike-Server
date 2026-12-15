@@ -84,7 +84,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           "UPDATE server_instances SET status = 'ready', updated_at = clock_timestamp() " +
           "WHERE server_instance_id = $1::uuid AND status = 'allocated' " +
           "AND NOT EXISTS (SELECT 1 FROM match_allocations " +
-          "WHERE server_instance_id = $1 AND status = 'allocated' " +
+          "WHERE server_instance_id = $1::text AND status = 'allocated' " +
           "AND expires_at > clock_timestamp())",
           [command.serverInstanceId],
         );
