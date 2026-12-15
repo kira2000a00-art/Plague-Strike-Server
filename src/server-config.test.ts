@@ -30,6 +30,11 @@ function validEnv(): NodeJS.ProcessEnv {
     MATCHMAKER_SERVICE_KEY_ID: "matchmaker-v1",
     MATCHMAKER_SERVICE_SECRET: key,
     SERVER_HEARTBEAT_MAX_AGE_SECONDS: "30",
+    DEDICATED_SERVER_SERVICE_KEYS_JSON: JSON.stringify([{
+      keyId: "server-v1",
+      serverInstanceId: "10000000-0000-4000-8000-000000000001",
+      secret: key,
+    }]),
     PG_POOL_MAX: "12",
   };
 }
@@ -44,6 +49,8 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.admissionProtocolVersion, 1);
   assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
   assert.equal(config.matchmakerServiceKeyId, "matchmaker-v1");
+  assert.equal(config.dedicatedServerServiceKeys.length, 1);
+  assert.equal(config.dedicatedServerServiceKeys[0]?.serverInstanceId, "10000000-0000-4000-8000-000000000001");
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
   assert.deepEqual(config.trustedProxyIps, []);
 });
@@ -111,4 +118,22 @@ test("requires strong admission keys and validates the encryption key encoding",
   env.ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64 = Buffer.alloc(32, 9).toString("base64");
   env.ADMISSION_GRANT_LIFETIME_SECONDS = "301";
   assert.throws(() => parseServerEnvironment(env), /between 1 and 300/);
+});
+
+test("validates dedicated server service identities and prevents key ID collisions", () => {
+  const env = validEnv();
+  env.DEDICATED_SERVER_SERVICE_KEYS_JSON = JSON.stringify([{
+    keyId: "matchmaker-v1",
+    serverInstanceId: "10000000-0000-4000-8000-000000000001",
+    secret: key,
+  }]);
+  assert.throws(() => parseServerEnvironment(env), /duplicate service key ID/);
+  env.DEDICATED_SERVER_SERVICE_KEYS_JSON = JSON.stringify([{
+    keyId: "server-v1",
+    serverInstanceId: "not-a-uuid",
+    secret: key,
+  }]);
+  assert.throws(() => parseServerEnvironment(env), /invalid keyId, serverInstanceId, or secret/);
+  env.DEDICATED_SERVER_SERVICE_KEYS_JSON = "{";
+  assert.throws(() => parseServerEnvironment(env), /valid JSON/);
 });
