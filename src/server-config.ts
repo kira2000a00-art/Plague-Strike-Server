@@ -114,7 +114,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     ["APPLE_ID_TOKEN_AUDIENCE", appleIdTokenAudience],
     ["GOOGLE_ID_TOKEN_AUDIENCE", googleIdTokenAudience],
   ] as const) {
-    if (value !== undefined && (value.length > 512 || /\\s/.test(value))) {
+    if (value !== undefined && (value.length > 512 || /\s/.test(value))) {
       throw new Error(`${name} must be a non-empty client ID without whitespace and at most 512 characters.`);
     }
   }
