@@ -6,7 +6,7 @@ Status: backend implementation committed; production provider configuration and 
 
 This stage adds server-side Apple and Google ID-token verification for both first-login/account creation and authenticated account linking. It does not add a native UE client or production provider configuration.
 
-Steam remains the only default-enabled provider. Apple and Google login and account linking become available only when their exact ID-token audiences are configured.
+Steam remains enabled by default. Apple and Google login and account linking are enabled only when their exact ID-token audiences are configured. The current API runtime does not wire an EOS proof verifier.
 
 ## Provider configuration
 
@@ -59,11 +59,11 @@ Migration `018_mobile_identity_providers.sql` extends the provider allowlists fo
 - `account_identity_link_challenges`
 - `account_identity_audit_events`
 
-Migration `019_mobile_auth_challenges.sql` creates the provider-bound, short-lived, one-use OIDC login challenge table. The migrations do not change match-admission proof verification. Match admission remains limited to the separately configured Steam/EOS proof adapters; Apple/Google ID tokens are not accepted as Dedicated Server admission tickets.
+Migration `019_mobile_auth_challenges.sql` creates the provider-bound, short-lived, one-use OIDC login challenge table. The migrations do not change match-admission proof verification. The admission contract can represent Steam/EOS providers, but the current API runtime injects only the Steam verifier for trusted reservation issuance; no EOS runtime verifier is wired. Apple/Google ID tokens are not accepted as Dedicated Server admission tickets.
 
 ## Current limitations
 
-- Mobile clients do not yet call the first-login or account-link endpoints.
+- The UE 5.8 reference package now contains provider-neutral HTTP calls and coordinator flows for login, linking, linked-identity listing and unlink. It is not compiled, integrated into the game, or connected to native Apple/Google SDK adapters.
 - There is no native Unreal Engine integration or device-level validation.
 - No Apple/Google client IDs are configured in a production environment.
 - The backend's account-linking runtime only enables Apple/Google when their audience variables are explicitly supplied.
