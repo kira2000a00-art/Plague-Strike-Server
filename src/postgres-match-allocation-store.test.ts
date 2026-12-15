@@ -140,6 +140,15 @@ test(
           serverInstanceId: serverIds[0]!,
           expiresAtSeconds: now + 120,
         }), { status: "created" });
+        await pool.query(
+          "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
+          [serverIds[2]],
+        );
+        assert.deepEqual(await store.findActiveAllocation("psz-account-1"), {
+          allocationRequestId: "allocation-request-3",
+          matchId: "match-3",
+          serverInstanceId: serverIds[2],
+        });
       });
 
       await t.test("reserves one match on a server without exceeding its player capacity", async () => {
