@@ -44,10 +44,16 @@ export class SteamTicketVerifier implements PlatformIdentityVerifier {
     this.fetcher = config.fetcher ?? fetch;
   }
 
-  async verifyProof(ticketHex: string): Promise<PlatformProofResult> {
+  async verifyProof(ticketHex: string, context?: { ticketIdentity?: string }): Promise<PlatformProofResult> {
     if (typeof ticketHex !== "string" || ticketHex.length < 2 ||
         ticketHex.length > 5120 || ticketHex.length % 2 !== 0 ||
         !/^[a-fA-F0-9]+$/.test(ticketHex)) {
+      return { status: "invalid" };
+    }
+
+    const ticketIdentity = context?.ticketIdentity ?? this.config.ticketIdentity;
+    if (typeof ticketIdentity !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,128}$/.test(ticketIdentity)) {
       return { status: "invalid" };
     }
 
@@ -55,7 +61,7 @@ export class SteamTicketVerifier implements PlatformIdentityVerifier {
     url.searchParams.set("key", this.config.publisherApiKey);
     url.searchParams.set("appid", String(this.config.appId));
     url.searchParams.set("ticket", ticketHex);
-    url.searchParams.set("identity", this.config.ticketIdentity);
+    url.searchParams.set("identity", ticketIdentity);
 
     try {
       const response = await this.fetcher(url, {
