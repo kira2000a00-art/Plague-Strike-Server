@@ -6,6 +6,7 @@ export interface ApiHttpApplicationDependencies {
   steamAuth(request: Request): Promise<Response>;
   sessions(request: Request): Promise<Response>;
   accountLinks(request: Request): Promise<Response>;
+  reservationIssue?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
   allowedOrigins: readonly string[];
@@ -124,6 +125,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
         return finish(json({ error: "AUTHENTICATION_REQUIRED" }, 401));
       }
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
+    }
+
+    if (url.pathname === "/internal/reservations") {
+      if (!dependencies.reservationIssue) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.reservationIssue(request));
     }
 
     if (url.pathname === "/v1/auth/steam") return finish(await dependencies.steamAuth(request));
