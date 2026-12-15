@@ -7,8 +7,24 @@ import type { AdmissionStore, ConsumeGrantCommand, ConsumeGrantResult } from "./
  * Reservation state transition and unique jti insertion are committed in one
  * transaction. Reservation expiry is evaluated using the database clock.
  */
-export class PostgresAdmissionStore implements AdmissionStore {
+export class PostgresAdmissionStore implements AdmissionStore, ReservationCreationStore {
   constructor(private readonly pool: Pool) {}
+
+  async createReservation(command: CreateReservationCommand): Promise<CreateReservationResult> {
+    try {
+      await this.pool.query(
+        "INSERT INTO admission_reservations " +
+        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+        "VALUES ($1, $2, $3, $4, $5, to_timestamp($6))",
+        [command.reservationId, command.allocationRequestId, command.accountId,
+          command.matchId, command.serverInstanceId, command.expiresAtSeconds],
+      );
+      return { status: "created" };
+    } catch (error) {
+      if (isUniqueViolation(error)) return { status: "allocation_request_conflict" };
+      throw error;
+    }
+  }
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
     const client = await this.pool.connect();
@@ -88,4 +104,22 @@ export class PostgresAdmissionStore implements AdmissionStore {
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     "code" in error && (error as { code?: unknown }).code === "23505";
+}
+
+
+export interface CreateReservationCommand {
+  reservationId: string;
+  allocationRequestId: string;
+  accountId: string;
+  matchId: string;
+  serverInstanceId: string;
+  expiresAtSeconds: number;
+}
+
+export type CreateReservationResult =
+  | { status: "created" }
+  | { status: "allocation_request_conflict" };
+
+export interface ReservationCreationStore {
+  createReservation(command: CreateReservationCommand): Promise<CreateReservationResult>;
 }
