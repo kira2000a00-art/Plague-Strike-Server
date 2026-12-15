@@ -263,7 +263,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const server = serverResult.rows[0];
-      if (!server || server.heartbeat_fresh !== true) {
+      if (!server || server.heartbeat_fresh !== true ||
+          !Number.isSafeInteger(Number(server.process_generation)) || Number(server.process_generation) < 1) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "allocation_conflict" };
