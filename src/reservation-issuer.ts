@@ -1,0 +1,94 @@
+import { randomUUID } from "node:crypto";
+import type { AdmissionGrantClaims, AuthenticatedPlayerIdentity } from "./admission.js";
+import type {
+  CreateReservationCommand,
+  CreateReservationResult,
+  ReservationCreationStore,
+} from "./postgres-admission-store.js";
+
+export interface TrustedMatchAllocation {
+  /** Must be produced by the trusted backend match allocator, never copied from client input. */
+  allocationRequestId: string;
+  matchId: string;
+  serverInstanceId: string;
+}
+
+export interface AdmissionGrantSigner {
+  sign(claims: AdmissionGrantClaims): Promise<string>;
+}
+
+export type ReservationIssueResult =
+  | { status: "issued"; reservationId: string; token: string; expiresAtSeconds: number }
+  | { status: "allocation_request_conflict" };
+
+function validIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && value.trim() === value;
+}
+
+/** Internal backend service. Its allocation argument must come from a trusted allocator. */
+export function createReservationIssuer(dependencies: {
+  store: ReservationCreationStore;
+  signer: AdmissionGrantSigner;
+  issuer: string;
+  audience: string;
+  grantLifetimeSeconds: number;
+  protocolVersion: number;
+  now?: () => number;
+  createId?: () => string;
+}) {
+  const now = dependencies.now ?? (() => Math.floor(Date.now() / 1000));
+  const createId = dependencies.createId ?? randomUUID;
+  if (!validIdentifier(dependencies.issuer) || !validIdentifier(dependencies.audience)) {
+    throw new TypeError("Issuer and audience are required.");
+  }
+  if (!Number.isSafeInteger(dependencies.grantLifetimeSeconds) || dependencies.grantLifetimeSeconds < 1 ||
+      dependencies.grantLifetimeSeconds > 300) {
+    throw new TypeError("grantLifetimeSeconds must be from 1 to 300 seconds.");
+  }
+  if (!Number.isSafeInteger(dependencies.protocolVersion) || dependencies.protocolVersion < 1) {
+    throw new TypeError("protocolVersion must be a positive integer.");
+  }
+
+  return {
+    async issue(identity: AuthenticatedPlayerIdentity, allocation: TrustedMatchAllocation): Promise<ReservationIssueResult> {
+      if (!validIdentifier(identity.accountId) || !validIdentifier(identity.providerSubject) ||
+          !validIdentifier(allocation.allocationRequestId) || !validIdentifier(allocation.matchId) ||
+          !validIdentifier(allocation.serverInstanceId)) {
+        throw new TypeError("Identity and trusted allocation fields must be valid identifiers.");
+      }
+      const issuedAt = now();
+      const expiresAtSeconds = issuedAt + dependencies.grantLifetimeSeconds;
+      const reservationId = createId();
+      const grantId = createId();
+      const claims: AdmissionGrantClaims = {
+        iss: dependencies.issuer,
+        aud: dependencies.audience,
+        sub: identity.accountId,
+        jti: grantId,
+        iat: issuedAt,
+        nbf: issuedAt,
+        exp: expiresAtSeconds,
+        match_id: allocation.matchId,
+        server_instance_id: allocation.serverInstanceId,
+        reservation_id: reservationId,
+        identity_provider: identity.provider,
+        identity_subject: identity.providerSubject,
+        protocol_version: dependencies.protocolVersion,
+      };
+
+      // Sign before persistence; never return the token unless persistence succeeds.
+      const token = await dependencies.signer.sign(claims);
+      const command: CreateReservationCommand = {
+        reservationId,
+        allocationRequestId: allocation.allocationRequestId,
+        accountId: identity.accountId,
+        matchId: allocation.matchId,
+        serverInstanceId: allocation.serverInstanceId,
+        expiresAtSeconds,
+      };
+      const persisted: CreateReservationResult = await dependencies.store.createReservation(command);
+      if (persisted.status === "allocation_request_conflict") return persisted;
+      return { status: "issued", reservationId, token, expiresAtSeconds };
+    },
+  };
+}
