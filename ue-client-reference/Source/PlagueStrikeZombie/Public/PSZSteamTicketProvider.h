@@ -24,7 +24,7 @@ public:
      * GetAuthTicketForWebApi identity string.
      */
     virtual void BeginSteamLinkTicket(
-        const FString& SteamTicketIdentity,
+        FString SteamTicketIdentity,
         TFunction<void(bool bSuccess, FString&& Ticket, const FString& ErrorCode)> Callback) = 0;
 
     virtual void CancelPendingTicket() = 0;
