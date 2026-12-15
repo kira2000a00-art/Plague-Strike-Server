@@ -42,11 +42,11 @@ public:
     virtual EPSZIdentityProvider GetProvider() const = 0;
 
     virtual void BeginLogin(
-        const FString& RawServerChallengeNonce,
+        FString RawServerChallengeNonce,
         FPSZNativeIdentityCallback Callback) = 0;
 
     virtual void BeginLink(
-        const FString& ProviderNonce,
+        FString ProviderNonce,
         FPSZNativeIdentityCallback Callback) = 0;
 
     virtual void Cancel() = 0;
