@@ -23,7 +23,7 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 }
 
 function positiveInteger(value: string, name: string, min: number, max: number): number {
-  if (!/^\d+$/.test(value)) throw new Error(`${name} must be an integer.`);
+  if (!/^[0-9]+$/.test(value)) throw new Error(`${name} must be an integer.`);
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     throw new Error(`${name} must be between ${min} and ${max}.`);
