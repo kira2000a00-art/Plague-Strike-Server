@@ -13,8 +13,8 @@ The module name follows the project's technical passport: `PlagueStrikeZombie`.
 
 ## Included
 
-- `PSZAuthApiClient.h/.cpp`: provider-neutral HTTPS JSON client for PC Steam login, Apple/Google mobile login and identity-link endpoints.
-- `PSZAuthFlowCoordinator.h/.cpp`: shared async flow coordinator for login, linking and local session clearing.
+- `PSZAuthApiClient.h/.cpp`: provider-neutral HTTPS JSON client for PC Steam login, Apple/Google mobile login, linked-identity listing, identity linking and proof-verified unlink endpoints.
+- `PSZAuthFlowCoordinator.h/.cpp`: shared async flow coordinator for login, linking, linked-identity listing, fresh-proof unlinking and local session clearing.
 - `PSZNativeIdentityProvider.h`: native provider bridge contract for Apple AuthenticationServices and Google Credential Manager.
 - `PSZSteamTicketProvider.h`: PC-only Steamworks Web API ticket bridge.
 - `PSZCredentialVault.h`: secure-session-storage contract. No insecure file/SaveGame implementation is provided.
@@ -24,7 +24,8 @@ The module name follows the project's technical passport: `PlagueStrikeZombie`.
 
 - The backend alone verifies Apple/Google ID-token signatures and provider claims.
 - Login challenge and completion requests must not send cookies, Origin, or Authorization headers.
-- Account-link requests require the current PSZ Bearer session.
+- Account-link list, link and unlink requests require the current PSZ Bearer session.
+- Unlink always obtains a new provider proof bound to the unlink challenge. A PSZ session alone is insufficient; the backend refuses to remove the final configured sign-in method.
 - Session tokens must be stored only through a platform-secure vault implementation (iOS Keychain / Android Keystore-backed native storage). Never use SaveGame, config, plain files, logs, analytics, or crash metadata.
 - Apple adapter behavior: hash the raw login challenge nonce with SHA-256 and Base64URL before setting the AuthenticationServices request nonce; for linking, use the already-hashed `providerNonce` returned by PSZ unchanged.
 - Google adapter behavior: use the raw login challenge nonce with Credential Manager `setNonce()`; for linking, use the returned `providerNonce` unchanged.
