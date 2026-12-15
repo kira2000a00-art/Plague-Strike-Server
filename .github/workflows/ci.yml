@@ -13,6 +13,22 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: psz_test
+          POSTGRES_PASSWORD: psz_test_password
+          POSTGRES_DB: psz_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U psz_test -d psz_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://psz_test:psz_test_password@localhost:5432/psz_test
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
