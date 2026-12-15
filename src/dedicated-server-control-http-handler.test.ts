@@ -58,6 +58,13 @@ function setup(options: { permissions?: string[] } = {}) {
     },
   };
   const operations = {
+    async getSummary() {
+      calls.push({ method: "getSummary", args: [] });
+      return {
+        pending: 2, processing: 1, completed: 9, deadLetter: 1,
+        expiredLeases: 0, oldestPendingAgeSeconds: 17,
+      };
+    },
     async retryDeadLetter(id: string) {
       calls.push({ method: "retryDeadLetter", args: [id] });
       return "requeued" as const;
@@ -118,6 +125,22 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
+});
+
+test("orchestrator can inspect provider operation backlog and lease health", async () => {
+  const { handler, request, calls } = setup();
+  const response = await handler(request("/internal/provider-operations/summary", {}));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    status: "ok",
+    pending: 2,
+    processing: 1,
+    completed: 9,
+    deadLetter: 1,
+    expiredLeases: 0,
+    oldestPendingAgeSeconds: 17,
+  });
+  assert.deepEqual(calls, [{ method: "getSummary", args: [] }]);
 });
 
 test("orchestrator can explicitly retry a dead-lettered provider operation", async () => {
@@ -195,7 +218,10 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
       async markDraining() { return "invalid_state"; },
       async markTerminated() { return "still_in_use"; },
     },
-    operations: { async retryDeadLetter() { return "not_dead_letter"; } },
+    operations: {
+      async retryDeadLetter() { return "not_dead_letter"; },
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+    },
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
