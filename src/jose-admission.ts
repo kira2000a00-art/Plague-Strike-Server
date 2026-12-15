@@ -1,5 +1,4 @@
 import { importPKCS8, importSPKI, jwtVerify, SignJWT } from "jose";
-import type { KeyLike, JWTPayload } from "jose";
 import { parseAdmissionGrantClaims, type AdmissionGrantClaims, type AdmissionGrantVerifier, type GrantVerificationResult } from "./admission.js";
 
 export const ADMISSION_GRANT_TYP = "psz-admission+jwt";
@@ -40,8 +39,7 @@ function validateKeyPolicy(policy: JoseAdmissionKeyPolicy): number {
  * by secret/configuration infrastructure and must never be committed to source.
  */
 export async function createJoseAdmissionGrantIssuer(options: JoseAdmissionGrantIssuerOptions) {
-  const skew = validateKeyPolicy(options);
-  void skew;
+  validateKeyPolicy(options);
   if (!Number.isSafeInteger(options.maxGrantLifetimeSeconds) || options.maxGrantLifetimeSeconds < 1) {
     throw new TypeError("maxGrantLifetimeSeconds must be a positive integer.");
   }
@@ -110,7 +108,7 @@ export async function createJoseAdmissionGrantVerifier(
             "identity_provider", "identity_subject", "protocol_version",
           ],
         });
-        return { status: "verified", payload: payload as JWTPayload };
+        return { status: "verified", payload };
       } catch {
         return { status: "invalid" };
       }
@@ -118,5 +116,3 @@ export async function createJoseAdmissionGrantVerifier(
   };
 }
 
-/** Type-only helper for callers that hold a pre-imported JOSE key. */
-export type JoseAdmissionPublicKey = KeyLike;
