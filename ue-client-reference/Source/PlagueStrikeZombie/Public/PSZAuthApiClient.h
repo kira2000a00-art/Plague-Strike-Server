@@ -86,6 +86,11 @@ public:
         const FString& ProviderIdToken,
         FPSZLoginSessionCallback Callback) const;
 
+    // PC Steamworks login: PlatformProof is a GetAuthTicketForWebApi ticket.
+    void CompleteSteamLogin(
+        const FString& SteamWebApiTicket,
+        FPSZLoginSessionCallback Callback) const;
+
     // Account-link calls require an authenticated PSZ Bearer token.
     void StartAccountLink(
         EPSZIdentityProvider Provider,
