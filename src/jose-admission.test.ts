@@ -18,7 +18,7 @@ const claims: AdmissionGrantClaims = {
   nbf: NOW,
   exp: NOW + 60,
   match_id: "match-2001",
-  server_instance_id: "PS-10003",
+  server_instance_id: "PS-10003",\n  server_process_generation: 1,
   reservation_id: "reservation-3001",
   identity_provider: "steam",
   identity_subject: "76561198000000001",
@@ -51,7 +51,7 @@ test("signs and verifies a valid ES256 admission grant", async () => {
     assert.deepEqual(result.payload, {
       iss: claims.iss, aud: claims.aud, sub: claims.sub, jti: claims.jti,
       iat: claims.iat, nbf: claims.nbf, exp: claims.exp,
-      match_id: claims.match_id, server_instance_id: claims.server_instance_id,
+      match_id: claims.match_id, server_instance_id: claims.server_instance_id,\n    server_process_generation: claims.server_process_generation,\n      server_process_generation: claims.server_process_generation,
       reservation_id: claims.reservation_id, identity_provider: claims.identity_provider,
       identity_subject: claims.identity_subject, protocol_version: claims.protocol_version,
     });
