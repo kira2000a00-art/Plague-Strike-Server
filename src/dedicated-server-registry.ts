@@ -34,9 +34,11 @@ export interface RotatedAdmissionCredential {
 export type HeartbeatResult =
   | { status: "accepted"; serverInstanceId: string; serverStatus: DedicatedServerStatus }
   | { status: "replayed" }
+  | { status: "stale_process" }
   | { status: "not_found" };
 
 export interface DedicatedServerHeartbeat {
+  processGeneration: number;
   sequence: number;
   status: "starting" | "ready" | "draining" | "unhealthy";
   currentPlayers: number;
@@ -95,6 +97,7 @@ function validateHeartbeat(token: string, processCredential: string, heartbeat: 
   if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
       typeof processCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(processCredential) ||
       !heartbeat || typeof heartbeat !== "object" ||
+      !Number.isSafeInteger(heartbeat.processGeneration) || heartbeat.processGeneration < 1 ||
       !Number.isSafeInteger(heartbeat.sequence) || heartbeat.sequence < 0 ||
       !["starting", "ready", "draining", "unhealthy"].includes(heartbeat.status) ||
       !Number.isSafeInteger(heartbeat.currentPlayers) || heartbeat.currentPlayers < 0) {
@@ -210,9 +213,10 @@ export class PostgresDedicatedServerRegistry {
         server_instance_id: string;
         status: DedicatedServerStatus;
         heartbeat_sequence: string;
+        process_generation: string;
         max_players: number;
       }>(
-        "SELECT server_instance_id, status, heartbeat_sequence, max_players " +
+        "SELECT server_instance_id, status, heartbeat_sequence, process_generation, max_players " +
         "FROM server_instances WHERE heartbeat_token_hash = $1 AND admission_credential_hash = $2 " +
         "AND status <> 'terminated' FOR UPDATE",
         [hashToken(token), hashToken(processCredential)],
@@ -221,6 +225,10 @@ export class PostgresDedicatedServerRegistry {
       if (!server) {
         await client.query("COMMIT");
         return { status: "not_found" };
+      }
+      if (heartbeat.processGeneration !== Number(server.process_generation)) {
+        await client.query("COMMIT");
+        return { status: "stale_process" };
       }
       if (heartbeat.sequence <= Number(server.heartbeat_sequence)) {
         await client.query("COMMIT");
