@@ -661,3 +661,125 @@ Do not replace the existing canonical PSZ account table with EOS PUID at this st
 - Epic — EOS Epic Account Services vs EOS Game Services / PUID: https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/eos-epic-account-services/epic-account-services-intro
 
 **Verification status:** direct source and migration review plus official documentation review. No EOS verifier, Steam/EOS linking, Android/iOS login, live EOS deployment or UE 5.8 integration has been implemented or tested.
+
+
+## Account lifecycle, recovery, unlinking and deletion review (2026-12-15)
+
+This review inspects the current backend source and database migrations on `main`, plus the project's current Privacy Policy and Account Deletion page repositories. It also checks Apple's published App Store deletion guidance and Epic's EOS Player Search documentation.
+
+### A. Existing lifecycle capabilities versus missing operations
+
+| Lifecycle operation | Current backend evidence | Actual status |
+|---|---|---|
+| First Steam login | `/v1/auth/steam` verifies Steam ticket, atomically creates or resolves a PSZ account, issues session | Implemented as a code path; live Steam credentials and API not validated |
+| First EOS/mobile login | Runtime has no EOS verifier and no EOS/Google/Apple login handler | Not implemented |
+| Link Steam identity to existing PSZ account | Challenge, session binding, CSRF, rate limit, provider proof, unique insert and audit event | Implemented for Steam only |
+| Link EOS identity | Generic provider type/schema includes eos, but runtime verifier map and enabled provider list contain Steam only | Not implemented |
+| Login from another linked platform | Steam login resolves SteamID to canonical PSZ account; no EOS/mobile login path | Partial |
+| Switch a linked platform identity | Unique constraints prevent duplicate provider identity; no unlink or replace operation | Not implemented |
+| Merge two existing PSZ accounts | No merge service, conflict policy or transaction workflow found | Not implemented |
+| Recover account when all linked providers are lost | No recovery flow found | Not implemented |
+| Revoke all sessions / log out all devices | Session service revokes one presented session token; no account-wide session revocation operation found | Not implemented |
+| Delete PSZ account and associated data | No account deletion service, API route, database workflow or worker found in inspected runtime | Not implemented |
+| Export player data | No export workflow found in inspected runtime | Not implemented |
+
+### B. Important database constraints affecting deletion
+
+- `accounts.account_id` is the canonical PSZ key.
+- `account_platform_identities` has a restrictive foreign key to `accounts`; an account cannot be deleted while platform identity rows remain.
+- `account_sessions` also has a restrictive foreign key to `accounts`; active and historical session rows must be handled deliberately.
+- `account_identity_link_challenges` and `account_identity_audit_events` contain account IDs but migrations 006/011 do not attach them to the canonical account with foreign keys.
+- Identity audit events are described as append-only, and currently record only successful `linked` actions. There is no unlink, recovery, merge or deletion event.
+- The current repository does not yet contain the complete gameplay profile, inventory, purchase, progression and moderation data model. Therefore, a complete account deletion cannot be proven or implemented solely from the current auth schema.
+
+**Consequence:** do not implement a naive `DELETE FROM accounts`. It would be blocked by restrictive foreign keys and, even if constraints were bypassed, could leave orphaned audit/challenge rows or future gameplay data. Design deletion as an explicit, dependency-ordered workflow with an inventory of every account-owned table and external service.
+
+### C. Required account state machine (proposed)
+
+Use an explicit PSZ account lifecycle state, separate from whether an external provider is currently linked:
+
+- `active`: normal login and gameplay permitted subject to sanctions.
+- `deletion_pending`: deletion request authenticated and confirmed; deny new gameplay sessions and new identity links; revoke all existing sessions; retain only data needed to execute the request and meet legal/security obligations.
+- `deletion_processing`: controlled worker is deleting or anonymizing data across PSZ stores and configured providers.
+- `deleted`: personal/profile data removed or irreversibly anonymized as applicable; a minimal tombstone may remain only where a documented legal/security purpose requires it.
+- `recovery_hold` (optional, policy decision): short, clearly disclosed cancellation window before irreversible deletion. Do not introduce a grace period without deciding the legal basis, duration, user notice and whether it conflicts with applicable deletion deadlines.
+
+Transitions must be authenticated, audited, idempotent and safe to retry. A retry must not recreate the account or restore deleted progress. The public API must not disclose whether an arbitrary SteamID, PUID or account ID exists.
+
+### D. Linking and switching rules
+
+1. First verified provider login creates one canonical PSZ account if no mapping exists.
+2. Every later provider must be linked while the player is authenticated to the existing canonical account, or through a deliberate recovery process. Matching nicknames, email addresses, device IDs or client-supplied IDs are not proof of common ownership.
+3. A provider subject already linked to another PSZ account must fail closed. Do not silently move it.
+4. A player may replace a provider identity only after reauthentication with a remaining trusted login method and proof of control of the new identity. If the provider being replaced is the only login method, require an independently verified recovery path.
+5. Enforce one active identity per provider per PSZ account unless a concrete product requirement justifies a more complex multi-identity schema.
+6. Each successful link/unlink/recovery/merge must create an immutable security audit event. Do not store raw access tokens, auth tickets, refresh tokens or challenge secrets in the audit log.
+7. Account merge is not a normal unlink/link operation. It must be a separate privileged, reviewed workflow with explicit rules for purchases, inventory, progression, achievements, bans, player reports, match history and duplicate entitlements. No merge should occur automatically.
+
+### E. Session security and account takeover prevention
+
+The current session design has token hashing, expiry, rotation, reuse detection and single-session revocation. However, the current service exposes only per-token revoke; no account-wide revoke-all method was found.
+
+Before launch, add:
+- Revoke all sessions by canonical account ID, atomically, for account deletion, suspected compromise, passwordless provider unlink, recovery and account merge.
+- Require recent reauthentication for linking, unlinking, recovery, purchase-sensitive changes and deletion confirmation.
+- Notify the account through every remaining verified contact/platform channel after a new identity is linked, removed or recovery is completed, where supported and privacy-safe.
+- Add rate limits and abuse monitoring to recovery and unlink operations.
+- Use generic public error messages for unknown accounts and provider conflicts to reduce account enumeration.
+- Treat loss of a Steam/Google/Apple account as loss of that external credential, not as proof that a different platform account belongs to the same PSZ player.
+
+### F. Account deletion: website and mobile-store requirements
+
+**Current project website state**
+- The Account Deletion page in `kira2000a00-art/delete-account` prepares an email via `mailto:`; it does not call a backend API and does not delete an account automatically.
+- Its own wording says support must verify ownership and communicate processing time.
+- The Privacy Policy explicitly describes account deletion as an intended future process and says no operational deletion system is currently available.
+- This is consistent with the current backend source: no deletion route or worker was found.
+
+**Apple App Store requirement**
+- Apple's App Review Guideline 5.1.1(v) says apps supporting account creation must let users initiate account deletion from within the app. A website may be used to complete the process if the app links directly to the relevant page. Temporary deactivation alone is insufficient; the user must be told what data is retained and why.
+- Apple also states that non-regulated apps should not force users to call, email or use a support flow to complete deletion. Identity confirmation can be required, but the flow must not be unnecessarily difficult.
+- Therefore, the current mailto-only page is a pre-release placeholder, not a sufficient final self-service deletion system for an iOS launch. Add an in-app account deletion entry that starts an authenticated deletion request and a direct web completion route if required. A support email may remain for exceptions/appeals, not the only deletion path.
+
+**Steam and EOS**
+- Deleting a PSZ account must not claim to delete the player's separate Steam, Google or Apple platform account. Platform-held data is governed by those providers' own controls.
+- EOS Player Search exposes linked-account information and administrative unlink controls. Epic notes that unlinking disconnects that external identity from the PUID and prevents future sign-in through it unless relinked; unlinking does not necessarily delete the EOS player or all EOS data.
+- If PSZ enables EOS Player Data Storage, Stats, Achievements, Sanctions or other EOS features, define a separate provider data deletion/export procedure for each enabled feature. Do not assume removing an EOS linked account erases EOS player data.
+- Steam account deletion is handled by Valve's own account/data process; PSZ must not attempt to delete the player's Steam account.
+
+### G. Proposed deletion workflow (not implemented)
+
+1. Player starts deletion from in-game account settings (mobile must support an in-app initiation path) or the authenticated PSZ website.
+2. Require recent provider reauthentication and a clear confirmation that explains consequences: loss of PSZ profile/progression/inventory, what purchases may remain governed by store rules, and what limited records may be retained.
+3. Create an idempotent deletion request ID; record request timestamp, verified account ID, requested scope, policy version and status. Never accept an arbitrary account ID as proof of ownership.
+4. Atomically transition account to `deletion_pending`, deny new game admissions and identity links, revoke every PSZ session, invalidate pending link challenges and active reservations as policy permits.
+5. Build a data inventory and execute provider-specific operations for each actually enabled EOS/Steam feature. For EOS, distinguish unlinking an external provider from deleting EOS player data.
+6. Delete or irreversibly anonymize profile, inventory, progression, social data and other personal data, including derived caches and search indexes, where not subject to a valid retention exception.
+7. Preserve only a narrowly scoped, documented record where legally required or reasonably necessary for fraud/security/dispute/legal claims. Separate it from active gameplay identity; restrict access and define its retention deadline.
+8. Ensure backups expire under a documented backup-retention schedule. A backup copy must not silently reintroduce a deleted account during restore; maintain a deletion/tombstone reconciliation mechanism until all affected backups age out.
+9. Complete the request, notify the player, and expose status without revealing sensitive internal details. Make retries safe and record completion time.
+10. Test deletion against a disposable database and provider sandboxes, including retries, partial provider outage, restore-from-backup, account relogin, duplicate requests and legal-retention exceptions.
+
+### H. Required decisions before implementation
+
+| Decision | Recommended default | Reason |
+|---|---|---|
+| Canonical account key | Keep PSZ `account_id` | Avoid coupling all game-owned data to SteamID or EOS PUID |
+| First provider login | Create one PSZ account from a verified provider subject | Avoid separate registration/password requirement |
+| Second platform | Authenticated explicit link | Prevent accidental duplicate profiles |
+| Existing identity conflict | Fail closed; support/recovery route | Never silently merge or transfer ownership |
+| Unlink | Require recent reauthentication and at least one remaining login method, or verified recovery | Avoid locking out the owner |
+| Merge | Manual, audited, explicit conflict policy; no automatic merge | Purchases/progression/sanctions can conflict |
+| Deletion | In-app initiation + authenticated self-service workflow | Needed for mobile store compliance and reliable processing |
+| Retained records | Minimal, purpose-limited, access-restricted, time-bounded | Avoid retaining the entire deleted profile |
+| EOS data deletion | Per-feature provider-specific workflow | EOS unlink is not equivalent to deleting all EOS data |
+
+### Official references reviewed
+
+- Apple — App Review Guideline 5.1.1(v), account deletion: https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage
+- Apple — Account deletion requirement and in-app initiation: https://developer.apple.com/news/?id=12m75xbj
+- Epic — Player Search, linked accounts and unlinking: https://dev.epicgames.com/docs/epic-online-services/player-and-game-data/player-search
+- Epic — EOS Identity Provider Management: https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/identity-provider-management
+- Valve — Steam Privacy Policy and deletion of Steam account/data: https://store.steampowered.com/privacy_agreement/
+
+**Verification status:** direct inspection of backend auth/link/session source, migrations 005–011, current Privacy Policy and Account Deletion page. Official Apple/Epic/Valve documentation reviewed. No account-deletion endpoint, worker, EOS data deletion integration or runtime test has been implemented. This section is a design/research proposal only.
