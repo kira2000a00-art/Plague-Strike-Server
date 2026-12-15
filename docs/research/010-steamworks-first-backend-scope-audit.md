@@ -3397,3 +3397,247 @@ This section is therefore research/design only. No anti-cheat runtime code, migr
 - Epic — UE 5.8 Networking API reference: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Networking?application_version=5.8
 
 Section status: research/design only. No game-side anti-cheat implementation or live test has been performed.
+
+## 23. Player reports, moderation workflow, sanctions, appeals and scope isolation
+
+### A. Policy invariants
+
+1. A report is an allegation and investigative lead, not proof and not an automatic ban trigger.
+2. Community-server owners and authorized staff may moderate only their own registered community server. Local bans, mutes and kicks cannot affect official matchmaking, other community servers, global PSZ inventory or global account access.
+3. Only the PSZ developer's authorized moderation authority may issue, change or revoke a global PSZ sanction.
+4. Permission to investigate a report does not automatically grant permission to sanction the reported player.
+5. Players must receive a clear reason and usable appeal path for PSZ-issued sanctions, subject to narrowly defined abuse-prevention limits.
+6. Every moderation action must be attributable, scoped, time-bounded where applicable and auditable.
+7. Report volume, community accusation or third-party signal is never sufficient by itself for a permanent global sanction.
+
+### B. Report intake and triage
+
+Proposed in-game report categories:
+- Cheating / exploit abuse.
+- Harassment, threats or targeted abuse.
+- Voice/text abuse, if those communication features are present.
+- Griefing / intentional team sabotage.
+- Inappropriate player name, profile or user-generated content.
+- Other rule violation.
+
+A report should identify the authenticated reporter account, target account resolved from trusted match/server context, match/round/server reference, category, bounded optional description, and relevant server-side event references where available. Client locale/platform/build may be retained for support context, not as proof.
+
+The game should make reporting available from the scoreboard/player interaction and post-match screen. Reporting should not require leaving the match. The backend validates the reporter session, match membership or permitted post-match window, target participation, category, payload bounds and rate limits.
+
+Do not accept arbitrary executables, archives, memory dumps or unrelated personal data. Do not automatically capture voice, microphone recordings, desktop contents or full client process lists when a report is submitted. Voice moderation, if ever added, requires a separate feature and privacy/legal review.
+
+Proposed triage states:
+- RECEIVED — accepted and assigned a report ID.
+- DUPLICATE_LINKED — correlated with an existing case without discarding the new reporter's context.
+- QUEUED — waiting for review or evidence enrichment.
+- UNDER_REVIEW — assigned to an authorized reviewer.
+- NEEDS_MORE_EVIDENCE — insufficient reliable evidence to decide.
+- ACTION_TAKEN — a scoped moderation action was issued.
+- NO_VIOLATION — reviewed and not substantiated.
+- CLOSED_DUPLICATE — duplicate linked to a canonical case.
+- REJECTED_INVALID — malformed, out of scope or demonstrably abusive submission.
+
+Reports may be correlated with server-side rule violations, match records and previous substantiated cases. Correlation helps prioritize review; report count must not become a vote or automatic sanction score. Protect against coordinated mass-report attacks and report flooding with per-account, per-match and risk-based limits. A rate limit must not eliminate a bounded route for urgent safety reports.
+
+The reporter receives a minimal status update without access to another player's private evidence or confidential sanction details. The target is not shown the reporter's identity. Community staff see only reports and evidence scoped to their own server.
+
+### C. Case review and evidence quality
+
+A moderation case separates original player statements, report metadata, authoritative server records, anti-cheat/vendor signals, moderator notes, final finding, reason code and any appeal.
+
+Evidence provenance must be explicit. A player report, screenshot, clip, server event, automated detector result and third-party anti-cheat signal are different evidence types and must not be represented as interchangeable facts.
+
+Review checklist:
+1. Confirm target account and match/server scope.
+2. Confirm the event belongs to the target and relevant build/protocol.
+3. Check server records and network/latency context.
+4. Consider bugs, collision issues, desynchronization, accessibility input and legitimate mechanics.
+5. Distinguish intentional misconduct from accidental play, unclear rules or a game defect.
+6. Record the rule and supporting evidence, including contrary evidence or uncertainty.
+7. Choose the narrowest proportionate action.
+8. Record reviewer identity, timestamp and policy version.
+
+For serious or permanent global sanctions, require corroborated evidence and a second authorized reviewer where staffing permits. A reviewer personally involved in a case should not be its sole final decision-maker. Emergency temporary containment for an immediate credible threat must be narrow, time-limited, documented and promptly reviewed.
+
+Do not expose raw anti-cheat detection internals or other players' private information in player-facing reasons. Provide enough information for the sanctioned player to understand the general rule and contest mistaken identity, context or evidence.
+
+### D. Permission model and moderation control planes
+
+Keep the two moderation control planes separate.
+
+**Community-server scope**
+- Community Owner: manage staff and issue local moderation actions for that server.
+- Community Manager: review local reports and issue approved local warnings/time-limited restrictions.
+- Community Moderator: review reports and issue local kick, mute or temporary ban within configured limits.
+- Read-only Auditor: inspect permitted local moderation history without issuing actions.
+
+Every community action includes community_server_id. The backend verifies current membership, permission, server ownership/claim status and action scope on every request. A community moderator cannot query global PSZ cases merely by changing a server ID in a request.
+
+**Global PSZ scope**
+- Global Support Reviewer: triage player support and appeals; no unilateral permanent-ban authority.
+- Global Moderator: review evidence and issue policy-approved temporary global sanctions within granted limits.
+- Senior Trust & Safety Reviewer: approve serious/permanent sanctions, revocations and appeal reversals.
+- Security Administrator: manage system configuration and access; administrative access does not automatically grant case merits authority.
+- Auditor: read-only access to audit records and decisions.
+
+Use deny-by-default and least privilege. Re-check authorization on every API operation, including case reads, evidence access, exports, assignments, sanction creation, changes and appeal decisions. Privileged actions require step-up authentication and protection against self-approval and cross-tenant access.
+
+### E. Sanction taxonomy and enforcement
+
+| Scope | Action | Example consequence |
+|---|---|---|
+| Community server only | Warning | Recorded warning on that server |
+| Community server only | Kick | Remove from current community server |
+| Community server only | Mute | Disable communication on that server |
+| Community server only | Temporary ban | Deny access to that one community server until expiry |
+| Global PSZ | Communication restriction | Disable defined PSZ communication features |
+| Global PSZ | Matchmaking restriction | Deny entry to official matchmaking |
+| Global PSZ | Official-service restriction | Deny access to specified official online services |
+| Global PSZ | Temporary global ban | Deny specified PSZ services until expiry |
+| Global PSZ | Permanent global ban | Deny specified PSZ services after high-confidence review and appeal path |
+
+Sanctions must be capability-based rather than a single ambiguous banned flag. Each sanction needs a unique ID, canonical account ID, scope, optional community_server_id, action code, affected capabilities, policy/rule code, player-facing reason, issue/effective/expiry times (or explicit permanent marker), issuer and approver identities, source case, status, appeal eligibility/reference and immutable audit events.
+
+Enforcement points:
+- Community server: validate its own local sanction before join or relevant actions.
+- Official matchmaking: check active global sanctions before queue entry, assignment and reservation issuance.
+- Dedicated Server: independently check trusted admission context and current global restriction state before spawn/admission, using a defined short-lived cache/fail-closed policy for new admissions.
+- Communication: enforce communication-specific restrictions in the relevant service; a gameplay ban does not automatically mute voice/text.
+- Define active-match behavior explicitly. New sanctions may block future admission immediately; removal from an active match must be governed by the action code and policy, not an accidental generic account flag.
+
+Do not use IP/device fingerprint bans as the default. They are prone to shared-network/device false positives and privacy concerns. Canonical account identity is the primary scope; exceptional linked-account/evasion policy requires separate evidence and privacy review.
+
+Do not automatically submit a Steam public Game Ban for every PSZ global sanction. Valve's Game Ban mechanism can make the ban publicly visible on a Steam profile and is not a universal Android/iOS enforcement system. Defer integration until evidentiary threshold, public consequences, platform rules and appeals are reviewed.
+
+### F. Appeals and independent review
+
+Every PSZ global sanction should expose a sanction reference ID, general rule/policy category, issue date and expiry/permanent status, affected services/features, appeal eligibility and support reference.
+
+Proposed appeal flow:
+1. Player authenticates to the canonical PSZ account and selects an eligible sanction.
+2. Backend verifies that the sanction belongs to that account, is appealable and has not exceeded the permitted appeal limit.
+3. Player selects a reason (wrong account/identity, mistaken interpretation, missing context, technical/network issue, new evidence, other) and submits a bounded explanation.
+4. Backend creates an appeal linked to the exact sanction and source case; duplicate submissions are idempotently handled.
+5. Appeal is assigned to a reviewer who did not make the original final decision where practical.
+6. Reviewer checks original evidence, policy version, enforcement scope and new evidence.
+7. Decision is recorded as UPHELD, REDUCED, REVOKED or NEEDS_MORE_INFORMATION, with reason and timestamp.
+8. If reduced/revoked, enforcement is updated transactionally and dependent caches/services are notified; player is informed.
+9. Appeal and original sanction remain in audit history; the original decision is not erased.
+
+An appeal does not automatically suspend a sanction. If the sanction is materially uncertain, evidence source defective or systemic false-positive incident suspected, an authorized reviewer may pause enforcement while investigating. Players must not be forced to disclose unrelated personal data to appeal.
+
+For community-server sanctions, the initial appeal goes to that server's owner/manager under its published local rules. PSZ may provide a separate escalation route for abuse of community-server powers or violation of PSZ platform rules, but escalation does not automatically convert a local ban into a global sanction.
+
+### G. Data model and API proposal
+
+Proposed tables/entities (not implemented):
+- player_reports — immutable report submission and reporter/target/match references.
+- moderation_cases — canonical case, status, assignment, priority and scope.
+- moderation_case_reports — links duplicate/related reports to a case.
+- moderation_evidence_refs — typed, provenance-bearing references to server events or approved attachments.
+- moderation_case_notes — access-controlled reviewer notes with author and timestamp.
+- moderation_actions — warnings, kicks, mutes and case dispositions.
+- account_sanctions — global PSZ sanctions and capability restrictions.
+- community_server_sanctions — isolated server-local sanctions.
+- sanction_appeals — appeal record per permitted appeal attempt/policy.
+- moderation_assignments — reviewer assignment and conflict-of-interest metadata.
+- moderation_audit_events — append-only actor/action/object/scope/reason history.
+- moderation_rate_limits — report, appeal and privileged-action quotas.
+
+Proposed route families (design only):
+- POST /v1/reports — authenticated report submission.
+- GET /v1/reports/{report_id} — reporter's limited status view.
+- GET /v1/moderation/cases — authorized queue.
+- GET /v1/moderation/cases/{case_id} — scoped case/evidence view.
+- POST /v1/moderation/cases/{case_id}/assign — reviewer assignment.
+- POST /v1/moderation/cases/{case_id}/decision — case disposition.
+- POST /v1/moderation/sanctions — privileged global sanction issuance.
+- POST /v1/moderation/sanctions/{sanction_id}/revoke — privileged revocation.
+- POST /v1/sanctions/{sanction_id}/appeals — player appeal.
+- GET /v1/sanctions/me — authenticated player's own active/recent sanctions.
+- Separate /v1/community-servers/{server_id}/... routes for local actions, always scoped to verified server membership.
+
+Every route uses canonical account identity from authenticated session or trusted server context; never accept arbitrary account ID, moderator role, server ID or evidence URL as authority from the caller.
+
+### H. Privacy, retention and abuse controls
+
+- Bound report text length and submission frequency; validate Unicode/control characters and reject executable content.
+- Store minimum report metadata needed for review; do not expose reporter identity to the target or ordinary community moderators.
+- Keep evidence in controlled storage with short-lived access grants; never place private evidence URLs in public responses or ordinary logs.
+- Define documented retention periods and legal-hold process before launch.
+- Restrict sensitive case access and log every view/export/download.
+- Rate-limit repeated reports and appeals without treating unsubstantiated reports as misconduct by default.
+- Sanction proven report abuse only after review.
+- Provide localized reason codes; free-form moderator text must not be the only reason.
+- Support data access/deletion obligations without indiscriminately deleting security records that must lawfully be retained; document retention basis and pseudonymize where possible.
+
+### I. External service assessment: EOS and Steam
+
+Epic documents EOS Reports and Sanctions as separate Trust & Safety services. EOS Sanctions stores sanction records, but the game developer implements their consequences. EOS provides active-sanction retrieval and appeals; Sessions integration can enforce configured matchmaking restrictions. EOS Reports accepts player behavior reports. The UE 5.8 API reference exposes IOnlinePlayerSanctionEOS methods for querying sanctions and creating appeals.
+
+Implications:
+- EOS Reports/Sanctions are viable integration candidates because EOS is already a planned project integration and the UE 5.8 API surface is documented.
+- They are not automatically the PSZ moderation control plane: PSZ still needs canonical account mapping, community-local scope, roles, evidence workflow, reviewer permissions, appeals UI and audit policy.
+- Do not keep two independent conflicting sanction authorities. If EOS Sanctions is adopted, define one PSZ canonical decision record and an idempotent provider projection keyed by the appropriate EOS identity. Provider failure must not silently clear a PSZ global sanction.
+- Steam Community Moderation is about Steam Community content moderation; it is not a general in-game report/case/appeal backend for a cross-platform title.
+- Steam Game Bans are a separate public Steam-profile mechanism and remain deferred pending policy and false-positive review.
+
+No EOS Reports/Sanctions configuration, API credentials, UE 5.8 runtime integration or Steam Game Ban integration is present or tested in the inspected backend repository. No vendor/service is selected as the final system of record.
+
+### J. Repository-specific status
+
+The current repository tree contains authentication, account identity linking, session management, admission and dedicated-server registry components/migrations. The inspected API router exposes health, Steam authentication, session management, CSRF and account-linking routes. The migration set inspected through 014_dedicated_server_registry.sql contains no player reports, moderation cases, global sanctions, community-server sanctions, appeals, reviewer assignments or moderation audit tables.
+
+No report submission route, moderation dashboard, local community ban API, global sanction check in matchmaking/admission, appeal route or moderation service exists in the current backend. Earlier sections describe policy and proposed community roles, but these designs are not runtime implementation.
+
+This section is research/design only. No migration, route, service, dashboard, sanction, report or appeal has been created or tested.
+
+### K. Security and acceptance test matrix
+
+| Test | Expected result |
+|---|---|
+| Report player not in referenced match | Reject or require verifiable permitted post-match context |
+| Spoof target account/server/match ID | Resolve from trusted context; reject mismatch |
+| Mass-report same target | Rate-limit/correlate; never auto-ban by report count |
+| Malformed/oversized report | Reject safely; no uncontrolled attachment |
+| Community moderator reads another server's case | Deny; no cross-server IDOR |
+| Community moderator attempts global sanction | Deny regardless of client-supplied role/scope |
+| Revoked moderator reuses old session/role | Re-check current permissions and deny |
+| Reviewer attempts self-approval | Require independent approval for defined high-impact actions |
+| Duplicate sanction request/retry | Idempotent; no duplicate active sanction |
+| Sanction expiry/revocation | Enforcement updates consistently at all admission points |
+| Appeal for another account's sanction | Deny without revealing sanction existence/details |
+| Duplicate appeal submission | Idempotent or policy-limited; no duplicate case spam |
+| Appeal reverses sanction | Revoke enforcement and propagate update; preserve audit history |
+| EOS/provider outage | Do not silently clear canonical PSZ sanctions or grant unauthorized access |
+| Community ban submitted as global evidence | Treat only as a lead; require independent PSZ review |
+| Audit record access/export | Role-checked, logged, redacted and scoped |
+| Retention expiry/legal hold | Apply documented policy without uncontrolled indefinite retention |
+
+### L. Implementation sequence
+
+1. Publish player rules, sanction categories, scope boundaries, reason codes, retention and appeal policy.
+2. Implement PSZ canonical report/case/sanction/appeal data model and service tests.
+3. Add authenticated report submission and reporter status UI.
+4. Add reviewer queue, scoped evidence view, assignments and append-only audit.
+5. Add community-server local moderation only after ownership claims and RBAC are live.
+6. Add global sanction issuance/revocation with dual control for high-impact sanctions.
+7. Integrate global sanction checks into official matchmaking and Dedicated Server admission.
+8. Add player-facing sanction status and appeals, including reviewer separation and reversal propagation.
+9. Prototype EOS Reports/Sanctions adapter only after PSZ data model and identity mapping are stable.
+10. Run abuse, IDOR, false-positive, outage, retention and appeal tests before enabling permanent sanctions.
+
+### Official references reviewed
+
+- Epic — EOS Overview (Reports and Sanctions are EOS Trust & Safety services; Connect identities): https://dev.epicgames.com/docs/epic-online-services/eos-overview
+- Epic — Sanction Players: Introduction (Sanctions stores records; game implements consequences; temporary/permanent sanctions and appeals): https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/sanctions-interface/sanctions-guide/sanctions-intro
+- Epic — Retrieve Sanctions (active sanctions, reference IDs and enforcement/appeal use): https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/sanctions-interface/sanctions-guide/retrieve-sanctions
+- Epic — Reports Interface API Reference: https://dev.epicgames.com/docs/api-ref/interfaces/reports
+- Epic — Enforce Sanctions in Sessions: https://dev.epicgames.com/docs/epic-online-services/multiplayer/lobbies-and-sessions/sessions-interface/enforce-sanctions
+- Epic — UE 5.8 IOnlinePlayerSanctionEOS API (active sanction query and appeal function): https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemEOS/IOnlinePlayerSanctionEOS
+- Valve — Steam Community Moderation (reported content triage, resolving reports, warnings and bans): https://partner.steamgames.com/doc/marketing/community_moderation
+- Valve — Anti-cheat and Game Bans (public Steam profile visibility and player-facing notice expectations): https://partner.steamgames.com/doc/features/anticheat
+- OWASP — Authorization Cheat Sheet (deny by default, per-request authorization and logging): https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+- OWASP — Logging Cheat Sheet (security event logging and data minimization): https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet
+
+Section status: research/design only. No moderation runtime implementation or live provider test has been performed.
