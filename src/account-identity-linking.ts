@@ -4,7 +4,7 @@ export type SupportedPlatformProvider = AccountLinkProvider;
 
 export interface AccountLinkProofVerifier {
   readonly provider: AccountLinkProvider;
-  verifyProof(proof: string, context?: { ticketIdentity?: string }): Promise<
+  verifyProof(proof: string, context?: { ticketIdentity?: string; nonce?: string }): Promise<
     | { status: "verified"; providerSubject: string }
     | { status: "invalid" }
     | { status: "unavailable" }
@@ -111,6 +111,9 @@ export function createAccountIdentityLinkingService(dependencies: {
         challengeToken,
         provider: input.provider,
         steamTicketIdentity: input.provider === "steam" ? `psz-link-${challengeId}` : null,
+        providerNonce: input.provider === "apple" || input.provider === "google"
+          ? createHash("sha256").update(challengeToken, "utf8").digest("base64url")
+          : null,
         expiresAt: expiresAt.toISOString(),
       };
     },
@@ -136,6 +139,9 @@ export function createAccountIdentityLinkingService(dependencies: {
       const tokenHash = createHash("sha256").update(input.challengeToken, "utf8").digest();
       const proofResult = await verifier.verifyProof(input.platformProof, {
         ticketIdentity: input.provider === "steam" ? `psz-link-${input.challengeId}` : undefined,
+        nonce: input.provider === "apple" || input.provider === "google"
+          ? createHash("sha256").update(input.challengeToken, "utf8").digest("base64url")
+          : undefined,
       });
       if (proofResult.status !== "verified" ||
           typeof proofResult.providerSubject !== "string" ||
