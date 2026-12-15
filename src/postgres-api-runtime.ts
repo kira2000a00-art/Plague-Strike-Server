@@ -29,6 +29,8 @@ import { createTrustedReservationCommandResolver } from "./trusted-reservation-c
 import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
 import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -115,6 +117,10 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     config.pool,
     config.serverHeartbeatMaxAgeSeconds,
   );
+  const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
+  const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
+    registry: dedicatedServerRegistry,
+  });
   const platformIdentityStore = new PostgresPlayerAccountIdentityStore(config.pool);
   const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
   const grantSigner = await createJoseAdmissionGrantIssuer({
@@ -223,6 +229,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     accountLinks: accountLinkHandler,
     reservationIssue: reservationIssueHandler,
     matchAllocation: matchAllocationHandler,
+    dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     authenticate,
     csrf,
@@ -239,6 +246,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore },
+    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore, dedicatedServerRegistry },
   };
 }
