@@ -63,21 +63,26 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
 
+    const staleHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, {
+      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
+    });
+    assert.deepEqual(staleHeartbeat, { status: "stale_process" });
+
     const first = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 1, status: "ready", currentPlayers: 3,
+      processGeneration: 2, processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(first, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
 
     const replay = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 1, status: "ready", currentPlayers: 3,
+      processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(replay, { status: "replayed" });
 
     await assert.rejects(
       registry.heartbeat(provisioned.heartbeatToken, {
-        sequence: 2, status: "ready", currentPlayers: 17,
+        processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 17,
       }),
       /capacity/,
     );
@@ -87,7 +92,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId],
     );
     const preserved = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 2, status: "ready", currentPlayers: 4,
+      processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 4,
     });
     assert.deepEqual(preserved, {
       status: "accepted", serverInstanceId, serverStatus: "allocated",
@@ -105,21 +110,21 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(offline.rows[0]?.status, "offline");
 
     const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 3, status: "ready", currentPlayers: 1,
+      processGeneration: 2, sequence: 3, status: "ready", currentPlayers: 1,
     });
     assert.deepEqual(offlineReady, {
       status: "accepted", serverInstanceId, serverStatus: "offline",
     });
 
     const restarting = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 4, status: "starting", currentPlayers: 0,
+      processGeneration: 2, sequence: 4, status: "starting", currentPlayers: 0,
     });
     assert.deepEqual(restarting, {
       status: "accepted", serverInstanceId, serverStatus: "starting",
     });
 
     const recovered = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 5, status: "ready", currentPlayers: 0,
+      processGeneration: 2, sequence: 5, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(recovered, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
@@ -128,7 +133,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 6, status: "ready", currentPlayers: 0,
+      processGeneration: 2, sequence: 6, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
@@ -186,7 +191,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
 
     assert.deepEqual(
       await registry.heartbeat("pszsrv_" + "A".repeat(43), {
-        sequence: 1, status: "ready", currentPlayers: 0,
+        processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 0,
       }),
       { status: "not_found" },
     );
