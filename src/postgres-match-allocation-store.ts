@@ -110,15 +110,18 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const activeResult = await client.query<{
         active_count: number;
         conflicting_match: boolean;
+        expiry_future: boolean;
       }>(
         "SELECT COUNT(*)::int AS active_count, " +
-        "COALESCE(BOOL_OR(match_id <> $2), false) AS conflicting_match " +
+        "COALESCE(BOOL_OR(match_id <> $2), false) AS conflicting_match, " +
+        "(to_timestamp($3) > clock_timestamp()) AS expiry_future " +
         "FROM match_allocations WHERE server_instance_id = $1 " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()",
-        [command.serverInstanceId, command.matchId],
+        [command.serverInstanceId, command.matchId, command.expiresAtSeconds],
       );
       const active = activeResult.rows[0];
-      if (!active || active.conflicting_match ||
+      if (!active || !active.expiry_future || active.conflicting_match ||
+          (currentServer.current_players > 0 && active.active_count === 0) ||
           currentServer.current_players + active.active_count >= currentServer.max_players) {
         await client.query("ROLLBACK");
         transactionOpen = false;
