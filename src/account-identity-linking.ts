@@ -254,10 +254,13 @@ export function createAccountIdentityLinkingService(dependencies: {
           ? { nonce: createHash("sha256").update(input.challengeToken, "utf8").digest("base64url") }
           : {}),
       });
-      if (proofResult.status !== "verified" ||
+      if (proofResult.status === "unavailable") {
+        throw new AccountLinkProofError("unavailable");
+      }
+      if (proofResult.status === "invalid" ||
           typeof proofResult.providerSubject !== "string" ||
           !/^[A-Za-z0-9._:-]{1,256}$/.test(proofResult.providerSubject)) {
-        throw new Error("Platform proof could not be verified.");
+        throw new AccountLinkProofError("invalid");
       }
 
       return dependencies.store.completeLink({
