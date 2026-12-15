@@ -1,0 +1,140 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { PlatformIdentityVerifier, SupportedPlatformProvider } from "./trusted-reservation-command.js";
+
+const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+const SESSION_BINDING_PATTERN = /^[a-f0-9]{64}$/;
+const PROOF_MAX_LENGTH = 12 * 1024;
+
+export interface AccountLinkChallenge {
+  challengeId: string;
+  tokenHash: Buffer;
+  accountId: string;
+  sessionBindingHash: string;
+  expiresAt: Date;
+}
+
+export type CompleteAccountLinkResult =
+  | { status: "linked" }
+  | { status: "challenge_invalid" }
+  | { status: "identity_conflict" };
+
+export interface AccountIdentityLinkStore {
+  createChallenge(challenge: AccountLinkChallenge): Promise<void>;
+  completeLink(input: {
+    challengeId: string;
+    tokenHash: Buffer;
+    accountId: string;
+    sessionBindingHash: string;
+    provider: SupportedPlatformProvider;
+    providerSubject: string;
+  }): Promise<CompleteAccountLinkResult>;
+}
+
+export interface StartAccountLinkInput {
+  /** Account ID from the already-authenticated PSZ session, never request JSON. */
+  accountId: string;
+  /** SHA-256 hex digest of a server-authenticated session identifier. */
+  sessionBindingHash: string;
+  provider: SupportedPlatformProvider;
+}
+
+export interface FinishAccountLinkInput {
+  accountId: string;
+  sessionBindingHash: string;
+  challengeId: string;
+  challengeToken: string;
+  provider: SupportedPlatformProvider;
+  platformProof: string;
+}
+
+export function createAccountIdentityLinkingService(dependencies: {
+  store: AccountIdentityLinkStore;
+  platformVerifiers: Partial<Record<SupportedPlatformProvider, PlatformIdentityVerifier>>;
+  now?: () => Date;
+  challengeLifetimeSeconds?: number;
+  tokenBytes?: number;
+}) {
+  const now = dependencies.now ?? (() => new Date());
+  const lifetime = dependencies.challengeLifetimeSeconds ?? 300;
+  const tokenBytes = dependencies.tokenBytes ?? 32;
+  if (!Number.isSafeInteger(lifetime) || lifetime < 60 || lifetime > 600) {
+    throw new TypeError("Challenge lifetime must be from 60 to 600 seconds.");
+  }
+  if (!Number.isSafeInteger(tokenBytes) || tokenBytes < 32 || tokenBytes > 64) {
+    throw new TypeError("Challenge token must contain from 32 to 64 random bytes.");
+  }
+
+  return {
+    async start(input: StartAccountLinkInput) {
+      if (!ACCOUNT_PATTERN.test(input.accountId) ||
+          !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
+          (input.provider !== "steam" && input.provider !== "eos")) {
+        throw new TypeError("Invalid authenticated account-link context.");
+      }
+
+      const verifier = dependencies.platformVerifiers[input.provider];
+      if (!verifier || verifier.provider !== input.provider) {
+        throw new Error("Platform verifier is not configured.");
+      }
+
+      const challengeId = randomUUID();
+      const challengeToken = randomBytes(tokenBytes).toString("base64url");
+      const expiresAt = new Date(now().getTime() + lifetime * 1000);
+      await dependencies.store.createChallenge({
+        challengeId,
+        tokenHash: createHash("sha256").update(challengeToken, "utf8").digest(),
+        accountId: input.accountId,
+        sessionBindingHash: input.sessionBindingHash,
+        expiresAt,
+      });
+
+      // Steam client must pass this exact value to GetAuthTicketForWebApi.
+      // The UUID makes the ticket identity unique to this pending challenge.
+      return {
+        challengeId,
+        challengeToken,
+        provider: input.provider,
+        steamTicketIdentity: input.provider === "steam" ? `psz-link-${challengeId}` : null,
+        expiresAt: expiresAt.toISOString(),
+      };
+    },
+
+    async finish(input: FinishAccountLinkInput): Promise<CompleteAccountLinkResult> {
+      if (!ACCOUNT_PATTERN.test(input.accountId) ||
+          !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.challengeId) ||
+          typeof input.challengeToken !== "string" ||
+          !/^[A-Za-z0-9_-]{43,86}$/.test(input.challengeToken) ||
+          typeof input.platformProof !== "string" ||
+          input.platformProof.length === 0 || input.platformProof.length > PROOF_MAX_LENGTH ||
+          input.platformProof.trim() !== input.platformProof ||
+          (input.provider !== "steam" && input.provider !== "eos")) {
+        throw new TypeError("Invalid account-link completion request.");
+      }
+
+      const verifier = dependencies.platformVerifiers[input.provider];
+      if (!verifier || verifier.provider !== input.provider) {
+        throw new Error("Platform verifier is not configured.");
+      }
+
+      const tokenHash = createHash("sha256").update(input.challengeToken, "utf8").digest();
+      const proofResult = await verifier.verifyProof(input.platformProof, {
+        ticketIdentity: input.provider === "steam" ? `psz-link-${input.challengeId}` : undefined,
+      });
+      if (proofResult.status !== "verified" ||
+          typeof proofResult.providerSubject !== "string" ||
+          !/^[A-Za-z0-9._:-]{1,256}$/.test(proofResult.providerSubject)) {
+        throw new Error("Platform proof could not be verified.");
+      }
+
+      return dependencies.store.completeLink({
+        challengeId: input.challengeId,
+        tokenHash,
+        accountId: input.accountId,
+        sessionBindingHash: input.sessionBindingHash,
+        provider: input.provider,
+        providerSubject: proofResult.providerSubject,
+      });
+    },
+  };
+}
