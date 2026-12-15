@@ -40,6 +40,41 @@ function parseOrigins(values: readonly string[]): Set<string> {
   return result;
 }
 
+const ALLOWED_CORS_METHODS = new Set(["GET", "POST"]);
+const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf"]);
+
+function addCorsHeaders(response: Response, origin: string): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Access-Control-Allow-Credentials", "true");
+  const vary = headers.get("Vary");
+  headers.set("Vary", vary ? `${vary}, Origin` : "Origin");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function preflightResponse(request: Request, origin: string): Response {
+  const method = request.headers.get("access-control-request-method")?.toUpperCase();
+  if (!method || !ALLOWED_CORS_METHODS.has(method)) return json({ error: "CORS_METHOD_NOT_ALLOWED" }, 403);
+
+  const requestedHeaders = (request.headers.get("access-control-request-headers") ?? "")
+    .split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
+  if (requestedHeaders.some(header => !ALLOWED_CORS_HEADERS.has(header))) {
+    return json({ error: "CORS_HEADER_NOT_ALLOWED" }, 403);
+  }
+
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Methods": "GET, POST",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF",
+      "Access-Control-Max-Age": "600",
+      Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    },
+  });
+}
+
 /**
  * One Fetch API application router for authentication, session management and
  * platform-account linking. It does not create a listener or configure secrets.
@@ -51,42 +86,49 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
 
+    const origin = request.headers.get("origin");
+    if (origin !== null && !allowedOrigins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+    if (request.method === "OPTIONS") {
+      if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
+      return preflightResponse(request, origin);
+    }
+    const finish = (response: Response) => origin === null ? response : addCorsHeaders(response, origin);
+
     if (url.pathname === "/health/ready") {
-      if (request.method !== "GET") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
-      if (!dependencies.readinessCheck) return json({ status: "not_ready" }, 503);
+      if (request.method !== "GET") return finish(json({ error: "METHOD_NOT_ALLOWED" }, 405));
+      if (!dependencies.readinessCheck) return finish(json({ status: "not_ready" }, 503));
       try {
         await dependencies.readinessCheck();
-        return json({ status: "ready" }, 200);
+        return finish(json({ status: "ready" }, 200));
       } catch {
-        return json({ status: "not_ready" }, 503);
+        return finish(json({ status: "not_ready" }, 503));
       }
     }
 
     if (url.pathname === "/health/live") {
-      if (request.method !== "GET") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
-      return json({ status: "ok" }, 200);
+      if (request.method !== "GET") return finish(json({ error: "METHOD_NOT_ALLOWED" }, 405));
+      return finish(json({ status: "ok" }, 200));
     }
 
     if (url.pathname === "/v1/session/csrf") {
-      if (request.method !== "GET") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
-      const origin = request.headers.get("origin");
-      if (origin === null || !allowedOrigins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
-      if (request.headers.get("sec-fetch-site") === "cross-site") return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
-      if (request.headers.has("authorization")) return json({ error: "COOKIE_SESSION_REQUIRED" }, 400);
+      if (request.method !== "GET") return finish(json({ error: "METHOD_NOT_ALLOWED" }, 405));
+      if (origin === null) return finish(json({ error: "ORIGIN_NOT_ALLOWED" }, 403));
+      if (request.headers.get("sec-fetch-site") === "cross-site") return finish(json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403));
+      if (request.headers.has("authorization")) return finish(json({ error: "COOKIE_SESSION_REQUIRED" }, 400));
       let session: AuthenticatedSessionRequest | null;
       try { session = await dependencies.authenticate(request); }
-      catch { return json({ error: "AUTHENTICATION_UNAVAILABLE" }, 503); }
+      catch { return finish(json({ error: "AUTHENTICATION_UNAVAILABLE" }, 503)); }
       if (!session || session.transport !== "cookie" ||
           typeof session.sessionBindingSecret !== "string" ||
           !/^[a-f0-9]{64}$/.test(session.sessionBindingSecret)) {
-        return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
+        return finish(json({ error: "AUTHENTICATION_REQUIRED" }, 401));
       }
-      return json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200);
+      return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname === "/v1/auth/steam") return dependencies.steamAuth(request);
-    if (url.pathname.startsWith("/v1/session/")) return dependencies.sessions(request);
-    if (url.pathname.startsWith("/v1/account-links/")) return dependencies.accountLinks(request);
-    return json({ error: "NOT_FOUND" }, 404);
+    if (url.pathname === "/v1/auth/steam") return finish(await dependencies.steamAuth(request));
+    if (url.pathname.startsWith("/v1/session/")) return finish(await dependencies.sessions(request));
+    if (url.pathname.startsWith("/v1/account-links/")) return finish(await dependencies.accountLinks(request));
+    return finish(json({ error: "NOT_FOUND" }, 404));
   };
 }
