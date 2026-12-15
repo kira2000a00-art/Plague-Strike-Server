@@ -66,7 +66,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
       const inserted = await client.query<{ reservation_id: string }>(
         "INSERT INTO admission_reservations " +
-        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at, " +
+        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at, " +
         "issuance_fingerprint, protected_grant_token) " +
         "VALUES ($1, $2, $3, $4, $5, to_timestamp($6), $7, $8) " +
         "ON CONFLICT (allocation_request_id) WHERE allocation_request_id IS NOT NULL DO NOTHING " +
