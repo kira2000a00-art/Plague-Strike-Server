@@ -52,7 +52,8 @@ function json(body: unknown, status: number): Response {
 function parseHeartbeat(value: unknown): DedicatedServerHeartbeat | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "currentPlayers,sequence,status" ||
+  if (Object.keys(record).sort().join(",") !== "currentPlayers,processGeneration,sequence,status" ||
+      !Number.isSafeInteger(record.processGeneration) || (record.processGeneration as number) < 1 ||
       !Number.isSafeInteger(record.sequence) || (record.sequence as number) < 0 ||
       !["starting", "ready", "draining", "unhealthy"].includes(String(record.status)) ||
       !Number.isSafeInteger(record.currentPlayers) || (record.currentPlayers as number) < 0) {
@@ -104,6 +105,7 @@ export function createDedicatedServerHeartbeatHttpHandler(dependencies: {
     }
     if (result.status === "not_found") return json({ error: "SERVER_CREDENTIAL_INVALID" }, 401);
     if (result.status === "replayed") return json({ error: "HEARTBEAT_REPLAYED" }, 409);
+    if (result.status === "stale_process") return json({ error: "HEARTBEAT_STALE_PROCESS" }, 409);
     return json({
       status: "accepted",
       serverInstanceId: result.serverInstanceId,
