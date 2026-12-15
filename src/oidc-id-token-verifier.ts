@@ -9,6 +9,8 @@ export interface OidcIdTokenVerifierConfig {
   audience: string;
   timeoutMs?: number;
   jwksCacheMaxAgeMs?: number;
+  /** Test seam for deterministic local-key verification; production uses the fixed provider JWKS URL. */
+  jwksResolver?: ReturnType<typeof createRemoteJWKSet>;
 }
 
 const PROVIDER_CONFIG = {
@@ -58,7 +60,7 @@ export class OidcIdTokenVerifier implements AccountLinkProofVerifier {
     this.provider = config.provider;
     this.audience = config.audience;
     this.issuer = PROVIDER_CONFIG[config.provider].issuer;
-    this.jwks = createRemoteJWKSet(new URL(PROVIDER_CONFIG[config.provider].jwksUrl), {
+    this.jwks = config.jwksResolver ?? createRemoteJWKSet(new URL(PROVIDER_CONFIG[config.provider].jwksUrl), {
       timeoutDuration: timeoutMs,
       cooldownDuration: 30_000,
       cacheMaxAge: cacheMaxAgeMs,
