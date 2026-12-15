@@ -145,3 +145,30 @@ Do not implement identity token signature verification in the client as a replac
 - Complete store-policy review, account-deletion UX and privacy disclosures before public release.
 
 A successful backend CI run is not evidence that Apple/Google console setup, mobile SDK integration, store approval or device testing has occurred.
+
+
+## 11. Linked identity management API
+
+The authenticated account can retrieve its linked-provider list:
+
+```http
+GET /v1/account-links
+Authorization: Bearer <psz-session-token>
+```
+
+Cookie-based browser sessions must use the configured allowed Origin and CSRF validation. Native Bearer sessions do not send browser cookies or ambient credentials.
+
+Response:
+
+```json
+{
+  "identities": [
+    { "provider": "steam", "linkedAt": "2026-12-15T12:00:00.000Z" },
+    { "provider": "apple", "linkedAt": "2026-12-15T12:05:00.000Z" }
+  ]
+}
+```
+
+The response intentionally omits provider subject identifiers (SteamID, Apple subject, Google subject). The account ID is always derived from the authenticated PSZ session. Responses are marked `Cache-Control: no-store`.
+
+Unlinking is not exposed yet. It must use a separate short-lived, one-use, provider-bound challenge and fresh proof from the provider being removed. The server must serialize unlink against other identity changes, refuse removal of the last usable sign-in identity, and append an audit event. A client-side confirmation dialog or an old PSZ session alone is not sufficient proof to unlink an external identity. Do not implement unlink as a direct DELETE of a provider name.
