@@ -19,7 +19,7 @@ This is a process bootstrap, not a deployment. It does not provision PostgreSQL,
 - `MATCHMAKER_SERVICE_KEY_ID`, `MATCHMAKER_SERVICE_SECRET`: service-to-service HMAC credentials; the configured matchmaker principal receives `reservation:issue` and `match:allocate`.
 - Optional `DEDICATED_SERVER_SERVICE_KEYS_JSON`: JSON array of objects with exactly `keyId`, `serverInstanceId` (UUID from `server_instances`), and `secret` (at least 32 UTF-8 bytes). Each key is bound to that server ID and receives only `admission:redeem`; use overlapping key IDs for controlled rotation.
 - Optional pair `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` and `SERVER_ORCHESTRATOR_SERVICE_SECRET`: both must be present together. The separate orchestrator principal receives only `server:register`, `server:maintenance`, `server:drain`, and `server:terminate`. Without the pair, lifecycle control routes are not composed and return 404.
-- Optional `ADMISSION_GRANT_LIFETIME_SECONDS` (default `90`, range 1–300), `ADMISSION_PROTOCOL_VERSION` (default `1`), and `SERVER_HEARTBEAT_MAX_AGE_SECONDS` (default `30`, range 5–3600).
+- Optional `ADMISSION_GRANT_LIFETIME_SECONDS` (default `90`, range 1–300), `ADMISSION_PROTOCOL_VERSION` (default `1`), `SERVER_HEARTBEAT_MAX_AGE_SECONDS` (default `30`, range 5–3600), and `SERVER_PROVISIONING_TIMEOUT_SECONDS` (default `300`, range 30–3600).
 - `SESSION_BINDING_PEPPER`, `CSRF_SECRET`, `STEAM_RATE_LIMIT_PEPPER`, `SESSION_RATE_LIMIT_PEPPER`, `ACCOUNT_LINK_RATE_LIMIT_PEPPER`: independent secrets of at least 32 UTF-8 bytes.
 - Optional `HOST` (default `127.0.0.1`), `PORT` (default `8080`), `PG_POOL_MAX` (default `10`), and `TRUSTED_PROXY_IPS` (comma-separated exact IP addresses; empty by default).
 
