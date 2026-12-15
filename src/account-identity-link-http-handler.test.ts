@@ -206,3 +206,61 @@ test("rejects unsupported methods and malformed challenge identifiers", async ()
     { provider: "steam", challengeToken: "a".repeat(43), platformProof: "ab".repeat(32) },
   ))).status, 400);
 });
+
+
+test("native Apple and Google identity linking uses the authenticated Bearer account and provider nonce", async () => {
+  for (const provider of ["apple", "google"] as const) {
+    let expectedNonce = "";
+    let verifiedSubject = "";
+    const store: AccountIdentityLinkStore = {
+      async createChallenge(challenge) {
+        assert.equal(challenge.accountId, session.accountId);
+        assert.equal(challenge.provider, provider);
+      },
+      async completeLink(input) {
+        assert.equal(input.accountId, session.accountId);
+        assert.equal(input.provider, provider);
+        assert.equal(input.providerSubject, verifiedSubject);
+        return { status: "linked" };
+      },
+    };
+    const verifier = {
+      provider,
+      async verifyProof(_proof: string, context?: { nonce?: string }) {
+        assert.equal(context?.nonce, expectedNonce);
+        verifiedSubject = provider + "-subject-1";
+        return { status: "verified" as const, providerSubject: verifiedSubject };
+      },
+    };
+    const service = createAccountIdentityLinkingService({
+      store,
+      platformVerifiers: { [provider]: verifier },
+    });
+    const handler = createAccountIdentityLinkHttpHandler({
+      service,
+      authenticate: async request => request.headers.get("authorization") === "Bearer verified-session-token"
+        ? { ...session, transport: "bearer" }
+        : null,
+      verifyCsrf: async () => false,
+      rateLimit: { async consume() { return true; } },
+      allowedOrigins: ["https://game.example"],
+      enabledProviders: [provider],
+    });
+    const start = await handler(postWithoutOrigin(
+      "/v1/account-links/challenges",
+      { provider },
+      { authorization: "Bearer verified-session-token" },
+    ));
+    assert.equal(start.status, 201);
+    const challenge = await start.json() as { challengeId: string; challengeToken: string; providerNonce: string };
+    expectedNonce = challenge.providerNonce;
+    assert.match(expectedNonce, /^[A-Za-z0-9_-]{43}$/);
+    const finish = await handler(postWithoutOrigin(
+      `/v1/account-links/challenges/${challenge.challengeId}/complete`,
+      { provider, challengeToken: challenge.challengeToken, platformProof: "signed-provider-id-token" },
+      { authorization: "Bearer verified-session-token" },
+    ));
+    assert.equal(finish.status, 200);
+    assert.deepEqual(await finish.json(), { status: "linked" });
+  }
+});
