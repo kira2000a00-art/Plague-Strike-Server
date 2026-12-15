@@ -6,6 +6,8 @@ export interface DedicatedServerProviderAdapter {
     operationId: string;
     serverInstanceId: string;
     providerServerId: string;
+    /** Adapter must enforce its own network timeout and honor this signal. */
+    signal: AbortSignal;
   }): Promise<void>;
 }
 
@@ -44,7 +46,12 @@ export async function processProviderOperationBatch(input: {
   limit?: number;
   leaseSeconds?: number;
   maxAttempts?: number;
+  operationTimeoutMs?: number;
 }): Promise<ProviderOperationBatchResult> {
+  const operationTimeoutMs = input.operationTimeoutMs ?? 60_000;
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1_000 || operationTimeoutMs > 300_000) {
+    throw new TypeError("operationTimeoutMs must be from 1000 to 300000.");
+  }
   const operations: ClaimedProviderOperation[] = await input.store.claim({
     workerId: input.workerId,
     ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -57,7 +64,9 @@ export async function processProviderOperationBatch(input: {
     deadLettered: 0,
     leaseLost: 0,
   };
-  for (const operation of operations) {
+
+  await Promise.all(operations.map(async operation => {
+    const operationSignal = AbortSignal.timeout(operationTimeoutMs);
     try {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
@@ -66,20 +75,22 @@ export async function processProviderOperationBatch(input: {
         operationId: operation.operationId,
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
+        signal: operationSignal,
       });
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
-        errorCode: safeErrorCode(error),
+        errorCode: operationSignal.aborted ? "provider_timeout" : safeErrorCode(error),
         retryDelaySeconds: retryDelay(operation.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
-      });
+      }).catch(() => "lease_lost" as const);
       if (failure === "retry_scheduled") result.retryScheduled += 1;
       else if (failure === "dead_letter") result.deadLettered += 1;
       else result.leaseLost += 1;
-      continue;
+      return;
     }
+
     try {
       if (await input.store.complete(operation.operationId, operation.leaseToken)) {
         result.completed += 1;
@@ -91,6 +102,6 @@ export async function processProviderOperationBatch(input: {
       // operation ID will be retried and the adapter must reconcile idempotently.
       result.leaseLost += 1;
     }
-  }
+  }));
   return result;
 }
