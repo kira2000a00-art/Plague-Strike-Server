@@ -166,7 +166,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       );
       const serverInstanceId = candidate.rows[0]?.server_instance_id;
       const serverProcessGeneration = Number(candidate.rows[0]?.process_generation);
-      if (!serverInstanceId) {
+      if (!serverInstanceId || !Number.isSafeInteger(serverProcessGeneration) || serverProcessGeneration < 1) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "no_server_capacity" };
