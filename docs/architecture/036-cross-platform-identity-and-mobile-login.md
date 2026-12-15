@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture note only. This document records the current backend implementation and the constraints that must be resolved before a mobile authentication provider is selected. It does not enable a new provider, claim a mobile login implementation, or change the product decision about Steam as the preferred account identity.
+Architecture and implementation-status note. The backend now contains Apple/Google first-login and account-link verification, conditional on configured audiences, plus linked-identity listing and proof-verified unlink. The proposed mobile sign-in model remains subject to product-owner approval. No production provider configuration, native UE SDK integration, or device testing is claimed.
 
 ## Current implementation in this repository
 
@@ -12,8 +12,8 @@ The backend already contains a Steam-first account and session path:
 - `createSteamAuthService` finds or atomically creates a canonical PSZ account for the verified SteamID, then issues a PSZ session.
 - `POST /v1/auth/steam` accepts a platform proof. Browser requests receive a Secure, HttpOnly session cookie; native requests without an Origin receive a Bearer session token.
 - The canonical identity table maps a verified provider subject to one PSZ account. The Steam account store creates the account and Steam identity together.
-- The account-linking workflow can attach a verified Steam identity to an already-authenticated PSZ session using a short-lived, single-use, session-bound challenge. In the current runtime, Steam is the only enabled linking provider.
-- The trusted match-reservation path resolves the player account from a provider-verified Steam identity; clients cannot submit an account ID as proof.
+- The account-linking workflow supports Steam, Apple and Google proofs through short-lived, single-use, session-bound challenges. Steam is always enabled; Apple and Google are enabled only when their exact audience configuration is present. The runtime does not currently wire an EOS verifier.
+- The trusted match-reservation path currently resolves the player account from a provider-verified Steam identity; the runtime injects only the Steam verifier for this path. EOS is not currently wired as a runtime admission verifier, and Apple/Google login tokens are not admission proofs.
 
 These components are backend code and automated tests. They do not prove that a UE 5.8 client calls Steamworks correctly, that a mobile build can complete a login flow, or that a production Steam AppID, Publisher API key, TLS host, database, and runtime have been configured.
 
@@ -39,7 +39,7 @@ Valve separately documents Steam OpenID 2.0 for browser-based authentication. Th
 
 Apple App Store Review Guideline 4.8 says apps that use a third-party or social login service to set up or authenticate the user's primary account must also offer an equivalent login service with specified privacy properties, unless an enumerated exception applies. The guideline includes an exception for apps that exclusively use the developer's own account setup and sign-in systems.
 
-Therefore, a mobile product that relies on Steam as its only primary login may face an App Review requirement for an additional qualifying login option. Whether a particular PSZ implementation falls within an exception is a product/legal review question; this note does not claim an exemption or guarantee approval. Sign in with Apple is one documented option that can meet the privacy-oriented intent, but adopting it would be a product decision and requires a separate provider verifier and account-linking implementation.
+Therefore, a mobile product that relies on Steam as its only primary login may face an App Review requirement for an additional qualifying login option. Whether a particular PSZ implementation falls within an exception is a product/legal review question; this note does not claim an exemption or guarantee approval. Sign in with Apple is one documented option that can meet the privacy-oriented intent. Apple and Google backend verifiers and account-link handlers now exist, but their production audiences, app registrations, native client integrations and final product approval remain outstanding.
 
 ## Recommended identity model to preserve cross-play
 
@@ -52,14 +52,14 @@ Keep one canonical PSZ account and allow multiple verified sign-in identities to
 
 This model preserves one game profile across platforms without requiring Steam itself to be the only authentication provider on every device. It does not require us to create separate gameplay profiles for Steam and mobile.
 
-## Work required before mobile login can be called supported
+## Remaining work before mobile login can be called supported
 
-1. Decide whether mobile login must use Steam browser OpenID, a PSZ-owned account credential, Sign in with Apple, or a combination. Do not assume Steamworks mobile ticket support.
-2. Verify the selected provider's current Android/iOS SDK and store-policy requirements.
-3. Implement a provider-specific verifier. Never accept a client-supplied SteamID, Apple subject, or other provider subject as proof.
-4. Implement the mobile authorization handoff with one-time state, nonce, PKCE or equivalent provider-required protection, strict redirect allowlists, replay prevention, and app-link validation appropriate to the chosen protocol.
-5. Link the verified mobile identity to the existing canonical PSZ account through an authenticated, single-use challenge. Prevent silent account merging and identity reassignment.
-6. Add provider-specific integration tests, then test on physical Android and iOS devices and through the relevant store review flows.
+1. Approve the final product sign-in policy and confirm the actual iOS/Android store requirements. The Apple/Google design in document 037 is still a proposal, not an approved product decision.
+2. Register the real Apple App ID/bundle ID and Google OAuth client IDs; configure the exact `APPLE_ID_TOKEN_AUDIENCE` and `GOOGLE_ID_TOKEN_AUDIENCE` values in the backend.
+3. Implement native AuthenticationServices and Credential Manager adapters, including provider-specific nonce handling and cancellation/error states.
+4. Integrate the UE 5.8 reference package with the actual game module and implement Keychain, Android Keystore-backed and Windows protected credential vaults.
+5. Decide and implement a supported mobile-to-Steam linking route. The current backend Steam linking proof is a Steamworks Web API ticket; a mobile Steam OpenID/browser callback flow is still research-only and is not implemented.
+6. Test fresh login, returning login, linking, conflict, unlink, last-login protection, token expiry/revocation, reinstall and device migration on physical devices and in store review builds.
 
 ## Official references
 
@@ -72,7 +72,9 @@ This model preserves one game profile across platforms without requiring Steam i
 - Backend Steam ticket verifier: implemented in repository; unit-tested according to the existing CI suite. No live production Valve request is claimed.
 - Canonical PSZ account creation from verified Steam identity: implemented in repository; PostgreSQL integration tests exist.
 - PSZ session issuance and native Bearer/browser cookie response: implemented in repository; no production deployment is claimed.
-- Steam account linking: implemented for an already-authenticated PSZ session; no UE client integration is claimed.
+- Steam, Apple and Google backend account linking: implemented; Apple/Google are conditional on audience configuration. No production provider setup or UE integration is claimed.
+- Linked-identity listing and fresh-proof unlink: backend endpoints and PostgreSQL audit/last-login protections implemented; no game UI integration is claimed.
 - Steam browser OpenID mobile handoff: research avenue only; not implemented.
-- Sign in with Apple / Android mobile provider: not implemented.
-- UE 5.8 PC, Android, and iOS client integration: not implemented or device-tested.
+- Apple/Google first-login backend: implemented and gated on configured audiences; native SDK adapters and physical-device tests are not implemented.
+- UE 5.8 transfer-ready C++ reference package: present but not compiled by Unreal Build Tool; platform SDK adapters and secure vault implementations remain outstanding.
+- EOS account-link/admission verifier: not wired into the current API runtime.
