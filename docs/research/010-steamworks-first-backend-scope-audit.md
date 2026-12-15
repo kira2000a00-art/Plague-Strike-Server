@@ -855,3 +855,84 @@ These scopes must not share an ambiguous `banned=true` flag. Every sanction need
 ### E. Verification status
 
 Direct source and migration inspection only. No sanction system was implemented or tested in this change. No production account or server was banned. No UE 5.8 integration, live provider authentication, community server runtime, or deployment was available for verification. This section records missing functionality and a proposed security boundary; it does not claim the project already enforces these rules.
+
+
+## 9. Anti-cheat, client trust and network-action security audit (2026-12-15)
+
+### A. Audit boundary and repository inventory
+
+The backend repository tree was searched for anti-cheat, RPC, Unreal gameplay/networking, admission, reservation, security and rate-limit modules. It contains backend TypeScript, PostgreSQL migrations/tests and research documents. It does not contain the Plague-Strike Zombie Unreal project, game C++ classes, Blueprint assets, a Dedicated Server target, client binaries, packet captures or an anti-cheat SDK integration.
+
+Therefore this is a backend trust-boundary audit plus a requirements review against the existing UE networking research. It is not a source audit of actual UE RPC declarations or a test of game-process tampering.
+
+### B. Existing backend controls verified in source
+
+- `src/service-request-auth.ts` authenticates backend-to-backend requests with HMAC-SHA256 over a canonical message containing key ID, HTTP method, exact request target, timestamp, nonce and SHA-256 body digest. It checks a bounded clock skew, uses constant-time signature comparison, checks server-configured permissions and claims the nonce in a shared store. Nonce-store failure returns unavailable rather than authenticating.
+- `src/postgres-service-request-nonce-store.ts` uses a PostgreSQL uniqueness constraint/upsert condition so a nonce cannot be claimed twice for the same principal while its claim remains live.
+- `src/node-api-server.ts` removes any caller-supplied `x-psz-runtime-client-key` header and inserts the key resolved by the trusted runtime/proxy callback. It bounds request bodies and HTTP headers and sets request/header/keep-alive timeouts.
+- The Steam-auth, session and account-link handlers have PostgreSQL fixed-window rate limiters. The runtime obtains the client key from the injected runtime header, not directly from an arbitrary public request header.
+- `src/trusted-reservation-command.ts` accepts only a provider and platform proof in its request body, verifies the proof through a configured provider verifier, resolves an existing canonical PSZ account and reads the active allocation from trusted backend state. It does not accept client-provided account, match or server IDs as authority.
+- `src/reservation-issuer.ts` limits grant lifetime to at most 300 seconds and binds the signed grant to account, provider identity, match, server instance, reservation and protocol version.
+- `src/jose-admission.ts` verifies a preconfigured public key and a fixed algorithm/issuer/audience/type/required-claim policy; it does not fetch a key URL from token-controlled input.
+- The admission store performs one-time reservation consumption and grant-ID replay protection transactionally, as recorded in the preceding admission audit.
+- `src/dedicated-server-registry.ts` generates a random heartbeat bearer token, stores only its SHA-256 digest, rejects non-monotonic heartbeat sequence numbers and rejects player counts above provisioned capacity.
+
+These controls protect backend service identity, account/match admission and selected HTTP abuse surfaces. They do not inspect the game client's memory, aim, view angles, movement simulation or weapon state.
+
+### C. Important missing or unwired controls
+
+- The reservation issue gateway exists as a module, but the inspected API router/runtime does not expose it as a public route. The official registry heartbeat/provisioning methods are likewise not wired to HTTP routes or a UE Dedicated Server heartbeat agent.
+- The reservation gateway uses the service-request authenticator and its permission scope, but no dedicated per-principal/per-client rate limiter for reservation issuance was found in the gateway. Add bounded quotas before exposing it publicly or to a high-volume trusted caller.
+- No UE RPC declarations or gameplay handlers are present in this repository. Actual server-side validation of fire, reload, weapon switch, movement, jump, crouch, grenade, mine, infection, inventory, buy, team, round and objective actions cannot be confirmed.
+- No server-side lag-compensation/rewind implementation, hit validation, shot-rate enforcement, ammo/cooldown validation, movement envelope checks, impossible-state detection or authoritative combat telemetry was found here.
+- No anti-cheat telemetry ingestion, detection pipeline, evidence review, false-positive handling or enforcement integration was found.
+- No client integrity/anti-tamper integration is present. Even if one is later adopted, it must be treated as a detection signal, not as the authority for damage, inventory, movement or match outcomes.
+- The dedicated-server heartbeat is a bearer-token mechanism with monotonic sequence and capacity checks. The inspected method does not itself prove the sender is the intended cloud provider instance through provider attestation or a mutually authenticated transport; deployment-level isolation and secret handling remain required. Heartbeat freshness is recorded, but there is no wired scheduler/allocator or runtime route in this repository.
+
+### D. Required trust model for Plague-Strike Zombie
+
+1. **The client sends intent, not outcomes.** A client may request a shot, movement input, reload, equipment use or interaction. It must not authoritatively declare a hit, damage amount, health, ammo, infection state, inventory contents, objective completion, score, cooldown completion or match result.
+2. **Dedicated Server owns gameplay truth.** It validates the owning connection, current pawn/weapon/equipment, team and round phase, alive/stunned/infected state, distance, line of sight, ammunition, cooldown, reload state, fire mode, allowed movement envelope and action rate before applying a state change.
+3. **Validate both semantics and resource cost.** Every client-originated RPC needs a maximum payload size, bounded frequency, server-side cost budget and explicit rejection behavior. A validly owned RPC can still contain impossible or abusive values.
+4. **Use server-side simulation for movement and combat.** Do not accept client-reported transform, velocity, hit result or target as final truth. Where prediction/rewind is required, the server should validate against bounded historical state and documented latency limits.
+5. **Replicate confirmed state, not client claims.** Health, ammo, weapon state, infection, team, round/objective state and match results must derive from server-owned transitions. Cosmetic client effects may be predicted locally but must not affect authoritative state.
+6. **Fail closed for official competitive admission.** Missing/failed mandatory platform authentication, invalid join grant, wrong server/match, expired/replayed grant or unavailable authoritative sanction/admission store must not silently fall back to unauthenticated play.
+7. **Separate security signals from sanctions.** Suspicious aim/movement/packet patterns and client-integrity alerts should create telemetry/evidence with confidence and provenance. They should not automatically create a permanent global ban from one heuristic. Global sanctions remain canonical-account scoped and auditable; community bans remain server-local.
+8. **Keep secrets out of public clients.** No Steam Publisher API key, EOS trusted-server secret, backend HMAC secret, private signing key or hosting-provider API credential may be embedded in a client build. Dedicated-server secrets must be scoped, rotated and isolated per environment/role.
+
+### E. Required RPC/network registry fields
+
+Before gameplay networking is implemented, each RPC/action should have a registry entry containing at least:
+- RPC/action name and owning class;
+- caller/ownership requirement and direction;
+- reliable/unreliable policy;
+- allowed game phases and player states;
+- validated inputs, numeric bounds and maximum serialized payload;
+- server-side semantic checks and authoritative state transition;
+- per-connection and global rate/cost limits;
+- replication/result path and whether the action can be predicted cosmetically;
+- abuse telemetry/rejection reason;
+- automated tests for spoofed ownership, malformed values, replay, spam, stale state and disconnect/reconnect.
+
+High-frequency movement input should not be implemented as an unbounded stream of reliable RPCs. Use the appropriate Unreal movement replication/prediction path and verify its server authority in the pinned UE 5.8 build.
+
+### F. Minimum gameplay security test matrix
+
+When the UE 5.8 project and a runnable Dedicated Server exist, add automated tests for:
+- client attempts to damage another player without a valid server-validated shot;
+- fire/reload spam, impossible fire cadence, empty-ammo fire and weapon-switch abuse;
+- forged target/hit claims, excessive range, blocked line of sight and invalid rewind timestamps;
+- teleport, excessive acceleration/speed, invalid air-control/jump state and movement while dead or otherwise restricted;
+- forged inventory/equipment/buy/objective/infection/round-state changes;
+- RPC calls from a non-owning client, malformed/oversized payloads and stale actor references;
+- packet loss, duplication, reordering, jitter and high latency while preserving server authority;
+- server restart/reconnect, expired/replayed join grants and unavailable auth/admission dependencies;
+- telemetry volume limits, privacy/retention controls and review of false positives.
+
+### G. Audit conclusion and verification status
+
+The backend has meaningful cryptographic service authentication, trusted identity-to-allocation resolution, short-lived server-bound join grants, replay protection and selected API rate limits. Those are useful foundations, but they are not an anti-cheat system and do not establish that gameplay RPCs are secure.
+
+The highest-priority next security work is not to add a generic anti-cheat SDK blindly. It is to implement and test the UE 5.8 server-authoritative gameplay path, define a complete RPC/action registry, enforce action-specific server validation and rate/cost limits, and connect the existing admission/sanction boundaries to the actual Dedicated Server.
+
+Verification performed: direct backend source/tree inspection and review of the existing UE networking/admission research documents. No UE source was available in this repository; no client binary, Dedicated Server, anti-cheat product, packet capture or live deployment was tested. No gameplay anti-cheat capability is claimed as implemented.
