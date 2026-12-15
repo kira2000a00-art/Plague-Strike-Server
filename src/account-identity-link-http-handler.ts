@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type {
   AccountIdentityLinkingService,
-  SupportedPlatformProvider,
+  AccountLinkProvider,
 } from "./account-identity-linking.js";
 
 export interface AuthenticatedAccountLinkSession {
@@ -30,7 +30,7 @@ export interface AccountLinkHttpHandlerDependencies {
   rateLimit: AccountLinkRateLimit;
   allowedOrigins: readonly string[];
   /** Providers are enabled only when a concrete verifier is configured. */
-  enabledProviders: readonly SupportedPlatformProvider[];
+  enabledProviders: readonly AccountLinkProvider[];
 }
 
 const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -123,8 +123,8 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 
-function validProvider(value: unknown, enabled: ReadonlySet<SupportedPlatformProvider>): value is SupportedPlatformProvider {
-  return (value === "steam" || value === "eos") && enabled.has(value);
+function validProvider(value: unknown, enabled: ReadonlySet<AccountLinkProvider>): value is AccountLinkProvider {
+  return (value === "steam" || value === "eos" || value === "apple" || value === "google") && enabled.has(value);
 }
 
 function errorResponse(error: unknown): Response {
