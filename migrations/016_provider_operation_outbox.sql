@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS provider_operations (
     CHECK (status IN ('pending', 'processing', 'completed', 'dead_letter')),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   available_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  worker_id UUID,
   locked_by UUID,
   locked_until TIMESTAMPTZ,
   last_error_code TEXT CHECK (last_error_code IS NULL OR last_error_code ~ '^[a-z0-9_]{1,64}$'),
