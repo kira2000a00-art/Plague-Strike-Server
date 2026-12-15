@@ -185,6 +185,16 @@ test(
         if (result.status !== "allocated") return;
         assert.equal(result.serverInstanceId, serverIds[10]);
         assert.equal(result.allocations.length, 3);
+        const retry = await store.allocateMatch({
+          matchId: "batch-match-1",
+          region: "europe",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        });
+        assert.equal(retry.status, "allocated");
+        if (retry.status === "allocated") assert.equal(retry.serverInstanceId, result.serverInstanceId);
         for (const accountId of accountIds) {
           const active = await store.findActiveAllocation(accountId);
           assert.equal(active?.matchId, "batch-match-1");
