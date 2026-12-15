@@ -62,6 +62,13 @@ const TASKS = [
     predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
   },
   {
+    key: "mobile_auth_challenges",
+    table: "mobile_auth_challenges",
+    description: "Expired Apple/Google first-login nonce challenges after a 24-hour investigation/retry grace period",
+    retention: "expires_at older than 24 hours",
+    predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
     key: "account_sessions",
     table: "account_sessions",
     description: "Expired or revoked sessions after a 30-day retention period",
