@@ -135,6 +135,9 @@ test(
       );
       assert.equal(linked.rows[0]?.account_id, "psz-account-1");
 
+      assert.deepEqual(await store.listLinkedIdentities("psz-account-1"), [
+        { provider: "steam", linkedAt: (await store.listLinkedIdentities("psz-account-1"))[0]?.linkedAt },
+      ]);
       assert.deepEqual(
         await store.findLinkedIdentity("psz-account-1", "steam"),
         { provider: "steam", providerSubject: "76561198000000001" },
