@@ -33,21 +33,29 @@ test(
       await pool.query(serverMigration);
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 10 }, () => randomUUID());
+      const serverIds = Array.from({ length: 12 }, () => randomUUID());
       let serverSeed = 0;
-      async function seedServer(serverInstanceId: string, status = "ready", heartbeatAgeSeconds = 0) {
+      async function seedServer(
+        serverInstanceId: string,
+        status = "ready",
+        heartbeatAgeSeconds = 0,
+        buildId = "test-build",
+        maxPlayers = 16,
+      ) {
         serverSeed += 1;
         await pool.query(
           "INSERT INTO server_instances " +
           "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
           "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
-          "VALUES ($1, $2, 'europe', 'test-build', 7777, 16, $3, 0, " +
-          "clock_timestamp() - ($4 * INTERVAL '1 second'), $5)",
-          [serverInstanceId, "provider-server-" + serverSeed, status, heartbeatAgeSeconds,
-            String(serverSeed).padStart(64, "0")],
+          "VALUES ($1, $2, 'europe', $3, 7777, $4, $5, 0, " +
+          "clock_timestamp() - ($6 * INTERVAL '1 second'), $7)",
+          [serverInstanceId, "provider-server-" + serverSeed, buildId, maxPlayers, status,
+            heartbeatAgeSeconds, String(serverSeed).padStart(64, "0")],
         );
       }
-      await Promise.all(serverIds.map(id => seedServer(id)));
+      await Promise.all(serverIds.slice(0, 10).map(id => seedServer(id)));
+      await seedServer(serverIds[10]!, "ready", 0, "batch-build", 8);
+      await seedServer(serverIds[11]!, "ready", 0, "single-build", 4);
 
       await t.test("creates and resolves a trusted allocation", async () => {
         const command = {
@@ -160,6 +168,67 @@ test(
           serverInstanceId: serverId,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
+      });
+
+      await t.test("atomically allocates every player in a formed match to one healthy server", async () => {
+        const accountIds = ["batch-account-a", "batch-account-b", "batch-account-c"];
+        const allocationRequestIds = ["batch-request-a", "batch-request-b", "batch-request-c"];
+        const result = await store.allocateMatch({
+          matchId: "batch-match-1",
+          region: "europe",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        });
+        assert.equal(result.status, "allocated");
+        if (result.status !== "allocated") return;
+        assert.equal(result.serverInstanceId, serverIds[10]);
+        assert.equal(result.allocations.length, 3);
+        for (const accountId of accountIds) {
+          const active = await store.findActiveAllocation(accountId);
+          assert.equal(active?.matchId, "batch-match-1");
+          assert.equal(active?.serverInstanceId, result.serverInstanceId);
+        }
+        assert.deepEqual(await store.allocateMatch({
+          matchId: "batch-match-duplicate",
+          region: "europe",
+          buildId: "batch-build",
+          accountIds: ["batch-account-d"],
+          allocationRequestIds: ["batch-request-d"],
+          expiresAtSeconds: now + 120,
+        }), { status: "no_server_capacity" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: "batch-match-1",
+          region: "europe",
+          buildId: "batch-build",
+          accountIds: ["batch-account-e"],
+          allocationRequestIds: ["batch-request-e"],
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+      });
+
+      await t.test("concurrent matches cannot claim the same final ready server", async () => {
+        const attempts = await Promise.all([
+          store.allocateMatch({
+            matchId: "single-match-a",
+            region: "europe",
+            buildId: "single-build",
+            accountIds: ["single-account-a"],
+            allocationRequestIds: ["single-request-a"],
+            expiresAtSeconds: now + 120,
+          }),
+          store.allocateMatch({
+            matchId: "single-match-b",
+            region: "europe",
+            buildId: "single-build",
+            accountIds: ["single-account-b"],
+            allocationRequestIds: ["single-request-b"],
+            expiresAtSeconds: now + 120,
+          }),
+        ]);
+        assert.equal(attempts.filter(result => result.status === "allocated").length, 1);
+        assert.equal(attempts.filter(result => result.status === "no_server_capacity").length, 1);
       });
 
       await t.test("does not assign an occupied server without a live match reservation", async () => {
