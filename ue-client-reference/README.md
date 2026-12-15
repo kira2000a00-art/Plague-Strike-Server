@@ -15,6 +15,7 @@ The module name follows the project's technical passport: `PlagueStrikeZombie`.
 
 - `PSZAuthApiClient.h/.cpp`: provider-neutral HTTPS JSON client for the current PSZ mobile login and identity-link endpoints.
 - `PSZNativeIdentityProvider.h`: native provider bridge contract for Apple AuthenticationServices and Google Credential Manager.
+- `PSZSteamTicketProvider.h`: PC-only Steamworks Web API ticket bridge.
 - `PSZCredentialVault.h`: secure-session-storage contract. No insecure file/SaveGame implementation is provided.
 - `PSZAuthClient.Build.cs.example`: required Unreal module dependencies.
 
