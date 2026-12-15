@@ -111,7 +111,7 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
   rateLimit: PlayerAdmissionRateLimit;
   allowedOrigins: readonly string[];
   identities: PlayerAdmissionIdentityStore;
-  allocations: { findActiveAllocation(accountId: string): Promise<PlayerAdmissionAllocation | null> };
+  allocations: { findActiveAllocationWithBuild(accountId: string): Promise<PlayerAdmissionAllocation | null> };
   issuer: {
     issue(
       identity: { accountId: string; provider: SupportedPlatformProvider; providerSubject: string },
@@ -180,7 +180,7 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
       if (!linkedIdentity || linkedIdentity.provider !== "steam") {
         return json({ error: "STEAM_IDENTITY_REQUIRED" }, 409);
       }
-      const allocation = await dependencies.allocations.findActiveAllocation(session.accountId);
+      const allocation = await dependencies.allocations.findActiveAllocationWithBuild(session.accountId);
       if (!allocation || allocation.buildId !== body.buildId) {
         return json({ error: "ALLOCATION_UNAVAILABLE_OR_BUILD_MISMATCH" }, 409);
       }
