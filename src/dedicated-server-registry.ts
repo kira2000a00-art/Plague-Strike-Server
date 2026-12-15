@@ -144,6 +144,89 @@ export class PostgresDedicatedServerRegistry {
     }
   }
 
+  /** Marks a live instance as draining; it can finish existing matches but receives no new allocation. */
+  async markDraining(serverInstanceId: string): Promise<"draining" | "not_found" | "invalid_state"> {
+    if (typeof serverInstanceId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serverInstanceId)) {
+      throw new TypeError("Invalid server instance ID.");
+    }
+    const result = await this.pool.query<{ status: string }>(
+      "UPDATE server_instances SET status = 'draining', updated_at = clock_timestamp() " +
+      "WHERE server_instance_id = $1::uuid AND status IN " +
+      "('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'unhealthy') " +
+      "RETURNING status",
+      [serverInstanceId],
+    );
+    if (result.rowCount === 1) return "draining";
+    const existing = await this.pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    return existing.rowCount === 0 ? "not_found" : "invalid_state";
+  }
+
+  /** Termination is allowed only after drain/offline and after all players and live reservations are gone. */
+  async markTerminated(serverInstanceId: string): Promise<"terminated" | "not_found" | "not_drained" | "still_in_use"> {
+    if (typeof serverInstanceId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serverInstanceId)) {
+      throw new TypeError("Invalid server instance ID.");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{ status: string; current_players: number }>(
+        "SELECT status, current_players FROM server_instances " +
+        "WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      if (server.status !== "draining" && server.status !== "offline") {
+        await client.query("COMMIT");
+        return "not_drained";
+      }
+      await client.query(
+        "UPDATE match_allocations SET status = 'expired' " +
+        "WHERE server_instance_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
+        [serverInstanceId],
+      );
+      await client.query(
+        "UPDATE admission_reservations SET status = 'expired' " +
+        "WHERE server_instance_id = $1 AND status = 'reserved' AND expires_at <= clock_timestamp()",
+        [serverInstanceId],
+      );
+      const usage = await client.query<{ active_allocations: number; active_reservations: number }>(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
+        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations",
+        [serverInstanceId],
+      );
+      const counts = usage.rows[0];
+      if (server.current_players !== 0 || !counts ||
+          counts.active_allocations !== 0 || counts.active_reservations !== 0) {
+        await client.query("COMMIT");
+        return "still_in_use";
+      }
+      await client.query(
+        "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
+        "updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
+        [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
+      );
+      await client.query("COMMIT");
+      return "terminated";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Bounded stale sweep; rows are retained for reconciliation and audit. */
   async markStale(options: { staleAfterSeconds: number; limit?: number }): Promise<number> {
     const limit = options.limit ?? 1000;
@@ -155,9 +238,9 @@ export class PostgresDedicatedServerRegistry {
     const result = await this.pool.query(
       "WITH stale AS (" +
       " SELECT server_instance_id FROM server_instances " +
-      " WHERE status IN ('starting', 'ready', 'allocated', 'in_match') " +
-      " AND (last_heartbeat_at IS NULL OR last_heartbeat_at < clock_timestamp() - ($1 * INTERVAL '1 second')) " +
-      " ORDER BY last_heartbeat_at ASC NULLS FIRST LIMIT $2 FOR UPDATE SKIP LOCKED" +
+      " WHERE status IN ('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'draining') " +
+      " AND COALESCE(last_heartbeat_at, created_at) < clock_timestamp() - ($1 * INTERVAL '1 second') " +
+      " ORDER BY COALESCE(last_heartbeat_at, created_at) ASC LIMIT $2 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_instances AS server SET status = 'offline', updated_at = clock_timestamp() " +
       "FROM stale WHERE server.server_instance_id = stale.server_instance_id",
       [options.staleAfterSeconds, limit],
