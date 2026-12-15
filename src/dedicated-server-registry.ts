@@ -162,7 +162,8 @@ export class PostgresDedicatedServerRegistry {
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
-    return existing.rowCount === 0 ? "not_found" : "invalid_state";
+    if (existing.rowCount === 0) return "not_found";
+    return existing.rows[0]?.status === "draining" ? "draining" : "invalid_state";
   }
 
   /** Termination is allowed only after drain/offline and after all players and live reservations are gone. */
@@ -183,6 +184,10 @@ export class PostgresDedicatedServerRegistry {
       if (!server) {
         await client.query("COMMIT");
         return "not_found";
+      }
+      if (server.status === "terminated") {
+        await client.query("COMMIT");
+        return "terminated";
       }
       if (server.status !== "draining" && server.status !== "offline") {
         await client.query("COMMIT");
