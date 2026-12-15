@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
-import { inspectMaintenance, runMaintenance } from "./postgres-maintenance.js";
+import { inspectDedicatedServerMaintenance, inspectMaintenance, runDedicatedServerMaintenance, runMaintenance } from "./postgres-maintenance.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -36,6 +36,26 @@ test("maintenance previews and removes only records past documented retention", 
       sql: await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"),
     })));
     await runMigrations(pool, migrations, "up");
+
+    const staleDrainingServerId = randomUUID();
+    const staleProvisioningServerId = randomUUID();
+    const freshReadyServerId = randomUUID();
+    const staleHeartbeat = new Date(Date.now() - 60_000);
+    const oldProvisioning = new Date(Date.now() - 60_000);
+    const freshHeartbeat = new Date(Date.now() - 5_000);
+    await pool.query(
+      "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+      "VALUES ($1, $2, 'europe', 'test-build', 7777, 16, 'draining', 1, $3, $4), " +
+      "($5, $6, 'europe', 'test-build', 7778, 16, 'provisioning', -1, NULL, $7), " +
+      "($8, $9, 'europe', 'test-build', 7779, 16, 'ready', 1, $10, $11)",
+      [staleDrainingServerId, "maintenance-draining-" + suffix, staleHeartbeat, "1".repeat(64),
+        staleProvisioningServerId, "maintenance-provisioning-" + suffix, "2".repeat(64),
+        freshReadyServerId, "maintenance-ready-" + suffix, freshHeartbeat, "3".repeat(64)],
+    );
+    await pool.query(
+      "UPDATE server_instances SET created_at = $2 WHERE server_instance_id = $1",
+      [staleProvisioningServerId, oldProvisioning],
+    );
 
     await pool.query("INSERT INTO accounts (account_id) VALUES ($1)", [accountId]);
     await pool.query(
@@ -76,10 +96,22 @@ test("maintenance previews and removes only records past documented retention", 
 
     const plan = await inspectMaintenance(pool);
     assert.ok(plan.find(item => item.key === "service_request_nonces")?.eligibleRows);
+    const serverPlan = await inspectDedicatedServerMaintenance(pool, 30);
+    assert.equal(serverPlan.eligibleServers, "2");
     assert.equal((await pool.query("SELECT 1 FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2", [accountId, staleNonce])).rowCount, 1);
 
     const result = await runMaintenance(pool, { batchSize: 2, maxBatchesPerTask: 10 });
     assert.ok(result.every(item => item.batches <= 10));
+    const serverResult = await runDedicatedServerMaintenance(pool, { staleAfterSeconds: 30, limit: 10 });
+    assert.equal(serverResult.markedOffline, 2);
+    const serverStates = await pool.query<{ server_instance_id: string; status: string }>(
+      "SELECT server_instance_id, status FROM server_instances WHERE server_instance_id = ANY($1::uuid[])",
+      [[staleDrainingServerId, staleProvisioningServerId, freshReadyServerId]],
+    );
+    const statuses = new Map(serverStates.rows.map(row => [row.server_instance_id, row.status]));
+    assert.equal(statuses.get(staleDrainingServerId), "offline");
+    assert.equal(statuses.get(staleProvisioningServerId), "offline");
+    assert.equal(statuses.get(freshReadyServerId), "ready");
 
     assert.equal((await pool.query("SELECT 1 FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2", [accountId, staleNonce])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2", [accountId, freshNonce])).rowCount, 1);
