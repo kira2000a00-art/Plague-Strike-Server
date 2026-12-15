@@ -225,16 +225,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
       permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
     };
   }
-  for (const serverKey of config.dedicatedServerServiceKeys) {
-    if (Object.hasOwn(serviceKeys, serverKey.keyId)) {
-      throw new TypeError("Dedicated Server service key IDs must be unique.");
-    }
-    serviceKeys[serverKey.keyId] = {
-      secret: serverKey.secret,
-      principalId: serverKey.serverInstanceId,
-      permissions: ["admission:redeem"],
-    };
-  }
   const serviceNonceStore = new PostgresServiceRequestNonceStore(config.pool);
   const serviceAuthenticator = createServiceRequestAuthenticator({
     keys: serviceKeys,
