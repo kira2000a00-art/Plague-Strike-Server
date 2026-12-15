@@ -21,6 +21,11 @@ test(
     });
 
     try {
+      const admissionMigration = await readFile(
+        new URL("../migrations/001_admission_store.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(admissionMigration);
       const migration = await readFile(
         new URL("../migrations/004_match_allocations.sql", import.meta.url),
         "utf8",
