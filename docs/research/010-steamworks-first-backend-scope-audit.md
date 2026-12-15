@@ -2612,3 +2612,273 @@ Section status: research/design only. UE 5.8 remains the target. Linux x86_64 De
 - Docker — Host network driver: https://docs.docker.com/engine/network/drivers/host/
 - Docker — docker container stop and signal/grace period: https://docs.docker.com/reference/cli/docker/container/stop/
 - Microsoft PlayFab — Linux Unreal Dedicated Server setup (legacy reference; not used as a UE 5.8 compatibility guarantee): https://learn.microsoft.com/en-us/gaming/playfab/multiplayer/servers/server-sdks/unreal-gsdk/setting-up-a-linux-dedicated-server-on-playfab
+
+
+---
+
+## 20. Automated UE Dedicated Server build, artifact provenance, container publishing, release promotion and rollback audit
+
+### A. Scope and repository boundary
+
+This section designs the future delivery pipeline for the UE 5.8 Linux Dedicated Server. It does not turn the current backend repository into the game source repository.
+
+Current repository facts:
+- kira2000a00-art/Plague-Strike-Server is a private backend repository.
+- Its current .github/workflows/ci.yml is a Node.js/PostgreSQL backend CI workflow. It runs checkout, Node setup, npm ci, typecheck, build, tests and a PostgreSQL backup/restore drill.
+- The repository tree inspected for this audit contains no .uproject, Unreal *.Target.cs, Dockerfile or UE BuildGraph script.
+- Therefore, adding a Linux UE build job to this backend CI would be incorrect: there is no UE project/source or engine installation in this repository to compile.
+- The proposed game pipeline belongs in the future UE game repository. The backend repo may later receive a separate release/deployment workflow only when provider orchestration APIs exist.
+
+No workflow or source file was modified for this section; research documentation only.
+
+### B. Pipeline goals and trust boundaries
+
+The pipeline must prove:
+1. Which source commit and UE 5.8 engine/toolchain produced the server.
+2. Which exact cooked content, server binary and protocol version are inside the package.
+3. Which immutable container image contains that package.
+4. Whether the image passed smoke tests, security checks and provenance verification.
+5. Which exact image digest is deployed to each environment.
+6. Which prior digest can be restored without rebuilding.
+
+Build output must be immutable. A release is not “the latest image tag”; it is a signed/attested manifest that points to exact artifact hashes and an exact OCI image digest.
+
+Separate trust zones:
+- Pull request validation: untrusted source changes, no production secrets, no registry write, no deploy permissions.
+- Trusted main-branch build: approved source commit, build artifact generation, restricted package publishing.
+- Release promotion: a previously built digest is promoted, not rebuilt.
+- Production deployment: isolated environment, least-privilege provider credentials, manual/automated policy gate, explicit audit record.
+
+### C. Proposed pipeline stages
+
+#### Stage 1 — Pull request validation (no publish/deploy)
+
+Run on every PR:
+- Validate C++ formatting/static checks and project metadata.
+- Run backend-independent source checks and tests that do not require licensed UE binaries.
+- Validate .Target.cs, BuildGraph scripts, Dockerfile, launch config schema and release-manifest schema.
+- Run dependency and secret scanning.
+- If a secure UE build runner is available, run a bounded compile/cook smoke test; do not expose secrets or a privileged persistent self-hosted runner to arbitrary PR code.
+- Never publish a production-tagged image or deploy a match server from a pull request.
+
+A PR workflow must have read-only token permissions by default. Build/test jobs should not receive packages: write, id-token: write, provider secrets or deployment-environment access.
+
+#### Stage 2 — Trusted Linux Server build
+
+On an approved push to main or a manually approved build:
+1. Checkout the exact commit SHA.
+2. Select the pinned UE 5.8 source/build installation and exact Linux toolchain.
+3. Validate engine version and toolchain manifest before building.
+4. Build the actual PlagueStrikeZombieServer Linux x86_64 Server target.
+5. Cook/stage the server-required content.
+6. Run package validation and launch a smoke-test server.
+7. Create a checksummed archive and build manifest.
+8. Upload a temporary CI artifact for downstream jobs.
+
+Do not install an arbitrary “latest Unreal Engine” in CI. The engine revision, toolchain and build scripts must be pinned and recorded. UE source availability/licensing and runner capacity must be resolved before selecting the runner model.
+
+#### Stage 3 — Artifact manifest and integrity
+
+Each server artifact should carry a machine-readable manifest with at least:
+- game: Plague-Strike Zombie
+- engine_version: exact UE version and source changelist/commit where available
+- source_commit: full game repository commit SHA
+- server_target: Linux x86_64 Dedicated Server
+- build_id: immutable unique build identity
+- release_version: human-readable release tag, when applicable
+- protocol_version: server/client network protocol compatibility
+- content_manifest_hash: hash of cooked content manifest
+- artifact_sha256: archive checksum
+- toolchain_id: exact compiler/SDK/toolchain version
+- built_at: UTC timestamp
+- workflow_run: GitHub Actions run URL/ID
+
+A suitable version identity is a release version plus source commit, for example 1.2.0+short-commit for display and the full commit SHA/build ID for machine identity. The example is illustrative, not an adopted PSZ version scheme.
+
+Do not use timestamps or mutable branch names as the only build identity. Two builds from different commits must never share the same immutable build ID.
+
+#### Stage 4 — Container image build and registry publish
+
+After server artifact validation:
+- Build a minimal Linux runtime image containing only the packaged server and required runtime libraries.
+- Add OCI labels such as source repository, source commit, version and build URL.
+- Push to a private OCI registry (GHCR is a candidate because the source is already on GitHub; provider-specific registry support must also be checked).
+- Publish immutable tags such as sha-<commit> and a release tag such as v1.2.0.
+- Capture the registry-returned sha256 image digest.
+- Deployment systems must use image@sha256:..., not latest, main, or an unqualified mutable tag.
+- Never rebuild an image during staging-to-production promotion; promote the exact tested digest.
+
+A tag is a human-friendly pointer. The digest is the immutable content identity used for deployment and rollback.
+
+GitHub's Container Registry documentation supports pulling by digest and publishing through Actions with GITHUB_TOKEN/packages: write, subject to package/repository association and permissions.
+
+#### Stage 5 — SBOM, vulnerability scan and provenance
+
+For each release candidate:
+- Generate an SBOM for the server runtime image and, where practical, the packaged server artifact.
+- Scan the image and dependencies for known vulnerabilities.
+- Record findings and define a reviewed exception process; do not silently ignore critical/high findings.
+- Generate build provenance linking source commit, workflow, repository, environment and artifact/image digest.
+- Verify provenance before the deploy job accepts an image.
+- Retain the manifest, SBOM, scan report, attestation and digest in the release record.
+
+GitHub Artifact Attestations can establish provenance and can include SBOM attestations. However, GitHub's current documentation states that artifact attestations for private/internal repositories require GitHub Enterprise Cloud; public repositories have broader plan availability. This PSZ backend repository is private, and the user's GitHub plan/eligibility has not been verified. Therefore, GitHub Artifact Attestations must be treated as plan-gated, not assumed available.
+
+If GitHub's built-in attestation feature is unavailable for the private game repository's plan, evaluate keyless Cosign signing using GitHub Actions OIDC and Sigstore, then verify signer identity, workflow identity, repository, source ref and image digest at deployment. Do not use a long-lived private signing key stored as an ordinary repository secret unless a separate key-management design justifies it.
+
+#### Stage 6 — Staging deployment
+
+- Deploy the exact image digest to a non-production environment.
+- Verify provider deployment, server process readiness, authenticated PSZ registration, match configuration, UDP reachability and client admission.
+- Run a controlled smoke match with the candidate client build.
+- Verify logs, result persistence, shutdown and provider termination.
+- Record the digest and test evidence in the release manifest.
+- A successful container start alone is not a passing staging test.
+
+#### Stage 7 — Production promotion
+
+- Promote the same already-tested digest; do not rebuild.
+- Require a protected production environment and an explicit approval gate where supported by repository plan/settings.
+- Serialize production deployments so two releases cannot race.
+- Deploy only to new match allocations or drain eligible idle servers; do not replace a server in the middle of an active match.
+- Keep previous server instances alive until their matches finish, subject to a strict maximum lifetime and security policy.
+- New matches use the new approved build; existing matches finish on their assigned build.
+- If the new build fails readiness or health checks, stop assigning it and return new allocations to the previous known-good digest.
+
+GitHub Environments support environment-specific secrets and deployment protection rules; availability of required reviewers/protection features differs for private repositories by plan. Concurrency groups can serialize deployments. Do not assume required-reviewer gates are available until plan/settings are checked.
+
+### D. Runner strategy for Unreal Engine
+
+The existing backend CI uses ubuntu-latest for Node/PostgreSQL work. That does not mean it can build UE 5.8 Linux Dedicated Server.
+
+Runner options:
+1. GitHub-hosted runner with a prepared engine installation: simplest operationally if runner disk, RAM, CPU, build duration and licensing/source availability are sufficient. Do not assume standard hosted images contain UE 5.8.
+2. Ephemeral self-hosted runner: a clean, disposable runner provisioned for a trusted build, with the approved UE 5.8 source build/toolchain preinstalled or securely fetched. Tear it down after the build. This reduces long-lived runner compromise risk but requires infrastructure work and compute cost.
+3. Persistent self-hosted workstation runner: possible for a solo developer's development PC, but it must not execute arbitrary fork/PR workflows, hold production provider secrets or expose the workstation to untrusted build scripts. It is online only when builds are needed and consumes local resources during builds.
+
+Recommended future approach:
+- Keep ordinary backend CI on GitHub-hosted runners.
+- First benchmark one real UE 5.8 Linux Server build on the development PC.
+- Measure peak RAM, disk, CPU, build duration and artifact size.
+- Only then choose hosted vs ephemeral self-hosted runner economics.
+- Never create a permanent cloud build machine before the build workload is known.
+
+### E. Release and compatibility policy
+
+Server release and client release are related but separate:
+- Steam PC client updates are distributed through Steam.
+- Android/iOS client updates are distributed through their app stores.
+- The Linux Dedicated Server image is deployed by PSZ hosting orchestration.
+- A server image update does not update client applications on devices.
+
+Every release must declare a compatibility policy:
+- Exact protocol compatibility or an explicit supported protocol range.
+- Required client minimum version.
+- Server build ID and content manifest hash.
+- Matchmaking must not mix incompatible client/server builds.
+- Server admission independently validates protocol/build compatibility.
+- Critical security updates can block old server builds from receiving new matches; existing matches require a defined drain/cancel policy.
+
+Prefer a coordinated release manifest that references PC client, Android client, iOS client, Linux server and backend API compatibility. Do not assume all platforms ship simultaneously; mobile store review delays can create version skew. Matchmaker should route only compatible clients to compatible server builds.
+
+### F. Safe rollback design
+
+Rollback is not “rebuild old source and hope it matches.” It means re-deploying a previously verified immutable image digest.
+
+Required record per deployment:
+- deployment ID and provider deployment ID;
+- environment and region;
+- exact image digest;
+- source commit and release/build ID;
+- protocol/content manifest;
+- rollout timestamp and operator/automation identity;
+- health/test status;
+- previous known-good digest;
+- rollback reason and result.
+
+Rollback sequence:
+1. Stop allocating new matches to the failing release.
+2. Preserve active matches if gameplay/security integrity remains safe; otherwise use explicit cancellation/recovery policy.
+3. Point new allocations to the previous known-good digest.
+4. Start a replacement deployment and wait for authenticated GAME_READY.
+5. Re-enable match assignment only after staging/health gates pass.
+6. Terminate failed idle deployments and reconcile provider billing.
+7. Preserve failed release logs, digest, manifest and incident record.
+
+Database migrations require separate forward/backward compatibility planning. Do not automatically reverse production schema migrations as part of a server-image rollback. Prefer expand/contract migrations and version-compatible APIs. The game server should not own or execute destructive backend database migrations.
+
+### G. Security controls for the CI/CD chain
+
+- Default workflow permissions to contents: read; grant packages: write, id-token: write, attestations: write only to the specific publishing/attestation job that needs them.
+- Pin third-party GitHub Actions to verified full-length commit SHAs or use a vetted workflow dependency lockfile where supported.
+- Do not run privileged publish/deploy jobs on pull_request_target with untrusted checkout code.
+- Do not expose provider secrets to PR builds, forks, untrusted branches or UE build scripts that do not need them.
+- Use GitHub OIDC federation for provider credentials where the provider supports it; scope the trust policy to exact repository, workflow/ref/environment claims.
+- Separate build, image-publish, staging-deploy and production-deploy permissions.
+- Protect release tags and production environments; restrict deploy refs to approved branches/tags.
+- Use immutable digests, provenance verification, SBOM and vulnerability gates.
+- Avoid latest tags as deployment selectors.
+- Do not let a game-server container pull arbitrary images or execute a mutable remote update script.
+- Keep provider API credentials in a deployment job/secret manager, never in the image, artifact, client, UE config or build logs.
+- Audit all deployment actions and keep an append-only release/deployment record.
+
+### H. GitHub artifact retention and registry policy
+
+- GitHub Actions artifacts are temporary CI handoff objects, not the permanent production game-server distribution channel.
+- Current GitHub documentation describes a default 90-day retention for Actions artifacts and a configurable retention window up to 90 days for public repositories; private repository maximum depends on policy/plan (up to 400 days in current docs).
+- GitHub's upload-artifact action documents immutable artifacts from v4 onward; current action documentation shows v7. Pin the exact action commit in the eventual workflow rather than copying a mutable tag blindly.
+- Keep release images in a registry and maintain an explicit retention/cleanup policy. Preserve current production digest and at least one known-good rollback digest; do not delete images referenced by active deployments or supported rollback records.
+- Registry storage, egress, retention and package visibility costs must be checked against current GitHub/provider terms before selecting GHCR as the permanent distribution registry.
+
+### I. Proposed workflow separation (conceptual, not ready-to-run YAML)
+
+1. server-pr-validation: static checks, config validation, tests; no secrets, no image publish.
+2. server-build: trusted main/tag only; pinned UE 5.8/toolchain; Linux Server compile/cook/package; manifest + checksums.
+3. server-image-publish: build runtime image, push immutable SHA/release tags, capture digest.
+4. server-security-provenance: SBOM, scan, signing/attestation, verify.
+5. server-staging-deploy: deploy exact digest; test authenticated readiness, UDP, admission, result persistence, shutdown.
+6. server-release-approval: release manifest and protected environment approval.
+7. server-production-promote: promote same digest; no rebuild; new matches only.
+8. server-rollback: select previously approved digest, stage/verify, then direct new matches to it.
+
+These are conceptual workflow boundaries. Do not create a workflow file until the actual UE project repository, runner, engine source/build, provider adapter and release credentials are available.
+
+### J. Repository-specific findings and limitations
+
+- The inspected backend .github/workflows/ci.yml is a backend CI workflow and currently grants contents: read; it does not build Unreal or publish containers.
+- The inspected backend repository is private. GitHub Artifact Attestations for private/internal repositories are plan-gated to GitHub Enterprise Cloud according to current GitHub docs; eligibility has not been confirmed.
+- No UE game repository path, .uproject, server target, BuildGraph script, Dockerfile, GHCR package, signing workflow, release manifest or deployment environment was found in this backend repository.
+- No provider credentials, OIDC trust relationship, registry package, production environment or rollback deployment exists in this repository.
+- No UE build, artifact upload, image push, signing, SBOM scan, staging deployment or rollback test has been performed.
+
+### K. Recommended implementation order
+
+1. Keep this research PR documentation-only; do not alter the backend CI workflow to pretend it builds the game.
+2. When the game repository is available, create the UE 5.8 Linux Server target and deterministic local build script first.
+3. Build the server locally and record actual build time, disk/RAM usage and artifact size.
+4. Create a trusted build runner; test a repeatable build from a clean checkout.
+5. Add artifact manifest/checksum and temporary CI artifact upload.
+6. Create minimal runtime container and verify non-root startup/readiness.
+7. Publish to a private registry under immutable commit tag; capture digest.
+8. Add SBOM/security scan and a provenance/signature mechanism compatible with the repository plan.
+9. Deploy the exact digest to a test provider deployment and run lifecycle/network acceptance tests.
+10. Add protected staging/production promotion, match-bound rollout, deployment history and digest rollback.
+11. Add automatic cleanup only after retention guarantees for active and rollback digests are defined.
+
+Section status: research/design only. No workflow, game repository, build runner, registry, image, signing key, deployment or rollback has been created. The current backend CI remains unchanged.
+
+### Official references reviewed
+
+- Epic — UE 5.8 Build Tool Target Reference: https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-build-tool-target-reference?application_version=5.8
+- Epic — Build Operations / BuildCookRun (documentation surfaced for UE 5.9; generic stage model only, not a verified UE 5.8 command recipe): https://dev.epicgames.com/documentation/unreal-engine/build-operations-cooking-packaging-deploying-and-running-projects-in-unreal-engine?application_version=5.9
+- Epic — Dedicated Server setup (UE 5.9; generic reference only): https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine?application_version=5.9
+- GitHub — Artifact attestations: https://docs.github.com/en/actions/concepts/security/artifact-attestations
+- GitHub — Using artifact attestations to establish provenance: https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations
+- GitHub — actions/attest: https://github.com/actions/attest
+- GitHub — actions/upload-artifact: https://github.com/actions/upload-artifact
+- GitHub — Container registry: https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry
+- GitHub — Secure use reference / pin actions: https://docs.github.com/en/actions/reference/security/secure-use
+- GitHub — Deployment environments: https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments
+- GitHub — Manage deployments: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments
+- Docker — GitHub Actions cache: https://docs.docker.com/build/ci/github-actions/cache
+- Sigstore — Signing containers with keyless OIDC: https://docs.sigstore.dev/cosign/signing/signing_with_containers/
