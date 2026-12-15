@@ -227,7 +227,7 @@ test("rejects an expired reservation", async () => {
   const { store, service } = setup();
   store.reservations.set(claims.reservation_id, {
     accountId: claims.sub, matchId: claims.match_id,
-    serverInstanceId: claims.server_instance_id, expiresAt: NOW - 1,
+    serverInstanceId: claims.server_instance_id, serverProcessGeneration: claims.server_process_generation, expiresAt: NOW - 1,
   });
   assert.deepEqual(await service.admit("signed-token", context), {
     admitted: false, reason: "reservation_expired",
