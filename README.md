@@ -26,6 +26,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter requiring an authenticated session, CSRF validation, exact HTTPS Origin allowlisting, bounded JSON bodies, and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
+- `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
 - `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL identity linking, challenge consumption, and audit-event persistence.
 - `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, and audit atomicity.
