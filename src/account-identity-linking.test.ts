@@ -152,6 +152,7 @@ test("unlink requires a fresh provider proof and passes only the verified subjec
       async createUnlinkChallenge(challenge) { saved = challenge; },
       async completeUnlink(input) {
         assert.equal(input.provider, provider);
+        assert.deepEqual(input.usableLoginProviders, [provider]);
         assert.equal(input.providerSubject, provider + "-verified-subject");
         assert.equal(input.accountId, accountId);
         assert.equal(input.sessionBindingHash, sessionBindingHash);
@@ -167,7 +168,15 @@ test("unlink requires a fresh provider proof and passes only the verified subjec
     };
     const service = createAccountIdentityLinkingService({
       store,
-      platformVerifiers: { [provider]: verifier },
+      platformVerifiers: {
+        [provider]: verifier,
+        ...(provider === "steam" ? {
+          eos: {
+            provider: "eos" as const,
+            async verifyProof() { return { status: "verified" as const, providerSubject: "legacy-eos" }; },
+          },
+        } : {}),
+      },
       now: () => new Date("2026-01-01T00:00:00.000Z"),
     });
     const started = await service.startUnlink({ accountId, sessionBindingHash, provider });
