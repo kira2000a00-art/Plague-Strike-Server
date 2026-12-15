@@ -103,7 +103,16 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     sessionBindingHash: string;
     provider: AccountLinkProvider;
     providerSubject: string;
+    usableLoginProviders: Array<"steam" | "apple" | "google">;
   }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }> {
+    if (!Array.isArray(input.usableLoginProviders) ||
+        input.usableLoginProviders.length === 0 ||
+        new Set(input.usableLoginProviders).size !== input.usableLoginProviders.length ||
+        input.usableLoginProviders.some(provider =>
+          provider !== "steam" && provider !== "apple" && provider !== "google") ||
+        !input.usableLoginProviders.includes(input.provider as "steam" | "apple" | "google")) {
+      throw new TypeError("At least one configured login provider, including the verified provider, is required.");
+    }
     const client = await this.pool.connect();
     let transactionOpen = false;
     try {
@@ -141,8 +150,9 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       }
 
       const count = await client.query<{ identity_count: number }>(
-        "SELECT count(*)::int AS identity_count FROM account_platform_identities WHERE account_id = $1",
-        [input.accountId],
+        "SELECT count(*)::int AS identity_count FROM account_platform_identities " +
+        "WHERE account_id = $1 AND provider = ANY($2::text[])",
+        [input.accountId, input.usableLoginProviders],
       );
       if ((count.rows[0]?.identity_count ?? 0) <= 1) {
         await client.query(
