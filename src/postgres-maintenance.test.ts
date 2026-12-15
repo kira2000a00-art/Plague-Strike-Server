@@ -90,6 +90,12 @@ test("maintenance previews and removes only records past documented retention", 
     assert.equal((await pool.query("SELECT 1 FROM account_session_tokens WHERE token_hash = $1", [staleSessionHash])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [freshSessionId])).rowCount, 1);
   } finally {
+    await pool.query("DELETE FROM service_request_nonces WHERE principal_id = $1", [accountId]).catch(() => undefined);
+    await pool.query("DELETE FROM steam_auth_rate_limit_buckets WHERE client_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
+    await pool.query("DELETE FROM session_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
+    await pool.query("DELETE FROM account_link_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
+    await pool.query("DELETE FROM account_identity_link_challenges WHERE challenge_id IN ($1, $2)", [staleChallengeId, freshChallengeId]).catch(() => undefined);
+    await pool.query("DELETE FROM account_sessions WHERE id IN ($1, $2)", [staleSessionId, freshSessionId]).catch(() => undefined);
     await pool.query("DELETE FROM accounts WHERE account_id = $1", [accountId]).catch(() => undefined);
     await pool.end();
   }
