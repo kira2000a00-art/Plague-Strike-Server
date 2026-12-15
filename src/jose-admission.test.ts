@@ -105,10 +105,10 @@ test("rejects a token with the wrong audience", async () => {
 
 test("issuer refuses a grant whose lifetime exceeds policy", async () => {
   const { issuer } = await setup();
-  assert.rejects(() => issuer.sign({ ...claims, exp: claims.iat + 121 }));
+  await assert.rejects(() => issuer.sign({ ...claims, exp: claims.iat + 121 }));
 });
 
 test("issuer refuses claims for another issuer", async () => {
   const { issuer } = await setup();
-  assert.rejects(() => issuer.sign({ ...claims, iss: "https://attacker.example" }));
+  await assert.rejects(() => issuer.sign({ ...claims, iss: "https://attacker.example" }));
 });
