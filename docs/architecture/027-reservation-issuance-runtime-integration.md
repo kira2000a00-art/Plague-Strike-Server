@@ -7,7 +7,7 @@ The PostgreSQL API runtime composes the issuance primitives into two routes:
 - Private matchmaker route: `POST /internal/reservations`
 - Player route: `POST /v1/admission/grant`
 
-The route requires:
+The private matchmaker route requires:
 
 - `Content-Type: application/json`;
 - no browser `Origin` header;
