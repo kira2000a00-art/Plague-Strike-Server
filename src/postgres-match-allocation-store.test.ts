@@ -121,6 +121,35 @@ test(
         }), { status: "created" });
         assert.equal((await store.findActiveAllocation("psz-account-1"))?.matchId, "match-3");
       });
+
+      await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {
+        await pool.query(
+          "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1",
+          [serverIds[5]],
+        );
+        await store.createAllocation({
+          allocationRequestId: "allocation-offline-server",
+          accountId: "psz-account-offline",
+          matchId: "match-offline",
+          serverInstanceId: serverIds[5]!,
+          expiresAtSeconds: now + 120,
+        });
+        assert.equal(await store.findActiveAllocation("psz-account-offline"), null);
+
+        await pool.query(
+          "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - interval '60 seconds' " +
+          "WHERE server_instance_id = $1",
+          [serverIds[6]],
+        );
+        await store.createAllocation({
+          allocationRequestId: "allocation-stale-server",
+          accountId: "psz-account-stale",
+          matchId: "match-stale",
+          serverInstanceId: serverIds[6]!,
+          expiresAtSeconds: now + 120,
+        });
+        assert.equal(await store.findActiveAllocation("psz-account-stale"), null);
+      });
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
