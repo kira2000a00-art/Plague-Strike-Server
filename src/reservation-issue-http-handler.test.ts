@@ -116,3 +116,15 @@ test("private HTTP adapter enforces the body limit while streaming, without buff
   assert.equal((await handler(request)).status, 400);
   assert.equal(cancelled, true);
 });
+
+test("private HTTP adapter accepts a valid numeric Content-Length", async () => {
+  const handler = createReservationIssueHttpHandler({
+    gateway: { async issue() { return issued; } } as never,
+  });
+  const response = await handler(new Request("https://api.example/internal/reservations", {
+    method: "POST",
+    headers: { ...authHeaders, "content-length": "2" },
+    body: "{}",
+  }));
+  assert.equal(response.status, 200);
+});
