@@ -22,7 +22,11 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/dedicated-server-admission-http-handler.ts`: HMAC-authenticated Dedicated Server endpoint that verifies a server-bound ES256 grant and atomically consumes it once.
 - `src/dedicated-server-heartbeat-http-handler.ts`: bearer-token-authenticated Dedicated Server heartbeat endpoint; the registry stores only the SHA-256 token digest and rejects non-increasing sequence numbers.
 - `src/dedicated-server-control-http-handler.ts`: optional, isolated HMAC-authenticated orchestrator API for registering provider-created servers, draining/terminating instances, and triggering a bounded stale-heartbeat sweep.
-- `src/dedicated-server-registry.ts`: provider-neutral server lifecycle registry; termination requires a drained/offline server, zero reported players, and no live match allocations or reservations. Termination invalidates the heartbeat credential.
+- `src/dedicated-server-registry.ts`: provider-neutral server lifecycle registry; guarded termination invalidates the heartbeat credential and atomically enqueues an external provider termination operation.
+- `src/postgres-provider-operation-store.ts`: PostgreSQL outbox with bounded SKIP LOCKED claims, per-operation leases, retry scheduling, stale-lease recovery, safe error codes, dead letters and explicit operator retry.
+- `src/provider-operation-worker.ts`: provider-neutral worker contract; invokes an idempotent provider adapter outside database transactions and acknowledges/retries with the current lease token.
+- `migrations/016_provider_operation_outbox.sql`: durable provider-operation outbox and lease constraints.
+- `docs/architecture/033-provider-operation-outbox-and-reconciliation.md`: transaction boundary, retry policy, lease recovery, idempotency and deployment requirements.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
