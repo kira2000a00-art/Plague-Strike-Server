@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 export type DedicatedServerRegion =
   | "europe" | "north_america" | "south_america" | "asia"
@@ -42,6 +42,30 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+async function ensureProviderTerminationOperation(
+  client: PoolClient,
+  serverInstanceId: string,
+  providerServerId: string,
+): Promise<{ operationId: string; status: "pending" | "processing" | "completed" | "dead_letter" }> {
+  await client.query(
+    "INSERT INTO provider_operations (operation_id, server_instance_id, provider_server_id, operation_type) " +
+    "VALUES ($1::uuid, $2::uuid, $3, 'terminate_server') " +
+    "ON CONFLICT (server_instance_id, operation_type) DO NOTHING",
+    [randomUUID(), serverInstanceId, providerServerId],
+  );
+  const operation = await client.query<{
+    operation_id: string;
+    status: "pending" | "processing" | "completed" | "dead_letter";
+  }>(
+    "SELECT operation_id, status FROM provider_operations " +
+    "WHERE server_instance_id = $1::uuid AND operation_type = 'terminate_server' FOR UPDATE",
+    [serverInstanceId],
+  );
+  const row = operation.rows[0];
+  if (!row) throw new Error("Provider termination operation could not be persisted.");
+  return { operationId: row.operation_id, status: row.status };
 }
 
 function validateProvisionCommand(command: ProvisionDedicatedServerCommand): void {
@@ -167,7 +191,11 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /** Termination is allowed only after drain/offline and after all players and live reservations are gone. */
-  async markTerminated(serverInstanceId: string): Promise<"terminated" | "not_found" | "not_drained" | "still_in_use"> {
+  async markTerminated(serverInstanceId: string): Promise<
+    | { status: "termination_queued"; operationId: string }
+    | { status: "terminated"; operationId: string }
+    | "not_found" | "not_drained" | "still_in_use"
+  > {
     if (typeof serverInstanceId !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serverInstanceId)) {
       throw new TypeError("Invalid server instance ID.");
@@ -175,8 +203,8 @@ export class PostgresDedicatedServerRegistry {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const selected = await client.query<{ status: string; current_players: number }>(
-        "SELECT status, current_players FROM server_instances " +
+      const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
+        "SELECT status, current_players, provider_server_id FROM server_instances " +
         "WHERE server_instance_id = $1::uuid FOR UPDATE",
         [serverInstanceId],
       );
@@ -186,8 +214,11 @@ export class PostgresDedicatedServerRegistry {
         return "not_found";
       }
       if (server.status === "terminated") {
+        const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
         await client.query("COMMIT");
-        return "terminated";
+        return operation.status === "completed"
+          ? { status: "terminated", operationId: operation.operationId }
+          : { status: "termination_queued", operationId: operation.operationId };
       }
       if (server.status !== "draining" && server.status !== "offline") {
         await client.query("COMMIT");
@@ -222,8 +253,11 @@ export class PostgresDedicatedServerRegistry {
         "updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );
+      const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
       await client.query("COMMIT");
-      return "terminated";
+      return operation.status === "completed"
+        ? { status: "terminated", operationId: operation.operationId }
+        : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
