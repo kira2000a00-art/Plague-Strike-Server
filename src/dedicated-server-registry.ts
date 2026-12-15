@@ -120,9 +120,11 @@ export class PostgresDedicatedServerRegistry {
         throw new TypeError("Heartbeat player count exceeds provisioned capacity.");
       }
 
+      const allocatorOwned =
+        server.status === "allocated" || server.status === "in_match" || server.status === "draining";
       const nextStatus =
-        (server.status === "allocated" || server.status === "in_match") &&
-        (heartbeat.status === "starting" || heartbeat.status === "ready")
+        (allocatorOwned && (heartbeat.status === "starting" || heartbeat.status === "ready")) ||
+        (server.status === "offline" && heartbeat.status === "ready")
           ? server.status
           : heartbeat.status;
 
