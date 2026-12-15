@@ -91,7 +91,7 @@ function serviceAuthError(status: string): Response {
  */
 export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
-  registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
+  registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
   staleAfterSeconds: number;
@@ -130,7 +130,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation" | "operation_summary" | "worker_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -152,11 +152,14 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         permission = "server:maintenance";
         action = "retry_operation";
       } else {
-        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate)$/.exec(route);
+        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
         if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
         serverInstanceId = serverMatch[1]!;
-        action = serverMatch[2] as "drain" | "terminate";
-        permission = action === "drain" ? "server:drain" : "server:terminate";
+        action = serverMatch[2] === "rotate-admission-credential"
+          ? "rotate_credential"
+          : serverMatch[2] as "drain" | "terminate";
+        permission = action === "drain" ? "server:drain"
+          : action === "terminate" ? "server:terminate" : "server:credential:rotate";
       }
     }
 
@@ -200,6 +203,17 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
           limit: 1000,
         });
         return json({ status: "completed", markedOffline }, 200);
+      }
+      if (action === "rotate_credential") {
+        const result = await dependencies.registry.rotateAdmissionCredential(serverInstanceId!);
+        if (result === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
+        if (result === "terminated") return json({ error: "SERVER_TERMINATED" }, 409);
+        return json({
+          status: "credential_rotated",
+          serverInstanceId: result.serverInstanceId,
+          processGeneration: result.processGeneration,
+          admissionCredential: result.admissionCredential,
+        }, 200);
       }
       if (action === "drain") {
         const result = await dependencies.registry.markDraining(serverInstanceId!);

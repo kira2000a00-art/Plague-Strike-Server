@@ -37,6 +37,7 @@ const command = {
     allocationRequestId: "allocation-req-1",
     matchId: "match-1",
     serverInstanceId: "PS-10003",
+    serverProcessGeneration: 1,
   },
 };
 

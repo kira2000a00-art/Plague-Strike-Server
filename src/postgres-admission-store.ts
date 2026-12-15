@@ -26,7 +26,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     if (!/^[0-9a-f]{64}$/.test(issuanceFingerprint) ||
         typeof protectedGrantToken !== "string" || protectedGrantToken.length < 1 ||
         protectedGrantToken.length > 16_384 ||
-        !Number.isSafeInteger(command.expiresAtSeconds) || command.expiresAtSeconds <= 0) {
+        !Number.isSafeInteger(command.expiresAtSeconds) || command.expiresAtSeconds <= 0 ||
+        !Number.isSafeInteger(command.serverProcessGeneration) || command.serverProcessGeneration < 0) {
       throw new TypeError("Invalid idempotent reservation issuance data.");
     }
     const client = await this.pool.connect();
@@ -36,14 +37,15 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       transactionOpen = true;
 
       // Serialize reservation issuance with server drain/termination and allocation writes.
-      const server = await client.query<{ status: string; heartbeat_fresh: boolean }>(
-        "SELECT status, (last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+      const server = await client.query<{ status: string; heartbeat_fresh: boolean; process_generation: string }>(
+        "SELECT status, process_generation, (last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
         "FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE",
         [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const serverRow = server.rows[0];
       if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
-          serverRow.heartbeat_fresh !== true) {
+          serverRow.heartbeat_fresh !== true ||
+          Number(serverRow.process_generation) !== command.serverProcessGeneration) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "allocation_request_conflict" };
@@ -52,10 +54,10 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       const allocation = await client.query(
         "SELECT allocation_request_id FROM match_allocations " +
         "WHERE allocation_request_id = $1 AND account_id = $2 AND match_id = $3 " +
-        "AND server_instance_id = $4 AND status = 'allocated' " +
-        "AND expires_at > clock_timestamp() AND to_timestamp($5) > clock_timestamp() " +
-        "AND to_timestamp($5) <= expires_at FOR UPDATE",
-        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.expiresAtSeconds],
+        "AND server_instance_id = $4 AND server_process_generation = $5 AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp() AND to_timestamp($6) > clock_timestamp() " +
+        "AND to_timestamp($6) <= expires_at FOR UPDATE",
+        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration, command.expiresAtSeconds],
       );
       if (allocation.rowCount !== 1) {
         await client.query("ROLLBACK");
@@ -65,13 +67,13 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
       const inserted = await client.query<{ reservation_id: string }>(
         "INSERT INTO admission_reservations " +
-        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at, " +
+        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at, " +
         "issuance_fingerprint, protected_grant_token) " +
-        "VALUES ($1, $2, $3, $4, $5, to_timestamp($6), $7, $8) " +
+        "VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9) " +
         "ON CONFLICT (allocation_request_id) WHERE allocation_request_id IS NOT NULL DO NOTHING " +
         "RETURNING reservation_id",
         [command.reservationId, command.allocationRequestId, command.accountId,
-          command.matchId, command.serverInstanceId, command.expiresAtSeconds,
+          command.matchId, command.serverInstanceId, command.serverProcessGeneration, command.expiresAtSeconds,
           issuanceFingerprint, protectedGrantToken],
       );
       if (inserted.rowCount === 1) {
@@ -85,13 +87,14 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         account_id: string;
         match_id: string;
         server_instance_id: string;
+        server_process_generation: string;
         issuance_fingerprint: string | null;
         protected_grant_token: string | null;
         expires_at: Date;
         status: string;
         is_active: boolean;
       }>(
-        "SELECT reservation_id, account_id, match_id, server_instance_id, " +
+        "SELECT reservation_id, account_id, match_id, server_instance_id, server_process_generation, " +
         "issuance_fingerprint, protected_grant_token, expires_at, status, " +
         "(expires_at > clock_timestamp()) AS is_active " +
         "FROM admission_reservations WHERE allocation_request_id = $1 FOR UPDATE",
@@ -100,6 +103,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       const row = existing.rows[0];
       if (!row || row.account_id !== command.accountId || row.match_id !== command.matchId ||
           row.server_instance_id !== command.serverInstanceId ||
+          Number(row.server_process_generation) !== command.serverProcessGeneration ||
           row.issuance_fingerprint !== issuanceFingerprint || !row.protected_grant_token ||
           row.status !== "reserved" || !row.is_active) {
         await client.query("COMMIT");
@@ -130,13 +134,32 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       await client.query("BEGIN");
       transactionOpen = true;
 
+      // Lock the authoritative server row first. Credential rotation takes the
+      // same lock, so a stale process cannot race a successful redemption.
+      const server = await client.query<{ process_generation: string; status: string }>(
+        "SELECT process_generation, status FROM server_instances " +
+        "WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId],
+      );
+      const serverRow = server.rows[0];
+      if (!serverRow || serverRow.status === "terminated") {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "reservation_mismatch" };
+      }
+      if (Number(serverRow.process_generation) !== command.serverProcessGeneration) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "stale_process" };
+      }
+
       const reservationUpdate = await client.query<{ reservation_id: string }>(
         "UPDATE admission_reservations " +
         "SET status = 'consumed', consumed_at = clock_timestamp(), protected_grant_token = NULL " +
         "WHERE reservation_id = $1 AND account_id = $2 AND match_id = $3 " +
-        "AND server_instance_id = $4 AND status = 'reserved' " +
+        "AND server_instance_id = $4 AND server_process_generation = $5 AND status = 'reserved' " +
         "AND expires_at > clock_timestamp() RETURNING reservation_id",
-        [command.reservationId, command.accountId, command.matchId, command.serverInstanceId],
+        [command.reservationId, command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration],
       );
 
       if (reservationUpdate.rowCount !== 1) {
@@ -209,6 +232,7 @@ export interface CreateReservationCommand {
   accountId: string;
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
   expiresAtSeconds: number;
 }
 

@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import type { TrustedMatchAllocation } from "./reservation-issuer.js";
 import type { ActiveMatchAllocationStore } from "./trusted-reservation-command.js";
 
-export interface CreateMatchAllocationCommand extends TrustedMatchAllocation {
+export interface CreateMatchAllocationCommand extends Omit<TrustedMatchAllocation, "serverProcessGeneration"> {
   accountId: string;
   expiresAtSeconds: number;
 }
@@ -152,8 +152,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         );
       }
 
-      const candidate = await client.query<{ server_instance_id: string }>(
-        "SELECT server.server_instance_id FROM server_instances AS server " +
+      const candidate = await client.query<{ server_instance_id: string; process_generation: string }>(
+        "SELECT server.server_instance_id, server.process_generation FROM server_instances AS server " +
         "WHERE server.region = $1 AND server.build_id = $2 AND server.status = 'ready' " +
         "AND server.current_players = 0 AND server.max_players >= $4 " +
         "AND server.last_heartbeat_at > clock_timestamp() - ($3 * INTERVAL '1 second') " +
@@ -165,7 +165,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         [region, buildId, this.serverHeartbeatMaxAgeSeconds, accountIds.length],
       );
       const serverInstanceId = candidate.rows[0]?.server_instance_id;
-      if (!serverInstanceId) {
+      const serverProcessGeneration = Number(candidate.rows[0]?.process_generation);
+      if (!serverInstanceId || !Number.isSafeInteger(serverProcessGeneration) || serverProcessGeneration < 1) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "no_server_capacity" };
@@ -185,9 +186,9 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       for (let index = 0; index < accountIds.length; index += 1) {
         await client.query(
           "INSERT INTO match_allocations " +
-          "(allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
-          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
-          [allocationRequestIds[index], accountIds[index], matchId, serverInstanceId, expiresAtSeconds],
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, $5, to_timestamp($6))",
+          [allocationRequestIds[index], accountIds[index], matchId, serverInstanceId, serverProcessGeneration, expiresAtSeconds],
         );
       }
 
@@ -253,15 +254,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         status: string;
         current_players: number;
         max_players: number;
+        process_generation: string;
         heartbeat_fresh: boolean;
       }>(
-        "SELECT status, current_players, max_players, " +
+        "SELECT status, current_players, max_players, process_generation, " +
         "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
         "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
         [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const server = serverResult.rows[0];
-      if (!server || server.heartbeat_fresh !== true) {
+      if (!server || server.heartbeat_fresh !== true ||
+          !Number.isSafeInteger(Number(server.process_generation)) || Number(server.process_generation) < 1) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "allocation_conflict" };
@@ -339,10 +342,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
 
       await client.query(
         "INSERT INTO match_allocations " +
-        "(allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
-        "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+        "VALUES ($1, $2, $3, $4, $5, to_timestamp($6))",
         [command.allocationRequestId, command.accountId, command.matchId,
-          command.serverInstanceId, command.expiresAtSeconds],
+          command.serverInstanceId, Number(server.process_generation), command.expiresAtSeconds],
       );
       await client.query("COMMIT");
       transactionOpen = false;
@@ -363,8 +366,9 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       allocation_request_id: string;
       match_id: string;
       server_instance_id: string;
+      server_process_generation: string;
     }>(
-      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id " +
+      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id, allocation.server_process_generation " +
       "FROM match_allocations AS allocation " +
       "INNER JOIN server_instances AS server " +
       "ON server.server_instance_id::text = allocation.server_instance_id " +
@@ -381,6 +385,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       allocationRequestId: row.allocation_request_id,
       matchId: row.match_id,
       serverInstanceId: row.server_instance_id,
+      serverProcessGeneration: Number(row.server_process_generation),
     };
   }
 }

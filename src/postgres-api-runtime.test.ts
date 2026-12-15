@@ -111,7 +111,7 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
     body: JSON.stringify({ token: "signed" }),
   }));
   assert.equal(redeem.status, 401);
-  assert.deepEqual(await redeem.json(), { error: "SERVICE_AUTH_REQUIRED" });
+  assert.deepEqual(await redeem.json(), { error: "PROCESS_AUTH_REQUIRED" });
   const allocation = await runtime.application(new Request("https://api.example/internal/matches/allocate", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -165,6 +165,7 @@ test("runtime issues a signed grant only after HMAC, Steam verification, account
           allocation_request_id: "allocation-request-1001",
           match_id: "match-1001",
           server_instance_id: "server-instance-1001",
+          server_process_generation: "1",
         }], rowCount: 1 };
       }
       throw new Error("Unexpected SQL in reservation runtime test: " + sql);
@@ -176,13 +177,13 @@ test("runtime issues a signed grant only after HMAC, Steam verification, account
             return { rows: [], rowCount: 0 };
           }
           if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1")) {
-            return { rows: [{ status: "allocated", heartbeat_fresh: true }], rowCount: 1 };
+            return { rows: [{ status: "allocated", heartbeat_fresh: true, process_generation: "1" }], rowCount: 1 };
           }
           if (sql.includes("FROM match_allocations") && sql.includes("allocation_request_id = $1")) {
             return { rows: [{ allocation_request_id: params[0] }], rowCount: 1 };
           }
           if (sql.includes("INSERT INTO admission_reservations")) {
-            protectedGrantToken = String(params[7]);
+            protectedGrantToken = String(params[8]);
             return { rows: [{ reservation_id: params[0] }], rowCount: 1 };
           }
           throw new Error("Unexpected client SQL in reservation runtime test: " + sql);
@@ -253,6 +254,9 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
       if (sql.includes("INSERT INTO service_request_nonces")) {
         return { rows: [{ nonce: "claimed" }], rowCount: 1 };
       }
+      if (sql.includes("admission_credential_hash")) {
+        return { rows: [{ process_generation: "1" }], rowCount: 1 };
+      }
       throw new Error("Unexpected pool query: " + sql);
     },
     async connect() {
@@ -260,6 +264,9 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
         async query(sql: string) {
           sqlCalls.push(sql);
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+          if (sql.includes("SELECT process_generation, status FROM server_instances")) {
+            return { rows: [{ process_generation: "1", status: "allocated" }], rowCount: 1 };
+          }
           if (sql.includes("UPDATE admission_reservations")) {
             return { rows: [{ reservation_id: "reservation-runtime-1" }], rowCount: 1 };
           }
@@ -292,6 +299,7 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
     exp: now + 60,
     match_id: "match-runtime-1",
     server_instance_id: serverInstanceId,
+    server_process_generation: 1,
     reservation_id: "reservation-runtime-1",
     identity_provider: "steam",
     identity_subject: "76561198000000001",
@@ -299,19 +307,21 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
   });
   const path = "/internal/admission/redeem";
   const body = JSON.stringify({ token });
-  const serviceSigner = createServiceRequestSigner({
-    keyId: "server-v1",
-    secret,
-  });
-  const headers = serviceSigner.sign({ method: "POST", path, body });
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const headers = {
+    "x-psz-server-instance-id": serverInstanceId,
+    "x-psz-process-credential": "pszproc_" + "A".repeat(43),
+    "x-psz-process-timestamp": timestamp,
+    "x-psz-process-nonce": "runtime-process-nonce-0000000001",
+  };
   const response = await runtime.application(new Request("https://api.example" + path, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-psz-service-key-id": headers.keyId,
-      "x-psz-service-timestamp": headers.timestamp,
-      "x-psz-service-nonce": headers.nonce,
-      "x-psz-service-signature": headers.signature,
+      "x-psz-server-instance-id": headers["x-psz-server-instance-id"],
+      "x-psz-process-credential": headers["x-psz-process-credential"],
+      "x-psz-process-timestamp": headers["x-psz-process-timestamp"],
+      "x-psz-process-nonce": headers["x-psz-process-nonce"],
     },
     body,
   }));
