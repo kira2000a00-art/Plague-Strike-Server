@@ -23,7 +23,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
 - `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration, including immutable provider binding.
-- `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter requiring an authenticated session, CSRF validation, exact HTTPS Origin allowlisting, bounded JSON bodies, and an injected shared rate limiter.
+- `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
