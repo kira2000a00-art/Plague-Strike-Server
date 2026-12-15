@@ -26,15 +26,35 @@ test(
         "utf8",
       );
       await pool.query(migration);
-      const store = new PostgresMatchAllocationStore(pool);
+      const serverMigration = await readFile(
+        new URL("../migrations/014_dedicated_server_registry.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(serverMigration);
+      const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
+      const serverIds = Array.from({ length: 8 }, () => randomUUID());
+      let serverSeed = 0;
+      async function seedServer(serverInstanceId: string, status = "ready", heartbeatAgeSeconds = 0) {
+        serverSeed += 1;
+        await pool.query(
+          "INSERT INTO server_instances " +
+          "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
+          "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+          "VALUES ($1, $2, 'europe', 'test-build', 7777, 16, $3, 0, " +
+          "clock_timestamp() - ($4 * INTERVAL '1 second'), $5)",
+          [serverInstanceId, "provider-server-" + serverSeed, status, heartbeatAgeSeconds,
+            String(serverSeed).padStart(64, "0")],
+        );
+      }
+      await Promise.all(serverIds.map(id => seedServer(id)));
 
       await t.test("creates and resolves a trusted allocation", async () => {
         const command = {
           allocationRequestId: "allocation-request-1",
           accountId: "psz-account-1",
           matchId: "match-1",
-          serverInstanceId: "PS-10001",
+          serverInstanceId: serverIds[0]!,
           expiresAtSeconds: now + 120,
         };
         assert.deepEqual(await store.createAllocation(command), { status: "created" });
@@ -50,7 +70,7 @@ test(
           allocationRequestId: "allocation-request-1",
           accountId: "psz-account-1",
           matchId: "match-other",
-          serverInstanceId: "PS-10002",
+          serverInstanceId: serverIds[1]!,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
 
@@ -58,7 +78,7 @@ test(
           allocationRequestId: "allocation-request-2",
           accountId: "psz-account-1",
           matchId: "match-2",
-          serverInstanceId: "PS-10002",
+          serverInstanceId: serverIds[1]!,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -69,14 +89,14 @@ test(
             allocationRequestId: "allocation-concurrent-a",
             accountId: "psz-account-concurrent",
             matchId: "match-concurrent-a",
-            serverInstanceId: "PS-10004",
+            serverInstanceId: serverIds[3]!,
             expiresAtSeconds: now + 120,
           }),
           store.createAllocation({
             allocationRequestId: "allocation-concurrent-b",
             accountId: "psz-account-concurrent",
             matchId: "match-concurrent-b",
-            serverInstanceId: "PS-10005",
+            serverInstanceId: serverIds[4]!,
             expiresAtSeconds: now + 120,
           }),
         ]);
@@ -96,7 +116,7 @@ test(
           allocationRequestId: "allocation-request-3",
           accountId: "psz-account-1",
           matchId: "match-3",
-          serverInstanceId: "PS-10003",
+          serverInstanceId: serverIds[2]!,
           expiresAtSeconds: now + 120,
         }), { status: "created" });
         assert.equal((await store.findActiveAllocation("psz-account-1"))?.matchId, "match-3");
