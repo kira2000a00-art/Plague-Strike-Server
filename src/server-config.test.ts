@@ -171,3 +171,15 @@ test("validates dedicated server service identities and prevents key ID collisio
   env.DEDICATED_SERVER_SERVICE_KEYS_JSON = "{";
   assert.throws(() => parseServerEnvironment(env), /valid JSON/);
 });
+
+
+test("accepts optional Apple and Google ID-token audiences and rejects malformed values", () => {
+  const env = validEnv();
+  env.APPLE_ID_TOKEN_AUDIENCE = "com.example.psz";
+  env.GOOGLE_ID_TOKEN_AUDIENCE = "psz-android-client-id.apps.googleusercontent.com";
+  const config = parseServerEnvironment(env);
+  assert.equal(config.appleIdTokenAudience, "com.example.psz");
+  assert.equal(config.googleIdTokenAudience, "psz-android-client-id.apps.googleusercontent.com");
+  env.APPLE_ID_TOKEN_AUDIENCE = "bad audience";
+  assert.throws(() => parseServerEnvironment(env), /APPLE_ID_TOKEN_AUDIENCE/);
+});
