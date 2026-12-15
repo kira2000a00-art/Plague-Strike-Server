@@ -13,12 +13,14 @@ import {
 const session: AuthenticatedAccountLinkSession = {
   accountId: "psz-account-1",
   sessionBindingSecret: "server-side-session-secret-".padEnd(64, "x"),
+  transport: "cookie",
 };
 
 function createHarness(options: {
   authenticated?: boolean;
   csrfValid?: boolean;
   rateAllowed?: boolean;
+  transport?: "cookie" | "bearer";
 } = {}) {
   const events: Array<Record<string, unknown>> = [];
   let challengeProvider: "steam" | "eos" | null = null;
@@ -47,8 +49,18 @@ function createHarness(options: {
   });
   const handler = createAccountIdentityLinkHttpHandler({
     service,
-    authenticate: async () => options.authenticated === false ? null : session,
-    verifyCsrf: async () => options.csrfValid !== false,
+    authenticate: async (request) => {
+      if (options.authenticated === false) return null;
+      const transport = options.transport ?? "cookie";
+      if (transport === "bearer" && request.headers.get("authorization") !== "Bearer verified-session-token") {
+        return null;
+      }
+      return { ...session, transport };
+    },
+    verifyCsrf: async () => {
+      events.push({ type: "csrf" });
+      return options.csrfValid !== false;
+    },
     rateLimit: {
       async consume(input) {
         events.push({ type: "rate", action: input.action });
@@ -66,6 +78,17 @@ function post(path: string, body: unknown, headers: Record<string, string> = {})
     method: "POST",
     headers: {
       origin: "https://game.example",
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function postWithoutOrigin(path: string, body: unknown, headers: Record<string, string> = {}) {
+  return new Request("https://api.example" + path, {
+    method: "POST",
+    headers: {
       "content-type": "application/json",
       ...headers,
     },
@@ -130,6 +153,27 @@ test("requires an authenticated session and valid CSRF verification", async () =
   assert.equal((await csrfRejected.handler(post(
     "/v1/account-links/challenges", { provider: "steam" },
   ))).status, 403);
+});
+
+
+test("accepts verified native Bearer sessions without browser Origin or CSRF", async () => {
+  const { handler, events } = createHarness({ transport: "bearer", csrfValid: false });
+  const response = await handler(postWithoutOrigin(
+    "/v1/account-links/challenges",
+    { provider: "steam" },
+    { authorization: "Bearer verified-session-token" },
+  ));
+  assert.equal(response.status, 201);
+  assert.equal(events.filter((event) => event.type === "csrf").length, 0);
+});
+
+test("cookie sessions still require Origin and CSRF", async () => {
+  const { handler } = createHarness();
+  const response = await handler(postWithoutOrigin(
+    "/v1/account-links/challenges",
+    { provider: "steam" },
+  ));
+  assert.equal(response.status, 403);
 });
 
 test("rejects client-supplied account identifiers and disabled providers", async () => {
