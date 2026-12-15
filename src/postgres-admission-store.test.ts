@@ -91,6 +91,7 @@ test(
       const clearTokenServerId = randomUUID();
       const offlineServerId = randomUUID();
       const staleServerId = randomUUID();
+      const staleGenerationServerId = randomUUID();
       for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId].entries()) {
         await pool.query(
           "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
@@ -104,6 +105,11 @@ test(
         "($4, $5, 'europe', 'test-build', 27021, 16, 'allocated', 1, clock_timestamp() - INTERVAL '1 hour', $6)",
         [offlineServerId, "admission-offline-" + randomUUID(), "4".repeat(64),
           staleServerId, "admission-stale-" + randomUUID(), "5".repeat(64)],
+      );
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, $2, 'europe', 'test-build', 27022, 16, 'allocated', 1, clock_timestamp(), $3, 2)",
+        [staleGenerationServerId, "admission-stale-generation-" + randomUUID(), "6".repeat(64)],
       );
       async function seedAllocation(allocationRequestId: string, accountId: string, matchId: string, serverInstanceId: string) {
         await pool.query(
@@ -286,6 +292,37 @@ test(
         "VALUES ($1, $2, $3, $4, to_timestamp($5))",
         [base.reservationId, base.accountId, base.matchId, base.serverInstanceId, now + 120],
       );
+
+      await t.test("process generation is rechecked atomically during grant consumption", async () => {
+        const reservationId = "reservation-stale-process-generation";
+        await pool.query(
+          "INSERT INTO admission_reservations (reservation_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
+          [reservationId, "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
+        );
+        const command: ConsumeGrantCommand = {
+          grantId: "jti-stale-process-generation",
+          accountId: "psz-account-stale-generation",
+          matchId: "match-stale-generation",
+          serverInstanceId: staleGenerationServerId,
+          serverProcessGeneration: 1,
+          reservationId,
+          grantExpiresAtSeconds: now + 90,
+          nowSeconds: now,
+        };
+        assert.deepEqual(await store.consumeGrant(command), { status: "stale_process" });
+        const stillReserved = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [reservationId],
+        );
+        assert.equal(stillReserved.rows[0]?.status, "reserved");
+
+        await pool.query(
+          "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
+          [staleGenerationServerId],
+        );
+        assert.deepEqual(await store.consumeGrant(command), { status: "consumed" });
+      });
 
       await t.test("two simultaneous attempts yield exactly one admission", async () => {
         const outcomes = await Promise.all([store.consumeGrant(base), store.consumeGrant(base)]);
