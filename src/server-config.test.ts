@@ -29,6 +29,8 @@ function validEnv(): NodeJS.ProcessEnv {
     ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64: Buffer.alloc(32, 9).toString("base64"),
     MATCHMAKER_SERVICE_KEY_ID: "matchmaker-v1",
     MATCHMAKER_SERVICE_SECRET: key,
+    SERVER_ORCHESTRATOR_SERVICE_KEY_ID: "orchestrator-v1",
+    SERVER_ORCHESTRATOR_SERVICE_SECRET: key,
     SERVER_HEARTBEAT_MAX_AGE_SECONDS: "30",
     DEDICATED_SERVER_SERVICE_KEYS_JSON: JSON.stringify([{
       keyId: "server-v1",
@@ -49,6 +51,8 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.admissionProtocolVersion, 1);
   assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
   assert.equal(config.matchmakerServiceKeyId, "matchmaker-v1");
+  assert.equal(config.serverOrchestratorServiceKeyId, "orchestrator-v1");
+  assert.equal(config.serverOrchestratorServiceSecret, key);
   assert.equal(config.dedicatedServerServiceKeys.length, 1);
   assert.equal(config.dedicatedServerServiceKeys[0]?.serverInstanceId, "10000000-0000-4000-8000-000000000001");
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
@@ -118,6 +122,27 @@ test("requires strong admission keys and validates the encryption key encoding",
   env.ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64 = Buffer.alloc(32, 9).toString("base64");
   env.ADMISSION_GRANT_LIFETIME_SECONDS = "301";
   assert.throws(() => parseServerEnvironment(env), /between 1 and 300/);
+});
+
+test("orchestrator credentials are optional but must be a complete, unique strong pair", () => {
+  const env = validEnv();
+  delete env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID;
+  delete env.SERVER_ORCHESTRATOR_SERVICE_SECRET;
+  assert.equal(parseServerEnvironment(env).serverOrchestratorServiceKeyId, undefined);
+  env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID = "orchestrator-v1";
+  assert.throws(() => parseServerEnvironment(env), /must be configured together/);
+  env.SERVER_ORCHESTRATOR_SERVICE_SECRET = "short";
+  assert.throws(() => parseServerEnvironment(env), /at least 32 UTF-8 bytes/);
+  env.SERVER_ORCHESTRATOR_SERVICE_SECRET = key;
+  env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID = "matchmaker-v1";
+  assert.throws(() => parseServerEnvironment(env), /must be unique/);
+  env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID = "orchestrator-v1";
+  env.DEDICATED_SERVER_SERVICE_KEYS_JSON = JSON.stringify([{
+    keyId: "orchestrator-v1",
+    serverInstanceId: "10000000-0000-4000-8000-000000000001",
+    secret: key,
+  }]);
+  assert.throws(() => parseServerEnvironment(env), /duplicate service key ID/);
 });
 
 test("validates dedicated server service identities and prevents key ID collisions", () => {
