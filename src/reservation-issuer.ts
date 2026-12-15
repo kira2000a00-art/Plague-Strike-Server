@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { ReservationTokenProtector } from "./reservation-token-protector.js";
 import type { AdmissionGrantClaims, AuthenticatedPlayerIdentity } from "./admission.js";
 import type {
   CreateReservationCommand,
@@ -29,6 +30,7 @@ function validIdentifier(value: unknown): value is string {
 export function createReservationIssuer(dependencies: {
   store: ReservationCreationStore;
   signer: AdmissionGrantSigner;
+  tokenProtector: ReservationTokenProtector;
   issuer: string;
   audience: string;
   grantLifetimeSeconds: number;
@@ -76,8 +78,23 @@ export function createReservationIssuer(dependencies: {
         protocol_version: dependencies.protocolVersion,
       };
 
-      // Sign before persistence; never return the token unless persistence succeeds.
+      const fingerprint = createHash("sha256").update(JSON.stringify({
+        accountId: identity.accountId,
+        provider: identity.provider,
+        providerSubject: identity.providerSubject,
+        allocationRequestId: allocation.allocationRequestId,
+        matchId: allocation.matchId,
+        serverInstanceId: allocation.serverInstanceId,
+        issuer: dependencies.issuer,
+        audience: dependencies.audience,
+        protocolVersion: dependencies.protocolVersion,
+      }), "utf8").digest("hex");
+      const protectionContext = allocation.allocationRequestId + ":" + fingerprint;
+
+      // A retry may sign a different candidate, but the store returns the
+      // previously persisted encrypted grant for the same request fingerprint.
       const token = await dependencies.signer.sign(claims);
+      const protectedToken = await dependencies.tokenProtector.seal(token, protectionContext);
       const command: CreateReservationCommand = {
         reservationId,
         allocationRequestId: allocation.allocationRequestId,
@@ -86,8 +103,22 @@ export function createReservationIssuer(dependencies: {
         serverInstanceId: allocation.serverInstanceId,
         expiresAtSeconds,
       };
-      const persisted: CreateReservationResult = await dependencies.store.createReservation(command);
+      const persisted: CreateReservationResult = await dependencies.store.createOrGetReservation(
+        command, fingerprint, protectedToken,
+      );
       if (persisted.status === "allocation_request_conflict") return persisted;
+      if (persisted.status === "reused") {
+        const recoveredToken = await dependencies.tokenProtector.open(
+          persisted.protectedGrantToken,
+          protectionContext,
+        );
+        return {
+          status: "issued",
+          reservationId: persisted.reservationId,
+          token: recoveredToken,
+          expiresAtSeconds: persisted.expiresAtSeconds,
+        };
+      }
       return { status: "issued", reservationId, token, expiresAtSeconds };
     },
   };
