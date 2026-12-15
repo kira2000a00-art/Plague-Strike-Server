@@ -8,6 +8,7 @@ const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.signature";
 
 function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; consumed?: boolean } = {}) {
   const calls: string[] = [];
+  let challengeNonce = "";
   let consumed = options.consumed !== false;
   let sessionAccount = "";
   const service = createMobileAuthService({
@@ -26,12 +27,13 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
     challenges: {
       async create(provider, value) {
         assert.equal(provider, "apple");
+        challengeNonce = value;
         return { challengeId, provider, nonce: value, expiresAt: "2027-01-01T00:05:00.000Z" };
       },
       async findActive(input) {
         calls.push("find-challenge");
         assert.deepEqual(input, { challengeId, provider: "apple" });
-        return { challengeId, provider: "apple", nonce, expiresAt: "2027-01-01T00:05:00.000Z" };
+        return { challengeId, provider: "apple", nonce: challengeNonce || nonce, expiresAt: "2027-01-01T00:05:00.000Z" };
       },
       async consume(input) {
         calls.push("consume-challenge");
@@ -63,7 +65,7 @@ test("first Apple login creates a canonical PSZ account and issues a session aft
   const h = setup();
   const challenge = await h.service.createChallenge();
   assert.equal(challenge.challengeId, challengeId);
-  assert.equal(challenge.nonce, nonce);
+  assert.match(challenge.nonce, /^[A-Za-z0-9_-]{43}$/);
   const result = await h.service.authenticate({ challengeId, idToken: token });
   assert.equal(result.status, "authenticated");
   if (result.status !== "authenticated") return;
