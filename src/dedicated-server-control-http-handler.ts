@@ -138,11 +138,18 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       permission = "server:maintenance";
       action = "sweep";
     } else {
-      const match = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate)$/.exec(route);
-      if (!match || !SERVER_ID.test(match[1]!)) return json({ error: "NOT_FOUND" }, 404);
-      serverInstanceId = match[1]!;
-      action = match[2] as "drain" | "terminate";
-      permission = action === "drain" ? "server:drain" : "server:terminate";
+      const retryMatch = /^\\/internal\\/provider-operations\\/([0-9a-f-]{36})\\/retry$/.exec(route);
+      if (retryMatch && SERVER_ID.test(retryMatch[1]!)) {
+        operationId = retryMatch[1]!;
+        permission = "server:maintenance";
+        action = "retry_operation";
+      } else {
+        const serverMatch = /^\\/internal\\/servers\\/([0-9a-f-]{36})\\/(drain|terminate)$/.exec(route);
+        if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+        serverInstanceId = serverMatch[1]!;
+        action = serverMatch[2] as "drain" | "terminate";
+        permission = action === "drain" ? "server:drain" : "server:terminate";
+      }
     }
 
     const auth = await dependencies.authenticator.authenticate({
