@@ -148,7 +148,12 @@ test(
           serverInstanceId: serverIds[2]!,
           expiresAtSeconds: now + 120,
         }), { status: "created" });
-        assert.equal((await store.findActiveAllocation("psz-account-1"))?.matchId, "match-3");
+        assert.deepEqual(await store.findActiveAllocation("psz-account-1"), {
+          allocationRequestId: "allocation-request-3",
+          matchId: "match-3",
+          serverInstanceId: serverIds[2]!,
+          serverProcessGeneration: 1,
+        });
         assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-request-4",
           accountId: "psz-account-retry",
