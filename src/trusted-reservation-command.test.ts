@@ -150,3 +150,43 @@ test("requires an existing account link and an active allocation", async () => {
     provider: "steam", platformProof: "proof",
   })));
 });
+
+test("rejects a verifier result whose provider subject is not a string", async () => {
+  const resolver = createTrustedReservationCommandResolver({
+    platformVerifiers: {
+      steam: {
+        provider: "steam",
+        async verifyProof() {
+          return { status: "verified", providerSubject: 12345 } as never;
+        },
+      },
+    },
+    accounts: { async findAccount() { throw new Error("must not run"); } },
+    allocations: { async findActiveAllocation() { throw new Error("must not run"); } },
+  });
+  await assert.rejects(() => resolver(principal, JSON.stringify({
+    provider: "steam", platformProof: "proof",
+  })));
+});
+
+test("rejects malformed allocation records returned by the trusted store", async () => {
+  const resolver = createTrustedReservationCommandResolver({
+    platformVerifiers: {
+      steam: {
+        provider: "steam",
+        async verifyProof() {
+          return { status: "verified", providerSubject: "76561198000000001" };
+        },
+      },
+    },
+    accounts: { async findAccount() { return "psz-account-1001"; } },
+    allocations: {
+      async findActiveAllocation() {
+        return { allocationRequestId: "allocation-1", matchId: "match-1", serverInstanceId: {} } as never;
+      },
+    },
+  });
+  await assert.rejects(() => resolver(principal, JSON.stringify({
+    provider: "steam", platformProof: "proof",
+  })));
+});
