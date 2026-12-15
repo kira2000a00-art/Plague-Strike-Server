@@ -783,3 +783,20 @@ Before launch, add:
 - Valve — Steam Privacy Policy and deletion of Steam account/data: https://store.steampowered.com/privacy_agreement/
 
 **Verification status:** direct inspection of backend auth/link/session source, migrations 005–011, current Privacy Policy and Account Deletion page. Official Apple/Epic/Valve documentation reviewed. No account-deletion endpoint, worker, EOS data deletion integration or runtime test has been implemented. This section is a design/research proposal only.
+
+
+### I. Cross-check of the published pre-release legal pages (2026-12-15)
+
+The current `privacy-policy` repository and `delete-account` repository were inspected against the backend `main` source:
+
+- The Privacy Policy labels itself as a pre-release draft and explicitly says it does not claim that all described systems are operational. Its account-deletion section says the project intends to provide deletion and that an operational system is not currently available. This matches the backend audit.
+- The Account Deletion page is a request-preparation page. Its button builds a `mailto:` link to the published support address; it does not submit an authenticated API request. The page itself says the account is not deleted automatically and that ownership verification is required.
+- The deletion page currently has prepared language for six languages (English, Russian, Ukrainian, German, Chinese and Arabic). The inspected translations consistently describe an email-based request and do not claim automatic deletion. This is a language-content inspection, not a complete visual/browser QA run.
+- The deletion page describes possible game-owned data categories (profile, progression, combat statistics, match history, inventory and account-linking records) with qualifying wording such as "where applicable". The backend repository does not yet contain the complete gameplay/inventory/purchase/progression data model, so these are planned categories, not proof that those records are currently collected.
+- The Privacy Policy specifies a 12-month general retention period for support correspondence after a request is closed, subject to stated exceptions. It separately says retention periods for future account, gameplay, moderation, security-log and transaction data, including backups, must be set before collection begins. This is a policy statement for the support mailbox; it is not evidence of an automated Gmail deletion mechanism.
+- The backend schema confirms that `accounts` has restrictive foreign keys from `account_platform_identities` and `account_sessions`. The existing schema does not provide a safe one-statement account deletion operation. Identity-link audit events are append-only and no unlink/deletion event workflow is present.
+- The backend API router exposes Steam authentication, session management and account-link routes; no account-deletion route or deletion worker was found in the inspected runtime.
+
+**Result:** the legal pages currently describe a pre-release/manual request process, and the backend currently has no operational deletion workflow. The wording is appropriately qualified as pre-release; it must not be presented as a live self-service deletion feature. Before launch, implement and test an authenticated deletion workflow, add an in-app initiation route for mobile, inventory every account-owned data store/provider, and define retention/deletion behavior for backups and narrowly retained security/legal records.
+
+**Scope of this check:** repository source and page text were inspected. No live email was sent, no account was deleted, no backend code was changed, and no end-to-end deletion test was run.
