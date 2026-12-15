@@ -2,6 +2,35 @@ import type { createReservationIssueGateway } from "./reservation-issue-gateway.
 
 const MAX_BODY_BYTES = 16 * 1024;
 
+async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return null;
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -44,14 +73,12 @@ export function createReservationIssueHttpHandler(dependencies: {
       return json({ error: "SERVICE_AUTH_REQUIRED" }, 401);
     }
 
-    let body: Uint8Array;
-    try {
-      const buffer = await request.arrayBuffer();
-      if (buffer.byteLength === 0 || buffer.byteLength > MAX_BODY_BYTES) {
-        return json({ error: "INVALID_REQUEST_BODY" }, 400);
-      }
-      body = new Uint8Array(buffer);
-    } catch {
+    const declaredLength = request.headers.get("content-length");
+    if (declaredLength !== null && (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+      return json({ error: "INVALID_REQUEST_BODY" }, 400);
+    }
+    const body = await readBoundedBody(request, MAX_BODY_BYTES);
+    if (!body || body.byteLength === 0) {
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
 
