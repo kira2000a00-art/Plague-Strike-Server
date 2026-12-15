@@ -68,6 +68,7 @@ Before implementing the endpoint, define a data inventory and a deletion/retenti
 - active sessions, refresh/session tokens and outstanding identity challenges;
 - match allocations, reservations and player-related match records;
 - moderation records, local/global sanctions and security/fraud evidence;
+- community-operated Dedicated Server records, including server-local ban lists, player identifiers, reports and appeals held outside PSZ-controlled infrastructure;
 - support requests and operational audit records;
 - data held by any analytics, hosting or other processors.
 
