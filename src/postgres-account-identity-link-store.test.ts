@@ -26,6 +26,7 @@ test(
         "006_account_identity_linking.sql",
         "007_account_link_provider_binding.sql",
         "018_mobile_identity_providers.sql",
+        "019_mobile_auth_challenges.sql",
       ]) {
         const migration = await readFile(
           new URL("../migrations/" + migrationName, import.meta.url),
