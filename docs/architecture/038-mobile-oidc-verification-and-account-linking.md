@@ -31,7 +31,7 @@ The token header cannot choose a key URL. Verification requires:
 - configured audience;
 - required `sub`, `nonce`, `iat`, and `exp` claims;
 - maximum token age of 600 seconds and 5 seconds of clock tolerance;
-- exact equality between the ID-token nonce and the account-link challenge nonce.
+- provider-specific exact nonce validation: Apple token nonce equals the Base64URL SHA-256 digest of the raw challenge nonce; Google token nonce equals the raw challenge nonce.
 
 The canonical identity subject is the verified `sub` claim. Email, display name, and other profile fields are not used to identify or merge accounts.
 
