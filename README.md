@@ -6,7 +6,9 @@ Initial backend foundation for the community dedicated-server browser.
 
 - `src/contracts.ts`: internal API contracts for normalized server records.
 - `src/steam-client.ts`: server-side HTTP adapter for Valve's `ISteamApps/GetServerList/v1/`.
-- `src/refresh-service.ts`: provider-neutral refresh orchestration with validation, overlap protection, last-known-good snapshot preservation, and explicit confirmation before accepting an empty directory.
+- `src/refresh-service.ts`: provider-neutral single-cycle refresh orchestration with validation, overlap protection, last-known-good snapshot preservation, and explicit confirmation before accepting an empty directory.
+- `src/refresh-loop.ts`: opt-in sequential refresh loop with configurable polling interval, capped exponential retry backoff, and AbortSignal-based shutdown.
+- `src/refresh-loop.test.ts`: deterministic tests for scheduling, retry backoff, reset after recovery, shutdown, and invalid configuration.
 - `src/refresh-service.test.ts`: tests for refresh success/failure, malformed data, duplicate IDs, empty lists, concurrency, and storage errors.
 - `src/file-store.ts`: atomic JSON-file snapshot storage for self-hosted deployments with a persistent local volume.
 - `src/file-store.test.ts`: persistence, corruption handling, validation, stale marking, and concurrent-write tests.
@@ -39,7 +41,7 @@ npm test
 
 Valve's public `GetServerList` reference documents the endpoint and request parameters (`key`, `filter`, `limit`), but does not define a complete response JSON schema. Therefore the current Steam adapter returns `unknown`; it intentionally does not guess upstream field names.
 
-Before implementing the Steam-to-`PSServer` mapper, capture and review a real, authorized response fixture from the project's Steam application and dedicated server. Then add fixture-based tests for the exact observed response. The refresh service is already structured to accept that future normalizer as an injected function; it does not guess Valve field names.
+Before implementing the Steam-to-`PSServer` mapper, capture and review a real, authorized response fixture from the project's Steam application and dedicated server. Then add fixture-based tests for the exact observed response. The refresh service is already structured to accept that future normalizer as an injected function; it does not guess Valve field names. The refresh loop is also provider-neutral: it can run a supplied refresh operation immediately, then on a configurable interval, and backs off after failures. A hosting process must explicitly start the loop and pass an AbortSignal for shutdown. The current loop does not make a Steam request by itself, and it is not deployed or running as a hosted worker.
 
 ## Verification status
 
