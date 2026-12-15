@@ -116,6 +116,10 @@ test(
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
         const first = await store.createOrGetReservation(command, fingerprint, "protected-grant-one");
         assert.deepEqual(first, { status: "created" });
+        await pool.query(
+          "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
+          [command.serverInstanceId],
+        );
         const retry = await store.createOrGetReservation({
           ...command, reservationId: "reservation-allocation-retry",
         }, fingerprint, "protected-grant-two");
@@ -132,6 +136,28 @@ test(
           [command.allocationRequestId],
         );
         assert.equal(rows.rows[0]?.count, 1);
+      });
+
+      await t.test("reservation expiry cannot exceed its allocation or already be in the past", async () => {
+        const command = {
+          reservationId: "reservation-expiry-bound",
+          allocationRequestId: "allocator-request-expiry-bound",
+          accountId: "psz-account-expiry-bound",
+          matchId: "match-expiry-bound",
+          serverInstanceId: clearTokenServerId,
+          expiresAtSeconds: now + 120,
+        };
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation({ ...command, expiresAtSeconds: now - 1 },
+            "9".repeat(64), "past-envelope"),
+          { status: "allocation_request_conflict" },
+        );
+        assert.deepEqual(
+          await store.createOrGetReservation({ ...command, expiresAtSeconds: now + 121 },
+            "8".repeat(64), "overlong-envelope"),
+          { status: "allocation_request_conflict" },
+        );
       });
 
       await t.test("reservation issuance fails closed for offline or stale servers", async () => {
