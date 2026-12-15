@@ -43,6 +43,8 @@ For Steam account linking, pass the `steamTicketIdentity` returned by the PSZ li
 1. `POST /v1/auth/{apple|google}/challenge` with `{}`.
 2. Native provider SDK receives the nonce using provider-specific rules.
 3. `POST /v1/auth/{apple|google}` with exactly `challengeId` and `idToken`.
+
+**Apple account-deletion release gap:** this is the current API contract, not the complete iOS release contract. It does not accept Apple's single-use authorization code or exchange it at Apple's token endpoint, and the backend does not store an Apple refresh token. Before iOS release, extend the native Apple credential result and PSZ API client to send the authorization code, exchange it server-side, and store the returned refresh token securely for deletion-time revocation. Do not put the refresh token in UE or the account identity table. See [043 — account deletion release contract](043-cross-platform-account-deletion-release-contract.md).
 4. On HTTP 200, response contains `accountId`, `isNewAccount`, `token`, `sessionId`, `expiresAt`.
 5. Persist only `token` via the secure credential vault. Never persist it in SaveGame, config, ordinary files, analytics or logs.
 
