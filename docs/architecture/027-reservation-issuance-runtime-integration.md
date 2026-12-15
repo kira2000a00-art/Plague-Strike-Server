@@ -54,7 +54,7 @@ The process requires the following additional deployment secrets/configuration:
 - `ADMISSION_PROTOCOL_VERSION`: default 1.
 - `SERVER_HEARTBEAT_MAX_AGE_SECONDS`: default 30, allowed 5–3600.
 
-The API startup validates the configuration and imports the ES256 private key before listening. Apply migrations 001–015 separately before startup. No real secret belongs in Git.
+The API startup validates the configuration and imports the ES256 private key before listening. Apply migrations 001–021 separately before startup. Migration 021 extends the shared session rate-limit action constraint for player admission. No real secret belongs in Git.
 
 ## What CI verifies
 
