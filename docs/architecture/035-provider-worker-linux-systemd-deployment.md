@@ -118,6 +118,18 @@ If a release fails, stop the worker before replacing its files. Restore the prev
 
 If a worker is killed unexpectedly, the operation lease expires and another worker can claim the operation. The provider adapter must use the operation ID as an idempotency/reconciliation key because the provider may have completed the side effect before the worker persisted its acknowledgement.
 
+## Automated template verification
+
+Run the repository's static deployment-template checks before packaging a release:
+
+```sh
+npm run verify:deployment
+```
+
+The check verifies the expected systemd identity, paths, compiled worker entry point, restart/shutdown behavior, required hardening directives, PostgreSQL TLS setting, and placeholder-only environment example. The GitHub Actions workflow runs this check on pushes and pull requests.
+
+This is a static consistency check. It does not parse the unit with systemd, prove that the target host supports every directive, validate file ownership or permissions on a deployed host, or exercise service startup. On the target Linux distribution, run `systemd-analyze verify /etc/systemd/system/psz-provider-worker.service` after installing the unit and before enabling it.
+
 ## Not yet implemented or verified
 
 - No actual Linux host or systemd service has been installed or started.
