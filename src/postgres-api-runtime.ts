@@ -264,6 +264,17 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     gateway: reservationGateway,
   });
 
+  const playerAdmissionIssueHandler = createPlayerAdmissionHttpHandler({
+    authenticate,
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
+    rateLimit: sessionRateLimit,
+    allowedOrigins: origins,
+    identities: platformIdentityStore,
+    allocations: allocationStore,
+    issuer: reservationIssuer,
+    protocolVersion: config.admissionProtocolVersion,
+  });
+
   const matchAllocationHandler = createMatchAllocationHttpHandler({
     authenticator: serviceAuthenticator,
     store: allocationStore,
