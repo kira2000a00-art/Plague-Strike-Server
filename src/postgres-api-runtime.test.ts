@@ -324,3 +324,27 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
   assert.ok(sqlCalls.some(sql => sql.includes("UPDATE admission_reservations")));
   assert.ok(sqlCalls.some(sql => sql.includes("INSERT INTO consumed_admission_grants")));
 });
+
+
+test("runtime enables Apple and Google first-login routes only with configured audiences", async () => {
+  const runtime = await createPostgresApiRuntime({
+    ...config(),
+    appleIdTokenAudience: "com.example.psz",
+    googleIdTokenAudience: "psz-android-client-id.apps.googleusercontent.com",
+  });
+  assert.equal(typeof runtime.services.appleMobileAuth?.createChallenge, "function");
+  assert.equal(typeof runtime.services.googleMobileAuth?.createChallenge, "function");
+  assert.equal((await runtime.application(new Request("https://api.example/v1/auth/apple", {
+    method: "GET",
+  }))).status, 405);
+  assert.equal((await runtime.application(new Request("https://api.example/v1/auth/google/challenge", {
+    method: "GET",
+  }))).status, 405);
+
+  const disabled = await createPostgresApiRuntime(config());
+  assert.equal(disabled.services.appleMobileAuth, undefined);
+  assert.equal(disabled.services.googleMobileAuth, undefined);
+  assert.equal((await disabled.application(new Request("https://api.example/v1/auth/apple/challenge", {
+    method: "POST",
+  }))).status, 404);
+});
