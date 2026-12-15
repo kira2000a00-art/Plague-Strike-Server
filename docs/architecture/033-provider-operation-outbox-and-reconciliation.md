@@ -72,6 +72,10 @@ The orchestrator endpoint returns:
 - 200 terminated only when the outbox operation is completed;
 - 503 PROVIDER_TERMINATION_REQUIRES_OPERATOR when the operation is dead-lettered.
 
+## Operational summary endpoint
+
+POST /internal/provider-operations/summary requires server:maintenance and an exact empty JSON object. It returns counts for pending, processing, completed and dead_letter operations, the number of expired processing leases, and the age in seconds of the oldest pending operation. It exposes no provider credentials or raw provider error details. An external monitor can poll this endpoint and alert on growing backlog, expired leases or any dead-letter count.
+
 ## Operator recovery
 
 POST /internal/provider-operations/{operationId}/retry requires the isolated orchestrator principal's server:maintenance permission and an exact empty JSON object. It only requeues a dead-lettered operation, resets its attempt counter, preserves the same operation ID and returns 202. It cannot reset pending, processing or completed operations.
@@ -84,7 +88,7 @@ Not yet implemented/configured:
 - a concrete provider adapter and its credentials in a secret manager;
 - a worker process or scheduler that continuously calls processProviderOperationBatch;
 - worker supervision, shutdown handling and lease duration matched to provider API timeouts;
-- metrics/alerts for pending age, lease expiry, retry count and dead-letter operations;
+- an external monitor/alert policy that polls the summary endpoint and pages on stale backlog, expired leases or dead-letter operations;
 - provider-side idempotency or a reliable resource-state lookup;
 - a manual incident runbook for dead-lettered resources.
 
