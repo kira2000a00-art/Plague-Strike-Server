@@ -61,7 +61,7 @@ Send:
 - Apple: `POST /v1/auth/apple`
 - Google: `POST /v1/auth/google`
 
-Body contains exactly `challengeId` and `idToken`.
+Body currently contains exactly `challengeId` and `idToken`. This is sufficient for current ID-token verification, but it does not exchange Apple's authorization code or retain an Apple refresh token. That gap is a release blocker for programmatic Sign in with Apple token revocation; see document 043.
 
 Native requests without an Origin receive a PSZ session token in the JSON response. The backend verifies the provider signature, fixed issuer, configured audience, expiry, issued-at time, subject and challenge nonce before consuming the challenge and resolving/creating the canonical account.
 
@@ -70,6 +70,20 @@ A successful response includes `accountId`, `isNewAccount`, `token`, `sessionId`
 The session token is a PSZ credential. Store it only in the platform's protected credential storage (iOS Keychain / Android Keystore-backed storage through an appropriate native integration). Never log it, include it in analytics, crash reports, URLs or screenshots. Send it to authenticated PSZ endpoints only as `Authorization: Bearer <token>`.
 
 A failed or timed-out completion may have consumed the challenge. Start a fresh provider flow and request a new challenge; do not blindly replay a previously submitted ID token.
+
+## Apple token lifecycle — release work still required
+
+The current Apple login endpoint verifies the ID token only. It does not accept or exchange the AuthenticationServices authorization code, and it does not store an Apple refresh token. Apple's current guidance says to securely send the identity token and authorization code to the server, validate the code at `POST https://appleid.apple.com/auth/token`, and securely store the returned refresh token. The code is single-use and valid for five minutes. Apple's token-revocation endpoint requires a valid refresh token or access token plus the server-generated client secret.
+
+Before iOS release:
+
+1. Extend the Apple login contract to accept the authorization code from the AuthenticationServices credential in addition to the ID token.
+2. Verify the ID token and nonce, then exchange the authorization code server-side using the registered Apple client ID and a server-generated client-secret JWT.
+3. Encrypt and store the returned refresh token in a dedicated server-side secret/token store. Never return it to UE, expose it in logs, or store it as plaintext in the account identity table.
+4. During account deletion, revoke the Apple token before deleting the stored token; reconcile provider outages without falsely marking revocation complete.
+5. If no valid Apple token is available, still complete account deletion and provide the user with Apple's documented manual-revocation fallback.
+
+Official Apple references: [Token validation](https://developer.apple.com/documentation/SigninwithAppleRESTAPI/Generate-and-validate-tokens), [Token revocation](https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens), [TN3194](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple).
 
 ## Link Steam, Apple or Google to the signed-in PSZ account
 
