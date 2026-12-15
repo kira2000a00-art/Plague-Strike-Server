@@ -25,7 +25,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
   ): Promise<CreateReservationResult> {
     if (!/^[0-9a-f]{64}$/.test(issuanceFingerprint) ||
         typeof protectedGrantToken !== "string" || protectedGrantToken.length < 1 ||
-        protectedGrantToken.length > 16_384) {
+        protectedGrantToken.length > 16_384 ||
+        !Number.isSafeInteger(command.expiresAtSeconds) || command.expiresAtSeconds <= 0) {
       throw new TypeError("Invalid idempotent reservation issuance data.");
     }
     const client = await this.pool.connect();
@@ -52,8 +53,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         "SELECT allocation_request_id FROM match_allocations " +
         "WHERE allocation_request_id = $1 AND account_id = $2 AND match_id = $3 " +
         "AND server_instance_id = $4 AND status = 'allocated' " +
-        "AND expires_at > clock_timestamp() FOR UPDATE",
-        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId],
+        "AND expires_at > clock_timestamp() AND to_timestamp($5) <= expires_at FOR UPDATE",
+        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.expiresAtSeconds],
       );
       if (allocation.rowCount !== 1) {
         await client.query("ROLLBACK");
