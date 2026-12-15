@@ -38,7 +38,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
 - `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS/Apple/Google account-link challenge orchestration, including provider-specific proof context and mobile OIDC nonce binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
-- `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
+- `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, challenge-bound Steam flow, and native Apple/Google linking with Bearer sessions.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
@@ -59,11 +59,11 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
 - `src/match-allocation-http-handler.ts`: HMAC-authenticated internal endpoint for atomic server allocation of an already-formed match roster.
 - `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup, including fresh Dedicated Server heartbeat checks. Its writes atomically lock account/server state, transition ready servers to allocated, bind the server to one match, and enforce a conservative player-capacity ceiling. Its `allocateMatch` method selects one ready server by region/build and commits the complete pre-formed player roster atomically. Exact retries return the original assignment only when roster, request IDs, expiry and server health still match.
-- `src/oidc-id-token-verifier.ts` and `src/oidc-id-token-verifier.test.ts`: fixed-JWKS Apple/Google ID-token verification with RS256, issuer, audience, time, subject and challenge-nonce validation; tests use local ephemeral keys.
+- `src/oidc-id-token-verifier.ts` and `src/oidc-id-token-verifier.test.ts`: fixed-JWKS Apple ES256 / Google RS256 ID-token verification with issuer, audience, time, subject and challenge-nonce validation; tests use local ephemeral EC/RSA keys.
 - `src/mobile-auth-service.ts` and `src/mobile-auth-http-handler.ts`: Apple/Google first-login flow with server-issued one-use nonce challenges, replay-safe verification, canonical PSZ account creation/resolution, and opaque PSZ session issuance for native clients or Secure HttpOnly cookies for browsers.
 - `src/postgres-mobile-auth-challenge-store.ts`: PostgreSQL challenge persistence, expiry, atomic one-use consumption and bounded cleanup.
 - `src/postgres-oidc-account-store.ts`: atomic canonical-account creation/resolution for verified Apple/Google provider subjects.
-- `src/mobile-auth-service.test.ts` and `src/mobile-auth-http-handler.test.ts`: challenge lifecycle, replay prevention, provider failure, native/browser session transport and HTTP security tests.
+- `src/mobile-auth-service.test.ts` and `src/mobile-auth-http-handler.test.ts`: challenge lifecycle, replay prevention, Apple hashed nonce / Google raw nonce semantics, provider failure, native/browser session transport and HTTP security tests.
 - `migrations/019_mobile_auth_challenges.sql`: five-minute, provider-bound Apple/Google login challenges with one-time consumption.
 - `migrations/018_mobile_identity_providers.sql`: expands the account-identity, challenge and audit provider constraints for Apple and Google without broadening match-admission proof providers.
 - `src/postgres-api-runtime.ts`: composes optional orchestrator lifecycle control alongside private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, optional Apple/Google account-link verifiers, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
@@ -123,7 +123,8 @@ npm test
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
 - `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
 - `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
-- `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple/Google ID-token verification, one-time login challenges, first-login account creation, session issuance, environment configuration, migrations and remaining client/deployment limitations.
+- `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple ES256 / Google RS256 verification, provider-specific nonce rules, one-time login challenges, first-login account creation, sessions and remaining deployment limitations.
+- `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login and Steam/Apple/Google account-link request sequence, token handling, UE integration boundaries and device/store release gates.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
