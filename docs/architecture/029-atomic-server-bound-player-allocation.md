@@ -2,7 +2,7 @@
 
 ## Implemented store behavior
 
-`PostgresMatchAllocationStore.allocateMatch` now accepts an already-formed match roster and atomically selects one ready server by region/build, then inserts every player's allocation in one PostgreSQL transaction. It locks the match ID, player accounts in stable order, and selected server row. Concurrent match allocations cannot claim the same final ready server or split one match across servers.
+`PostgresMatchAllocationStore.allocateMatch` now accepts an already-formed match roster and atomically selects one ready server by region/build, then inserts every player's allocation in one PostgreSQL transaction. It locks the match ID, player accounts in stable order, and selected server row. Concurrent match allocations cannot claim the same final ready server or split one match across servers. An exact retry of the same match ID, roster, allocation request IDs and expiry returns the original server assignment; changed payloads or an expired/stale assignment fail closed.
 
 `PostgresMatchAllocationStore.createAllocation` remains available for trusted single-player allocation into an already-selected server. It uses the same match/account/server lock ordering and enforces the same health, match-binding, and capacity rules.
 
@@ -11,6 +11,7 @@
 3. Selects one `ready` server matching the requested region/build, with a fresh heartbeat, zero connected players, and enough capacity for the complete roster; selection uses `FOR UPDATE SKIP LOCKED`.
 4. Transitions that server to `allocated` and inserts all player allocation rows in the same transaction.
 5. Rejects duplicate account/request IDs and any unique conflict; transaction rollback leaves the server unallocated.
+6. Supports exact idempotent retries by returning the existing assignment only when the complete roster, request IDs, expiry and live server heartbeat all match.
 6. Rejects expired requests using the database clock.
 
 For single-player allocation, the store locks the match ID, account, and target server; it requires a fresh heartbeat, permits only `ready` or same-match `allocated` state, and uses the same capacity check. A server with an active allocation cannot be assigned to a different match. It returns to `ready` only after prior reservations expire and the heartbeat reports zero connected players.
@@ -39,6 +40,7 @@ The PostgreSQL integration test covers:
 - atomic selection by region/build and transition from ready to allocated;
 - full roster allocation in one transaction;
 - concurrent match requests competing for the final ready server;
+- exact idempotent retry and changed-roster rejection;
 - prevention of match splitting across multiple servers;
 - multiple player allocations for the same match;
 - rejection of a different match on the same allocated server;
