@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="/opt/plague-strike"
+RELEASES="$ROOT/releases"
+CURRENT="$ROOT/current"
+SERVICE="psz-provider-worker.service"
+LOCK="/run/lock/psz-provider-worker-deploy.lock"
+
+usage() {
+  echo "Usage: sudo $0 <release-id>" >&2
+  exit 2
+}
+
+[[ $# -eq 1 ]] || usage
+RELEASE_ID="$1"
+[[ "$RELEASE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || {
+  echo "Invalid release id." >&2
+  exit 2
+}
+[[ "$EUID" -eq 0 ]] || {
+  echo "Run this script as root (normally via sudo)." >&2
+  exit 1
+}
+
+RELEASE_DIR="$RELEASES/$RELEASE_ID"
+[[ -d "$RELEASE_DIR" ]] || {
+  echo "Release directory does not exist: $RELEASE_DIR" >&2
+  exit 1
+}
+[[ -f "$RELEASE_DIR/dist/provider-operation-worker-main.js" ]] || {
+  echo "Release is missing the compiled worker entry point." >&2
+  exit 1
+}
+[[ -f "$RELEASE_DIR/package.json" && -d "$RELEASE_DIR/node_modules/pg" ]] || {
+  echo "Release is missing package metadata or production dependencies." >&2
+  exit 1
+}
+
+install -d -o root -g root -m 0755 "$ROOT" "$RELEASES"
+exec 9>"$LOCK"
+flock -n 9 || {
+  echo "Another provider-worker release switch is already running." >&2
+  exit 1
+}
+
+# The release is immutable to the service account and other unprivileged users.
+chown -R root:root "$RELEASE_DIR"
+find "$RELEASE_DIR" -type d -exec chmod 0555 {} +
+find "$RELEASE_DIR" -type f -exec chmod a-w {} +
+
+PREVIOUS_TARGET=""
+if [[ -L "$CURRENT" ]]; then
+  PREVIOUS_TARGET="$(readlink "$CURRENT")"
+elif [[ -e "$CURRENT" ]]; then
+  echo "$CURRENT exists but is not a symlink; refusing to replace it." >&2
+  exit 1
+fi
+
+TEMP_LINK="$ROOT/.current.new.$$"
+ROLLBACK_LINK="$ROOT/.current.rollback.$$"
+cleanup() {
+  rm -f "$TEMP_LINK" "$ROLLBACK_LINK"
+}
+trap cleanup EXIT
+
+switch_to() {
+  local target="$1"
+  local temp="$2"
+  ln -s "$target" "$temp"
+  mv -Tf "$temp" "$CURRENT"
+}
+
+switch_to "$RELEASE_DIR" "$TEMP_LINK"
+
+if systemctl restart "$SERVICE" && sleep 3 && systemctl is-active --quiet "$SERVICE"; then
+  echo "Provider worker release activated: $RELEASE_ID"
+  exit 0
+fi
+
+echo "New release failed to become active; attempting rollback." >&2
+if [[ -n "$PREVIOUS_TARGET" ]]; then
+  switch_to "$PREVIOUS_TARGET" "$ROLLBACK_LINK"
+  if systemctl restart "$SERVICE" && sleep 3 && systemctl is-active --quiet "$SERVICE"; then
+    echo "Rollback restored previous release: $PREVIOUS_TARGET" >&2
+  else
+    echo "CRITICAL: previous release could not be confirmed active." >&2
+  fi
+else
+  systemctl stop "$SERVICE" || true
+  rm -f "$CURRENT"
+  echo "No previous release existed; service stopped and current link removed." >&2
+fi
+exit 1
