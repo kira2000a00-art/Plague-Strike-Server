@@ -79,6 +79,8 @@ test(
       const reservationServerId = randomUUID();
       const concurrentServerId = randomUUID();
       const clearTokenServerId = randomUUID();
+      const offlineServerId = randomUUID();
+      const staleServerId = randomUUID();
       for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId].entries()) {
         await pool.query(
           "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
@@ -86,6 +88,13 @@ test(
           [serverInstanceId, "admission-test-server-" + index, 27015 + index, String(index + 1).padStart(64, "0")],
         );
       }
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+        "VALUES ($1, $2, 'europe', 'test-build', 27020, 16, 'offline', 1, clock_timestamp(), $3), " +
+        "($4, $5, 'europe', 'test-build', 27021, 16, 'allocated', 1, clock_timestamp() - INTERVAL '1 hour', $6)",
+        [offlineServerId, "admission-offline-" + randomUUID(), "4".repeat(64),
+          staleServerId, "admission-stale-" + randomUUID(), "5".repeat(64)],
+      );
       async function seedAllocation(allocationRequestId: string, accountId: string, matchId: string, serverInstanceId: string) {
         await pool.query(
           "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
@@ -123,6 +132,38 @@ test(
           [command.allocationRequestId],
         );
         assert.equal(rows.rows[0]?.count, 1);
+      });
+
+      await t.test("reservation issuance fails closed for offline or stale servers", async () => {
+        const offlineCommand = {
+          reservationId: "reservation-offline-server",
+          allocationRequestId: "allocator-request-offline",
+          accountId: "psz-account-offline-server",
+          matchId: "match-offline-server",
+          serverInstanceId: offlineServerId,
+          expiresAtSeconds: now + 60,
+        };
+        await seedAllocation(offlineCommand.allocationRequestId, offlineCommand.accountId,
+          offlineCommand.matchId, offlineCommand.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation(offlineCommand, "e".repeat(64), "offline-envelope"),
+          { status: "allocation_request_conflict" },
+        );
+
+        const staleCommand = {
+          reservationId: "reservation-stale-server",
+          allocationRequestId: "allocator-request-stale",
+          accountId: "psz-account-stale-server",
+          matchId: "match-stale-server",
+          serverInstanceId: staleServerId,
+          expiresAtSeconds: now + 60,
+        };
+        await seedAllocation(staleCommand.allocationRequestId, staleCommand.accountId,
+          staleCommand.matchId, staleCommand.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation(staleCommand, "f".repeat(64), "stale-envelope"),
+          { status: "allocation_request_conflict" },
+        );
       });
 
       await t.test("concurrent retries recover one committed grant envelope", async () => {
