@@ -106,8 +106,16 @@ test("maintenance previews and removes only records past documented retention", 
     await pool.query(
       "INSERT INTO mobile_auth_challenges (challenge_id, provider, nonce, created_at, expires_at) " +
       "VALUES ($1, 'apple', $2, $3, $4), ($5, 'google', $6, $7, $8)",
-      [staleMobileChallengeId, "A".repeat(43), old, new Date(Date.now() - 80 * 24 * 60 * 60 * 1000),
-        freshMobileChallengeId, "B".repeat(43), recent, new Date(Date.now() + 60 * 60 * 1000)],
+      [
+        staleMobileChallengeId,
+        "A".repeat(43),
+        old,
+        new Date(old.getTime() + 5 * 60 * 1000),
+        freshMobileChallengeId,
+        "B".repeat(43),
+        recent,
+        new Date(recent.getTime() + 5 * 60 * 1000),
+      ],
     );
 
     await pool.query(
