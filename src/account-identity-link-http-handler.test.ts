@@ -96,6 +96,34 @@ function postWithoutOrigin(path: string, body: unknown, headers: Record<string, 
   });
 }
 
+test("lists only the authenticated account's linked providers without exposing provider subjects", async () => {
+  const store: AccountIdentityLinkStore = {
+    async listLinkedIdentities(accountId) {
+      assert.equal(accountId, session.accountId);
+      return [{ provider: "steam", linkedAt: "2026-12-15T12:00:00.000Z" }];
+    },
+    async createChallenge() {},
+    async completeLink() { return { status: "linked" }; },
+  };
+  const service = createAccountIdentityLinkingService({ store, platformVerifiers: {} });
+  const handler = createAccountIdentityLinkHttpHandler({
+    service,
+    authenticate: async () => session,
+    verifyCsrf: async () => true,
+    rateLimit: { async consume() { return true; } },
+    allowedOrigins: ["https://game.example"],
+    enabledProviders: ["steam"],
+  });
+  const response = await handler(new Request("https://api.example/v1/account-links", {
+    method: "GET", headers: { origin: "https://game.example" },
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    identities: [{ provider: "steam", linkedAt: "2026-12-15T12:00:00.000Z" }],
+  });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
 test("start derives account and session binding exclusively from authenticated server session", async () => {
   const { handler, events } = createHarness();
   const response = await handler(post("/v1/account-links/challenges", { provider: "steam" }));
