@@ -1,0 +1,165 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+
+export type DedicatedServerRegion =
+  | "europe" | "north_america" | "south_america" | "asia"
+  | "oceania" | "middle_east" | "africa";
+
+export type DedicatedServerStatus =
+  | "provisioning" | "starting" | "ready" | "allocated" | "in_match"
+  | "draining" | "unhealthy" | "offline" | "terminated";
+
+export interface ProvisionDedicatedServerCommand {
+  providerServerId: string;
+  region: DedicatedServerRegion;
+  buildId: string;
+  gamePort: number;
+  maxPlayers: number;
+}
+
+export interface ProvisionedDedicatedServer {
+  serverInstanceId: string;
+  heartbeatToken: string;
+  status: "provisioning";
+}
+
+export type HeartbeatResult =
+  | { status: "accepted"; serverInstanceId: string; serverStatus: DedicatedServerStatus }
+  | { status: "replayed" }
+  | { status: "not_found" };
+
+export interface DedicatedServerHeartbeat {
+  sequence: number;
+  status: "starting" | "ready" | "draining" | "unhealthy";
+  currentPlayers: number;
+}
+
+const REGIONS: readonly DedicatedServerRegion[] = [
+  "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
+];
+const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
+const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+function validateProvisionCommand(command: ProvisionDedicatedServerCommand): void {
+  if (!command || typeof command !== "object" ||
+      typeof command.providerServerId !== "string" ||
+      !IDENTIFIER_PATTERN.test(command.providerServerId) ||
+      !REGIONS.includes(command.region) ||
+      typeof command.buildId !== "string" ||
+      !/^[A-Za-z0-9._+-]{1,128}$/.test(command.buildId) ||
+      !Number.isSafeInteger(command.gamePort) || command.gamePort < 1 || command.gamePort > 65535 ||
+      !Number.isSafeInteger(command.maxPlayers) || command.maxPlayers < 1 || command.maxPlayers > 256) {
+    throw new TypeError("Invalid dedicated-server provisioning command.");
+  }
+}
+
+function validateHeartbeat(token: string, heartbeat: DedicatedServerHeartbeat): void {
+  if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
+      !heartbeat || typeof heartbeat !== "object" ||
+      !Number.isSafeInteger(heartbeat.sequence) || heartbeat.sequence < 0 ||
+      !["starting", "ready", "draining", "unhealthy"].includes(heartbeat.status) ||
+      !Number.isSafeInteger(heartbeat.currentPlayers) || heartbeat.currentPlayers < 0) {
+    throw new TypeError("Invalid dedicated-server heartbeat.");
+  }
+}
+
+/** PostgreSQL-backed official dedicated-server registry. */
+export class PostgresDedicatedServerRegistry {
+  constructor(private readonly pool: Pool) {
+    if (!pool) throw new TypeError("A PostgreSQL pool is required.");
+  }
+
+  /** Trusted control-plane only. The raw token is returned once; only its digest is stored. */
+  async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer> {
+    validateProvisionCommand(command);
+    const serverInstanceId = randomUUID();
+    const heartbeatToken = `pszsrv_${randomBytes(32).toString("base64url")}`;
+    await this.pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash) " +
+      "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      [serverInstanceId, command.providerServerId, command.region, command.buildId,
+        command.gamePort, command.maxPlayers, hashToken(heartbeatToken)],
+    );
+    return { serverInstanceId, heartbeatToken, status: "provisioning" };
+  }
+
+  /**
+   * Monotonic sequence numbers reject replay across API instances. Heartbeats
+   * cannot change provisioned identity, region, build, port or capacity.
+   */
+  async heartbeat(token: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
+    validateHeartbeat(token, heartbeat);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{
+        server_instance_id: string;
+        status: DedicatedServerStatus;
+        heartbeat_sequence: string;
+        max_players: number;
+      }>(
+        "SELECT server_instance_id, status, heartbeat_sequence, max_players " +
+        "FROM server_instances WHERE heartbeat_token_hash = $1 AND status <> 'terminated' FOR UPDATE",
+        [hashToken(token)],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return { status: "not_found" };
+      }
+      if (heartbeat.sequence <= Number(server.heartbeat_sequence)) {
+        await client.query("COMMIT");
+        return { status: "replayed" };
+      }
+      if (heartbeat.currentPlayers > server.max_players) {
+        throw new TypeError("Heartbeat player count exceeds provisioned capacity.");
+      }
+
+      const nextStatus =
+        (server.status === "allocated" || server.status === "in_match") &&
+        (heartbeat.status === "starting" || heartbeat.status === "ready")
+          ? server.status
+          : heartbeat.status;
+
+      await client.query(
+        "UPDATE server_instances SET status = $2, current_players = $3, " +
+        "heartbeat_sequence = $4, last_heartbeat_at = clock_timestamp(), updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1",
+        [server.server_instance_id, nextStatus, heartbeat.currentPlayers, heartbeat.sequence],
+      );
+      await client.query("COMMIT");
+      return { status: "accepted", serverInstanceId: server.server_instance_id, serverStatus: nextStatus };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Bounded stale sweep; rows are retained for reconciliation and audit. */
+  async markStale(options: { staleAfterSeconds: number; limit?: number }): Promise<number> {
+    const limit = options.limit ?? 1000;
+    if (!Number.isSafeInteger(options.staleAfterSeconds) ||
+        options.staleAfterSeconds < 5 || options.staleAfterSeconds > 3600 ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) {
+      throw new TypeError("Invalid stale-server sweep bounds.");
+    }
+    const result = await this.pool.query(
+      "WITH stale AS (" +
+      " SELECT server_instance_id FROM server_instances " +
+      " WHERE status IN ('starting', 'ready', 'allocated', 'in_match') " +
+      " AND (last_heartbeat_at IS NULL OR last_heartbeat_at < clock_timestamp() - ($1 * INTERVAL '1 second')) " +
+      " ORDER BY last_heartbeat_at ASC NULLS FIRST LIMIT $2 FOR UPDATE SKIP LOCKED" +
+      ") UPDATE server_instances AS server SET status = 'offline', updated_at = clock_timestamp() " +
+      "FROM stale WHERE server.server_instance_id = stale.server_instance_id",
+      [options.staleAfterSeconds, limit],
+    );
+    return result.rowCount ?? 0;
+  }
+}
