@@ -52,6 +52,7 @@ export interface AccountIdentityLinkStore {
     sessionBindingHash: string;
     provider: AccountLinkProvider;
     providerSubject: string;
+    usableLoginProviders: Array<"steam" | "apple" | "google">;
   }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }>;
 }
 
@@ -211,6 +212,10 @@ export function createAccountIdentityLinkingService(dependencies: {
         sessionBindingHash: input.sessionBindingHash,
         provider: input.provider,
         providerSubject: proofResult.providerSubject,
+        // Only currently configured, implemented login providers count as
+        // recovery paths. Legacy EOS identity rows are not login methods here.
+        usableLoginProviders: (["steam", "apple", "google"] as const)
+          .filter(provider => Boolean(dependencies.platformVerifiers[provider])),
       });
     },
 
