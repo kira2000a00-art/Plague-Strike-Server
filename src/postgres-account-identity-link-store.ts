@@ -2,7 +2,8 @@ import type { Pool } from "pg";
 import type {
   AccountIdentityLinkStore,
   AccountLinkChallenge,
-  CompleteAccountLinkResult,\n  AccountLinkProvider,
+  CompleteAccountLinkResult,
+  AccountLinkProvider,
 } from "./account-identity-linking.js";
 
 export interface LinkedPlatformIdentity {
