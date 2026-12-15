@@ -1155,3 +1155,161 @@ Valve's documentation confirms community-hosted dedicated servers are a supporte
 **Recommendation:** launch community servers as independently hosted and locally moderated, but without an integrated community economy. Preserve strict server-local authority and keep official PSZ account commerce/global sanctions under developer control. Revisit donations or local cosmetics only after the exact business flow and storefront compliance are reviewed. No community monetization feature is implemented or approved by this audit.
 
 **Verification performed:** inspected the current PR branch tree, community directory parser, official dedicated-server registry source and migration 014; reviewed the current official Valve Game Servers and dedicated-server distribution documentation, Apple App Store Review Guidelines, Google Play Payments policy and Steam Subscriber Agreement. No live community server, payment flow, store submission, Valve partner approval or legal opinion was tested or obtained.
+
+
+## 12. Community-server ownership verification and web administration panel (2026-12-15)
+
+### A. Current source findings
+
+The current backend exposes the following application route families in `src/api-http-application.ts`:
+
+- Steam ticket login: `POST /v1/auth/steam`
+- Session lifecycle: `POST /v1/session/extend`, `/rotate`, `/revoke`
+- Cookie CSRF bootstrap: `GET /v1/session/csrf`
+- Platform account linking: `POST /v1/account-links/challenges` and completion route.
+
+There are no community-server registration, ownership-claim, owner membership, staff role, server configuration, moderation, remote-action or owner dashboard routes in the current router/runtime.
+
+The existing Steam login service verifies a Steam authentication ticket through the server-side Steam Web API and issues a PSZ session. **Do not assume this is already a browser Steam login flow.** Steam game-client authentication tickets and Steam OpenID web authentication are distinct protocols. A browser dashboard needs a separately designed and verified web sign-in flow, or another explicitly supported browser authentication method. Do not place a Publisher API key or server-side verifier secret in browser code.
+
+The current community directory schema is sourced from Steam server discovery and contains public listing fields. It has no PSZ-issued community server ID, verified owner account, owner membership, staff roles, permissions, configuration revision or claim state. A public Steam server listing is discovery metadata, not an ownership credential.
+
+The official `server_instances` table and `PostgresDedicatedServerRegistry.provision()` are for trusted PSZ orchestration of official instances. They must not be reused as a self-service community registration endpoint. The registry deliberately has no public provisioning route.
+
+### B. Product boundary: two independent server control planes
+
+Maintain two separate control planes:
+
+1. **Community control plane:** self-service registration and management for independently hosted servers. A community owner pays and operates their own host, and receives authority only over their verified community server IDs.
+2. **Official PSZ control plane:** private developer/hosting orchestration for official dedicated-server capacity, matchmaking allocation, official builds and global service operations. It is never exposed through the community owner panel.
+
+A community server may appear in the public directory before its owner has claimed it. Its status should be shown as **Unclaimed / owner not verified** until the claim protocol succeeds. A listing must never become trusted merely because its display name contains a PSZ tag or the owner supplies a SteamID.
+
+Steamworks documentation confirms that developers can allow the community to host dedicated servers and warns that distributing server files requires separate considerations. It does not define PSZ's own ownership-verification protocol or authorize a PSZ owner-dashboard design. Source: https://partner.steamgames.com/doc/features/multiplayer/game_servers
+
+### C. Recommended server ownership claim protocol
+
+Use an explicit challenge-response flow tied to both the authenticated PSZ account and the running dedicated-server process. The following is a proposed protocol, not implemented code:
+
+1. **Start claim:** a user signs into the PSZ web dashboard and chooses "Register a community server". The backend creates a PSZ-issued pending `community_server_id` and a cryptographically random, single-use claim secret with a short expiry. Store only a verifier/hash of the secret.
+2. **Configure the server process:** the operator places the claim secret in a server-side environment variable or protected secret store on the machine running the dedicated server. Never put it in a client build, public config, command-line argument visible to untrusted local users, public repository, server name, tags or browser JavaScript.
+3. **Process proves control:** the running server process makes an outbound HTTPS claim request to PSZ using the secret. The backend verifies the challenge, expiry, one-time state and expected server protocol/build. Prefer a challenge bound to a server-generated key pair, so later server requests can use a rotatable per-server credential rather than the original claim secret.
+4. **Verify platform server identity:** where Steam Game Server authentication/identity is used, validate the server's authenticated Steam game-server identity through the supported Steamworks server API path. Do not accept a caller-supplied SteamID string as proof. The claim challenge proves control of the process/configuration; platform verification ties it to the Steam server identity. These are separate checks.
+5. **Finalize binding:** atomically consume the claim challenge and bind the verified server identity to the pending PSZ community server record. Reject replay, identity collision, expired challenge, already-claimed server and mismatched proof.
+6. **Owner membership:** bind the authenticated canonical PSZ `account_id` as the initial owner. Record the evidence method, verification timestamp, claim event and policy version.
+7. **Rotate and revoke:** issue a scoped server credential after claim; store only its verifier/hash where feasible. Support rotation, immediate revocation and re-claim/recovery without exposing the old raw secret.
+8. **Ownership transfer:** require recent reauthentication and a fresh proof from the running server process. Require current-owner confirmation when the account is accessible; use a documented support recovery path otherwise. Keep an immutable transfer history. Never transfer ownership solely by changing Steam server name, IP or listing metadata.
+
+Do not use IP address alone as ownership proof: hosts can be shared, dynamic or proxied. Do not use RCON as a public owner authentication protocol. If a later remote-console integration is unavoidable, isolate it behind a server-side agent, use scoped commands, rotate credentials, rate-limit and audit every action; never expose raw RCON credentials to the browser.
+
+### D. Web panel sign-in and privileged-session requirements
+
+The panel should use PSZ canonical account identity and the same account-link mapping as the game, but browser authentication must be designed explicitly:
+
+- Steam OpenID web sign-in is a candidate for a Steam-first browser dashboard; validate the full OpenID response server-side and bind it to the canonical PSZ account. Do not treat a client-submitted SteamID or a return URL parameter as proof.
+- The current game Steam-ticket endpoint is not automatically a drop-in OpenID callback. Implement and test a separate callback/session flow if Steam OpenID is selected.
+- Require HTTPS, strict redirect allowlists, state/nonce binding, one-time callback validation, secure HttpOnly cookies, exact allowed origins, CSRF protection for cookie-authenticated mutations, session rotation and revocation.
+- Require step-up verification for high-risk actions such as ownership transfer, changing the owner, granting/revoking owner-level roles, server credential rotation and deleting a server registration.
+- Require MFA for privileged accounts before enabling owner tools. Prefer phishing-resistant passkeys/WebAuthn where supported; TOTP is a fallback option. Recovery must not silently downgrade security. The current backend has no MFA/passkey implementation, so this is a launch dependency, not an existing feature.
+- Enforce authorization on the server for every API request and every specific `community_server_id`. UI hiding is not authorization. Default deny; apply least privilege; log security-sensitive authorization events.
+- Do not let a session that once belonged to an owner retain access after the owner membership is revoked. Re-check current role and server status on every mutation; use short-lived cached authorization only with a documented invalidation bound.
+
+Security references:
+- OWASP Authorization Cheat Sheet: least privilege, deny by default and permission checks on every request: https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+- OWASP MFA Cheat Sheet: MFA for privileged users, secure recovery and step-up for sensitive actions: https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html
+
+### E. Proposed role and permission model
+
+Use explicit permission keys, not a single broad `admin=true` flag. Every membership is scoped to one `community_server_id`.
+
+| Role | Example allowed permissions | Explicitly excluded |
+|---|---|---|
+| Owner | All community-panel permissions for that server; invite/revoke staff; transfer ownership; rotate server credentials; configure allowed settings; view that server's operational/audit data | Official fleet, global sanctions, global commerce, other community servers |
+| Manager | Edit approved server settings; manage map rotation; view status; invite limited staff if owner explicitly grants it | Transfer ownership, rotate root credential, global actions, other servers |
+| Moderator | Kick/mute/temporary server-local ban; review local reports | Change economy/settings, appoint staff, permanent ownership changes |
+| Map/Events operator | Manage map/event rotation within an approved allowlist | Moderation, membership, credentials, purchases |
+| Read-only operator | View status, public configuration and non-sensitive operational metrics | Any mutation, player private data, secrets |
+
+Permissions should be stored as server-scoped grants with grantor, creation time, expiry where applicable and revocation time. Owner should be a unique active membership per server unless an explicitly designed organization/co-owner model is later approved. Prevent privilege escalation: staff cannot grant permissions they do not themselves possess, and no delegated role can grant owner/credential-management rights.
+
+### F. Panel functions: initial and deferred scope
+
+**Initial owner panel candidate (after the claim/auth foundation exists):**
+- List only servers the current account owns or has delegated access to.
+- Show verified server ID, Steam server identity, region, game build/version, map/mode, player count, last heartbeat/last seen and online/offline status.
+- Edit a bounded allowlist of server metadata and configuration values.
+- Manage map rotation and approved gameplay presets, with schema validation and configuration versioning.
+- Invite/revoke staff with explicit role and permission preview.
+- View local moderation history and submit a report to PSZ support.
+- View a tamper-evident audit timeline of ownership, staff and configuration changes.
+- Rotate/revoke the server credential and see the last successful heartbeat.
+
+**Defer until a separate technical design exists:**
+- Start/stop/restart, automatic updates and remote process control (requires a trusted host agent or hosting-provider adapter).
+- Arbitrary console/RCON commands, shell access, file browsing or plugin installation.
+- Server billing, subscriptions, donations, paid VIP, server shops and community currency.
+- Global player inventory, PSZ wallet, Battle Pass, global sanctions or official matchmaking settings.
+- Access to full player IP addresses, platform tokens, private account data or payment details.
+
+A web panel cannot restart or update a server merely because the backend knows its Steam listing. Those actions require a real trusted server agent or hosting-provider integration, with per-server credentials and an explicit action allowlist. The current backend has neither.
+
+### G. Configuration and command execution safety
+
+- Define typed configuration schemas and server-build compatibility. Validate every field on the backend; never accept arbitrary JSON that the server interprets as console commands.
+- Use an allowlist of changeable keys and bounded values. Reject unknown keys, oversized payloads, invalid enum values and unsupported build combinations.
+- Store configuration revisions with actor, timestamp, reason, previous revision and new revision. Use optimistic concurrency/version checks so two admins cannot silently overwrite each other's edits.
+- Apply changes as a signed/versioned desired configuration that the server process polls or receives over an authenticated outbound channel. The process reports the applied revision; dashboard state must distinguish **saved**, **delivered**, **applied** and **failed**.
+- Support rollback to a previous valid revision. A failed config delivery must not mark the change as applied.
+- Do not provide arbitrary shell commands, arbitrary executable paths, arbitrary URLs, unrestricted plugin uploads or SQL-like filters to panel users.
+- Separate public listing metadata from private operational settings and server secrets. Never return raw credentials after initial issuance.
+
+### H. Suggested future data model (do not implement until protocol is approved)
+
+- `community_servers`: stable PSZ ID, verified Steam server identity where applicable, owner account, display metadata, lifecycle/claim status, build compatibility and timestamps.
+- `community_server_claims`: pending claim ID, token verifier/hash, account ID, expiry, one-time consumed timestamp, proof method and attempt count.
+- `community_server_memberships`: server ID, canonical account ID, role, grantor, created/revoked timestamps and optional expiry.
+- `community_server_permission_grants`: server ID, account ID, permission key, grantor, expiry/revocation and policy version.
+- `community_server_credentials`: server ID, public key/key ID, secret verifier or public-key fingerprint, created/rotated/revoked timestamps and last use; never plaintext reusable credentials.
+- `community_server_config_revisions`: server ID, revision, schema/build version, validated config document, actor, reason and delivery/application status.
+- `community_server_audit_events`: append-only actor/action/server/target/result/timestamp/correlation ID and redacted metadata.
+- `community_server_reports`: user reports, moderation status, evidence references and review events, with access/retention policy.
+- `community_server_rate_limits`: shared server/account/action limits for claims, staff invites, moderation and configuration writes.
+
+Use foreign keys and uniqueness constraints for active ownership and provider identity. All membership and configuration mutations must be transactional and audited. Do not store raw claim tokens, server secrets, platform auth tickets or payment credentials.
+
+### I. API boundary and test requirements
+
+Future route families should be grouped and permission-checked centrally, for example:
+- `POST /v1/community-server-claims` — create pending claim for authenticated owner.
+- `POST /v1/community-server-claims/:id/complete` — server-process proof; not a browser-only claim.
+- `GET /v1/community-servers` — list only the caller's authorized server memberships.
+- `GET /v1/community-servers/:id` — server-scoped detail after authorization.
+- `PATCH /v1/community-servers/:id/config` — validated, versioned allowlisted settings.
+- `POST /v1/community-servers/:id/memberships` and `DELETE .../:accountId` — scoped staff grants/revocations.
+- `POST /v1/community-servers/:id/credentials/rotate` — step-up protected rotation.
+- `GET /v1/community-servers/:id/audit` — scoped, redacted audit history.
+
+These are proposed route shapes only. Do not add them to the current API router until the claim protocol, role policy, web authentication and agent transport are approved.
+
+Minimum automated tests:
+- A Steam directory listing or spoofed SteamID alone cannot claim a server.
+- A claim token is single-use, short-lived, bound to the requesting account and cannot be replayed or used for a different server.
+- An unverified or mismatched Steam server identity cannot complete a claim.
+- Two accounts racing to claim the same server cannot both become owner.
+- An account cannot list, read or mutate another server by changing the path ID (IDOR test).
+- A moderator cannot grant roles, change config, rotate credentials or act on another server.
+- Revoked staff lose access on the next request; stale browser sessions do not preserve authorization.
+- A stolen credential for Server A cannot authenticate as Server B or call official provisioning.
+- CSRF, wrong Origin, invalid OpenID state, replayed callback, expired session and missing step-up are rejected.
+- Unknown config keys, shell metacharacters, oversized payloads and unsupported values are rejected; no command injection is possible.
+- Concurrent config edits detect stale revisions; rollback restores only a previously validated revision.
+- Audit events are written for successful and denied sensitive operations without logging tokens or secrets.
+- Database, permission-store or authorization-service failure denies privileged mutations rather than granting access.
+
+### J. Audit conclusion and verification status
+
+The inspected code confirms that the current API router handles Steam ticket login, session lifecycle, CSRF bootstrap and account linking only. The runtime composes no community owner, claim, role, configuration, moderation or audit services. The public server directory has no verified ownership model. The official dedicated-server registry is intentionally private and must remain separate.
+
+**Recommendation:** design the owner panel as a separate community control plane, with a verified process-based server claim, browser-specific sign-in, mandatory MFA/step-up for privileged actions, server-scoped RBAC and a typed configuration channel. Start with read-only status and safe configuration; defer remote process control and all community payments until a trusted agent/provider integration and separate policy review exist.
+
+**Verification performed:** direct inspection of `src/api-http-application.ts`, `src/postgres-api-runtime.ts`, `src/session-service.ts`, `src/directory.ts`, `src/dedicated-server-registry.ts`, migration `014`, and architecture documents `018` and `026`; review of official Steam Game Servers documentation and OWASP Authorization/MFA guidance. No owner dashboard, browser OpenID flow, MFA, claim protocol, hosting agent, live server claim or role-based API was implemented or tested.
