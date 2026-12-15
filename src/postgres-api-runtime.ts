@@ -17,6 +17,10 @@ import { createSteamAuthHttpHandler } from "./steam-auth-http-handler.js";
 import { createSteamAuthService } from "./steam-auth-service.js";
 import { SteamTicketVerifier } from "./steam-ticket-verifier.js";
 import { OidcIdTokenVerifier } from "./oidc-id-token-verifier.js";
+import { PostgresMobileAuthChallengeStore } from "./postgres-mobile-auth-challenge-store.js";
+import { PostgresOidcAccountStore } from "./postgres-oidc-account-store.js";
+import { createMobileAuthService } from "./mobile-auth-service.js";
+import { createMobileAuthHttpHandler } from "./mobile-auth-http-handler.js";
 import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
 import { createServiceRequestAuthenticator } from "./service-request-auth.js";
 import { PostgresPlayerAccountIdentityStore } from "./postgres-player-account-identity-store.js";
@@ -122,6 +126,47 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const googleIdTokenVerifier = config.googleIdTokenAudience
     ? new OidcIdTokenVerifier({ provider: "google", audience: config.googleIdTokenAudience })
     : undefined;
+  const mobileAuthChallenges = new PostgresMobileAuthChallengeStore(config.pool);
+  const oidcAccounts = new PostgresOidcAccountStore(config.pool);
+  const appleMobileAuth = appleIdTokenVerifier
+    ? createMobileAuthService({
+        provider: "apple",
+        verifier: appleIdTokenVerifier,
+        challenges: mobileAuthChallenges,
+        accounts: oidcAccounts,
+        sessions,
+      })
+    : undefined;
+  const googleMobileAuth = googleIdTokenVerifier
+    ? createMobileAuthService({
+        provider: "google",
+        verifier: googleIdTokenVerifier,
+        challenges: mobileAuthChallenges,
+        accounts: oidcAccounts,
+        sessions,
+      })
+    : undefined;
+  const mobileAuthAppleHandler = appleMobileAuth
+    ? createMobileAuthHttpHandler({
+        provider: "apple",
+        service: appleMobileAuth,
+        rateLimit: steamAuthRateLimit,
+        allowedOrigins: origins,
+        cookieName,
+        cookieSameSite: config.cookieSameSite,
+      })
+    : undefined;
+  const mobileAuthGoogleHandler = googleMobileAuth
+    ? createMobileAuthHttpHandler({
+        provider: "google",
+        service: googleMobileAuth,
+        rateLimit: steamAuthRateLimit,
+        allowedOrigins: origins,
+        cookieName,
+        cookieSameSite: config.cookieSameSite,
+      })
+    : undefined;
+
   const accountLinking = createAccountIdentityLinkingService({
     store: new PostgresAccountIdentityLinkStore(config.pool),
     platformVerifiers: {
@@ -273,6 +318,8 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
 
   const application = createApiHttpApplication({
     steamAuth: steamAuthHandler,
+    ...(mobileAuthAppleHandler ? { mobileAuthApple: mobileAuthAppleHandler } : {}),
+    ...(mobileAuthGoogleHandler ? { mobileAuthGoogle: mobileAuthGoogleHandler } : {}),
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
     reservationIssue: reservationIssueHandler,
@@ -294,7 +341,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   return {
     server,
     application,
-    services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry },
+    services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
+    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts },
   };
 }
