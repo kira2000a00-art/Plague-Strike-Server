@@ -39,7 +39,7 @@ Current backend retention behavior must be reconciled with the final public Priv
 | Data | Current repository behavior | Release decision still required |
 |---|---|---|
 | Expired/revoked PSZ sessions and token-digest history | Eligible for cleanup 30 days after the latest of idle expiry, absolute expiry or revocation | Configure the external maintenance scheduler and confirm this period in the policy |
-| Account-link and account-unlink challenges | Eligible for cleanup 24 hours after challenge expiry | Confirm the grace period and scheduler |
+| Account-link, account-unlink and Apple/Google login challenges | Eligible for cleanup 24 hours after challenge expiry | Confirm the grace period and scheduler |
 | Authentication/account-link rate-limit windows | Eligible for cleanup after 24 hours | Confirm operational retention |
 | Successful identity link/unlink audit events | No automatic expiry or deletion task | Approve a retention period and lawful purpose before production |
 | Canonical account and linked provider identities | No account-deletion endpoint or automated erasure workflow | Define deletion, unlinking, legal/security exceptions and transaction ordering |
