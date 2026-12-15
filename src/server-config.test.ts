@@ -29,6 +29,7 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.databaseSsl, true);
   assert.equal(config.poolMax, 12);
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
+  assert.deepEqual(config.trustedProxyIps, []);
 });
 
 test("defaults the API listener to loopback unless deployment explicitly overrides it", () => {
@@ -37,6 +38,20 @@ test("defaults the API listener to loopback unless deployment explicitly overrid
   assert.equal(parseServerEnvironment(env).host, "127.0.0.1");
   env.HOST = "0.0.0.0";
   assert.equal(parseServerEnvironment(env).host, "0.0.0.0");
+});
+
+test("parses and normalizes an explicit exact-IP trusted proxy allowlist", () => {
+  const env = validEnv();
+  env.TRUSTED_PROXY_IPS = "10.0.0.10, 2001:0db8::1,10.0.0.10";
+  assert.deepEqual(parseServerEnvironment(env).trustedProxyIps, ["10.0.0.10", "2001:db8::1"]);
+});
+
+test("rejects hostnames and CIDR ranges in the trusted proxy allowlist", () => {
+  const env = validEnv();
+  env.TRUSTED_PROXY_IPS = "proxy.internal";
+  assert.throws(() => parseServerEnvironment(env), /Invalid IP address/);
+  env.TRUSTED_PROXY_IPS = "10.0.0.0/24";
+  assert.throws(() => parseServerEnvironment(env), /Invalid IP address/);
 });
 
 test("requires explicit database TLS choice", () => {
