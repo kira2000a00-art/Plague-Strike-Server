@@ -139,11 +139,28 @@ test("runtime issues a signed grant only after HMAC, Steam verification, account
           server_instance_id: "server-instance-1001",
         }], rowCount: 1 };
       }
-      if (sql.includes("INSERT INTO admission_reservations")) {
-        protectedGrantToken = String(params[7]);
-        return { rows: [{ reservation_id: params[0] }], rowCount: 1 };
-      }
       throw new Error("Unexpected SQL in reservation runtime test: " + sql);
+    },
+    async connect() {
+      return {
+        async query(sql: string, params: unknown[] = []) {
+          if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
+            return { rows: [], rowCount: 0 };
+          }
+          if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1")) {
+            return { rows: [{ status: "allocated", heartbeat_fresh: true }], rowCount: 1 };
+          }
+          if (sql.includes("FROM match_allocations") && sql.includes("allocation_request_id = $1")) {
+            return { rows: [{ allocation_request_id: params[0] }], rowCount: 1 };
+          }
+          if (sql.includes("INSERT INTO admission_reservations")) {
+            protectedGrantToken = String(params[7]);
+            return { rows: [{ reservation_id: params[0] }], rowCount: 1 };
+          }
+          throw new Error("Unexpected client SQL in reservation runtime test: " + sql);
+        },
+        release() {},
+      };
     },
   } as unknown as Pool;
   const runtime = await createPostgresApiRuntime({
