@@ -52,9 +52,9 @@ test("PostgreSQL runtime composes all routes and can start its Node listener", a
   }
 });
 
-test("runtime rejects missing production secrets and non-HTTPS origins", () => {
-  assert.throws(() => createPostgresApiRuntime({ ...config(), csrfSecret: "short" }));
-  assert.throws(() => createPostgresApiRuntime({ ...config(), publicOrigin: "http://api.example" }));
+test("runtime rejects missing production secrets and non-HTTPS origins", async () => {
+  await assert.rejects(() => createPostgresApiRuntime({ ...config(), csrfSecret: "short" }));
+  await assert.rejects(() => createPostgresApiRuntime({ ...config(), publicOrigin: "http://api.example" }));
 });
 
 test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
