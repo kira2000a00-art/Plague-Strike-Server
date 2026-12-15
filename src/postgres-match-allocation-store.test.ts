@@ -58,6 +58,11 @@ test(
           expiresAtSeconds: now + 120,
         };
         assert.deepEqual(await store.createAllocation(command), { status: "created" });
+        const serverState = await pool.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE server_instance_id = $1",
+          [command.serverInstanceId],
+        );
+        assert.equal(serverState.rows[0]?.status, "allocated");
         assert.deepEqual(await store.findActiveAllocation(command.accountId), {
           allocationRequestId: command.allocationRequestId,
           matchId: command.matchId,
@@ -120,6 +125,41 @@ test(
           expiresAtSeconds: now + 120,
         }), { status: "created" });
         assert.equal((await store.findActiveAllocation("psz-account-1"))?.matchId, "match-3");
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "allocation-request-4",
+          accountId: "psz-account-retry",
+          matchId: "match-retry",
+          serverInstanceId: serverIds[0]!,
+          expiresAtSeconds: now + 120,
+        }), { status: "created" });
+      });
+
+      await t.test("reserves one match on a server without exceeding its player capacity", async () => {
+        const serverId = serverIds[7]!;
+        const reservations = await Promise.all(Array.from({ length: 16 }, (_, index) =>
+          store.createAllocation({
+            allocationRequestId: "capacity-allocation-" + index,
+            accountId: "capacity-account-" + index,
+            matchId: "capacity-match",
+            serverInstanceId: serverId,
+            expiresAtSeconds: now + 120,
+          }),
+        ));
+        assert.equal(reservations.filter(result => result.status === "created").length, 16);
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "capacity-allocation-overflow",
+          accountId: "capacity-account-overflow",
+          matchId: "capacity-match",
+          serverInstanceId: serverId,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "capacity-allocation-other-match",
+          accountId: "capacity-account-other-match",
+          matchId: "different-match",
+          serverInstanceId: serverId,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
       });
 
       await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {
@@ -127,13 +167,13 @@ test(
           "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1",
           [serverIds[5]],
         );
-        await store.createAllocation({
+        assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-offline-server",
           accountId: "psz-account-offline",
           matchId: "match-offline",
           serverInstanceId: serverIds[5]!,
           expiresAtSeconds: now + 120,
-        });
+        }), { status: "allocation_conflict" });
         assert.equal(await store.findActiveAllocation("psz-account-offline"), null);
 
         await pool.query(
@@ -141,13 +181,13 @@ test(
           "WHERE server_instance_id = $1",
           [serverIds[6]],
         );
-        await store.createAllocation({
+        assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-stale-server",
           accountId: "psz-account-stale",
           matchId: "match-stale",
           serverInstanceId: serverIds[6]!,
           expiresAtSeconds: now + 120,
-        });
+        }), { status: "allocation_conflict" });
         assert.equal(await store.findActiveAllocation("psz-account-stale"), null);
       });
     } finally {
