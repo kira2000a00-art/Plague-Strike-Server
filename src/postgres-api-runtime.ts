@@ -58,6 +58,7 @@ export interface PostgresApiRuntimeConfig {
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
+  serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: Array<{ keyId: string; serverInstanceId: string; secret: string }>;
   getTrustedClientKey(request: IncomingMessage, socket: Socket): string;
   cookieName?: string;
@@ -181,6 +182,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         authenticator: serviceAuthenticator,
         registry: dedicatedServerRegistry,
         staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
+        provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       })
     : undefined;
   const trustedCommandResolver = createTrustedReservationCommandResolver({
