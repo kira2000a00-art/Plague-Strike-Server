@@ -11,7 +11,7 @@ Status snapshot: 2026-12-15. This document separates repository implementation f
 - Provider-proof-based link and unlink challenges. Unlink is one-use, session-bound and provider-bound; account identity mutations are serialized in PostgreSQL; the final configured Steam/Apple/Google login identity cannot be removed; successful unlink writes an audit event in the same transaction.
 - Invalid provider proof and provider-verifier outage have distinct API responses.
 - Dedicated Server lifecycle control plane, durable provider-operation outbox, standalone worker process and Linux systemd templates.
-- PostgreSQL maintenance CLI with bounded cleanup of expired service nonces, rate-limit buckets, account link/unlink challenges and expired/revoked sessions.
+- PostgreSQL maintenance CLI with bounded cleanup of expired service nonces, rate-limit buckets, Apple/Google first-login challenges, account link/unlink challenges and expired/revoked sessions.
 
 The current server CI validates TypeScript, production build, unit/integration tests and PostgreSQL backup/restore. The latest verified server run at this snapshot passed 287 tests.
 
@@ -40,7 +40,8 @@ Current backend retention behavior must be reconciled with the final public Priv
 | Data | Current repository behavior | Release decision still required |
 |---|---|---|
 | Expired/revoked PSZ sessions and token-digest history | Eligible for cleanup 30 days after the latest of idle expiry, absolute expiry or revocation | Configure the external maintenance scheduler and confirm this period in the policy |
-| Account-link, account-unlink and Apple/Google login challenges | Eligible for cleanup 24 hours after challenge expiry | Confirm the grace period and scheduler |
+| Apple/Google first-login challenges | Five-minute challenge lifetime; stored nonce and challenge state eligible for cleanup 24 hours after expiry | Confirm the grace period and scheduler |
+| Account-link and account-unlink challenges | Eligible for cleanup 24 hours after challenge expiry | Confirm the grace period and scheduler |
 | Authentication/account-link rate-limit windows | Eligible for cleanup after 24 hours | Confirm operational retention |
 | Successful identity link/unlink audit events | No automatic expiry or deletion task | Approve a retention period and lawful purpose before production |
 | Canonical account and linked provider identities | No account-deletion endpoint or automated erasure workflow | Define deletion, unlinking, legal/security exceptions and transaction ordering |
