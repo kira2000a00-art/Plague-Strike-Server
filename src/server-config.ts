@@ -1,6 +1,12 @@
 import { parseTrustedProxyAddresses } from "./trusted-proxy-client-key.js";
 
-export interface DedicatedServerServiceKey {\n  keyId: string;\n  serverInstanceId: string;\n  secret: string;\n}\n\nexport interface ServerEnvironment {
+export interface DedicatedServerServiceKey {
+  keyId: string;
+  serverInstanceId: string;
+  secret: string;
+}
+
+export interface ServerEnvironment {
   databaseUrl: string;
   databaseSsl: boolean;
   databaseSslCa?: string;
@@ -25,7 +31,8 @@ export interface DedicatedServerServiceKey {\n  keyId: string;\n  serverInstance
   admissionTokenEncryptionKey: Uint8Array;
   matchmakerServiceKeyId: string;
   matchmakerServiceSecret: string;
-  serverHeartbeatMaxAgeSeconds: number;\n  dedicatedServerServiceKeys: DedicatedServerServiceKey[];
+  serverHeartbeatMaxAgeSeconds: number;
+  dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
 }
 
@@ -98,7 +105,9 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
-  const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\\n/g, "\n");
+  const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\
+/g, "
+");
   if (!grantPrivateKeyPem.includes("-----BEGIN PRIVATE KEY-----") ||
       !grantPrivateKeyPem.includes("-----END PRIVATE KEY-----")) {
     throw new Error("ADMISSION_GRANT_PRIVATE_KEY_PEM must be an unencrypted PKCS#8 PEM private key.");
