@@ -3,7 +3,7 @@ import test from "node:test";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 
 const token = "pszsrv_" + "A".repeat(43);
-const heartbeat = { sequence: 7, status: "ready", currentPlayers: 4 };
+const heartbeat = { processGeneration: 1, sequence: 7, status: "ready", currentPlayers: 4 };
 const serverInstanceId = "10000000-0000-4000-8000-000000000001";
 
 function request(body: string, authorization = "Bearer " + token, extra: Record<string, string> = {}) {
@@ -66,6 +66,13 @@ test("heartbeat endpoint maps replay, unknown credentials and registry outages s
     registry: { async heartbeat() { return { status: "not_found" }; } },
   });
   assert.equal((await missing(request(JSON.stringify(heartbeat)))).status, 401);
+
+  const stale = createDedicatedServerHeartbeatHttpHandler({
+    registry: { async heartbeat() { return { status: "stale_process" }; } },
+  });
+  const staleResponse = await stale(request(JSON.stringify(heartbeat)));
+  assert.equal(staleResponse.status, 409);
+  assert.deepEqual(await staleResponse.json(), { error: "HEARTBEAT_STALE_PROCESS" });
 
   const unavailable = createDedicatedServerHeartbeatHttpHandler({
     registry: { async heartbeat() { throw new Error("database details must not leak"); } },
