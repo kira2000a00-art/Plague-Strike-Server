@@ -59,7 +59,7 @@ function setup(options: { permissions?: string[] } = {}) {
     registry,
     staleAfterSeconds: 30,
   });
-  function request(path: string, body: unknown, permission?: string) {
+  function request(path: string, body: unknown) {
     const raw = JSON.stringify(body);
     const signed = signer.sign({ method: "POST", path, body: raw });
     return new Request("https://api.example" + path, {
@@ -74,7 +74,7 @@ function setup(options: { permissions?: string[] } = {}) {
       body: raw,
     });
   }
-  return { handler, request, calls };
+  return { handler, request, calls, authenticator };
 }
 
 test("orchestrator registers a provider-created server and receives its heartbeat credential once", async () => {
@@ -164,7 +164,7 @@ test("orchestrator rejects browser requests, malformed registration and extra ac
 test("orchestrator reports safe conflicts and unavailable registry operations", async () => {
   const base = setup();
   const conflictHandler = createDedicatedServerControlHttpHandler({
-    authenticator: (base.handler as unknown as { authenticator: never }).authenticator,
+    authenticator: base.authenticator,
     registry: {
       async provision() { throw new Error("database detail"); },
       async markStale() { throw new Error("database detail"); },
