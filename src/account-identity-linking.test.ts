@@ -88,3 +88,43 @@ test("rejects malformed completion proof before provider verification", async ()
   }));
   assert.equal(calls.length, 0);
 });
+
+
+test("Apple and Google are supported by the account-linking provider contract without changing Steam admission proofs", async () => {
+  for (const provider of ["apple", "google"] as const) {
+    let linkedProvider: string | undefined;
+    const store: AccountIdentityLinkStore = {
+      async createChallenge(challenge) {
+        assert.equal(challenge.provider, provider);
+      },
+      async completeLink(input) {
+        linkedProvider = input.provider;
+        return { status: "linked" };
+      },
+    };
+    const verifier = {
+      provider,
+      async verifyProof(_proof: string) {
+        return { status: "verified" as const, providerSubject: provider + "-subject-123" };
+      },
+    };
+    const service = createAccountIdentityLinkingService({
+      store,
+      platformVerifiers: { [provider]: verifier },
+      now: () => new Date("2026-01-01T00:00:00.000Z"),
+    });
+    const started = await service.start({ accountId, sessionBindingHash, provider });
+    assert.equal(started.provider, provider);
+    assert.equal(started.steamTicketIdentity, null);
+    const completed = await service.finish({
+      accountId,
+      sessionBindingHash,
+      challengeId: started.challengeId,
+      challengeToken: started.challengeToken,
+      provider,
+      platformProof: "signed-provider-id-token",
+    });
+    assert.deepEqual(completed, { status: "linked" });
+    assert.equal(linkedProvider, provider);
+  }
+});
