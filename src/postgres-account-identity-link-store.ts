@@ -15,6 +15,22 @@ export interface LinkedPlatformIdentity {
 export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStore {
   constructor(private readonly pool: Pool) {}
 
+  /** List linked providers without exposing external provider subject identifiers. */
+  async listLinkedIdentities(accountId: string): Promise<Array<{ provider: AccountLinkProvider; linkedAt: string }>> {
+    if (typeof accountId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(accountId)) {
+      throw new TypeError("Invalid account identity lookup.");
+    }
+    const result = await this.pool.query<{ provider: AccountLinkProvider; linked_at: Date | string }>(
+      "SELECT provider, linked_at FROM account_platform_identities " +
+      "WHERE account_id = $1 ORDER BY linked_at ASC, provider ASC",
+      [accountId],
+    );
+    return result.rows.map(row => ({
+      provider: row.provider,
+      linkedAt: new Date(row.linked_at).toISOString(),
+    }));
+  }
+
   /** Resolve a previously linked provider subject from the authenticated PSZ account. */
   async findLinkedIdentity(
     accountId: string,
