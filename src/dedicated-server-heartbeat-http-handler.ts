@@ -5,6 +5,7 @@ import type {
 
 const MAX_BODY_BYTES = 4096;
 const TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
+const PROCESS_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
 
 async function readBoundedBody(request: Request): Promise<Uint8Array | null> {
   if (!request.body) return null;
@@ -62,7 +63,7 @@ function parseHeartbeat(value: unknown): DedicatedServerHeartbeat | null {
 
 export function createDedicatedServerHeartbeatHttpHandler(dependencies: {
   registry: {
-    heartbeat(token: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult>;
+    heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult>;
   };
 }) {
   return async function handleDedicatedServerHeartbeat(request: Request): Promise<Response> {
@@ -74,6 +75,10 @@ export function createDedicatedServerHeartbeatHttpHandler(dependencies: {
     const authorization = request.headers.get("authorization") ?? "";
     const match = /^Bearer (pszsrv_[A-Za-z0-9_-]{43})$/.exec(authorization);
     if (!match || !TOKEN_PATTERN.test(match[1]!)) return json({ error: "SERVER_CREDENTIAL_REQUIRED" }, 401);
+    const processCredential = request.headers.get("x-psz-process-credential");
+    if (!processCredential || !PROCESS_CREDENTIAL_PATTERN.test(processCredential)) {
+      return json({ error: "SERVER_PROCESS_CREDENTIAL_REQUIRED" }, 401);
+    }
 
     const declaredLength = request.headers.get("content-length");
     if (declaredLength !== null &&
@@ -93,7 +98,7 @@ export function createDedicatedServerHeartbeatHttpHandler(dependencies: {
 
     let result: HeartbeatResult;
     try {
-      result = await dependencies.registry.heartbeat(match[1]!, heartbeat);
+      result = await dependencies.registry.heartbeat(match[1]!, processCredential, heartbeat);
     } catch {
       return json({ error: "HEARTBEAT_UNAVAILABLE" }, 503);
     }
