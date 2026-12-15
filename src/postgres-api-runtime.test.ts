@@ -5,7 +5,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import { createPostgresApiRuntime } from "./postgres-api-runtime.js";
 import { createServiceRequestSigner } from "./service-request-auth.js";
-import { createJoseAdmissionGrantVerifier } from "./jose-admission.js";
+import { createJoseAdmissionGrantVerifier, createJoseAdmissionGrantIssuer } from "./jose-admission.js";
 
 const secret = "a-secret-value-that-is-at-least-thirty-two-characters";
 const admissionKeyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -161,4 +161,85 @@ test("runtime issues a signed grant only after HMAC, Steam verification, account
     assert.equal(claims.identity_provider, "steam");
     assert.equal(claims.identity_subject, "76561198000000001");
   }
+});
+
+test("runtime redeems a signed grant only for the Dedicated Server identity bound into it", async () => {
+  const serverInstanceId = "10000000-0000-4000-8000-000000000001";
+  const sqlCalls: string[] = [];
+  const pool = {
+    async query(sql: string) {
+      sqlCalls.push(sql);
+      if (sql.includes("INSERT INTO service_request_nonces")) {
+        return { rows: [{ nonce: "claimed" }], rowCount: 1 };
+      }
+      throw new Error("Unexpected pool query: " + sql);
+    },
+    async connect() {
+      return {
+        async query(sql: string) {
+          sqlCalls.push(sql);
+          if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+          if (sql.includes("UPDATE admission_reservations")) {
+            return { rows: [{ reservation_id: "reservation-runtime-1" }], rowCount: 1 };
+          }
+          if (sql.includes("INSERT INTO consumed_admission_grants")) {
+            return { rows: [], rowCount: 1 };
+          }
+          throw new Error("Unexpected client query: " + sql);
+        },
+        release() {},
+      };
+    },
+  } as unknown as Pool;
+  const runtimeConfig = config();
+  const runtime = await createPostgresApiRuntime({ ...runtimeConfig, pool });
+  const now = Math.floor(Date.now() / 1000);
+  const signer = await createJoseAdmissionGrantIssuer({
+    privateKeyPem: admissionKey,
+    keyId: "admission-v1",
+    issuer: "https://api.example",
+    audience: "psz-dedicated-admission",
+    maxGrantLifetimeSeconds: 90,
+  });
+  const token = await signer.sign({
+    iss: "https://api.example",
+    aud: "psz-dedicated-admission",
+    sub: "psz-account-1001",
+    jti: "grant-runtime-1",
+    iat: now,
+    nbf: now,
+    exp: now + 60,
+    match_id: "match-runtime-1",
+    server_instance_id: serverInstanceId,
+    reservation_id: "reservation-runtime-1",
+    identity_provider: "steam",
+    identity_subject: "76561198000000001",
+    protocol_version: 1,
+  });
+  const path = "/internal/admission/redeem";
+  const body = JSON.stringify({ token });
+  const serviceSigner = createServiceRequestSigner({
+    keyId: "server-v1",
+    secret,
+  });
+  const headers = serviceSigner.sign({ method: "POST", path, body });
+  const response = await runtime.application(new Request("https://api.example" + path, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": headers.keyId,
+      "x-psz-service-timestamp": headers.timestamp,
+      "x-psz-service-nonce": headers.nonce,
+      "x-psz-service-signature": headers.signature,
+    },
+    body,
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    admitted: true,
+    accountId: "psz-account-1001",
+    reservationId: "reservation-runtime-1",
+  });
+  assert.ok(sqlCalls.some(sql => sql.includes("UPDATE admission_reservations")));
+  assert.ok(sqlCalls.some(sql => sql.includes("INSERT INTO consumed_admission_grants")));
 });
