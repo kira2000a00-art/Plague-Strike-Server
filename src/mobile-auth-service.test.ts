@@ -24,7 +24,7 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
         assert.equal(context?.nonce, expectedNonce);
         if (options.proofStatus === "invalid") return { status: "invalid" };
         if (options.proofStatus === "unavailable") return { status: "unavailable" };
-        return { status: "verified", providerSubject: "apple-subject-1" };
+        return { status: "verified", providerSubject: provider + "-subject-1" };
       },
     },
     challenges: {
