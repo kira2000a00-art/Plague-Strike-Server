@@ -12,6 +12,7 @@
 - Steam proof verification and read-only canonical platform identity lookup;
 - active match allocation lookup with Dedicated Server status and heartbeat freshness checks;
 - optional HMAC-authenticated Dedicated Server orchestrator control routes, enabled only by a separate key pair;
+- PostgreSQL-backed provider-operation outbox for durable, leased provider termination work and operator retry of dead letters;
 - ES256 Admission Grant signing and verification, AES-256-GCM encrypted token persistence, and atomic one-time grant consumption;
 - unified Fetch API router and Node.js HTTP listener.
 
@@ -23,7 +24,7 @@ The matchmaker service key receives `reservation:issue` and `match:allocate`. Ea
 
 ## Operational requirements
 
-- Apply migrations 001–015 before starting this runtime. The factory does not run migrations automatically.
+- Apply migrations 001–016 before starting this runtime. The factory does not run migrations automatically.
 - The private route is `POST /internal/reservations`; it rejects browser Origin headers and requires a valid service HMAC signature and nonce.
 - Only Steam is configured for reservation issuance. EOS requests fail closed.
 - Caller owns the PostgreSQL Pool and must implement graceful shutdown.
@@ -31,4 +32,4 @@ The matchmaker service key receives `reservation:issue` and `match:allocate`. Ea
 - Configure the trusted proxy chain before using forwarded client addresses.
 - Store all secrets in a secret manager; never commit them or expose the Steam Publisher API key or admission signing key to clients.
 - The runtime has not been deployed. CI uses test keys and test doubles; no live Steam API credentials, production database, or UE Dedicated Server have been exercised.
-- The orchestrator adapter only records provider-created instances; it does not create or terminate cloud resources. Hosting-provider API integration, external scheduling, secure delivery of returned heartbeat tokens, and UE heartbeat/drain code remain separate integration tasks.
+- The orchestrator adapter records provider-created instances and atomically queues termination work; it does not call cloud APIs. A provider-neutral leased worker contract is implemented, but a concrete hosting-provider adapter, worker supervisor/schedule, secure delivery of heartbeat tokens, and UE heartbeat/drain code remain separate integration tasks.
