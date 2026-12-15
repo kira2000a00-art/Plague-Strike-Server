@@ -13,7 +13,7 @@ The command requires the same explicit `DATABASE_URL` and `DATABASE_SSL=true|fal
 
 Each cleanup table is processed in batches of at most 1,000 rows, up to 100 batches per table per invocation. The server sweep marks at most 1,000 stale instances per invocation and never deletes server registry rows. Live-server heartbeat threshold is SERVER_HEARTBEAT_MAX_AGE_SECONDS (default 30; valid range 5–3600 seconds). Provisioning instances without a heartbeat use the separate SERVER_PROVISIONING_TIMEOUT_SECONDS startup threshold (default 300; valid range 30–3600 seconds), so slow provider startup is not incorrectly treated as a missed heartbeat. PostgreSQL `FOR UPDATE SKIP LOCKED` permits concurrent maintenance workers without blocking each other on the same rows. A later invocation can continue if the batch ceiling is reached.
 
-## Approved retention windows
+## Configured cleanup windows (proposed operational defaults)
 
 | Data | Retention condition | Reason |
 |---|---|---|
