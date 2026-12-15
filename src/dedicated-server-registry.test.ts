@@ -130,8 +130,24 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     await pool.query(
       "UPDATE admission_reservations SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE reservation_id = 'registry-live-reservation'",
     );
-    assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
-    assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
+    const termination = await registry.markTerminated(serverInstanceId);
+    assert.equal(typeof termination, "object");
+    if (typeof termination === "string") throw new Error("Expected durable provider termination operation.");
+    assert.equal(termination.status, "termination_queued");
+    const terminationRetry = await registry.markTerminated(serverInstanceId);
+    assert.deepEqual(terminationRetry, termination);
+    const providerOperations = await pool.query<{
+      operation_id: string; status: string; provider_server_id: string; operation_type: string;
+    }>(
+      "SELECT operation_id, status, provider_server_id, operation_type FROM provider_operations WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.deepEqual(providerOperations.rows[0], {
+      operation_id: termination.operationId,
+      status: "pending",
+      provider_server_id: providerServerId,
+      operation_type: "terminate_server",
+    });
     const lifecycleRows = await pool.query<{ allocation_status: string; reservation_status: string }>(
       "SELECT allocation.status AS allocation_status, reservation.status AS reservation_status " +
       "FROM match_allocations AS allocation INNER JOIN admission_reservations AS reservation " +
