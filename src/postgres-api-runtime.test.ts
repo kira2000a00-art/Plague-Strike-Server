@@ -96,6 +96,13 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(allocation.status, 401);
   assert.deepEqual(await allocation.json(), { error: "SERVICE_AUTH_REQUIRED" });
+  const heartbeat = await runtime.application(new Request("https://api.example/internal/servers/heartbeat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sequence: 1, status: "ready", currentPlayers: 0 }),
+  }));
+  assert.equal(heartbeat.status, 401);
+  assert.deepEqual(await heartbeat.json(), { error: "SERVER_CREDENTIAL_REQUIRED" });
 });
 
 test("runtime issues a signed grant only after HMAC, Steam verification, account lookup and live allocation", async () => {
