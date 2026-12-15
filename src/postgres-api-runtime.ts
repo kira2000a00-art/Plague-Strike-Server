@@ -33,6 +33,7 @@ import { createReservationIssuer } from "./reservation-issuer.js";
 import { createTrustedReservationCommandResolver } from "./trusted-reservation-command.js";
 import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
+import { createPlayerAdmissionHttpHandler } from "./player-admission-http-handler.js";
 import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
@@ -322,7 +323,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     ...(mobileAuthGoogleHandler ? { mobileAuthGoogle: mobileAuthGoogleHandler } : {}),
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
-    reservationIssue: reservationIssueHandler,
+    reservationIssue: reservationIssueHandler,\n    playerAdmissionIssue: playerAdmissionIssueHandler,
     matchAllocation: matchAllocationHandler,
     dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
     dedicatedServerControl: dedicatedServerControlHandler,
