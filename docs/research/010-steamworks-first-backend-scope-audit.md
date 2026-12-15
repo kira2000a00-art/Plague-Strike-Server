@@ -4705,3 +4705,304 @@ Do not mark these as selected or implemented:
 - OWASP Secrets Management Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html
 
 Section status: research/design only. Backend source patterns were inspected; no UE 5.8 Dedicated Server code, Linux image, host policy, credential issuer, workload identity, provider integration, isolation test or compromise simulation has been implemented or executed.
+
+
+## 28. UE 5.8 Gameplay Network Protocol, RPC Abuse and Untrusted Input Security Audit
+
+### 28.1 Scope and evidence boundary
+
+This section defines the security requirements for the future Plague-Strike Zombie UE 5.8 gameplay network protocol between Windows/Android/iOS clients and the authoritative Linux Dedicated Server.
+
+It covers:
+- client-to-server RPC authorization and validation;
+- server authority over gameplay state;
+- semantic replay, spoofing and out-of-order command handling;
+- reliable RPC abuse and per-connection request floods;
+- bounded serialization, arrays, strings, enums and numeric inputs;
+- connection admission, disconnect and resource exhaustion behavior;
+- server-to-client replication confidentiality and relevancy;
+- hostile network testing, fuzzing and profiling.
+
+Repository evidence:
+- The GitHub repository tree contains Node.js backend source, migrations, scripts, tests and one backend CI workflow.
+- It contains no `.uproject`, UE C++ source tree, `.Build.cs`, `.Target.cs`, UE config, gameplay RPC declarations, NetDriver customization or packaged client/server binary.
+- The backend has service-request HMAC authentication with method/path/timestamp/nonce/body digest binding and atomic nonce-store abstraction; the reservation gateway composes that with trusted identity/allocation resolution.
+- The backend's Steam login limiter is a shared PostgreSQL fixed-window limiter with defaults of 20 requests per trusted client key per 60 seconds. This is an HTTP login control, not a gameplay UDP/RPC limiter and must not be described as one.
+- No UE packet, RPC, movement, firing, hit validation, gameplay flood-control or serializer security has been implemented or tested in this repository.
+
+The current evidence therefore supports a requirements/design audit only. It does not establish the exact UE 5.8 runtime defaults, packet limits, serializer behavior or project-level network configuration. Those must be confirmed against the pinned UE 5.8 engine source and the actual PSZ project once available.
+
+### 28.2 Trust model and protocol invariants
+
+The Dedicated Server is authoritative for all gameplay outcomes. A client sends input intent and requests; it does not send authoritative results.
+
+Client-originated information is untrusted, including:
+- claimed position, velocity, acceleration, movement mode, jump state or movement timestamps;
+- claimed weapon, ammo, fire interval, recoil result, projectile origin, hit target, hit bone, damage or penetration result;
+- claimed health, armor, infection state, team, class, inventory, equipment, cooldown or purchase result;
+- claimed objective progress, round state, score, currency, unlock or entitlement;
+- client wall-clock time, latency estimate, packet sequence, actor reference or object identifier;
+- client-reported anti-cheat verdict, report count or evidence summary.
+
+The server must derive or validate every consequential state transition from authoritative state, accepted input, server time and server-owned rules.
+
+Non-negotiable invariants:
+1. A client cannot choose the account, player controller, pawn, weapon owner or server-side actor on whose behalf an action executes.
+2. A client cannot grant itself ownership, authority, possession, team membership, inventory, health, ammo, damage, currency or objective completion.
+3. The server resolves the caller from the actual network connection and actor ownership, then checks gameplay permission and current state.
+4. The server validates action state at execution time, not only when a UI button was pressed or when a client originally requested the action.
+5. Client-provided coordinates and timestamps are hints/inputs subject to server rules, not proof.
+6. Rejected or malformed actions do not partially mutate authoritative state.
+7. Repeated invalid input must have bounded CPU, memory, log and bandwidth cost.
+8. Server-originated replicated state must not disclose secrets or hidden information to clients that are not authorized to receive it.
+
+### 28.3 RPC ownership is routing, not gameplay authorization
+
+Unreal RPC ownership determines where an RPC is routed and whether a remote call is accepted for an actor/connection. It does not prove that the requested gameplay action is legitimate.
+
+For every client-to-server RPC:
+- use a replicated actor/component with a deliberate owning connection;
+- resolve the caller through the server-side connection and actor ownership;
+- reject null, stale, destroyed, wrong-world, wrong-owner or unexpected actor references;
+- validate that the player is connected, authenticated for the match, admitted, not pending removal, and in the correct round/state;
+- validate team, class, life state, stun/freeze/infection state, weapon ownership, equipment ownership and action cooldown as applicable;
+- validate distance, line of sight, server-observed movement and target relevancy where the action requires them;
+- enforce action-specific rate and concurrency limits;
+- ensure that the server's authoritative state transition is atomic or otherwise cannot be partially applied by a rejected request.
+
+Do not treat `HasAuthority()` alone as the full authorization check. It identifies local authority context; it does not establish that the caller owns the requested pawn, has the right item, is close enough, is alive, or is allowed to perform the action.
+
+Server RPC validation macros/functions may provide an additional early rejection hook where supported by the pinned UE 5.8 API, but they are not a replacement for explicit gameplay checks in the server-side implementation. Confirm the exact API behavior and disconnect semantics against UE 5.8 source before adopting it. Do not assume current UE 5.9 documentation proves identical UE 5.8 behavior.
+
+### 28.4 Proposed RPC classification and policy matrix
+
+This is a required design registry, not an implemented RPC inventory. Each actual RPC must be added to a version-controlled registry before implementation and reviewed when its signature or behavior changes.
+
+| RPC/action family | Client sends | Server must verify | Reliability policy candidate |
+|---|---|---|---|
+| Move / look / movement input | bounded input intent, view direction, input sequence | connection-to-pawn ownership, finite/range checks, movement mode, acceleration/speed/air-control envelope, server collision and time step | high-frequency unreliable input with bounded redundancy/sequence handling; never reliable per-frame movement |
+| Jump / crouch / walk / bhop | button state or discrete intent | grounded/airborne state, cooldown/transition rules, stamina or mode constraints if any, server movement simulation | unreliable or input-state replication; no trusted client velocity result |
+| Fire request | weapon action intent, bounded aim data, command sequence | active weapon, ammo, fire mode, cadence, reload state, server-observed muzzle transform, aim limits, team/life state, per-weapon rate | unreliable for high-frequency fire intent where loss is acceptable; server-owned shot result |
+| Reload / switch weapon | slot/action intent | inventory ownership, current weapon state, ammo, transition duration, action cooldown | reliable only for discrete state transition if required; idempotent command semantics |
+| Use item / grenade / mine | item slot and bounded aim/placement intent | ownership, count, cooldown, allowed surface/range, match phase, server placement/collision | discrete reliable command only if required; duplicate command must not consume twice |
+| Interact / objective | target reference and interaction intent | target validity/relevancy, distance, line of sight, team, phase, interaction duration and exclusivity | discrete reliable request with idempotent result |
+| Purchase / equip | catalog item ID and requested slot | server catalog, phase, funds/entitlement, team/class rules, inventory capacity, transaction idempotency | reliable discrete command; server-authoritative transaction |
+| Report / moderation UI | report category and bounded text/evidence references | authenticated account, rate limit, schema, evidence reference ownership | separate HTTPS control-plane API, not gameplay RPC |
+| Cosmetic effects | bounded effect/event intent only when needed | action already approved by server; effect must not mutate gameplay | unreliable, server-originated multicast only where relevant |
+| Match/session control | no client authority | backend/server control-plane identity and allocation | never exposed as a player gameplay RPC |
+
+Reliability must be selected by semantics, not by convenience. Epic's surfaced RPC documentation explains that reliable calls are resent/ordered and consume additional bandwidth; unreliable calls may be dropped and do not guarantee order. Excessive reliable traffic can therefore create head-of-line pressure and bandwidth amplification. The exact UE 5.8 implementation and limits still require source verification.
+
+### 28.5 Movement protocol and intended skill mechanics
+
+PSZ intentionally plans CS-like manual bunny hopping, air strafing, long-jump skill, crouch and quiet-walk behavior. Anti-cheat validation must preserve these mechanics rather than imposing generic shooter assumptions.
+
+The client may send bounded movement input, view direction and input sequence. It must not dictate authoritative position, velocity, acceleration, jump impulse, friction, air control or landing outcome.
+
+The server must:
+- simulate or validate movement using the authoritative movement rules and server time step;
+- define explicit movement envelopes for ground speed, air acceleration, friction, jump transitions, crouch, walk and long-jump mechanics;
+- account for legitimate latency, jitter, packet loss, correction and clock drift;
+- distinguish a legal skillful movement sequence from impossible acceleration, teleportation, collision bypass, speed injection or repeated state transitions;
+- validate collision against server world geometry and server-known movement mode;
+- keep any client prediction/reconciliation state separate from authoritative server state;
+- avoid trusting client-supplied frame delta or wall-clock timestamps to extend movement allowances;
+- record bounded diagnostic samples for review without turning one outlier into an automatic global ban.
+
+Movement envelopes must be derived from the actual tuned PSZ movement model and tested across PC/mobile input profiles. No numerical speed, acceleration, tolerance or ping threshold is selected in this research section.
+
+### 28.6 Shooting, hit claims and combat RPCs
+
+The client may communicate a fire action and bounded aim/input intent. The server decides whether a shot exists and what it does.
+
+Server-side validation should cover:
+- weapon ownership and current active slot;
+- ammo, reload, cooldown, fire mode and round state;
+- legal fire cadence using server time and weapon configuration;
+- muzzle/eye origin derived from authoritative character/weapon state, with explicitly bounded client view/aim contribution;
+- aim direction normalization and finite numeric values;
+- line-of-sight, collision, range, team and target eligibility;
+- server-side hit detection or a carefully bounded server rewind/lag-compensation model;
+- penetration material, weapon penetration parameters and remaining penetration budget;
+- damage, armor, infection, knockback and kill attribution.
+
+Never accept a client-provided `HitResult`, target health, damage amount, penetration outcome, kill flag or ammo decrement as authoritative. A client may send an aim ray or shot sequence as an input; the server independently resolves the result.
+
+If server rewind is later implemented, it must use server-recorded history with bounded rewind window and validated command timing. Do not let the client choose arbitrary historical timestamps or rewind another player beyond the server's policy. The rewind window and interpolation policy remain open until latency testing and combat design establish them.
+
+### 28.7 Semantic replay, duplicate commands and out-of-order input
+
+The underlying transport may provide packet sequencing/reliability behavior, but application actions still need semantic idempotency where duplicate execution would change game state.
+
+Required controls:
+- use server-issued match/session context and the actual owning connection;
+- use bounded per-connection command sequence numbers for discrete state-changing actions where duplicate/reorder handling matters;
+- bind a command to the active match, player connection generation and relevant actor/weapon state;
+- reject stale, future-out-of-window, duplicate or cross-session commands;
+- reset command state safely when a connection reconnects or a new match/possession generation begins;
+- make purchases, item consumption, reload transitions, objective interactions and reservation/admission effects idempotent;
+- never use a client-generated sequence number as authentication or identity proof;
+- do not implement an unnecessary second cryptographic packet protocol on top of Unreal's transport without a documented threat model. Application sequence numbers are for semantic freshness/idempotency, not a replacement for transport security.
+
+### 28.8 Flood, spam and resource-exhaustion controls
+
+Use multiple layers:
+- provider/edge UDP DDoS protection and firewalling for volumetric traffic;
+- connection admission limits before expensive gameplay initialization;
+- per-IP and per-connection handshake/connection attempt budgets;
+- per-connection and per-RPC-family token buckets or leaky buckets with burst and sustained rates;
+- separate budgets for cheap input updates, expensive traces/physics, inventory transactions and server-to-client effects;
+- global server CPU/time budgets for network-driven gameplay work;
+- bounded concurrent asynchronous operations and bounded queues;
+- packet/connection idle timeouts and maximum connections appropriate to the actual match size;
+- disconnect or temporary quarantine for sustained abusive rates, with escalation based on repeated behavior and context;
+- structured, sampled security telemetry with rate-limited logs to avoid log-amplification attacks.
+
+Do not use a single global limit for all RPCs. Movement and view input are high-frequency by design; purchase, equip, report and objective requests are low-frequency state transitions. Each family needs a separate budget based on measured legitimate behavior.
+
+Reliable RPCs should be reserved for low-frequency transitions that require delivery. Do not make every movement, aim, fire, cosmetic or telemetry update reliable. Repeated reliable RPC abuse must be bounded and tested because retransmission and ordering can increase pressure on the connection and server.
+
+The current backend's PostgreSQL HTTP rate limiter does not protect the UE UDP gameplay path. Gameplay flood protection must be implemented at the hosting/network edge and in the UE server connection/RPC processing path.
+
+### 28.9 Bounded serialization and hostile payload handling
+
+Every network-exposed structure must have a documented maximum:
+- array and collection lengths;
+- string and text byte lengths;
+- enum values and bitfields;
+- nested object depth/number of references;
+- numeric ranges and finite-value requirements;
+- number of actors/objects referenced per command;
+- custom payload size and parsing work;
+- number of outstanding requests per connection.
+
+Rules:
+- reject NaN, positive/negative infinity, overflow, invalid normalization and out-of-range numeric values before physics or gameplay calculations;
+- validate enums against an explicit allowlist; never use an arbitrary integer as an unchecked enum;
+- bound strings by encoded byte length as well as character count, and avoid accepting arbitrary paths, URLs or executable content in gameplay messages;
+- bound dynamic arrays before allocation/iteration; reject oversized collections instead of truncating them silently where truncation could change meaning;
+- avoid expensive object lookup, disk I/O, database calls or synchronous asset loading directly from an untrusted RPC;
+- use stable server-owned identifiers or validated object references; verify that the referenced object belongs to the current world/match and is relevant/authorized for the caller;
+- keep custom serialization deterministic, versioned and fuzz-tested;
+- never serialize secret credentials, private keys, session tokens, internal admin metadata or hidden player data into replicated properties.
+
+Do not invent packet-size constants here. Determine safe limits from UE 5.8 transport/packet-handler source, actual PSZ payload design, MTU/fragmentation behavior and provider network tests. Add project-specific limits explicitly and verify them under packet loss and fragmentation conditions.
+
+### 28.10 Replication confidentiality and information exposure
+
+Server authority prevents clients from changing the true state, but replication can still leak information.
+
+- Use owner-only replication conditions for private inventory, account-linked state and owner-specific action results.
+- Use relevancy, team/phase visibility and dormancy intentionally for players, infected, weapons, mines, objectives and hidden entities.
+- Do not replicate hidden enemy positions, hidden equipment, spectator-only information or moderator/admin metadata to unauthorized clients and rely on the UI to hide it.
+- Avoid putting secret or private values in replicated structs, actor names, debug strings, RPC payloads, error text or client-readable logs.
+- Treat NetMulticast as a fan-out mechanism, not a trust boundary. Only the server should originate gameplay-relevant multicast effects, and clients must not be able to turn cosmetic events into authoritative state changes.
+- Review owner changes, possession changes, actor destruction, reconnect and spectator transitions for stale ownership/relevancy leaks.
+- Add tests that inspect actual client-visible replicated state, not only whether the UI displays the correct result.
+
+### 28.11 Iris and replication-system selection
+
+Epic's UE 5.8 documentation identifies Iris as an opt-in replication system that coexists with the existing replication system; it describes server-authoritative replication and the Iris filtering, prioritization and serialization components.
+
+This audit does not select Iris as a security feature. Iris is a replication architecture/performance option, not a substitute for server-side gameplay authorization, bounded input validation, RPC rate limiting or transport-edge DDoS controls.
+
+For PSZ:
+- prototype the baseline replication system first unless a measured requirement justifies Iris;
+- if Iris is evaluated, compare identical gameplay/security test cases on the legacy and Iris paths;
+- verify actor ownership, RPC behavior, filtering/relevancy, serializer behavior, subobjects, dormancy, reconnect and bandwidth under UE 5.8;
+- keep security policy in gameplay/server code and test it independently of the selected replication backend;
+- do not enable an experimental/opt-in replication path in production solely on a general performance claim.
+
+No replication-system selection is made in this audit.
+
+### 28.12 Abuse telemetry, disconnect policy and false-positive safeguards
+
+Record security-relevant events with bounded, privacy-minimized fields:
+- connection/session generation and pseudonymous account reference;
+- RPC family and server-side rejection reason code;
+- server tick/time and relevant authoritative state;
+- rate bucket state and whether the request was malformed, unauthorized, stale or out of budget;
+- a limited diagnostic context sufficient to reproduce the event.
+
+Do not log every packet or dump raw payloads. Logs must be sampled/rate-limited, access-controlled and follow the privacy/retention requirements from the earlier privacy audit.
+
+Suggested response tiers:
+- malformed payload, invalid enum, non-finite number or impossible object reference: reject without state mutation; increment bounded counters;
+- isolated out-of-state action: reject and record low-severity telemetry;
+- sustained RPC-family flood: apply per-connection throttling and, if continued, disconnect;
+- repeated exploit pattern with corroborating server evidence: preserve bounded evidence for human review and sanctions policy;
+- confirmed compromise or active server-impacting exploit: contain the connection/instance under incident policy.
+
+Do not issue a permanent/global sanction solely because of one rejected RPC, one high-ping correction, one packet-loss burst or one statistical anomaly. Preserve appeal and review requirements from section 23.
+
+### 28.13 Required test and fuzz matrix
+
+Protocol authorization:
+- invoke each Server RPC from a non-owning connection;
+- invoke against another player's pawn, weapon, inventory, objective or actor;
+- invoke after death, disconnect, possession change, round transition and actor destruction;
+- invoke while frozen, infected, spectating, stunned or otherwise in a disallowed state;
+- attempt client-originated NetMulticast/authority-only state changes;
+- verify rejected requests leave all authoritative state unchanged.
+
+Movement/combat:
+- test legal manual bhop, air-strafing, long-jump, crouch and walk at low/high latency;
+- test impossible acceleration, teleport, collision bypass, invalid movement mode and forged time steps;
+- replay fire/reload/switch/use commands;
+- test fire cadence, empty ammo, reload interruption, invalid weapon ownership, invalid aim values and forged hit claims;
+- test target/team/range/line-of-sight and penetration boundaries;
+- verify server rewind cannot be selected or extended arbitrarily by a client.
+
+Protocol robustness:
+- malformed/truncated/oversized payloads;
+- NaN/infinity/extreme integer values;
+- invalid enum values, huge arrays, long strings, nested/duplicate references;
+- duplicate, stale, future and reordered command sequences;
+- connection churn, reconnect and stale session-generation messages;
+- packet duplication, loss, reordering, jitter and fragmentation;
+- fuzz custom serializers and every custom payload parser.
+
+Flood/resource controls:
+- sustained and burst RPC floods by family;
+- mixed low-cost and expensive requests;
+- reliable RPC saturation;
+- connection/handshake flood and slow-client behavior;
+- server CPU, memory, queue depth, packet rate, bandwidth and tick-time under attack;
+- verify one abusive connection cannot starve all other players or the match simulation;
+- verify rate-limit counters and logs themselves cannot become an amplification vector.
+
+Replication confidentiality:
+- verify hidden enemy, team-only, owner-only, spectator and moderator data are not present in unauthorized client state;
+- inspect actor relevancy and ownership transitions during reconnect, possession and death;
+- verify no credentials or private data appear in packet captures, replicated properties or client logs.
+
+### 28.14 Implementation sequence and acceptance gates
+
+1. Pin UE 5.8 source/toolchain and create the actual PSZ C++ project with Dedicated Server target.
+2. Create a version-controlled RPC registry with function owner, direction, payload schema, reliability, permission checks, state checks, rate budget, response behavior and tests.
+3. Implement the server-side validation layer and shared bounded input validators.
+4. Implement authoritative movement and combat commands; test PSZ's intended movement skill envelope before anti-cheat thresholds are finalized.
+5. Add per-connection/per-RPC-family rate budgets and bounded telemetry.
+6. Add application-level idempotency/sequence handling only for discrete actions where it is required.
+7. Audit replication conditions and information disclosure for every replicated gameplay object.
+8. Add custom serializer fuzz tests and hostile network automation.
+9. Profile representative matches with Networking Insights/Network Profiler and validate CPU/bandwidth budgets.
+10. Run network emulation with loss, duplication, reordering, jitter and high latency; repeat on Windows, Android, iOS and Linux Dedicated Server.
+11. Run external security review and record all accepted/rejected findings before production.
+
+Production gate: no critical/high unmitigated RPC authorization, parser, replay, resource-exhaustion or replication-confidentiality finding; no gameplay action accepted solely on client authority; no test result inferred from documentation alone.
+
+### 28.15 Official references and version notes
+
+- Epic Games, Introduction to Iris in Unreal Engine 5.8: https://dev.epicgames.com/documentation/unreal-engine/introduction-to-iris-in-unreal-engine
+  - This surfaced source is explicitly versioned UE 5.8 and supports the limited claims that Iris is opt-in/coexists with legacy replication and describes server-authoritative replication architecture.
+- Epic Games, Remote Procedure Calls (currently surfaced UE 5.9): https://dev.epicgames.com/documentation/en-us/unreal-engine/remote-procedure-calls-in-unreal-engine
+  - Used for general RPC ownership/routing and reliable/unreliable concepts only. Exact UE 5.8 API and validation behavior must be confirmed against the pinned engine source before implementation.
+- Epic Games, Network Emulation (currently surfaced UE 5.9): https://dev.epicgames.com/documentation/en-us/unreal-engine/using-network-emulation-in-unreal-engine
+  - Documents lag, loss, duplication, reordering and jitter simulation; the listed severe test profile is a test recommendation, not a PSZ production network threshold.
+- Epic Games, Network Profiler (currently surfaced UE 5.9): https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-network-profiler-in-unreal-engine
+  - Documents runtime capture and per-actor/property/RPC bandwidth analysis.
+- Epic Games, Testing and Debugging Networked Games (currently surfaced UE 5.9): https://dev.epicgames.com/documentation/en-us/unreal-engine/testing-and-debugging-networked-games-in-unreal-engine
+- OWASP Denial of Service Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html
+
+Section status: research/design only. No UE 5.8 gameplay RPC, packet handler, serializer, movement validator, combat validator, RPC limiter, Iris configuration or cross-platform network test has been implemented or executed.
