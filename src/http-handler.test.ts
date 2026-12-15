@@ -86,3 +86,31 @@ test("non-GET requests are rejected", async () => {
 
   assert.equal(response.status, 405);
 });
+
+
+test("storage read failures return HTTP 503 without exposing internals", async () => {
+  const handler = createDirectoryHandler({
+    getSnapshot: async () => {
+      throw new Error("private filesystem path");
+    },
+  });
+  const response = await handler(new Request("https://directory.example/v1/servers"));
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: string; message: string };
+  assert.equal(body.error, "DIRECTORY_STORAGE_UNAVAILABLE");
+  assert.equal(body.message.includes("private filesystem path"), false);
+});
+
+test("status route handles storage read failures without exposing internals", async () => {
+  const handler = createDirectoryHandler({
+    getSnapshot: async () => {
+      throw new Error("private filesystem path");
+    },
+  });
+  const response = await handler(new Request(
+    "https://directory.example/v1/servers/status",
+  ));
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: string };
+  assert.equal(body.error, "DIRECTORY_STORAGE_UNAVAILABLE");
+});
