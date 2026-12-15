@@ -49,13 +49,15 @@ export async function processProviderOperationBatch(input: {
   operationTimeoutMs?: number;
 }): Promise<ProviderOperationBatchResult> {
   const operationTimeoutMs = input.operationTimeoutMs ?? 60_000;
-  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1_000 || operationTimeoutMs > 300_000) {
-    throw new TypeError("operationTimeoutMs must be from 1000 to 300000.");
+  const leaseSeconds = input.leaseSeconds ?? 120;
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1_000 || operationTimeoutMs > 300_000 ||
+      !Number.isSafeInteger(leaseSeconds) || leaseSeconds < Math.ceil(operationTimeoutMs / 1_000) + 10 || leaseSeconds > 900) {
+    throw new TypeError("Provider operation timeout and lease bounds are invalid.");
   }
   const operations: ClaimedProviderOperation[] = await input.store.claim({
     workerId: input.workerId,
     ...(input.limit === undefined ? {} : { limit: input.limit }),
-    ...(input.leaseSeconds === undefined ? {} : { leaseSeconds: input.leaseSeconds }),
+    leaseSeconds,
   });
   const result: ProviderOperationBatchResult = {
     claimed: operations.length,
