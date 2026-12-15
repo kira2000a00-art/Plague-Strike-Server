@@ -17,11 +17,16 @@ Do not describe account deletion as automated or fully implemented until the ser
 
 ### Apple App Store
 
-Apple App Review Guideline 5.1.1(v) states that apps supporting account creation must offer account deletion within the app. The option should be easy to find. Apple's guidance also states that an app using Sign in with Apple must use the Sign in with Apple REST API to revoke user tokens when deleting the account. Deactivation or temporary suspension alone is not account deletion.
+Apple App Review Guideline 5.1.1(v) requires apps that support account creation to let users initiate account deletion from within the app. The option must be easy to find. If the user must finish deletion on a website, the app must link directly to the page where deletion can be completed.
+
+Apple's current FAQ is stricter than an email-only support flow: apps outside highly regulated industries should not require users to send an email, make a phone call, or use chat support to complete deletion. Therefore the current PSZ mailto-based page is not a sufficient iOS deletion flow. The iOS client needs an authenticated deletion flow or a direct web completion path that meets Apple's guidance.
+
+For Sign in with Apple, securely retain the authorization credentials needed for future revocation and use Apple's server-side revocation endpoint as part of deletion. Apple's TN3194 explains that if a valid refresh token, access token or authorization code is unavailable, the developer must still fulfill the app-account deletion request and follow Apple's documented manual-revocation fallback. The current PSZ backend does not persist Apple refresh/access credentials and has no revocation integration; this remains a release blocker if Sign in with Apple is used.
 
 Official sources:
-- App Review Guidelines, section 5.1.1(v): https://developer.apple.com/app-store/review/guidelines/
-- Apple Developer account-deletion guidance: https://developer.apple.com/news/?id=12m75xbj
+- App Review Guideline 5.1.1(v), including the account-deletion FAQ: https://developer.apple.com/app-store/review/guidelines/
+- Apple Human Interface Guidelines — Managing accounts: https://developer.apple.com/design/human-interface-guidelines/managing-accounts
+- Apple Technical Note TN3194 — Handling account deletions and revoking tokens for Sign in with Apple: https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple
 
 ### Google Play
 
@@ -29,7 +34,7 @@ If the app enables account creation, Google Play requires both:
 1. An in-app path to delete the app account and associated data.
 2. An external web resource where users can request account and associated-data deletion.
 
-Google's FAQ says the in-app path may be a link that takes the user to the external account-deletion web resource; the user does not necessarily have to complete every deletion step solely inside the app. The external resource may use an appropriate support/request flow, but it must let the user initiate deletion and must be accessible without reinstalling the app. Google also requires deletion of associated user data, subject to legitimate retention exceptions that are disclosed.
+Google's FAQ explicitly allows an in-app link to the external account-deletion web resource. It also lists a customer-service email or a form as acceptable ways for the external resource to let a user submit a deletion request. The resource must load, be relevant and prominent, identify the app/developer, and let the user initiate deletion without reinstalling the app. Google also requires deletion of associated user data, subject to legitimate retention exceptions that are disclosed. The current PSZ email-preparation page can serve as a proposed Google Play external request channel only after its public availability and request path are verified; it does not mean data are actually deleted.
 
 Official sources:
 - Understanding Google Play's app account deletion requirements: https://support.google.com/googleplay/android-developer/answer/13327111
