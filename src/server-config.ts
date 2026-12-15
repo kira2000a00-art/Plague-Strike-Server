@@ -17,6 +17,8 @@ export interface ServerEnvironment {
   trustedProxyIps: string[];
   steamPublisherApiKey: string;
   steamAppId: number;
+  appleIdTokenAudience?: string;
+  googleIdTokenAudience?: string;
   sessionBindingPepper: string;
   csrfSecret: string;
   steamRateLimitPepper: string;
@@ -106,6 +108,16 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
 
   const trustedProxyIps = parseTrustedProxyAddresses(env.TRUSTED_PROXY_IPS);
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
+  const appleIdTokenAudience = env.APPLE_ID_TOKEN_AUDIENCE?.trim() || undefined;
+  const googleIdTokenAudience = env.GOOGLE_ID_TOKEN_AUDIENCE?.trim() || undefined;
+  for (const [name, value] of [
+    ["APPLE_ID_TOKEN_AUDIENCE", appleIdTokenAudience],
+    ["GOOGLE_ID_TOKEN_AUDIENCE", googleIdTokenAudience],
+  ] as const) {
+    if (value !== undefined && (value.length > 512 || /\\s/.test(value))) {
+      throw new Error(`${name} must be a non-empty client ID without whitespace and at most 512 characters.`);
+    }
+  }
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
   const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\\n/g, "\n");
@@ -176,6 +188,8 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     trustedProxyIps,
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
     steamAppId,
+    ...(appleIdTokenAudience ? { appleIdTokenAudience } : {}),
+    ...(googleIdTokenAudience ? { googleIdTokenAudience } : {}),
     sessionBindingPepper: secret(env, "SESSION_BINDING_PEPPER"),
     csrfSecret: secret(env, "CSRF_SECRET"),
     steamRateLimitPepper: secret(env, "STEAM_RATE_LIMIT_PEPPER"),
