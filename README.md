@@ -57,6 +57,8 @@ Initial backend foundation for the community dedicated-server browser.
 - `docs/architecture/007-authenticated-reservation-issue-gateway.md`: private reservation route, signed service request, Steam proof verification, and deployment boundaries.
 - `docs/architecture/027-reservation-issuance-runtime-integration.md`: runtime wiring, required deployment secrets, exact request contract, and remaining Dedicated Server redemption work.
 - `docs/architecture/028-dedicated-server-admission-redemption.md`: per-server HMAC identities, server-bound grant verification, one-time PostgreSQL consumption, and deployment requirements.
+- `docs/architecture/029-atomic-server-bound-player-allocation.md` and `030-internal-match-allocation-endpoint.md`: atomic server selection, complete-roster allocation, idempotent retries, and private matchmaker route.
+- `docs/architecture/031-dedicated-server-heartbeat-http-adapter.md` and `032-dedicated-server-orchestrator-control-plane.md`: authenticated heartbeat, isolated orchestrator control, stale reconciliation, draining, guarded termination, and provider-integration boundaries.
 - `src/service-request-auth.ts`: HMAC-SHA-256 backend request signer/authenticator with timestamp checks, per-principal permissions, constant-time signature comparison, and nonce replay protection.
 - `src/postgres-service-request-nonce-store.ts`: shared PostgreSQL atomic nonce store for replay protection across backend instances.
 - `migrations/003_service_request_nonces.sql`: replay-protection nonce table.
