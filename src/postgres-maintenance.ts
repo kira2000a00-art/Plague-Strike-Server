@@ -66,43 +66,52 @@ const TASKS = [
 
 export interface DedicatedServerMaintenancePlan {
   staleAfterSeconds: number;
+  provisioningTimeoutSeconds: number;
   eligibleServers: string;
 }
 export interface DedicatedServerMaintenanceResult {
   markedOffline: number;
 }
 
-function validateHeartbeatAge(staleAfterSeconds: number): void {
+function validateServerTimeouts(staleAfterSeconds: number, provisioningTimeoutSeconds: number): void {
   if (!Number.isSafeInteger(staleAfterSeconds) || staleAfterSeconds < 5 || staleAfterSeconds > 3600) {
     throw new TypeError("staleAfterSeconds must be from 5 to 3600.");
   }
+  if (!Number.isSafeInteger(provisioningTimeoutSeconds) ||
+      provisioningTimeoutSeconds < 30 || provisioningTimeoutSeconds > 3600) {
+    throw new TypeError("provisioningTimeoutSeconds must be from 30 to 3600.");
+  }
 }
 
-/** Preview servers that will be marked offline by the next bounded stale sweep. */
+/** Preview live servers by heartbeat age and provisioning instances by startup age. */
 export async function inspectDedicatedServerMaintenance(
   pool: Pool,
   staleAfterSeconds = 30,
+  provisioningTimeoutSeconds = 300,
 ): Promise<DedicatedServerMaintenancePlan> {
-  validateHeartbeatAge(staleAfterSeconds);
+  validateServerTimeouts(staleAfterSeconds, provisioningTimeoutSeconds);
   const result = await pool.query<{ count: string }>(
     "SELECT COUNT(*)::text AS count FROM server_instances " +
-    "WHERE status IN ('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'draining') " +
-    "AND COALESCE(last_heartbeat_at, created_at) < clock_timestamp() - ($1 * INTERVAL '1 second')",
-    [staleAfterSeconds],
+    "WHERE (status IN ('starting', 'ready', 'allocated', 'in_match', 'draining', 'unhealthy') " +
+    "AND (last_heartbeat_at IS NULL OR last_heartbeat_at < clock_timestamp() - ($1 * INTERVAL '1 second'))) " +
+    "OR (status = 'provisioning' AND created_at < clock_timestamp() - ($2 * INTERVAL '1 second'))",
+    [staleAfterSeconds, provisioningTimeoutSeconds],
   );
-  return { staleAfterSeconds, eligibleServers: result.rows[0]?.count ?? "0" };
+  return { staleAfterSeconds, provisioningTimeoutSeconds, eligibleServers: result.rows[0]?.count ?? "0" };
 }
 
 /** Mark stale instances offline without deleting their provider or audit records. */
 export async function runDedicatedServerMaintenance(
   pool: Pool,
-  options: { staleAfterSeconds?: number; limit?: number } = {},
+  options: { staleAfterSeconds?: number; provisioningTimeoutSeconds?: number; limit?: number } = {},
 ): Promise<DedicatedServerMaintenanceResult> {
   const staleAfterSeconds = options.staleAfterSeconds ?? 30;
-  validateHeartbeatAge(staleAfterSeconds);
+  const provisioningTimeoutSeconds = options.provisioningTimeoutSeconds ?? 300;
+  validateServerTimeouts(staleAfterSeconds, provisioningTimeoutSeconds);
   const registry = new PostgresDedicatedServerRegistry(pool);
   const markedOffline = await registry.markStale({
     staleAfterSeconds,
+    provisioningTimeoutSeconds,
     limit: options.limit ?? 1000,
   });
   return { markedOffline };
