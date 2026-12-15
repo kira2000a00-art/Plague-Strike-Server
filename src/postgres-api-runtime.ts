@@ -31,6 +31,7 @@ import { createReservationIssueHttpHandler } from "./reservation-issue-http-hand
 import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
+import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -54,6 +55,8 @@ export interface PostgresApiRuntimeConfig {
   admissionTokenEncryptionKey: Uint8Array;
   matchmakerServiceKeyId: string;
   matchmakerServiceSecret: string;
+  serverOrchestratorServiceKeyId?: string;
+  serverOrchestratorServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
   dedicatedServerServiceKeys: Array<{ keyId: string; serverInstanceId: string; secret: string }>;
   getTrustedClientKey(request: IncomingMessage, socket: Socket): string;
@@ -121,6 +124,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
+  const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
+    ? createDedicatedServerControlHttpHandler({
+        authenticator: serviceAuthenticator,
+        registry: dedicatedServerRegistry,
+        staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
+      })
+    : undefined;
   const platformIdentityStore = new PostgresPlayerAccountIdentityStore(config.pool);
   const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
   const grantSigner = await createJoseAdmissionGrantIssuer({
@@ -139,6 +149,9 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     grantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
     protocolVersion: config.admissionProtocolVersion,
   });
+  if (Boolean(config.serverOrchestratorServiceKeyId) !== Boolean(config.serverOrchestratorServiceSecret)) {
+    throw new TypeError("Server orchestrator service key ID and secret must be configured together.");
+  }
   const serviceKeys: Record<string, { secret: string; principalId: string; permissions: string[] }> = {
     [config.matchmakerServiceKeyId]: {
       secret: config.matchmakerServiceSecret,
@@ -146,6 +159,16 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
       permissions: ["reservation:issue", "match:allocate"],
     },
   };
+  if (config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret) {
+    if (Object.hasOwn(serviceKeys, config.serverOrchestratorServiceKeyId)) {
+      throw new TypeError("Server orchestrator service key ID must be unique.");
+    }
+    serviceKeys[config.serverOrchestratorServiceKeyId] = {
+      secret: config.serverOrchestratorServiceSecret,
+      principalId: "server-orchestrator",
+      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate"],
+    };
+  }
   for (const serverKey of config.dedicatedServerServiceKeys) {
     if (Object.hasOwn(serviceKeys, serverKey.keyId)) {
       throw new TypeError("Dedicated Server service key IDs must be unique.");
@@ -230,6 +253,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     reservationIssue: reservationIssueHandler,
     matchAllocation: matchAllocationHandler,
     dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
+    dedicatedServerControl: dedicatedServerControlHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     authenticate,
     csrf,
