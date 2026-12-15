@@ -169,6 +169,7 @@ test(
           allocationRequestId: "allocation-request-3",
           matchId: "match-3",
           serverInstanceId: serverIds[2],
+          serverProcessGeneration: 1,
         });
       });
 
