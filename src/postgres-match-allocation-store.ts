@@ -82,13 +82,44 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + matchId],
       );
-      const existingMatch = await client.query(
-        "SELECT 1 FROM match_allocations WHERE match_id = $1 LIMIT 1",
+      const existingMatch = await client.query<{
+        allocation_request_id: string;
+        account_id: string;
+        server_instance_id: string;
+        status: string;
+        expires_at_seconds: string;
+        is_active: boolean;
+      }>(
+        "SELECT allocation_request_id, account_id, server_instance_id, status, " +
+        "EXTRACT(EPOCH FROM expires_at)::bigint::text AS expires_at_seconds, " +
+        "(expires_at > clock_timestamp()) AS is_active " +
+        "FROM match_allocations WHERE match_id = $1",
         [matchId],
       );
-      if (existingMatch.rowCount !== 0) {
-        await client.query("ROLLBACK");
+      if (existingMatch.rows.length > 0) {
+        const first = existingMatch.rows[0]!;
+        const existingByAccount = new Map(existingMatch.rows.map(row =>
+          [row.account_id, row.allocation_request_id]));
+        const sameRoster = existingMatch.rows.length === accountIds.length &&
+          accountIds.every((accountId, index) =>
+            existingByAccount.get(accountId) === allocationRequestIds[index]);
+        const exactRetry = sameRoster &&
+          existingMatch.rows.every(row =>
+            row.server_instance_id === first.server_instance_id &&
+            row.status === "allocated" && row.is_active === true &&
+            row.expires_at_seconds === String(expiresAtSeconds));
+        await client.query("COMMIT");
         transactionOpen = false;
+        if (exactRetry) {
+          return {
+            status: "allocated",
+            serverInstanceId: first.server_instance_id,
+            allocations: accountIds.map((accountId, index) => ({
+              accountId,
+              allocationRequestId: allocationRequestIds[index]!,
+            })),
+          };
+        }
         return { status: "allocation_conflict" };
       }
       const expiry = await client.query<{ expiry_future: boolean }>(
