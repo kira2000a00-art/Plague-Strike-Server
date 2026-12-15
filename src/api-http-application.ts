@@ -9,6 +9,7 @@ export interface ApiHttpApplicationDependencies {
   sessions(request: Request): Promise<Response>;
   accountLinks(request: Request): Promise<Response>;
   reservationIssue?(request: Request): Promise<Response>;
+  playerAdmissionIssue?(request: Request): Promise<Response>;
   matchAllocation?(request: Request): Promise<Response>;
   dedicatedServerHeartbeat?(request: Request): Promise<Response>;
   dedicatedServerControl?(request: Request): Promise<Response>;
@@ -151,6 +152,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     if (url.pathname === "/internal/admission/redeem") {
       if (!dependencies.dedicatedServerAdmission) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.dedicatedServerAdmission(request));
+    }
+
+    if (url.pathname === "/v1/admission/grant") {
+      if (!dependencies.playerAdmissionIssue) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.playerAdmissionIssue(request));
     }
 
     if (url.pathname === "/internal/reservations") {
