@@ -36,13 +36,13 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
-- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration, including immutable provider binding.
+- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS/Apple/Google account-link challenge orchestration, including provider-specific proof context and mobile OIDC nonce binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
-- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL identity linking, challenge consumption, and audit-event persistence.
+- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL Steam/EOS/Apple/Google identity linking, challenge consumption, and audit-event persistence.
 - `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, and audit atomicity.
 - `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
 - `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
@@ -59,7 +59,9 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
 - `src/match-allocation-http-handler.ts`: HMAC-authenticated internal endpoint for atomic server allocation of an already-formed match roster.
 - `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup, including fresh Dedicated Server heartbeat checks. Its writes atomically lock account/server state, transition ready servers to allocated, bind the server to one match, and enforce a conservative player-capacity ceiling. Its `allocateMatch` method selects one ready server by region/build and commits the complete pre-formed player roster atomically. Exact retries return the original assignment only when roster, request IDs, expiry and server health still match.
-- `src/postgres-api-runtime.ts`: composes optional orchestrator lifecycle control alongside private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
+- `src/oidc-id-token-verifier.ts` and `src/oidc-id-token-verifier.test.ts`: fixed-JWKS Apple/Google ID-token verification with RS256, issuer, audience, time, subject and challenge-nonce validation; tests use local ephemeral keys.
+- `migrations/018_mobile_identity_providers.sql`: expands the account-identity, challenge and audit provider constraints for Apple and Google without broadening match-admission proof providers.
+- `src/postgres-api-runtime.ts`: composes optional orchestrator lifecycle control alongside private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, optional Apple/Google account-link verifiers, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
 - `migrations/005_account_platform_identities.sql`: canonical account links for verified Steam/EOS provider subjects.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
@@ -116,6 +118,7 @@ npm test
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
 - `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
 - `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
+- `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: implemented backend scope for Apple/Google ID-token verification and challenge-bound account linking, environment configuration, migration and remaining mobile-login limitations.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
