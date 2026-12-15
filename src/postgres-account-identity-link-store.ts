@@ -5,8 +5,32 @@ import type {
   CompleteAccountLinkResult,
 } from "./account-identity-linking.js";
 
+export interface LinkedPlatformIdentity {
+  provider: "steam" | "eos";
+  providerSubject: string;
+}
+
+/** PostgreSQL account-identity store; reads are scoped to a canonical PSZ account. */
 export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStore {
   constructor(private readonly pool: Pool) {}
+
+  /** Resolve a previously linked provider subject from the authenticated PSZ account. */
+  async findLinkedIdentity(
+    accountId: string,
+    provider: "steam" | "eos",
+  ): Promise<LinkedPlatformIdentity | null> {
+    if (typeof accountId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(accountId) ||
+        (provider !== "steam" && provider !== "eos")) {
+      throw new TypeError("Invalid account identity lookup.");
+    }
+    const result = await this.pool.query<{ provider_subject: string }>(
+      "SELECT provider_subject FROM account_platform_identities " +
+      "WHERE account_id = $1 AND provider = $2 LIMIT 1",
+      [accountId, provider],
+    );
+    const row = result.rows[0];
+    return row ? { provider, providerSubject: row.provider_subject } : null;
+  }
 
   async createChallenge(challenge: AccountLinkChallenge): Promise<void> {
     await this.pool.query(
