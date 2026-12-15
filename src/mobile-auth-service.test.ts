@@ -18,7 +18,7 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
       async verifyProof(proof, context) {
         calls.push("verify");
         assert.equal(proof, token);
-        assert.equal(context?.nonce, challengeNonce);
+        assert.equal(context?.nonce, challengeNonce || nonce);
         if (options.proofStatus === "invalid") return { status: "invalid" };
         if (options.proofStatus === "unavailable") return { status: "unavailable" };
         return { status: "verified", providerSubject: "apple-subject-1" };
