@@ -31,6 +31,8 @@ create accounts, merge accounts, or transfer an identity.
 ## Security properties
 
 - The existing PSZ session is required in addition to external platform proof.
+- Browser cookie sessions use Origin and CSRF checks; native PC/mobile clients
+  can use explicitly attached, server-verified Bearer sessions.
 - Challenge token is random and only its SHA-256 digest is stored.
 - Challenge is bound to account, authenticated session, and selected provider;
   it expires and can be consumed only once.
@@ -44,7 +46,8 @@ create accounts, merge accounts, or transfer an identity.
 
 - `POST /v1/account-links/challenges` accepts exactly `{ "provider": "steam" }` when Steam is enabled.
 - `POST /v1/account-links/challenges/{challengeId}/complete` accepts exactly `provider`, `challengeToken`, and `platformProof`.
-- Both routes require an allowed `Origin`, an authenticated session, successful CSRF validation, and a rate-limit allowance.
+- Both routes require an authenticated session and a rate-limit allowance. Cookie sessions require an exact allowed `Origin` and successful CSRF validation. Verified Bearer sessions may omit `Origin` and do not use CSRF because credentials are explicitly attached by the native client.
+- If a Bearer request includes `Origin`, it must still match the configured allowlist.
 - Bodies are bounded to 16 KiB, malformed UTF-8/JSON is rejected, and responses are `no-store`.
 - Provider selection is stored with the challenge and checked again inside the PostgreSQL transaction.
 
@@ -54,7 +57,10 @@ create accounts, merge accounts, or transfer an identity.
 - `src/account-identity-link-http-handler.ts` provides a framework-neutral
   HTTP adapter. The hosting application must inject its real session
   authenticator, CSRF verifier, exact HTTPS origin allowlist, and shared atomic
-  rate limiter. The adapter does not start a listener or configure cookies.
+  rate limiter. The authenticator must validate Bearer tokens itself, reject
+  ambiguous cookie-plus-Bearer credentials, and set `transport` only after
+  verifying the selected credential type. The adapter does not start a
+  listener or configure cookies.
 - Production rate limiting must be shared across backend instances and should
   combine account and trusted client/network dimensions. Do not trust arbitrary
   forwarding headers unless the reverse proxy strips and rewrites them.
