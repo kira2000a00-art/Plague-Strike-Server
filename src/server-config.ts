@@ -1,3 +1,5 @@
+import { parseTrustedProxyAddresses } from "./trusted-proxy-client-key.js";
+
 export interface ServerEnvironment {
   databaseUrl: string;
   databaseSsl: boolean;
@@ -6,6 +8,7 @@ export interface ServerEnvironment {
   host: string;
   publicOrigin: string;
   allowedOrigins: string[];
+  trustedProxyIps: string[];
   steamPublisherApiKey: string;
   steamAppId: number;
   sessionBindingPepper: string;
@@ -70,6 +73,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     .map((origin, index) => exactHttpsOrigin(origin, `ALLOWED_ORIGINS[${index}]`));
   if (allowedOrigins.length === 0) throw new Error("ALLOWED_ORIGINS must contain at least one HTTPS origin.");
 
+  const trustedProxyIps = parseTrustedProxyAddresses(env.TRUSTED_PROXY_IPS);
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
@@ -84,6 +88,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     host: env.HOST?.trim() || "127.0.0.1",
     publicOrigin: exactHttpsOrigin(required(env, "PUBLIC_ORIGIN"), "PUBLIC_ORIGIN"),
     allowedOrigins,
+    trustedProxyIps,
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
     steamAppId,
     sessionBindingPepper: secret(env, "SESSION_BINDING_PEPPER"),
