@@ -17,11 +17,11 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/http-handler.ts`: framework-neutral read-only HTTP API for server list and status; storage read failures return a generic HTTP 503 without leaking internal errors.
 - `src/admission.ts`: provider-neutral dedicated-server admission orchestration and replay-store contract.
 - `src/postgres-admission-store.ts`: PostgreSQL store that creates reservations with allocation-request uniqueness and atomically consumes reservations and globally unique admission grant IDs.
-- `src/reservation-issuer.ts`: internal reservation issuer binding authenticated player identity and trusted match allocation to an ES256 admission grant; not a public endpoint.
+- `src/reservation-issuer.ts`: internal reservation issuer binding a provider-verified player identity and trusted match allocation to an ES256 admission grant; invoked only through the authenticated private service route.
 - `src/reservation-issue-gateway.ts`: framework-neutral gateway that requires authenticated service permission before resolving a trusted player session/allocation and issuing a reservation.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
-- `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
+- `src/postgres-platform-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
 - `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration, including immutable provider binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
@@ -43,12 +43,12 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/steam-ticket-verifier.test.ts`: verifies request construction, provider response handling, invalid ticket rejection, and fail-closed network behavior.
 - `docs/architecture/009-steam-ticket-verification.md`: Valve Steam ticket verification details and EOS identity distinction.
 - `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
-- `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup.
+- `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup, including fresh Dedicated Server heartbeat checks.\n- `src/postgres-api-runtime.ts`: composes the private reservation endpoint with HMAC service authentication, Steam ticket verification, canonical account lookup, live allocation lookup, ES256 signing, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
 - `migrations/005_account_platform_identities.sql`: canonical account links for verified Steam/EOS provider subjects.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
 - `docs/architecture/008-trusted-player-and-match-resolution.md`: Steam/EOS proof-verifier contract, account mapping, allocation lookup, and remaining integrations.
-- `docs/architecture/007-authenticated-reservation-issue-gateway.md`: gateway integration contract and remaining deployment boundaries.
+- `docs/architecture/007-authenticated-reservation-issue-gateway.md`: private reservation route, signed service request, Steam proof verification, and deployment boundaries.\n- `docs/architecture/027-reservation-issuance-runtime-integration.md`: runtime wiring, required deployment secrets, exact request contract, and remaining Dedicated Server redemption work.
 - `src/service-request-auth.ts`: HMAC-SHA-256 backend request signer/authenticator with timestamp checks, per-principal permissions, constant-time signature comparison, and nonce replay protection.
 - `src/postgres-service-request-nonce-store.ts`: shared PostgreSQL atomic nonce store for replay protection across backend instances.
 - `migrations/003_service_request_nonces.sql`: replay-protection nonce table.
