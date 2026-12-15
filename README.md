@@ -36,14 +36,14 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
-- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS/Apple/Google account-link challenge orchestration, including provider-specific proof context and mobile OIDC nonce binding.
+- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS/Apple/Google link and unlink challenge orchestration, including provider-specific proof context and mobile OIDC nonce binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
-- `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, challenge-bound Steam flow, and native Apple/Google linking with Bearer sessions.
+- `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, challenge-bound Steam flow, native Apple/Google linking, linked-identity listing and proof-verified unlink.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
-- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL Steam/EOS/Apple/Google identity linking, challenge consumption, and audit-event persistence.
-- `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, and audit atomicity.
+- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL Steam/EOS/Apple/Google identity linking and unlinking, per-account mutation serialization, last-identity protection, challenge consumption and audit-event persistence.
+- `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, unlink replay protection, last-identity guard and audit atomicity.
 - `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
 - `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
 - `migrations/007_account_link_provider_binding.sql`: persists the selected provider on each challenge and invalidates pre-migration pending challenges.
@@ -65,6 +65,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/postgres-oidc-account-store.ts`: atomic canonical-account creation/resolution for verified Apple/Google provider subjects.
 - `src/mobile-auth-service.test.ts` and `src/mobile-auth-http-handler.test.ts`: challenge lifecycle, replay prevention, Apple hashed nonce / Google raw nonce semantics, provider failure, native/browser session transport and HTTP security tests.
 - `migrations/019_mobile_auth_challenges.sql`: five-minute, provider-bound Apple/Google login challenges with one-time consumption.
+- `migrations/020_account_identity_unlinking.sql`: provider-bound one-use unlink challenges and audited `unlinked` events.
 - `migrations/018_mobile_identity_providers.sql`: expands the account-identity, challenge and audit provider constraints for Apple and Google without broadening match-admission proof providers.
 - `src/postgres-api-runtime.ts`: composes optional orchestrator lifecycle control alongside private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, optional Apple/Google account-link verifiers, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
@@ -124,7 +125,7 @@ npm test
 - `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
 - `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
 - `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple ES256 / Google RS256 verification, provider-specific nonce rules, one-time login challenges, first-login account creation, sessions and remaining deployment limitations.
-- `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login and Steam/Apple/Google account-link request sequence, token handling, UE integration boundaries and device/store release gates.
+- `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login, Steam/Apple/Google account link/unlink API, token handling, UE integration boundaries and device/store release gates.
 - `docs/architecture/040-ue58-provider-neutral-auth-client.md`: UE 5.8 provider-neutral C++ client boundary, exact HTTP contract, nonce rules, secure storage requirements and implementation status.
 - `ue-client-reference/`: transfer-ready C++ HTTP client and native-provider/credential-vault interfaces. Reference source only; not yet compiled by Unreal Build Tool or device-tested.
 
