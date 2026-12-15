@@ -178,6 +178,7 @@ test(
         sessionBindingHash: sessionHash,
         provider: "apple",
         providerSubject: "apple-subject-for-unlink",
+        usableLoginProviders: ["steam", "apple", "google"],
       }), { status: "unlinked" });
       assert.equal(await store.findLinkedIdentity("psz-account-1", "apple"), null);
       assert.deepEqual(await store.completeUnlink({
@@ -187,6 +188,7 @@ test(
         sessionBindingHash: sessionHash,
         provider: "apple",
         providerSubject: "apple-subject-for-unlink",
+        usableLoginProviders: ["steam", "apple", "google"],
       }), { status: "challenge_invalid" });
       const unlinkAudit = await pool.query(
         "SELECT count(*)::int AS count FROM account_identity_audit_events " +
@@ -195,6 +197,12 @@ test(
       );
       assert.equal(unlinkAudit.rows[0]?.count, 1);
 
+      // A legacy EOS identity is not an enabled sign-in method in this runtime.
+      // It must not allow the final configured login identity to be removed.
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('eos', 'legacy-eos-subject', 'psz-account-1')",
+      );
       const lastIdentityChallengeId = randomUUID();
       const lastIdentityTokenHash = createHash("sha256").update("unlink-token-last").digest();
       await store.createUnlinkChallenge({
@@ -212,6 +220,7 @@ test(
         sessionBindingHash: sessionHash,
         provider: "steam",
         providerSubject: "76561198000000001",
+        usableLoginProviders: ["steam", "apple", "google"],
       }), { status: "last_identity" });
       assert.deepEqual(
         await store.findLinkedIdentity("psz-account-1", "steam"),
