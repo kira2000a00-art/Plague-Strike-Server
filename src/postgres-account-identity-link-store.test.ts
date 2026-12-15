@@ -124,6 +124,22 @@ test(
         [conflictChallengeId],
       );
       assert.equal(conflictAudit.rows[0]?.count, 0);
+
+      const expiredChallengeId = randomUUID();
+      await pool.query(
+        "INSERT INTO account_identity_link_challenges " +
+        "(challenge_id, token_hash, account_id, session_binding_hash, provider, created_at, expires_at) " +
+        "VALUES ($1, $2, $3, $4, 'steam', clock_timestamp() - interval '2 days', " +
+        "clock_timestamp() - interval '1 day')",
+        [expiredChallengeId, createHash("sha256").update("expired-token").digest(),
+          "psz-account-expired", sessionHash],
+      );
+      assert.equal(await store.cleanupExpiredChallenges(60), 1);
+      const expiredRows = await pool.query(
+        "SELECT count(*)::int AS count FROM account_identity_link_challenges WHERE challenge_id = $1",
+        [expiredChallengeId],
+      );
+      assert.equal(expiredRows.rows[0]?.count, 0);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
