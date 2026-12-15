@@ -44,8 +44,12 @@ const NONCE_PATTERN = /^[A-Za-z0-9_-]{22,128}$/;
 const SIGNATURE_PATTERN = /^[a-f0-9]{64}$/;
 
 function validRequestTarget(path: string): boolean {
-  return path.length > 0 && path.length <= 2048 && path.startsWith("/") &&
+  return typeof path === "string" && path.length > 0 && path.length <= 2048 && path.startsWith("/") &&
     !path.includes("#") && !/[\r\n]/.test(path);
+}
+
+function validBody(body: unknown): body is string | Uint8Array {
+  return typeof body === "string" || body instanceof Uint8Array;
 }
 
 function bodyDigest(body: string | Uint8Array): string {
@@ -143,14 +147,20 @@ export function createServiceRequestAuthenticator(config: {
 
   return {
     async authenticate(request: ServiceRequestInput, requiredPermission: string): Promise<ServiceRequestAuthResult> {
+      if (request === null || typeof request !== "object" || request.headers === null ||
+          typeof request.headers !== "object") return { status: "invalid" };
       const { headers } = request;
-      if (!/^[A-Za-z]{3,10}$/.test(request.method) || !validRequestTarget(request.path) ||
-          !KEY_ID_PATTERN.test(headers.keyId) || !NONCE_PATTERN.test(headers.nonce) ||
-          !SIGNATURE_PATTERN.test(headers.signature) || !/^\d{1,12}$/.test(headers.timestamp) ||
+      if (typeof request.method !== "string" || !/^[A-Za-z]{3,10}$/.test(request.method) ||
+          !validRequestTarget(request.path) || !validBody(request.body) ||
+          typeof headers.keyId !== "string" || !KEY_ID_PATTERN.test(headers.keyId) ||
+          typeof headers.nonce !== "string" || !NONCE_PATTERN.test(headers.nonce) ||
+          typeof headers.signature !== "string" || !SIGNATURE_PATTERN.test(headers.signature) ||
+          typeof headers.timestamp !== "string" || !/^\d{1,12}$/.test(headers.timestamp) ||
           typeof requiredPermission !== "string" || requiredPermission.length === 0) {
         return { status: "invalid" };
       }
 
+      if (!Object.hasOwn(config.keys, headers.keyId)) return { status: "invalid" };
       const key = config.keys[headers.keyId];
       if (!key) return { status: "invalid" };
       const timestamp = Number(headers.timestamp);
