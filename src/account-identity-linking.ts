@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PlatformIdentityVerifier, SupportedPlatformProvider } from "./trusted-reservation-command.js";
+export type { SupportedPlatformProvider };
 
 const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 const SESSION_BINDING_PATTERN = /^[a-f0-9]{64}$/;
