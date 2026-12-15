@@ -53,6 +53,7 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.matchmakerServiceKeyId, "matchmaker-v1");
   assert.equal(config.serverOrchestratorServiceKeyId, "orchestrator-v1");
   assert.equal(config.serverOrchestratorServiceSecret, key);
+  assert.equal(config.serverProvisioningTimeoutSeconds, 300);
   assert.equal(config.dedicatedServerServiceKeys.length, 1);
   assert.equal(config.dedicatedServerServiceKeys[0]?.serverInstanceId, "10000000-0000-4000-8000-000000000001");
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
@@ -79,6 +80,14 @@ test("rejects hostnames and CIDR ranges in the trusted proxy allowlist", () => {
   assert.throws(() => parseServerEnvironment(env), /Invalid IP address/);
   env.TRUSTED_PROXY_IPS = "10.0.0.0/24";
   assert.throws(() => parseServerEnvironment(env), /Invalid IP address/);
+});
+
+test("validates separate Dedicated Server provisioning timeout", () => {
+  const env = validEnv();
+  env.SERVER_PROVISIONING_TIMEOUT_SECONDS = "29";
+  assert.throws(() => parseServerEnvironment(env), /SERVER_PROVISIONING_TIMEOUT_SECONDS must be between 30 and 3600/);
+  env.SERVER_PROVISIONING_TIMEOUT_SECONDS = "600";
+  assert.equal(parseServerEnvironment(env).serverProvisioningTimeoutSeconds, 600);
 });
 
 test("requires explicit database TLS choice", () => {
