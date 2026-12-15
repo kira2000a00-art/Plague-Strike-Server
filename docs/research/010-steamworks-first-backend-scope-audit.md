@@ -3219,3 +3219,181 @@ Section status: research/design only. No release schema, migration, API, workflo
 - Apple — Release a version update in phases: https://developer.apple.com/help/app-store-connect/update-your-app/release-a-version-update-in-phases
 - Apple — App Store Version Phased Releases API: https://developer.apple.com/documentation/appstoreconnectapi/app-store-version-phased-releases
 - Apple — PhasedReleaseState: https://developer.apple.com/documentation/appstoreconnectapi/phasedreleasestate
+
+
+## 22. Cross-platform gameplay anti-cheat, behavioral detection, evidence and false-positive controls
+
+### A. Scope and security objective
+
+This section extends the earlier backend/client-trust audit. It distinguishes four separate controls:
+1. Server-authoritative gameplay rules: the primary protection against impossible or unauthorized game state.
+2. Server-derived behavioral detection: identifies patterns that warrant investigation; it is not itself proof of cheating.
+3. Client integrity / commercial anti-cheat: defense-in-depth on supported platforms, never the authority for health, damage, movement or match outcomes.
+4. Human-reviewed sanctions and appeal: controls the impact of detection errors.
+
+The target product has Windows PC, Android and iOS clients and a Linux Dedicated Server. A PC-only anti-cheat cannot be the universal foundation for this cross-platform game.
+
+### B. Primary control: authoritative simulation and intent validation
+
+The client may request an action; it must not authoritatively declare its result. The Dedicated Server owns canonical gameplay state and independently validates each request against the current replicated/server-side state.
+
+| Action family | Server-side validation requirements | Canonical server-owned result |
+|---|---|---|
+| Movement / jump | Possession, movement mode, allowed acceleration and speed envelope, stamina/status modifiers, collision, ground/air state, jump availability, server time and bounded tolerance for network delay | Position, velocity, movement mode, landing and movement consequences |
+| Fire / reload | Weapon ownership/equip state, alive state, ammo, reload state, fire mode, cadence, cooldown, server-side shot sequence, permitted aim input, weapon spread/recoil model | Ammo consumption, accepted shot, next-fire time, projectile/trace simulation |
+| Hit / damage | Accepted server shot, authoritative origin and direction, server collision/LOS, range, material/penetration rules, target state and team rules | Hit result, damage, health, death and assists |
+| Inventory / equipment | Ownership, slot compatibility, round phase, purchase/usage rules, cooldown, charges and transaction idempotency | Inventory, equipment charges and item effects |
+| Grenades / mines / abilities | Ownership, valid state, cooldown, placement constraints, collision, fuse and server simulation | Spawn, detonation, effect, damage and removal |
+| Infection / teams / objectives | Current round phase, role, distance, interaction state, objective ownership, allowed transitions and server timer | Infection, team/role changes, objective progress and round outcome |
+| RPC / request envelope | Caller ownership, allowed actor/component, rate and burst limits, payload size/range, sequence/replay, server state and permission | Accepted/rejected request and security event |
+
+A client-reported hit, damage number, health value, ammo count, inventory grant, infection result or round result is never accepted as final authority. Client prediction may be used for responsiveness, but the server reconciles it against canonical state.
+
+Validation must be game-rule aware. A movement envelope must account for legitimate mechanics such as air-strafing, manual bhop, long-jump, knockback, freeze effects, slopes, collision corrections and latency. A generic fixed maximum-speed check would incorrectly flag intended movement or network correction.
+
+For shooting, server validation must use the actual weapon configuration and simulation rules. It must not infer cheating merely from a high hit rate, headshot ratio or fast reaction in isolation.
+
+Epic's Unreal documentation describes the server as authoritative for the true game state and clients as approximations through replication. Valve's Steamworks anti-cheat guidance also recommends server-run game state and authoritative player position/state to reduce speed-hack and god-mode opportunities. These are architecture principles, not proof that the current repository implements gameplay validation.
+
+### C. Detection architecture: evidence before punishment
+
+Use a layered decision pipeline:
+
+1. **Validate and normalize:** reject malformed, unauthorized, stale, replayed or impossible requests at the server boundary.
+2. **Record server-derived facts:** capture bounded events such as accepted/rejected action, authoritative position/velocity, weapon state, shot timing, server hit result, relevant latency/jitter/loss estimates, build/protocol and match identifiers.
+3. **Build temporal features:** evaluate patterns across multiple actions and multiple matches, rather than one isolated event.
+4. **Correlate independent evidence:** combine deterministic rule violations with repeated behavioral evidence and, where available, trusted anti-cheat reports.
+5. **Assign confidence and disposition:** separate telemetry, suspicion, confirmed exploit and adjudicated sanction. A detection score is not automatically a ban.
+6. **Review and preserve evidence:** retain enough redacted context for an authorized reviewer to understand the decision and for an appeal to be evaluated.
+
+Candidate server-derived signals include:
+- Repeated requests that violate the same server-enforced state transition or action-rate rule.
+- Repeated movement outside a validated, game-mode-specific movement envelope after accounting for server corrections and network quality.
+- Shot requests inconsistent with server weapon state, cadence, ammo or accepted shot sequence.
+- Repeated hit claims that cannot be reconciled with server-side traces/collision results.
+- Repeated unauthorized inventory, equipment, objective or role transitions.
+- Coordinated patterns across sessions that are independently corroborated by server records.
+
+Signals that must not independently trigger a permanent/global ban:
+- High kill/death ratio, win rate, headshot ratio or score.
+- High accuracy or unusual but legal reaction time.
+- A single lag spike, packet burst, disconnect, clock anomaly or server correction.
+- A single player report, mass report or community-server accusation.
+- A single anti-cheat alert without context and policy review.
+- Device model, platform, accessibility input, controller type or network provider by itself.
+
+Network conditions are a first-class confounder. Store server-observed latency/jitter/loss and correction context with relevant events; use bounded tolerances and compare like-for-like conditions. Do not silently relax core authority checks because a client claims high ping. Where the server cannot safely determine whether a request is valid, reject that action or defer adjudication rather than trusting the client.
+
+### D. Client integrity and commercial anti-cheat: platform boundary
+
+Client anti-cheat is supplementary. It may increase the cost of tampering on a supported PC client, but it cannot make a client trustworthy and cannot replace server validation.
+
+Current official Epic documentation reviewed for EOS Anti-Cheat states:
+- EOS Anti-Cheat requires EOS SDK 1.15 or later; the Windows bootstrapper requirement includes `start_protected_game.exe` from EOS SDK 1.16 or later, and the documented client interface requires a 64-bit operating system.
+- The current integration checklist explicitly says Anti-Cheat does not support Android or iOS. It also excludes Linux ARM64 for the client interface.
+- Epic's crossplay overview describes Easy Anti-Cheat support for Windows, macOS, ChromeOS and Linux 64-bit; this does not establish Android/iOS support.
+- EOS Trust & Safety services can be used with EOS Connect identities and do not inherently require players to have an Epic Games account. This is separate from platform coverage of the Anti-Cheat client.
+
+Consequences for Plague-Strike Zombie:
+- EAC is a candidate defense-in-depth layer for supported PC clients, subject to a real UE 5.8 + Linux x86_64 Dedicated Server integration prototype and current vendor terms.
+- EAC cannot be the universal client-integrity requirement for the Android/iOS crossplay population.
+- The server must enforce identical gameplay authority rules regardless of client platform or whether a supported client anti-cheat module is active.
+- Do not block mobile players merely because the PC-only protection is unavailable to them; instead apply platform-appropriate integrity and server-side controls consistently.
+- Do not select a kernel-level or other invasive client component without a documented threat model, privacy review, platform compatibility test, user disclosure and support/appeal plan.
+- Steam VAC/Game Bans are separate Steamworks mechanisms. Valve's public Game Ban infrastructure can expose a ban on a Steam profile; this has reputational and account-level consequences and must not be treated as a casual automated response to weak behavioral suspicion.
+
+No EAC/VAC product has been selected or integrated in this repository. No vendor contract, paid tier, kernel-driver deployment, mobile integrity provider or platform certification has been verified.
+
+### E. Evidence, privacy, retention and auditability
+
+Proposed evidence record (design only):
+- event_id, schema_version, server_id, match_id, round_id, canonical account_id and provider identity reference;
+- server build, protocol/release identity and anti-cheat policy version;
+- server timestamp and monotonic sequence;
+- event category, rule identifier, observed values and permitted bounds;
+- authoritative state snapshot/delta needed to reproduce the decision;
+- latency/jitter/loss/correction context where relevant;
+- evidence provenance (server simulation, backend admission, third-party signal, player report);
+- detector/rule version, confidence, disposition and reviewer decision;
+- integrity metadata for tamper-evident storage and audit trail.
+
+Privacy and data minimization:
+- Do not log passwords, access/refresh tokens, Steam tickets, EOS credentials, raw payment data or arbitrary client memory.
+- Avoid collecting full process lists, unrelated files, keystrokes, microphone/camera data or persistent device identifiers unless a separately reviewed, disclosed and necessary vendor feature requires them.
+- Restrict evidence access by role; log reviewer access and every sanction change.
+- Define retention periods by evidence category and legal purpose; delete or anonymize expired telemetry, while preserving only the minimum records required for a live appeal, legal obligation or security investigation.
+- Keep player reports separate from verified server evidence. Reports are leads, not verdicts.
+- Provide an in-game explanation and a review/appeal route for sanctions, consistent with the applicable platform rules.
+
+The evidence pipeline should be append-only or otherwise tamper-evident for security decisions. A reviewer must be able to see which rule fired, what server facts supported it, which detector version ran and why a particular sanction was chosen.
+
+### F. Sanction policy and false-positive safeguards
+
+Use graduated, reversible responses:
+- **Telemetry only:** record a low-confidence anomaly; no player-facing penalty.
+- **Protective action:** reject the invalid action, rate-limit a request or end a corrupted session without declaring the account a cheater.
+- **Review queue:** preserve evidence for authorized review; no automatic global ban.
+- **Temporary restriction:** only where the evidence and policy threshold justify it; define duration and appeal path.
+- **Confirmed global sanction:** reserved for the PSZ developer after corroborated evidence and review. It affects access to PSZ official services according to the published policy.
+- **Community-server sanction:** controlled by that community server's authorized owner/staff and applies only to that server. It must not silently become a PSZ global sanction.
+
+Separate the detection engine from the sanction authority. Automated systems may generate evidence and recommend a disposition; they must not grant themselves global-ban authority. Emergency automated containment should be narrow, reversible, time-bounded and auditable.
+
+Before a permanent sanction, require:
+- reproducible server-side evidence or multiple independent corroborating signals;
+- review for known legitimate explanations (movement mechanics, latency, collision bugs, weapon tuning, server defects and build mismatch);
+- a reason code and policy version;
+- reviewer identity and timestamp;
+- player-facing explanation that does not disclose sensitive detection internals;
+- appeal intake, independent review where practical, and a reversal/correction process.
+
+Never use a community ban as proof of a global violation. Never automatically propagate a third-party anti-cheat flag into a permanent PSZ-wide ban without validating its provenance, scope, confidence and appeal status.
+
+### G. Security test matrix for the future UE 5.8 game
+
+| Test group | Required cases | Expected outcome |
+|---|---|---|
+| Movement | Invalid acceleration/speed/state transition; legitimate bhop, air-strafe, long-jump, knockback, slope and correction cases | Impossible state rejected; intended mechanics and valid corrections accepted |
+| Fire control | Wrong weapon, empty magazine, reload, cooldown, burst, stale sequence and excessive RPC rate | Server rejects invalid requests; ammo and cadence remain server-owned |
+| Hit/damage | Forged client hit/damage, blocked line of sight, range, penetration and target-state mismatch | Only server simulation can create damage |
+| Inventory | Unowned item, invalid slot, duplicate purchase/grant, out-of-phase use | No unauthorized state mutation; operations idempotent |
+| Infection/objectives | Wrong team/role, wrong phase, out-of-range interaction, replayed completion | Server rejects invalid transition |
+| Network impairment | High latency, jitter, packet loss, reordering, reconnect and server correction | No client authority escalation; no false sanction from network noise alone |
+| Telemetry | Missing, duplicate, delayed and malformed events; clock skew; schema mismatch | Detection fails safely, marks evidence quality, does not fabricate certainty |
+| False positives | Legitimate high-skill players, accessibility inputs, platform differences, unusual but legal movement | No permanent sanction from a single statistical outlier |
+| Evidence | Redaction, access control, integrity, retention expiry, appeal and reviewer audit | Evidence is minimal, attributable, protected and reviewable |
+| Sanctions | Duplicate events, concurrent review, expired temporary sanction, appeal reversal, community/global scope | Idempotent, reversible where applicable, scope enforced |
+| Platform parity | Windows, Android, iOS clients against Linux Dedicated Server, with/without PC anti-cheat | Same server-side gameplay rules; unsupported client AC is not treated as proof of cheating |
+
+### H. Repository-specific implementation status
+
+The current repository remains a backend-only Node.js/PostgreSQL service. The previous source audit found service-to-service HMAC authentication, trusted proxy handling, API rate limits, server-bound admission grant design, replay protection and dedicated-server heartbeat token controls. These protect backend/service boundaries; they are not a gameplay anti-cheat implementation.
+
+No UE game source, gameplay RPC implementation, movement validator, weapon/hit validator, server-derived behavioral telemetry, evidence store, report review UI, sanction service, appeal workflow or EAC/VAC integration exists in the inspected repository. The current server registry and admission components are also not fully wired into a live matchmaker/allocator/UE Dedicated Server.
+
+This section is therefore research/design only. No anti-cheat runtime code, migration, vendor configuration, client binary, server binary or live enforcement test has been created.
+
+### I. Recommended implementation order
+
+1. Build the first playable authoritative UE 5.8 Dedicated Server prototype without a commercial anti-cheat dependency.
+2. Implement and test server-owned movement, fire, hit/damage, inventory, infection and round state.
+3. Add structured, privacy-minimized server event logging and deterministic security reason codes.
+4. Build replayable test scenarios and measure false-positive behavior under real latency/loss conditions.
+5. Add a reviewable evidence pipeline, report handling, sanction scope and appeals before enabling permanent bans.
+6. Prototype EAC only on supported PC platforms; separately validate Linux x86_64 Dedicated Server topology and current SDK requirements.
+7. Keep Android/iOS gameplay protected by the same authoritative server rules; evaluate platform-native integrity signals only when a concrete threat model justifies them.
+8. Enable graduated enforcement only after telemetry quality, reviewer operations, retention policy and appeal process are tested.
+
+### Official references reviewed
+
+- Epic — Anti-Cheat Integration Checklist (current platform exclusions and SDK prerequisites): https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/anti-cheat-interfaces/anti-cheat-integration-check-list
+- Epic — Using the Anti-Cheat Interfaces (client/server integration model and platform exclusions): https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/anti-cheat-interfaces/using-anti-cheat
+- Epic — Anti-Cheat Interfaces (EOS Trust & Safety integration overview): https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/anti-cheat-interfaces/anti-cheat-interfaces
+- Epic — Crossplay Introduction (platform coverage notes for EOS services and Easy Anti-Cheat): https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/crossplay/crossplay-introduction
+- Epic — EOS Overview (EOS Game Services, Connect identities, Easy Anti-Cheat, Reports and Sanctions): https://dev.epicgames.com/docs/epic-online-services/eos-overview
+- Valve — Anti-cheat and Game Bans (server-authoritative state, player messaging and Game Ban policy): https://partner.steamgames.com/doc/features/anticheat
+- Valve — Anti-cheat Integration (Steam Game Ban API behavior and secure-server enforcement): https://partner.steamgames.com/doc/features/anticheat/vac_integration
+- Epic — Setting Up Dedicated Servers in Unreal Engine (client-server authority model; UE 5.9 page used only for the general authority concept, not as UE 5.8 setup instructions): https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine
+- Epic — UE 5.8 Networking API reference: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Networking?application_version=5.8
+
+Section status: research/design only. No game-side anti-cheat implementation or live test has been performed.
