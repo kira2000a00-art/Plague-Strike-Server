@@ -11,7 +11,8 @@
     "start": "node dist/server.js",
     "dev": "tsx src/server.ts",
     "migrate": "tsx src/migrate.ts",
-    "migrate:build": "node dist/migrate.js"
+    "migrate:build": "node dist/migrate.js",
+    "maintenance": "tsx src/maintenance.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
