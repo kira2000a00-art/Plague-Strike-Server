@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import {
+  createAccountIdentityLinkingService,
+  type AccountIdentityLinkStore,
+} from "./account-identity-linking.js";
+import {
+  createAccountIdentityLinkHttpHandler,
+  type AuthenticatedAccountLinkSession,
+} from "./account-identity-link-http-handler.js";
+
+const session: AuthenticatedAccountLinkSession = {
+  accountId: "psz-account-1",
+  sessionBindingSecret: "server-side-session-secret-".padEnd(64, "x"),
+};
+
+function createHarness(options: {
+  authenticated?: boolean;
+  csrfValid?: boolean;
+  rateAllowed?: boolean;
+} = {}) {
+  const events: Array<Record<string, unknown>> = [];
+  let challengeProvider: "steam" | "eos" | null = null;
+  const store: AccountIdentityLinkStore = {
+    async createChallenge(challenge) {
+      challengeProvider = challenge.provider;
+      events.push({ type: "create", challenge });
+    },
+    async completeLink(input) {
+      events.push({ type: "complete", input });
+      return input.provider === challengeProvider
+        ? { status: "linked" }
+        : { status: "challenge_invalid" };
+    },
+  };
+  const steamVerifier = {
+    provider: "steam" as const,
+    async verifyProof(proof: string, context?: { ticketIdentity?: string }) {
+      events.push({ type: "verify", proof, context });
+      return { status: "verified" as const, providerSubject: "76561198000000001" };
+    },
+  };
+  const service = createAccountIdentityLinkingService({
+    store,
+    platformVerifiers: { steam: steamVerifier },
+  });
+  const handler = createAccountIdentityLinkHttpHandler({
+    service,
+    authenticate: async () => options.authenticated === false ? null : session,
+    verifyCsrf: async () => options.csrfValid !== false,
+    rateLimit: {
+      async consume(input) {
+        events.push({ type: "rate", action: input.action });
+        return options.rateAllowed !== false;
+      },
+    },
+    allowedOrigins: ["https://game.example"],
+    enabledProviders: ["steam"],
+  });
+  return { handler, events };
+}
+
+function post(path: string, body: unknown, headers: Record<string, string> = {}) {
+  return new Request("https://api.example" + path, {
+    method: "POST",
+    headers: {
+      origin: "https://game.example",
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+test("start derives account and session binding exclusively from authenticated server session", async () => {
+  const { handler, events } = createHarness();
+  const response = await handler(post("/v1/account-links/challenges", { provider: "steam" }));
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const created = events.find((event) => event.type === "create")?.challenge as {
+    accountId: string;
+    sessionBindingHash: string;
+    provider: string;
+  };
+  assert.equal(created.accountId, session.accountId);
+  assert.equal(
+    created.sessionBindingHash,
+    createHash("sha256").update(session.sessionBindingSecret).digest("hex"),
+  );
+  assert.equal(created.provider, "steam");
+});
+
+test("finish uses provider selected at challenge creation and completes a challenge-bound Steam ticket", async () => {
+  const { handler, events } = createHarness();
+  const startResponse = await handler(post("/v1/account-links/challenges", { provider: "steam" }));
+  const started = await startResponse.json() as { challengeId: string; challengeToken: string };
+  const finishResponse = await handler(post(
+    `/v1/account-links/challenges/${started.challengeId}/complete`,
+    {
+      provider: "steam",
+      challengeToken: started.challengeToken,
+      platformProof: "ab".repeat(32),
+    },
+  ));
+  assert.equal(finishResponse.status, 200);
+  assert.deepEqual(await finishResponse.json(), { status: "linked" });
+  const verify = events.find((event) => event.type === "verify");
+  assert.deepEqual(verify?.context, { ticketIdentity: `psz-link-${started.challengeId}` });
+});
+
+test("rejects missing or untrusted Origin before authenticating the session", async () => {
+  const { handler, events } = createHarness();
+  const response = await handler(post(
+    "/v1/account-links/challenges",
+    { provider: "steam" },
+    { origin: "https://attacker.example" },
+  ));
+  assert.equal(response.status, 403);
+  assert.equal(events.length, 0);
+});
+
+test("requires an authenticated session and valid CSRF verification", async () => {
+  const unauthenticated = createHarness({ authenticated: false });
+  assert.equal((await unauthenticated.handler(post(
+    "/v1/account-links/challenges", { provider: "steam" },
+  ))).status, 401);
+
+  const csrfRejected = createHarness({ csrfValid: false });
+  assert.equal((await csrfRejected.handler(post(
+    "/v1/account-links/challenges", { provider: "steam" },
+  ))).status, 403);
+});
+
+test("rejects client-supplied account identifiers and disabled providers", async () => {
+  const { handler } = createHarness();
+  assert.equal((await handler(post(
+    "/v1/account-links/challenges",
+    { provider: "steam", accountId: "attacker-account" },
+  ))).status, 400);
+  assert.equal((await handler(post(
+    "/v1/account-links/challenges", { provider: "eos" },
+  ))).status, 400);
+});
+
+test("rate limits challenge creation before invoking the linking service", async () => {
+  const { handler, events } = createHarness({ rateAllowed: false });
+  const response = await handler(post("/v1/account-links/challenges", { provider: "steam" }));
+  assert.equal(response.status, 429);
+  assert.equal(events.filter((event) => event.type === "create").length, 0);
+});
+
+test("rejects unsupported methods and malformed challenge identifiers", async () => {
+  const { handler } = createHarness();
+  const get = new Request("https://api.example/v1/account-links/challenges", {
+    method: "GET",
+    headers: { origin: "https://game.example" },
+  });
+  assert.equal((await handler(get)).status, 405);
+  assert.equal((await handler(post(
+    "/v1/account-links/challenges/not-a-uuid/complete",
+    { provider: "steam", challengeToken: "a".repeat(43), platformProof: "ab".repeat(32) },
+  ))).status, 400);
+});
