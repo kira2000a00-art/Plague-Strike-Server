@@ -96,7 +96,7 @@ test("orchestrator routes stay disabled without the separate key pair", async ()
   }));
 });
 
-test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
+test("runtime registers private and player admission endpoints and rejects unauthenticated callers", async () => {
   const runtime = await createPostgresApiRuntime(config());
   const response = await runtime.application(new Request("https://api.example/internal/reservations", {
     method: "POST",
@@ -105,7 +105,7 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: "SERVICE_AUTH_REQUIRED" });
-  const redeem = await runtime.application(new Request("https://api.example/internal/admission/redeem", {
+  const playerGrant = await runtime.application(new Request("https://api.example/v1/admission/grant", {\n    method: "POST",\n    headers: { "content-type": "application/json", "origin": "https://game.example" },\n    body: JSON.stringify({ buildId: "psz-0.1.0", protocolVersion: 1 }),\n  }));\n  assert.equal(playerGrant.status, 401);\n  assert.deepEqual(await playerGrant.json(), { error: "AUTHENTICATION_REQUIRED" });\n  const redeem = await runtime.application(new Request("https://api.example/internal/admission/redeem", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ token: "signed" }),
