@@ -433,3 +433,126 @@ Official references:
 - Epic — UE 5.8 Steam Sockets: https://dev.epicgames.com/documentation/unreal-engine/using-steam-sockets-in-unreal-engine
 
 **Verification status:** documentation review only. No NetDriver has been configured or built, and no gameplay packet has been sent between a UE 5.8 dedicated server and Windows/Android/iOS clients.
+
+
+## Existing backend source audit — module-by-module findings (2026-12-15)
+
+This section is based on direct inspection of the current `main` source files and architecture notes, not on the earlier high-level inventory alone. It records what the code actually does and separates implemented components from production wiring.
+
+### 1. Steam authentication is currently two different backend paths
+
+**Observed in source**
+- `src/steam-ticket-verifier.ts` implements a server-side call to Valve `ISteamUserAuth/AuthenticateUserTicket`. It accepts a bounded hex ticket, uses configured AppID + ticket identity + server-only API key, pins the Valve endpoint and returns the SteamID from Valve's response.
+- `src/steam-auth-service.ts` then calls `SteamAccountStore.findOrCreateSteamAccount` and issues a PSZ opaque session.
+- Separately, `src/trusted-reservation-command.ts` verifies a provider proof and calls `PlayerAccountIdentityStore.findAccount`; that is a read-only lookup of an already-linked canonical PSZ account. It then loads the account's trusted active match allocation.
+- `src/steam-auth-http-handler.ts` and the API router expose the Steam login route, but this is not the same as the server-to-server reservation proof path.
+
+**Important design inconsistency to resolve before production**
+The general Steam login path can auto-create a Steam-backed account, while the trusted reservation path expects an existing canonical account link and rejects an unknown/unlinked identity. These can coexist only if the account-provisioning/linking policy is explicit and both paths converge on the same canonical account table and rules. Do not allow two independent account-creation paths to create divergent identities.
+
+**Platform replacement decision**
+- Steamworks client/server authentication may remove the need for a separate Steam proof exchange solely to establish a Steam player's identity at the dedicated-server boundary, if the UE 5.8 Steam GameServer auth prototype proves it.
+- It does not replace PSZ account provisioning/linking policy, global sanctions, account recovery, cross-platform identity mapping or web/admin sessions.
+- Keep the Steam Web API verifier as **conditional**, not mandatory. Before removal, determine whether the backend still needs to authenticate web/mobile Steam OpenID, entitlement, account-link, or cross-platform coordinator requests.
+- Never treat Steam game-server auth tickets, `GetAuthTicketForWebApi` tickets and Steam OpenID assertions as interchangeable credential types.
+
+### 2. PSZ sessions are not Steamworks sessions
+
+**Observed in source**
+- `src/session-service.ts` issues opaque random PSZ credentials, persists only token hashes, enforces idle and absolute expiry, supports token rotation/revocation and derives a per-session binding value.
+- `src/postgres-session-store.ts`, `src/session-http-handler.ts`, `src/csrf-protection.ts` and the HTTP application provide the first-party session machinery.
+- `src/api-http-application.ts` currently routes `/v1/auth/steam`, `/v1/session/*`, `/v1/account-links/*`, and health endpoints. It does not route the reservation issue gateway or official dedicated-server heartbeat/registry operations.
+
+**Decision**
+- **Defer/reduce for game clients** if native Steam authentication or a verified EOS Connect flow gives the game a sufficient platform identity.
+- **Keep for website/admin and backend APIs** if those surfaces use first-party cookie/Bearer sessions. Steamworks does not provide PSZ website CSRF protection, admin authorization or our own session revocation policy.
+- If mobile uses Steam OpenID, the backend still needs a secure callback/session handoff; OpenID itself is not a game session.
+- Do not delete the session tables or migrations until all callers and web/admin requirements are mapped.
+
+### 3. Match allocation, reservation and admission remain PSZ-specific authority
+
+**Observed in source**
+- `src/postgres-match-allocation-store.ts` reads and writes trusted account-to-match/server allocations. The writer is intended only for trusted matchmaking code.
+- `src/reservation-issuer.ts` signs short-lived claims bound to account, match, server, reservation, provider identity and protocol version, then persists the reservation before returning the grant.
+- `src/admission.ts` validates the verified claims against the authenticated identity and server/match context, then delegates one-time consumption to the shared authoritative store.
+- The design explicitly requires atomic reservation/grant consumption and replay prevention across backend instances.
+
+**Decision**
+- **Keep the responsibility, not necessarily this exact token implementation**, for official competitive matches. Steam authentication establishes who the player is; it does not by itself establish that the player is on the approved roster for this exact PSZ match and server.
+- Steam lobbies, sessions or server browser entries are not substitutes for the PSZ roster, sanction and one-time join policy.
+- If a selected hosting/matchmaking provider supplies a documented server-bound admission credential that satisfies all PSZ requirements, compare it against the current grant protocol before retaining both. No such replacement is currently configured.
+- Do not expose client-controlled match IDs, server IDs or account IDs as authority. The current trusted resolver deliberately loads these from backend allocation state.
+
+### 4. Official server registry is not a server allocator or hosting integration
+
+**Observed in source**
+- `src/dedicated-server-registry.ts` provisions a database record and one-time heartbeat bearer token, stores only its digest, validates monotonic heartbeat sequence numbers and bounds player count by provisioned capacity.
+- Migration `014_dedicated_server_registry.sql` stores official instance state.
+- Architecture note `026` explicitly says provisioning is trusted-control-plane-only and no provisioning HTTP route, heartbeat route, scheduler, hosting provider or Unreal process is wired.
+- Stale-server sweeping is a callable operation, not an automatically scheduled worker. It does not release match allocations.
+
+**Decision**
+- **Defer operational use.** Do not add public routes or a server agent until a hosting lifecycle owner is selected.
+- If Edgegap or another managed host owns process lifecycle, health and allocation, integrate its authoritative lifecycle API and retain only PSZ-specific metadata/gap handling. Do not maintain duplicate heartbeat state without a concrete requirement.
+- If PSZ later operates its own fleet, this registry may become useful behind a provider-neutral allocator adapter.
+- Steam Game Servers registration/browser APIs can advertise and discover servers; they do not provision Unreal compute or replace a host's process lifecycle.
+
+### 5. Community directory and official matchmaking are separate systems
+
+**Observed in source**
+- `src/directory.ts` validates and filters normalized community server records.
+- `src/steam-client.ts`, `src/refresh-service.ts`, `src/refresh-loop.ts` and the file-backed HTTP handler support a Steam-derived community directory snapshot.
+- The official registry in `src/dedicated-server-registry.ts` is a different data model for PSZ-operated official instances.
+
+**Decision**
+- **Steam PC:** prefer native Steam server browser/query where it meets the product UX and metadata requirements.
+- **Mobile/custom web directory:** retain a thin normalized directory API only if mobile clients need to browse community servers across platforms or the native Steam browser cannot serve that surface.
+- **Official ranked matches:** never treat the community directory as a matchmaker, allocator, or trusted source of server capacity.
+- Reassess the file-backed snapshot and refresh loop after the PC/mobile browser UX is prototyped; do not run a custom directory by default on every platform.
+
+### 6. Backend-to-backend security and operational foundation
+
+**Observed in source**
+- `src/service-request-auth.ts` and the nonce store authenticate trusted service requests and protect against nonce replay.
+- PostgreSQL adapters provide durable account identity, sessions, reservations, allocations, rate limits and official server registry data.
+- Migration runner, readiness, maintenance, backup/restore CI drill, trusted proxy handling and process bootstrap are independent of Steamworks client features.
+
+**Decision**
+- **Keep only where a retained PSZ backend API/control plane needs them.** Steamworks does not replace our own service-to-service authorization, database integrity, secret management or audit policy.
+- If the backend is reduced to a smaller identity/admission/admin service, simplify deployment and schema deliberately. Do not delete old migrations or security controls as an isolated cleanup without tracing dependencies and planning a safe migration.
+
+### 7. Concrete current wiring gaps found
+
+The following gaps are visible in the current source and architecture notes:
+1. The API router currently does not expose reservation issuance, official registry provisioning/heartbeat, or stale-server sweep routes.
+2. The registry has no provider adapter that creates/terminates hosting instances and no allocator that atomically transitions a healthy server from ready to allocated.
+3. The server registry heartbeat is not connected to an Unreal Dedicated Server process.
+4. The match allocation store has no complete matchmaker/queue/party/region-selection service in this repository.
+5. EOS Connect verifier is not implemented in the inspected source; provider-neutral interfaces alone do not authenticate EOS credentials.
+6. Steam AppID, production Publisher API key and production ticket identity are not configured; source tests do not prove live Valve authentication.
+7. The two Steam account paths (auto-provisioning login versus canonical linked-account reservation resolver) need one documented account lifecycle and consistent storage rules.
+
+These are **not automatically defects** in an early-stage repository. They are unimplemented integration boundaries and must remain labelled as such.
+
+### Updated disposition table
+
+| Responsibility | Current status in source | Platform/host overlap | Recommended disposition |
+|---|---|---|---|
+| Steam identity proof | Steam Web API adapter + HTTP login path exists; live credentials absent | Steamworks GameServer auth may cover in-game Steam identity | Prototype UE 5.8 before deciding; retain backend proof only for remaining web/mobile/coordinator flows |
+| Canonical PSZ account | Steam account creation + provider mapping/linking components exist | EOS Connect can link external provider identities to EOS PUID; it does not define PSZ sanctions/recovery policy | Keep one canonical identity policy if shared progression/crossplay is required; reconcile dual creation paths |
+| PSZ web/native session | Implemented component + HTTP routes | Not replaced by Steam GameServer or EOS Sessions | Keep for admin/web/API; reduce/defer for game login if platform auth suffices |
+| Match queue/allocator | No complete queue/allocator service observed | Steam/EOS offer session/lobby building blocks; hosting provider/Agones may allocate compute | Do not build further until provider + UE prototype selects responsibility owner |
+| PSZ join authorization | Grant issuer + verifier + reservation persistence implemented as components | Platform auth alone does not express exact PSZ roster/match authorization | Keep the security requirement; compare provider credentials before deciding whether to retain custom JWT grants |
+| Official server lifecycle | Registry data model + heartbeat domain logic only | Hosting provider/Agones can own lifecycle and allocation | Defer until hosting owner selected; avoid duplicate state |
+| Community browser | Steam refresh/normalized directory/file snapshot components | Steam native browser is available on PC; mobile may need a custom API | Conditional on mobile/custom UX; separate from official match allocation |
+| Service auth, DB, ops | Existing backend infrastructure and tests | No direct Steamworks equivalent for PSZ service trust | Retain proportionally to the backend responsibilities that survive |
+
+### Next required prototype gates
+
+1. Trace both Steam account flows end-to-end and choose one canonical account provisioning/linking lifecycle.
+2. Build the UE 5.8 Steam client + Linux Dedicated Server authentication/registration test; record which Steam ticket/auth API is actually used at each boundary.
+3. Build a minimal PSZ match roster/admission proof and test replay, wrong-account, wrong-match and wrong-server rejection against the dedicated server.
+4. Choose one hosting lifecycle owner (managed provider or self-managed) and map its create/ready/allocate/terminate callbacks to PSZ.
+5. Only then mark individual modules as keep, simplify, replace or remove. Until then, this audit authorizes no production-code deletion.
+
+**Audit evidence:** source inspection of the files named above on `main`; architecture notes 001, 008–010, 013 and 026; official Valve and Epic documentation listed in this report. This is static source/documentation review. No runtime integration, live API call, UE build or production deployment was performed.
