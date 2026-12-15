@@ -127,6 +127,6 @@ export interface ReservationCreationStore {
 }
 
 function isUniqueViolationForConstraint(error: unknown, constraint: string): boolean {
-  return isUniqueViolation(error) && "constraint" in error &&
-    (error as { constraint?: unknown }).constraint === constraint;
+  if (error === null || typeof error !== "object" || !("constraint" in error)) return false;
+  return isUniqueViolation(error) && error.constraint === constraint;
 }
