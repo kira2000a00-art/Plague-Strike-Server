@@ -91,9 +91,12 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
   staleAfterSeconds: number;
+  provisioningTimeoutSeconds: number;
 }) {
   if (!Number.isSafeInteger(dependencies.staleAfterSeconds) ||
-      dependencies.staleAfterSeconds < 5 || dependencies.staleAfterSeconds > 3600) {
+      dependencies.staleAfterSeconds < 5 || dependencies.staleAfterSeconds > 3600 ||
+      !Number.isSafeInteger(dependencies.provisioningTimeoutSeconds) ||
+      dependencies.provisioningTimeoutSeconds < 30 || dependencies.provisioningTimeoutSeconds > 3600) {
     throw new TypeError("Invalid server heartbeat timeout.");
   }
 
@@ -163,6 +166,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       if (action === "sweep") {
         const markedOffline = await dependencies.registry.markStale({
           staleAfterSeconds: dependencies.staleAfterSeconds,
+          provisioningTimeoutSeconds: dependencies.provisioningTimeoutSeconds,
           limit: 1000,
         });
         return json({ status: "completed", markedOffline }, 200);
