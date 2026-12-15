@@ -22,6 +22,12 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
 - `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
+- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration.
+- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL identity linking, challenge consumption, and audit-event persistence.
+- `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, and audit atomicity.
+- `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
+- `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
+- `docs/architecture/011-secure-account-identity-linking.md`: account-link trust boundaries, flow, and deployment limitations.
 - `src/postgres-player-account-identity-store.test.ts`: PostgreSQL integration coverage for linked and unlinked identities.
 - `migrations/005_account_platform_identities.sql`: unique provider-subject-to-account mapping constraints.
 - `docs/architecture/010-canonical-platform-account-mapping.md`: canonical account-linking rules and the separate account-link workflow boundary.
