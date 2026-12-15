@@ -45,6 +45,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(stored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
     assert.notEqual(stored.rows[0]?.admission_credential_hash, provisioned.admissionCredential);
     assert.equal(stored.rows[0]?.process_generation, "1");
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
 
     const rotatedCredential = await registry.rotateAdmissionCredential(serverInstanceId);
     assert.notEqual(rotatedCredential, "not_found");
@@ -59,6 +60,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(rotatedCredential.admissionCredential).digest("hex"));
     assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
     assert.equal(rotatedStored.rows[0]?.process_generation, "2");
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
 
     const first = await registry.heartbeat(provisioned.heartbeatToken, {
       sequence: 1, status: "ready", currentPlayers: 3,
