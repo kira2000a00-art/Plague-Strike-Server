@@ -26,7 +26,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     if (!/^[0-9a-f]{64}$/.test(issuanceFingerprint) ||
         typeof protectedGrantToken !== "string" || protectedGrantToken.length < 1 ||
         protectedGrantToken.length > 16_384 ||
-        !Number.isSafeInteger(command.expiresAtSeconds) || command.expiresAtSeconds <= 0) {
+        !Number.isSafeInteger(command.expiresAtSeconds) || command.expiresAtSeconds <= 0 ||
+        !Number.isSafeInteger(command.serverProcessGeneration) || command.serverProcessGeneration < 0) {
       throw new TypeError("Invalid idempotent reservation issuance data.");
     }
     const client = await this.pool.connect();
