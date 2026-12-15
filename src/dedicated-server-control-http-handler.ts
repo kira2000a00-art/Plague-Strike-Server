@@ -1,3 +1,4 @@
+import type { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
@@ -90,6 +91,7 @@ function serviceAuthError(status: string): Response {
 export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
+  operations: Pick<PostgresProviderOperationStore, "retryDeadLetter">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
 }) {
@@ -126,8 +128,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate";
+    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation";
     let serverInstanceId: string | undefined;
+    let operationId: string | undefined;
     if (route === "/internal/servers/register") {
       permission = "server:register";
       action = "register";
@@ -163,6 +166,12 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json(provisioned, 201);
       }
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (action === "retry_operation") {
+        const retried = await dependencies.operations.retryDeadLetter(operationId!);
+        if (retried === "not_found") return json({ error: "PROVIDER_OPERATION_NOT_FOUND" }, 404);
+        if (retried === "not_dead_letter") return json({ error: "PROVIDER_OPERATION_NOT_DEAD_LETTER" }, 409);
+        return json({ status: "requeued", operationId }, 202);
+      }
       if (action === "sweep") {
         const markedOffline = await dependencies.registry.markStale({
           staleAfterSeconds: dependencies.staleAfterSeconds,
