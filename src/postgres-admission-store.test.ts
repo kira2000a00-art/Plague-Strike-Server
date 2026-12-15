@@ -257,6 +257,7 @@ test(
           accountId: command.accountId,
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: command.serverProcessGeneration,
           reservationId: command.reservationId,
           grantExpiresAtSeconds: now + 90,
           nowSeconds: now,
