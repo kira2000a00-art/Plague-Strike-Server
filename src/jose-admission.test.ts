@@ -53,7 +53,6 @@ test("signs and verifies a valid ES256 admission grant", async () => {
       iss: claims.iss, aud: claims.aud, sub: claims.sub, jti: claims.jti,
       iat: claims.iat, nbf: claims.nbf, exp: claims.exp,
       match_id: claims.match_id, server_instance_id: claims.server_instance_id,
-    server_process_generation: claims.server_process_generation,
       server_process_generation: claims.server_process_generation,
       reservation_id: claims.reservation_id, identity_provider: claims.identity_provider,
       identity_subject: claims.identity_subject, protocol_version: claims.protocol_version,
