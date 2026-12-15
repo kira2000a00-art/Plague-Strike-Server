@@ -81,6 +81,7 @@ Existing rows receive generation 0 and are not eligible for newly issued process
 
 The automated tests cover:
 - process credential digest-only storage;
+- heartbeat rejection after process-generation rotation;
 - rotation increments generation and invalidates the previous credential;
 - process-authenticated redemption and nonce replay handling;
 - stale grant generation rejection;
