@@ -67,5 +67,6 @@ The maintenance CLI does not schedule itself. A trusted external scheduler must 
 - [040 — UE 5.8 provider-neutral auth client](040-ue58-provider-neutral-auth-client.md)
 - [041 — UE cross-platform PSZ auth architecture](041-ue-cross-platform-psz-auth-architecture.md)
 - [043 — Cross-platform account deletion release contract](043-cross-platform-account-deletion-release-contract.md)
+- [044 — PostgreSQL account-data inventory and deletion matrix](044-postgres-account-data-inventory-and-deletion-matrix.md)
 
 This snapshot is an engineering status document, not a legal opinion or a declaration of production readiness.
