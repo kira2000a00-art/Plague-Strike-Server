@@ -103,16 +103,23 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
 
-    await pool.query(
-      "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
-      [serverInstanceId],
-    );
+    assert.equal(await registry.markDraining(serverInstanceId), "draining");
+    assert.equal(await registry.markDraining(serverInstanceId), "draining");
     const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, {
       sequence: 6, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
     });
+
+    assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
+    assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
+    assert.deepEqual(
+      await registry.heartbeat(provisioned.heartbeatToken, {
+        sequence: 7, status: "ready", currentPlayers: 0,
+      }),
+      { status: "not_found" },
+    );
 
     assert.deepEqual(
       await registry.heartbeat("pszsrv_" + "A".repeat(43), {
