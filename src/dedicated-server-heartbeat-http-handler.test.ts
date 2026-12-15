@@ -3,6 +3,7 @@ import test from "node:test";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 
 const token = "pszsrv_" + "A".repeat(43);
+const processCredential = "pszproc_" + "B".repeat(43);
 const heartbeat = { processGeneration: 1, sequence: 7, status: "ready", currentPlayers: 4 };
 const serverInstanceId = "10000000-0000-4000-8000-000000000001";
 
@@ -12,6 +13,7 @@ function request(body: string, authorization = "Bearer " + token, extra: Record<
     headers: {
       "content-type": "application/json",
       authorization,
+      "x-psz-process-credential": processCredential,
       ...extra,
     },
     body,
@@ -22,8 +24,8 @@ test("valid heartbeat bearer credential updates the registry and returns the ser
   let received: unknown;
   const handler = createDedicatedServerHeartbeatHttpHandler({
     registry: {
-      async heartbeat(rawToken, value) {
-        received = { rawToken, value };
+      async heartbeat(rawToken, rawProcessCredential, value) {
+        received = { rawToken, rawProcessCredential, value };
         return { status: "accepted", serverInstanceId, serverStatus: "ready" };
       },
     },
@@ -35,7 +37,7 @@ test("valid heartbeat bearer credential updates the registry and returns the ser
     serverInstanceId,
     serverStatus: "ready",
   });
-  assert.deepEqual(received, { rawToken: token, value: heartbeat });
+  assert.deepEqual(received, { rawToken: token, rawProcessCredential: processCredential, value: heartbeat });
 });
 
 test("heartbeat endpoint rejects missing credentials, browser origins and invalid payloads", async () => {
@@ -48,6 +50,7 @@ test("heartbeat endpoint rejects missing credentials, browser origins and invali
   });
   assert.equal((await handler(request(JSON.stringify(heartbeat), ""))).status, 401);
   assert.equal((await handler(request(JSON.stringify(heartbeat), "Bearer invalid"))).status, 401);
+  assert.equal((await handler(request(JSON.stringify(heartbeat), "Bearer " + token, { "x-psz-process-credential": "" }))).status, 401);
   assert.equal((await handler(request(JSON.stringify(heartbeat), "Bearer " + token, {
     origin: "https://game.example",
   }))).status, 403);
