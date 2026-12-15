@@ -111,6 +111,22 @@ export class PostgresProviderOperationStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
+  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+    if (!UUID.test(operationId)) throw new TypeError("Invalid provider operation ID.");
+    const result = await this.pool.query(
+      "UPDATE provider_operations SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
+      "last_error_code = NULL, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
+      [operationId],
+    );
+    if (result.rowCount === 1) return "requeued";
+    const existing = await this.pool.query(
+      "SELECT 1 FROM provider_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+  }
+
   static createWorkerId(): string {
     return randomUUID();
   }
