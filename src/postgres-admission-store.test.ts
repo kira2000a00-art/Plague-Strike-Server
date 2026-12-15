@@ -114,13 +114,16 @@ test(
         ]);
         assert.equal(attempts.filter(x => x.status === "created").length, 1);
         assert.equal(attempts.filter(x => x.status === "reused").length, 1);
+        const winnerIndex = attempts.findIndex(x => x.status === "created");
+        const expectedReservationId = winnerIndex === 0
+          ? "reservation-concurrent-1" : "reservation-concurrent-2";
+        const expectedEnvelope = winnerIndex === 0
+          ? "first-protected-envelope" : "second-protected-envelope";
         const reused = attempts.find(x => x.status === "reused");
         assert.equal(reused?.status, "reused");
         if (reused?.status === "reused") {
-          assert.equal(reused.reservationId, command.reservationId);
-          assert.ok([
-            "first-protected-envelope", "second-protected-envelope",
-          ].includes(reused.protectedGrantToken));
+          assert.equal(reused.reservationId, expectedReservationId);
+          assert.equal(reused.protectedGrantToken, expectedEnvelope);
         }
       });
       await t.test("consumption erases the encrypted response token", async () => {
