@@ -2,61 +2,98 @@
 
 ## Route
 
-The PostgreSQL API runtime now registers:
+The PostgreSQL API runtime registers:
 
 `POST /internal/admission/redeem`
 
-This is a private server-to-server endpoint. It rejects browser Origin headers and requires the same HMAC-SHA-256 request envelope used by the matchmaker, but it authorizes a separate permission:
+This is a private server-to-server endpoint. Browser Origin headers are rejected. The caller must authenticate with the active process-generation admission credential issued for the exact Dedicated Server instance.
 
-`admission:redeem`
+## Process credential authentication
 
-## Per-server service identity
+Registration returns two independent credentials:
 
-Each Dedicated Server instance must have a unique HMAC secret provisioned outside the repository. Configure the API with `DEDICATED_SERVER_SERVICE_KEYS_JSON`, a JSON array of entries containing exactly:
+- `pszsrv_` — heartbeat bearer only.
+- `pszproc_` — admission workload credential for one process generation.
 
-- `keyId`: unique service key ID;
-- `serverInstanceId`: exact UUID from `server_instances`;
-- `secret`: at least 32 UTF-8 bytes of random secret material.
+The raw `pszproc_` value is delivered to the Dedicated Server process through the trusted orchestrator's secret-delivery mechanism. PostgreSQL stores only its SHA-256 digest. The request supplies:
 
-The runtime maps the authenticated service principal directly to the configured `serverInstanceId`. A server key cannot redeem grants for another server. Multiple key IDs may temporarily map to the same server instance during secret rotation. These keys are not stored in PostgreSQL or committed to Git.
+- `x-psz-server-instance-id`: exact server UUID;
+- `x-psz-process-credential`: active `pszproc_` credential;
+- `x-psz-process-timestamp`: Unix seconds, within 30 seconds of API time;
+- `x-psz-process-nonce`: high-entropy per-request nonce.
 
-## Request and flow
+The API resolves the credential against the active digest in `server_instances` and obtains the current `process_generation`. It then atomically claims the nonce in the shared PostgreSQL nonce store, namespaced by server UUID and generation. Invalid/rotated credentials fail authentication; repeated nonces are rejected. The old static per-server HMAC key configuration is not used by this endpoint.
 
-The signed request body contains exactly one field:
+The endpoint requires HTTPS and private service networking in deployment. The process credential is a 256-bit bearer secret; it must never be exposed to clients, logs, crash dumps or public server listings.
 
-```json
+## Signed grant and process binding
+
+The request body contains exactly one field:
+
+~~~json
 {
   "token": "<ES256 Admission Grant>"
 }
-```
+~~~
 
-The API:
+The signed grant includes:
 
-1. authenticates the HMAC request and atomically claims its nonce;
-2. verifies the Admission Grant with the public key derived from the configured P-256 private key;
-3. validates the grant claims and confirms `server_instance_id` equals the authenticated server principal;
-4. calls the admission service, which verifies the grant again and validates issuer, audience, lifetime, player identity claims, and server/match binding;
-5. atomically changes the reservation from `reserved` to `consumed` and inserts the globally unique grant ID in PostgreSQL;
-6. returns `{ admitted: true, accountId, reservationId }` only after the transaction commits.
+- canonical PSZ account subject and verified platform identity;
+- match ID and server instance UUID;
+- `server_process_generation`;
+- reservation ID and unique grant ID;
+- issuer, audience, issue/not-before/expiry times and protocol version.
 
-A second redemption of the same reservation/grant is rejected. Concurrent requests are serialized by PostgreSQL transaction and uniqueness constraints. Replaying the exact signed HTTP request is independently rejected by the service nonce store.
+The API verifies the ES256 signature with a pinned public key derived from server configuration. No token-controlled key URL or key lookup is accepted. It checks that the server UUID and process generation in the signed grant match the authenticated process credential.
 
-## Configuration
+## Atomic redemption and fencing
 
-`DEDICATED_SERVER_SERVICE_KEYS_JSON` is optional at process startup. If it is empty, the route is registered but no Dedicated Server key can authenticate; redemption is effectively disabled. Production deployment must provision keys per actual server instance and rotate them through secret management.
+The PostgreSQL admission transaction:
 
-The API uses the Admission Grant private key only to derive the pinned public key for verification; the same configured key pair signs grants. No public key URL or token-controlled key lookup is used.
+1. locks the authoritative `server_instances` row;
+2. verifies the server is not terminated and its current `process_generation` still equals the authenticated process generation;
+3. updates only the matching unexpired `reserved` admission reservation with the same server UUID and generation;
+4. inserts the globally unique grant ID into `consumed_admission_grants`;
+5. commits before returning admission success.
+
+Credential rotation takes the same server-row lock and increments the generation in one transaction. Therefore, if redemption obtains the lock first, that redemption commits before rotation; if rotation commits first, the old process generation is rejected. A stale process cannot redeem a grant after replacement. Concurrent attempts still produce at most one successful consumption.
+
+The admission reservation also records the process generation captured by the trusted match allocation. A grant cannot be moved to a replacement process merely by requesting a fresh token from the same allocation.
+
+## Status and failure behavior
+
+- 200: admission reservation consumed and committed.
+- 401: missing/invalid process credential, invalid grant, or invalid timestamp.
+- 403: grant belongs to another server instance.
+- 409: replayed process nonce, already-consumed grant, or stale process generation.
+- 503: credential lookup, nonce store, verifier or admission store unavailable; fail closed.
+
+Responses include `Cache-Control: no-store` and do not return the signed token.
+
+## Migrations
+
+- `022_server_process_credentials.sql` adds process generation and active admission credential digest to the server registry.
+- `023_bind_admission_to_server_process_generation.sql` records the generation on match allocations and admission reservations.
+
+Existing rows receive generation 0 and are not eligible for newly issued process-bound grants. New server provisioning starts at generation 1. A legacy server can be enrolled by trusted orchestrator rotation before being returned to matchmaking.
 
 ## Test coverage
 
-Unit tests cover valid one-time redemption, duplicate redemption, wrong-server rejection, invalid grant, malformed body, browser Origin rejection, and missing service authentication. CI also runs the complete PostgreSQL integration suite and backup/restore drill.
+The automated tests cover:
+- process credential digest-only storage;
+- rotation increments generation and invalidates the previous credential;
+- process-authenticated redemption and nonce replay handling;
+- stale grant generation rejection;
+- grant generation in ES256 signing/verification;
+- allocation and reservation generation persistence;
+- PostgreSQL generation comparison during consumption;
+- atomic one-time grant redemption and PostgreSQL backup/restore.
+
+CI against disposable PostgreSQL 16 does not prove production secret delivery, TLS/network deployment, a real Dedicated Server process, or Unreal Engine integration.
 
 ## Remaining work
 
-- Provision and rotate per-server HMAC credentials through the production orchestration layer.
-- Ensure the actual game server forwards the grant only to this private route and does not trust a client-side success response.
-- Implement real matchmaker allocation/capacity reservation and Dedicated Server provisioning.
-- Integrate the redemption call into the UE Dedicated Server and test under real concurrent joins.
-- Deploy TLS/private networking, metrics, audit monitoring, alerting, and secret revocation procedures.
-
-The HTTP redemption path is implemented and CI-tested. It is not yet deployed or integrated into an Unreal Dedicated Server build.
+- Integrate the process credential into the Unreal Dedicated Server's private admission client and secure secret injection.
+- Add provider/orchestrator secret delivery and controlled process restart on rotation.
+- Verify the lifecycle with a real server process, including restart, stale process and concurrent join tests.
+- Configure production TLS/private networking, monitoring, audit retention and secret rotation/revocation.
