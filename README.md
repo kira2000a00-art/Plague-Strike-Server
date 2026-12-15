@@ -10,6 +10,9 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/refresh-service.test.ts`: tests for refresh success/failure, malformed data, duplicate IDs, empty lists, concurrency, and storage errors.
 - `src/file-store.ts`: atomic JSON-file snapshot storage for self-hosted deployments with a persistent local volume.
 - `src/file-store.test.ts`: persistence, corruption handling, validation, stale marking, and concurrent-write tests.
+- `src/file-backed-handler.ts`: composition of the file-backed store with the public HTTP handler.
+- `src/file-backed-handler.test.ts`: end-to-end in-process test from persisted snapshot to HTTP response.
+- `src/http-handler.ts`: framework-neutral read-only HTTP API for server list and status; storage read failures return a generic HTTP 503 without leaking internal errors.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
 - `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
