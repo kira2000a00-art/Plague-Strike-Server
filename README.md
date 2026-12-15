@@ -114,6 +114,7 @@ npm test
 - `scripts/switch-provider-worker-release.sh`: guarded immutable-release activation, serialized atomic symlink switch, service activation check and best-effort rollback; see architecture document 035.
 - `scripts/verify-provider-worker-deployment.mjs` and `npm run verify:deployment`: static checks for the systemd unit and placeholder-only environment example; also executed by GitHub Actions.
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
+- `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
