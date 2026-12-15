@@ -168,7 +168,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.mobileAuthGoogle(request));
     }
     if (url.pathname.startsWith("/v1/session/")) return finish(await dependencies.sessions(request));
-    if (url.pathname.startsWith("/v1/account-links/")) return finish(await dependencies.accountLinks(request));
+    if (url.pathname === "/v1/account-links" || url.pathname.startsWith("/v1/account-links/")) return finish(await dependencies.accountLinks(request));
     return finish(json({ error: "NOT_FOUND" }, 404));
   };
 }
