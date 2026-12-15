@@ -2151,3 +2151,220 @@ Therefore, this section is an architecture and implementation-gap audit, not a c
 - Epic — EOS Connect API Reference: https://dev.epicgames.com/docs/api-ref/interfaces/connect
 
 **Section status:** research/design only. EOS Sessions is a viable UE 5.8 dedicated-server integration candidate confirmed by Epic's sample, but not selected as PSZ production matchmaking. PSZ Matchmaker, allocator, EOS identity verification, server-session binding and secure admission remain to be implemented and tested.
+
+
+---
+
+## 18. Dedicated Server lifecycle, on-demand hosting, autoscaling and cost audit
+
+### A. Product requirement and architecture boundary
+
+PSZ's hosting requirement is to avoid a permanent developer-owned fleet with recurring idle compute charges. Official matches must still run on authoritative dedicated servers; player-hosted/listen-server/P2P fallback is not acceptable.
+
+Separate the lifecycle into:
+1. Matchmaker decides that a match is ready to be hosted.
+2. Allocator requests a server deployment or reserves an existing ready process.
+3. Hosting provider starts/assigns compute and exposes a reachable endpoint.
+4. Dedicated Server boots, loads the game build/map, initializes gameplay networking and authenticates to PSZ backend.
+5. Server reports readiness with its server identity, match assignment, build/protocol, capacity and endpoint.
+6. PSZ backend binds the server to the match and issues player reservations.
+7. Players connect and pass PSZ admission.
+8. Match ends; server flushes authoritative result/telemetry and acknowledges shutdown.
+9. Orchestrator terminates the deployment or returns a reusable process to an eligible pool.
+10. Backend reconciles completion, revokes unused grants and expires stale server records.
+
+**Critical:** a server process being allocated is not the same as a server being ready. Do not send clients an endpoint until the game process has completed initialization and the provider/PSZ readiness checks pass.
+
+### B. Hosting model comparison
+
+#### 1. Edgegap Edge Cloud — leading on-demand candidate for an early prototype
+
+Current public Edgegap pricing page lists:
+- $0.00115 per vCPU per minute, billed by minute, on-demand.
+- $0.10 per GB monthly egress.
+- Public statement: 0 active servers = $0.
+- Deployments from 0.25 to 4 vCPU.
+- Edge Cloud container runtime limited to 24 consecutive hours.
+- Public page also states a minimum $1 charge in a month in which at least one deployment is made, even if calculated usage is below $1.
+- Private Fleet is a separate reserved-capacity product: $0.0261/vCPU/hour, $280/host/month on 12-month term or $350 month-to-month, 16 vCPU total / 14.7 usable, with 6 TB egress included per host.
+
+This pricing is a vendor-published public list price, not a quote or guaranteed future price. Confirm tax, billing increments, region availability, resource limits, DDoS features, contract terms and account eligibility before production.
+
+Edgegap documents a Match-Bound model where matchmaking can start servers on demand, and a Deploy API for custom backend integration. The lifecycle includes deployment request, resource placement, container boot, post-processing and a Ready state. A deployment may be Ready before the game engine is actually ready to accept connections; PSZ must use its own authenticated game-process readiness signal rather than treating provider deployment status as sufficient.
+
+The provider also documents a 40 requests/second rate limit for Deploy API and advises coordinating release traffic. Do not create one deployment request per player; allocate one server per match and make retries idempotent.
+
+**Fit:** usage-based match-bound server deployment is aligned with PSZ's no-idle-compute objective. The 24-hour maximum is compatible with ordinary match-based sessions only if PSZ enforces a hard match/server lifetime and handles unusually long sessions safely. Edgegap is not selected or integrated.
+
+#### 2. Amazon GameLift Servers — managed alternative with scale-to-zero support
+
+AWS documents managed EC2 and managed container hosting, game-session queues, placement across fleets/locations, player latency policies, cost-based priorities, Spot/On-Demand options and automatic fleet scaling.
+
+AWS now documents Scale To/From Zero for supported fleet locations:
+- Scale-in to zero after a configured period with no active game-session activity.
+- Scale-out when a game-session creation request arrives.
+- The first new session after scale-to-zero may wait for capacity startup; test cold-start delay and queue timeout.
+- A placement request is not ready merely because it was accepted: connection information is final only after placement reaches FULFILLED.
+
+Pricing is not one universal per-match rate. Managed hosting compute depends on EC2 instance family/type/size, region, On-Demand vs Spot and duration; data transfer and service-specific charges may apply. Use the live AWS pricing calculator and the current region/instance price table for any estimate. Do not compare AWS and Edgegap using a fabricated flat hourly rate.
+
+GameLift's managed placement queues can prioritize latency, cost and location and can search across multiple fleets/regions. It can reduce the amount of custom placement infrastructure PSZ must operate, but the PSZ backend still owns canonical identity, global sanctions, PSZ party/team rules, reservation grants and the authoritative game roster.
+
+**Fit:** strong managed alternative if its regional availability, Linux UE Dedicated Server integration, cold-start time, pricing and required server SDK workflow are acceptable. Not selected or tested.
+
+#### 3. Agones + Kubernetes — maximum control, higher operational burden
+
+Agones is an open-source Kubernetes game-server orchestration system. Its GameServerAllocation API selects and atomically allocates an available GameServer from a Fleet or other managed set. Allocation does not itself create new cloud compute.
+
+Agones can work with Kubernetes cluster autoscaling so nodes are added when pods cannot be scheduled and removed when unused nodes become eligible. However:
+- Kubernetes control-plane/cluster charges, node capacity, load balancers, disks, network egress, monitoring and operations may remain.
+- A minimum warm node pool improves cold-start time but creates idle cost.
+- Scaling GameServer Fleets to zero is not the same as scaling the entire Kubernetes infrastructure and control plane to zero.
+- PSZ would operate or pay for the Kubernetes/cloud foundation and maintain Agones, node autoscaling, upgrades, security, observability and regional capacity.
+
+**Fit:** not recommended for the first release or a solo developer seeking low operational overhead. Reconsider only if traffic volume, provider economics or control requirements justify operating a Kubernetes fleet.
+
+### C. Public Edgegap price calculations (compute only)
+
+Using the currently published Edge Cloud rate:
+`$0.00115 × vCPU × minutes`
+
+Illustrative match deployment estimates:
+
+| Server allocation | Compute estimate |
+|---|---:|
+| 1 vCPU × 60 min | $0.069 |
+| 2 vCPU × 60 min | $0.138 |
+| 2 vCPU × 90 min | $0.207 |
+| 100 matches × 2 vCPU × 60 min | $13.80 |
+| 1,000 matches × 2 vCPU × 60 min | $138.00 |
+
+Calculations exclude egress, minimum monthly charge, taxes, retries, startup/runtime overhead beyond the assumed 60/90 minutes, monitoring, backend/database, storage, and any optional services. They are arithmetic scenarios, not a PSZ cost forecast: actual vCPU needs and match duration have not been benchmarked.
+
+Egress formula at the public listed rate:
+`$0.10 × billable GB`
+The actual egress volume cannot be responsibly estimated until a packaged UE server/client prototype measures traffic per player and match, including replication frequency, voice (if any), retransmission and map/gameplay behavior.
+
+Private Fleet break-even illustration (compute only):
+- One host at $280/month divided by $0.00115/vCPU/min = approximately 243,478 vCPU-minutes/month.
+- At 2 vCPU per match server, this is approximately 121,739 match-server minutes/month.
+- At 60 minutes per match, this is approximately 2,029 matches/month.
+This is a simple list-price compute comparison only. It excludes egress savings, usable capacity packing, host utilization, regional coverage, minimum host count, overflow pricing and commitment risk. It is not a recommendation to purchase a Private Fleet.
+
+### D. Recommended PSZ lifecycle design (provider-neutral)
+
+Implement a narrow hosting-provider adapter in the PSZ backend. The game/backend domain should not directly depend on Edgegap/AWS/Agones SDK types.
+
+Proposed provider interface responsibilities:
+- `requestDeployment(matchId, regionPolicy, buildId, resourceProfile, idempotencyKey)`
+- `getDeploymentStatus(providerDeploymentId)`
+- `terminateDeployment(providerDeploymentId, reason, idempotencyKey)`
+- `list/receive provider events` for readiness, failure, termination and capacity changes.
+
+These are conceptual operations, not existing repository APIs.
+
+Proposed state machine:
+`REQUESTED → ALLOCATING → BOOTING → SERVER_AUTHENTICATING → GAME_READY → MATCH_BOUND → IN_MATCH → DRAINING → TERMINATING → TERMINATED`
+
+Failure/terminal states:
+`ALLOCATION_FAILED`, `BOOT_FAILED`, `AUTH_FAILED`, `READINESS_TIMEOUT`, `CRASHED`, `TERMINATION_UNKNOWN`.
+
+Rules:
+- Every create/terminate operation uses a stable idempotency key and provider request ID.
+- Provider callbacks/webhooks are authenticated, deduplicated and treated as hints; PSZ reconciles with provider status.
+- The server must authenticate outbound to PSZ using a server-scoped credential; never trust a public IP or provider deployment ID alone as identity.
+- The server reports its build hash/protocol, map/mode, capacity, process boot ID and readiness.
+- PSZ marks a deployment joinable only after both provider deployment status and game-process readiness are confirmed.
+- Reserve capacity for the full match before returning assignments. A single match gets one authoritative server identity.
+- Do not expose provider API keys, server bootstrap secrets or internal metadata to clients.
+- Termination is requested only after the server reports match completion and result persistence, or after an explicit timeout/crash recovery policy.
+- If termination acknowledgement is missing, mark `TERMINATION_UNKNOWN`, reconcile and alert; do not silently assume compute stopped.
+- A crashed/expired deployment invalidates outstanding grants and requires reallocation or a controlled match cancellation.
+- Enforce maximum server lifetime, match duration, startup deadline, idle timeout and bounded retry policy.
+- No automatic scale-to-zero while an active match or unresolved result write exists.
+
+### E. Warm capacity vs zero idle cost
+
+Pure scale-to-zero minimizes idle compute but adds cold-start latency. A warm pool reduces player wait time but costs money while idle.
+
+Proposed policy:
+- Early alpha / low traffic: start with zero warm game servers, use on-demand deployment and show a queue state while the server boots.
+- Closed beta / measured demand: evaluate a very small warm pool only in the busiest proven region, with a strict spend cap and automatic expiry.
+- Production: use demand forecasts and real queue/placement metrics; do not keep all regions warm by default.
+- Community servers are separate: independently hosted community servers are not charged to PSZ's official match compute if their owners operate them. Do not silently mix community server lifecycle with official match allocation.
+
+The matchmaker must account for cold-start time and avoid telling users a match is ready before the server is actually ready. If warm capacity is later enabled, it should be explicit, bounded and observable.
+
+### F. Region and capacity policy
+
+- Select server location using measured player latency/UDP ping data, party fairness, capacity, cost and available provider locations.
+- Do not infer the best region from the user's country alone. Measure candidate locations from clients or use provider-supported telemetry.
+- For a party, evaluate all members' latency and apply a fairness threshold; do not optimize only for the party leader.
+- Keep a controlled fallback region list. A fallback that materially harms latency should be rejected or clearly handled by matchmaking policy.
+- Maintain per-region startup failure rate, ready time, queue wait, CPU/memory headroom, packet loss and match completion metrics.
+- Provider location availability is dynamic; treat region capacity as runtime data, not a static guarantee.
+- Keep Linux Dedicated Server build compatibility, UDP ports, IPv4/IPv6 behavior, DDoS mitigation and mobile carrier reachability as separate validation gates.
+
+### G. What PSZ must implement vs what provider supplies
+
+| Concern | Hosting provider/orchestrator | PSZ responsibility |
+|---|---|---|
+| Compute creation | VM/container/host deployment | Request correct build/resource profile and enforce spend caps |
+| Placement | Region/capacity selection primitives | Party latency/fairness policy and allowed-region rules |
+| Process lifecycle | Start/stop container or managed process | Match lifecycle, readiness and safe shutdown contract |
+| Health | Infrastructure/process status primitives | Authenticated game readiness, match state and reconciliation |
+| Player admission | Some providers offer player sessions/connection metadata | PSZ identity, roster, sanctions, one-time admission grants |
+| Matchmaking | Optional provider matchmaking/queues | PSZ rules, team assignment, parties, rank/mode and canonical result |
+| Billing | Usage metering/invoice | Per-match cost attribution, alerts, quotas and budget controls |
+| Crash recovery | Provider restart/health events | Invalidate grants, reallocate/cancel match and reconcile results |
+
+### H. Current repository gap assessment
+
+Existing repository findings from the prior audit remain:
+- Dedicated Server Registry domain model and migration 014 exist, but no complete production HTTP provisioning/heartbeat path.
+- No hosting-provider adapter for Edgegap, AWS GameLift or Agones.
+- No allocator connected to PSZ Matchmaker.
+- No UE Linux Dedicated Server process or readiness/heartbeat agent in the repository.
+- No automated server shutdown/result flush protocol.
+- No provider billing telemetry, per-match cost ledger, quota or spend alarm integration.
+- No live provider account, deployment, invoice or latency test.
+
+No hosting provider has been selected. No server has been deployed or billed. No production pricing agreement exists.
+
+### I. Recommended implementation order
+
+1. Define provider-neutral deployment and lifecycle state machine in backend design docs; no provider SDK yet.
+2. Build a mock allocator/provider adapter and test idempotent create, status, failure, crash, timeout and termination reconciliation.
+3. Build the UE 5.8 Linux Dedicated Server prototype and prove startup/readiness/shutdown callbacks.
+4. Measure server resource usage and network egress for actual PSZ match sizes/maps.
+5. Integrate one candidate provider in a private test environment; first test deployment and manual connect, then backend-driven deployment.
+6. Load-test concurrent deployments, cold starts, provider throttling, regional failures, duplicate callbacks and termination.
+7. Add per-match cost accounting, daily/monthly budgets, hard deployment caps, billing alarms and emergency kill switch before public test.
+8. Compare Edgegap Edge Cloud against AWS GameLift managed hosting using measured vCPU/memory/egress/runtime and regional latency.
+9. Only after measured traffic demonstrates a benefit, evaluate warm capacity or Agones/Private Fleet economics.
+
+### J. Source confidence and limitations
+
+- **Confirmed from current Edgegap public pricing page:** Edge Cloud list rate, egress rate, 0-active-server statement, 24-hour deployment runtime limit, Private Fleet list prices/capacity and monthly minimum note.
+- **Confirmed from Edgegap docs:** Match-Bound matchmaking can request on-demand deployments; Deploy API lifecycle; provider deployment Ready does not itself guarantee the UE game process is accepting connections; Deploy API rate limit; server must be stopped after match completion.
+- **Confirmed from AWS official docs:** managed EC2/container hosting pricing factors; queues place sessions across fleets/regions based on latency/cost/capacity; placement connection data is final after FULFILLED; fleet autoscaling; Scale To/From Zero feature.
+- **Confirmed from Agones official docs:** GameServerAllocation selects/allocates an existing GameServer; Kubernetes node autoscaler can add/remove nodes based on schedulable demand.
+- **Not confirmed:** actual PSZ resource requirements, per-match cost, provider performance in Ukraine/Europe target locations, cold-start time for PSZ build, provider availability for required Linux/UDP topology, final tax/invoice/contract price or production service-level guarantees.
+- **Not performed:** no provider account setup, payment, deployment, UE build, network test, load test or invoice inspection.
+
+### Official references reviewed
+
+- Edgegap — current pricing: https://edgegap.com/resources/pricing
+- Edgegap — deployments and lifecycle: https://docs.edgegap.com/learn/orchestration/deployments
+- Edgegap — matchmaking architecture: https://docs.edgegap.com/learn/matchmaking
+- Edgegap — orchestration strategies: https://docs.edgegap.com/learn/orchestration
+- Edgegap — persistence and scale-down: https://docs.edgegap.com/learn/orchestration/persistence
+- AWS — GameLift hosting and placement: https://docs.aws.amazon.com/gameliftservers/latest/developerguide/gamelift-howitworks.html
+- AWS — queue placement: https://docs.aws.amazon.com/gameliftservers/latest/developerguide/queues-intro.html
+- AWS — scale fleets to/from zero: https://docs.aws.amazon.com/gameliftservers/latest/developerguide/fleets_scale-to-from-zero.html
+- AWS — managed hosting pricing factors: https://docs.aws.amazon.com/gameliftservers/latest/developerguide/gamelift-intro-pricing.html
+- AWS — GameLift instance pricing: https://aws.amazon.com/gamelift/servers/pricing/instance-pricing/
+- Agones — GameServerAllocation: https://agones.dev/site/docs/reference/gameserverallocation/
+- Agones — scheduling and autoscaling: https://agones.dev/site/docs/advanced/scheduling-and-autoscaling/
+
+**Section status:** research/design only. Edgegap Edge Cloud is the leading early prototype candidate based on its public usage-based pricing and match-bound deployment model; AWS GameLift Servers is the managed alternative to benchmark. Neither is selected, integrated or tested. Agones is deferred due to infrastructure and operational overhead.
