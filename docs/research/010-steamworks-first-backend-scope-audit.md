@@ -3917,3 +3917,262 @@ All routes must resolve account identity from the authenticated session or verif
 - Apple — Sign in with Apple Token Revocation API: https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens
 
 Section status: research/design only. No account-recovery, MFA, passkey, unlink, revoke-all or security-notification runtime feature has been implemented or live-tested.
+
+
+---
+
+## Section 25 — Player Privacy, Personal Data Inventory, Retention & Deletion
+
+### 25.1 Scope and status
+
+This section audits the current backend source and defines a privacy-by-design target for Plague-Strike Zombie (PSZ) across Windows/Steam, Android, iOS, PSZ web services, community servers and official Dedicated Servers.
+
+This is an engineering and product-policy assessment, not a legal opinion or a completed GDPR compliance certification. The final controller/processor roles, lawful bases, international transfer mechanisms, age-related obligations and retention periods require jurisdiction-specific legal review before launch.
+
+Status labels:
+- **Observed** — verified in the current GitHub `main` source or migrations.
+- **Proposed** — target design only; not implemented.
+- **Unverified** — requires deployment, vendor, platform or legal confirmation.
+
+### 25.2 Actual backend source inspection
+
+Observed in current `main`:
+- `src/api-http-application.ts` routes health/readiness, Steam authentication, session operations, CSRF bootstrap and account identity linking. It does not expose a user privacy dashboard, data export, consent-preference, privacy-request or account-deletion workflow.
+- `src/server-config.ts` requires a PostgreSQL connection, explicit HTTPS origins, trusted proxy configuration and server-side secrets for Steam authentication, session binding, CSRF and rate limiting.
+- `src/steam-ticket-verifier.ts` validates a bounded hexadecimal Steam ticket and sends it to Valve's fixed AuthenticateUserTicket endpoint using a server-side Publisher API key. The verifier does not establish a need to retain the raw ticket after verification.
+- `src/postgres-session-store.ts` persists opaque session token hashes and session lifecycle timestamps; it does not need the raw session token in the database.
+- `migrations/009_account_sessions.sql` stores account ID, token hash, creation/expiry/absolute-expiry and revocation timestamps.
+- `migrations/011_canonical_accounts.sql` creates canonical PSZ account rows and restrictive foreign keys for identity/session-related data.
+- The repository tree contains no dedicated privacy-request, export-job, consent-preference, retention-policy or deletion-worker module.
+
+This does not prove that infrastructure providers, reverse proxies, hosting platforms, Steam, EOS, mobile stores or future analytics SDKs collect no additional data. Those systems require a separate vendor and deployment inventory.
+
+### 25.3 Governing privacy principles
+
+Design requirements:
+1. Specify a concrete purpose before adding a data field or telemetry event.
+2. Collect only fields necessary for that purpose; prefer aggregate or pseudonymous data when identity is not needed.
+3. Define a lawful basis and provide transparent notice before processing begins.
+4. Keep data only as long as the documented purpose or a legal obligation requires.
+5. Restrict access by role and need-to-know; encrypt data in transit and at rest where appropriate.
+6. Make correction, access, export, objection/consent withdrawal where applicable, and deletion requests operationally actionable.
+7. Keep records of privacy requests and processing decisions without retaining unnecessary copies of the data being deleted.
+8. Apply the same review to SDKs, crash reporting, analytics, community servers, support tools, backups and subprocessors.
+
+GDPR Article 5 establishes purpose limitation, data minimisation, accuracy, storage limitation, integrity/confidentiality and accountability. Articles 6, 12–22, 25, 28, 30, 32 and 35 may also be relevant depending on the actual processing and risk. Do not assume consent is the lawful basis for every operation; select and document a lawful basis per purpose.
+
+### 25.4 Proposed PSZ data inventory
+
+The table below is a design proposal, not a claim that every field is currently collected.
+
+| Data class | Minimum proposed fields | Purpose | Default handling |
+|---|---|---|---|
+| Canonical account | PSZ account ID, created-at, account state | Account continuity and service delivery | Retain while account exists; deletion workflow handles it |
+| Platform identity | Provider name, provider subject ID, verification state, linked-at | Authenticate and link Steam/EOS/Google/Apple | Store provider identifiers only; never store provider passwords |
+| Session security | Session ID, token hash, issued/expiry/revocation times | Authentication and incident response | Never log raw token; expire and purge according to policy |
+| Match records | Match ID, server ID, pseudonymous account IDs, mode, result, timestamps | Matchmaking, progression, disputes and integrity | Define separate retention by record type and purpose |
+| Gameplay anti-cheat telemetry | Server-derived event type, bounded measurements, build/protocol, match ID | Detect and investigate gameplay manipulation | Minimise; avoid collecting unrelated device or personal content |
+| Reports/moderation | Report category, target account ID, match/server reference, decision, reviewer ID | Safety and enforcement | Restricted access; evidence-specific retention schedule |
+| Network/security events | Timestamp, event code, request correlation ID, outcome, pseudonymous account/session reference | Detect abuse and troubleshoot | Redact credentials; minimise IP and user-agent retention |
+| Support requests | User-submitted text and attachments, ticket ID, status | Resolve support cases | Warn users not to submit secrets; controlled attachment retention |
+| Commerce (future) | Provider transaction IDs, SKU, amount/currency, entitlement event | Purchases, refunds and entitlement audit | Do not store card data; provider-specific legal/accounting retention |
+| Preferences | Locale, accessibility and privacy choices | User-selected experience | Keep only active settings and required audit history |
+| Diagnostics (optional) | Crash type, app/build version, platform, minimal stack/context | Diagnose crashes | Optional collection where required; strip tokens, paths and identifiers where feasible |
+
+Avoid collecting by default:
+- Real-world legal name, home address, phone number or date of birth unless a specific feature or law makes a field necessary.
+- Contacts, photos, precise GPS location, microphone, camera, clipboard or unrelated device files.
+- Keystrokes, unrelated process lists, full device contents or browsing history.
+- Passwords, raw authentication tickets, OAuth access/refresh tokens, session bearer tokens, private keys or publisher API keys in logs.
+- Voice chat recordings or chat transcripts as a general anti-cheat measure.
+- Persistent hardware fingerprints or cross-app tracking identifiers without a separately justified, reviewed purpose and platform-policy basis.
+- Full packet captures or full IP history as a default long-term player profile.
+
+### 25.5 IP addresses, device data and network metadata
+
+An IP address can be personal data when it relates to an identifiable person. Treat full IP addresses and stable device identifiers as restricted data even where the user is represented internally by a pseudonymous PSZ account ID.
+
+Proposed controls:
+- Use the source IP only for immediate network routing, abuse prevention, rate limiting, regional routing where justified, and narrowly scoped security investigation.
+- Do not expose full player IP addresses in community server browser results, ordinary moderation screens, public APIs or player-facing match history.
+- Community server operators may see connection information needed to operate their own server, subject to their own applicable legal obligations and published notice. PSZ should not silently centralise their full connection logs.
+- If a central security system needs correlation, consider a keyed, rotating pseudonymous representation rather than a permanent plain IP field. A keyed hash is still potentially personal data and must not be described as anonymous.
+- Set a short, documented default retention for raw IP security logs; extend only for a specific documented incident/legal hold with access logging and expiry.
+- Do not infer precise location from IP and present it as fact. Region selection should use coarse region data and should not require GPS permission.
+- Avoid storing complete User-Agent strings where a small platform/client-version classification is sufficient.
+
+Exact IP retention duration is **not yet selected**. It must be decided after abuse-response, provider-log, jurisdiction and operational requirements are documented. Do not invent a universal GDPR retention number.
+
+### 25.6 Logging, crash reporting and anti-cheat evidence
+
+Use structured, bounded security events with event ID, timestamp, event category, result, service, correlation ID and pseudonymous subject reference where necessary.
+
+Redaction rules:
+- Never log passwords, Steam tickets, OAuth tokens, session tokens, CSRF values, API keys, database URLs, private keys or full authorization headers.
+- Do not include full request bodies by default.
+- Sanitize player-supplied strings to prevent log injection and cap field lengths.
+- Restrict raw diagnostic access; use separate permissions for support, security, moderation and infrastructure.
+- Keep audit logs tamper-evident and monitor access; audit-log readers and exports too.
+- Separate operational logs, security evidence, moderation records and product analytics. They have different purposes and retention needs.
+- Crash dumps can contain memory, file paths, account identifiers and credentials. Treat them as sensitive, restrict access, redact where possible and define deletion/expiry.
+- Anti-cheat evidence must be server-derived where possible, match-scoped, minimal and reviewable. A client report or client telemetry is untrusted input, not proof.
+- No continuous microphone/camera capture, keylogging, unrelated process scanning or arbitrary file inspection as a default anti-cheat mechanism.
+
+### 25.7 Retention schedule — policy must be explicit before launch
+
+Do not set one blanket retention duration for every database table. Create a versioned retention register with:
+- Data category and exact fields.
+- Purpose and lawful basis.
+- System of record and all replicas/subprocessors.
+- Retention trigger (creation, last activity, account deletion, case closure, transaction date).
+- Normal retention period and maximum exception.
+- Deletion/anonymisation job and verification method.
+- Legal hold criteria, approving role and expiry/review date.
+- Backup expiry and restore reconciliation behavior.
+
+Proposed lifecycle categories:
+- Active account data: while needed to provide the account/service, then process deletion or a documented exception.
+- Session tokens and expired security state: revoke promptly; purge expired rows/tokens through maintenance after the operational investigation window is defined.
+- Raw network/security logs: short operational window, with narrowly scoped incident hold.
+- Match history and progression: retain only while required for player-facing service, competitive integrity, fraud prevention or a documented legal purpose; define separate fields and durations.
+- Reports and sanction evidence: case-based retention, review/appeal window plus a justified integrity period; delete or de-identify when no longer needed.
+- Support attachments: delete after case closure and defined support/appeal window unless a legal hold applies.
+- Analytics: prefer aggregate/de-identified datasets; set source-event expiry and prohibit re-identification for unrelated purposes.
+- Purchase/tax/accounting records: retain only the legally required transaction subset for the applicable jurisdiction; deletion of a game account does not automatically erase records that must lawfully be retained.
+- Backups: fixed rotation and expiry; deletion requests must not silently reintroduce deleted data after restore.
+
+These are categories, not approved numeric durations. Legal and operational owners must approve the actual schedule before production.
+
+### 25.8 Player privacy controls and request workflow
+
+Proposed account privacy area:
+- Show the categories of data PSZ processes and their purposes.
+- Show linked identity providers and account security state without exposing provider secrets.
+- Let a player request an export of accessible account data.
+- Let a player correct supported profile/preferences data.
+- Let a player request account deletion from inside the mobile app and from an external web page.
+- Provide privacy contact and request status.
+- Explain which records may remain temporarily for legal, security, fraud, dispute or accounting reasons, with category-specific reasons and expiry.
+- Distinguish account deletion from unlinking a provider, uninstalling an app, revoking a platform token, and deleting a local client cache.
+
+Export design:
+1. Reauthenticate the requester using an appropriate recent authentication event.
+2. Create a bounded asynchronous export job.
+3. Include only data relating to that canonical account and authorised data categories.
+4. Exclude secrets, other players' personal data, internal security secrets and third-party confidential data.
+5. Provide a short-lived, single-use download link or authenticated download.
+6. Log the request and completion without logging the export payload.
+7. Expire and delete the generated archive automatically.
+
+Deletion design:
+1. Reauthenticate and show consequences before confirmation.
+2. Create an idempotent deletion request and state record.
+3. Revoke sessions and pending identity-link challenges; block new sign-in/transactions as appropriate.
+4. Revoke provider tokens where the integration and provider API support it; unlinking a provider is not the same as deleting its provider-side account.
+5. Delete or anonymise data across primary DB, object storage, search/index stores, analytics, support systems and processors according to the approved schedule.
+6. Preserve only narrowly justified legal/security/accounting records, separated and access-restricted.
+7. Mark backups for expiry; ensure restore procedures replay deletion tombstones or otherwise reconcile deleted accounts before restored data is exposed.
+8. Notify the user when the request is complete or explain a lawful delay/exception.
+9. Keep a minimal deletion audit record that does not recreate the deleted profile.
+
+### 25.9 Platform and storefront gates
+
+Apple App Store:
+- Guideline 5.1.1 requires a privacy policy link in App Store Connect metadata and within the app, describing collection, use, third-party sharing, retention/deletion and consent withdrawal.
+- Apps that support account creation must provide account deletion within the app, subject to the guideline's stated exceptions.
+- Permission prompts must be purpose-specific; do not request contacts, photos, location, microphone or other protected resources unless a feature actually needs them.
+- App Privacy disclosures must match actual app and third-party SDK behavior, not only the backend's intended design.
+
+Google Play:
+- If an app enables account creation, Google Play requires an in-app account deletion path and an external web resource through which users can request deletion.
+- Data Safety disclosures must match actual collection, sharing, security and deletion behavior, including SDKs and processors.
+- Apply the current User Data policy and account-deletion requirements at submission time; policy exceptions and regional rules must be checked against the then-current documentation.
+
+GDPR:
+- Identify controller(s), processor(s), lawful basis per purpose, privacy notice, data-subject rights process, processor agreements, international transfer safeguards and breach response.
+- Determine whether a DPIA is required for the actual processing, especially if systematic monitoring, large-scale profiling or other high-risk processing is introduced.
+- Do not claim GDPR compliance based only on having a privacy policy or deletion email address.
+
+### 25.10 Third-party processors and community servers
+
+Create a vendor register before launch:
+- Hosting/cloud and database providers.
+- CDN, DDoS protection, DNS, email and support tools.
+- Steam, Epic Online Services and platform identity services.
+- Apple/Google distribution and purchase services.
+- Crash reporting, analytics, anti-cheat and moderation vendors.
+- Community server operators where PSZ supplies software, directory or central services.
+
+For each vendor record:
+- Exact data fields disclosed and purpose.
+- Controller/processor role and contract/DPA status.
+- Hosting/processing regions and international transfers.
+- Retention, deletion and subprocessor terms.
+- Security controls, breach notification and access controls.
+- Whether data is optional, required or user-triggered.
+- How user rights requests are routed and fulfilled.
+
+Community server operators are independent operators of their own servers; do not assume PSZ can delete every copy they collect. PSZ's notice must explain the distinction between PSZ-operated services and independently operated community servers, and provide a contact route for the relevant operator where appropriate.
+
+### 25.11 Proposed backend architecture (not implemented)
+
+Potential tables/services, subject to schema review:
+- `privacy_request` — request ID, canonical account ID, request type, status, timestamps, requester verification state.
+- `privacy_request_events` — append-only state transitions, actor, reason code and minimal metadata.
+- `privacy_preferences` — versioned, purpose-specific optional choices; do not use one generic consent boolean.
+- `retention_policies` — versioned data category, trigger, duration, exception and owner.
+- `deletion_tombstones` — pseudonymous account reference and deletion completion state for backup/restore reconciliation.
+- `processor_registry` — vendor, purpose, data categories, region, contract and review date.
+- `export_jobs` — bounded asynchronous job state, archive reference, expiry and requester account.
+
+Candidate API routes (not present today):
+- `GET /v1/account/privacy/summary`
+- `POST /v1/account/privacy/export-requests`
+- `GET /v1/account/privacy/export-requests/{id}`
+- `POST /v1/account/privacy/deletion-requests`
+- `GET /v1/account/privacy/deletion-requests/{id}`
+- `GET /v1/account/privacy/preferences`
+- `PATCH /v1/account/privacy/preferences`
+
+All routes require canonical-account authorization, reauthentication for sensitive operations, CSRF protections for cookie sessions, rate limits, idempotency where appropriate, strict output minimisation and audit events. No endpoint should expose another account's data through caller-supplied IDs.
+
+### 25.12 Acceptance and abuse test matrix
+
+- Export request cannot enumerate accounts or retrieve another account's data.
+- Export URL expires, is single-use or appropriately authenticated, and is never written to logs.
+- Concurrent duplicate deletion requests converge to one idempotent workflow.
+- Deleted account cannot create a new session through a stale identity-link challenge.
+- Provider unlink/revoke failure is recorded and retried without falsely reporting completion.
+- Data is deleted/anonymised across every registered store and processor, or an explicit exception is surfaced.
+- Backup restore cannot resurrect a deleted account without applying deletion tombstones.
+- Legal hold requires an authorised reason, scope, reviewer and expiry; it does not silently preserve unrelated data.
+- Retention job failures alert and retry safely; expired data is not kept indefinitely because a worker silently stopped.
+- Logs, crash reports and telemetry contain no raw Steam tickets, access tokens, session tokens, passwords or secrets.
+- IP address access is restricted, audited and excluded from public/community directory responses.
+- Community-server data and PSZ central account data have clear ownership and request-routing boundaries.
+- App Store privacy labels, Google Play Data Safety form, privacy policy and SDK behavior are reconciled against a production build before submission.
+
+### 25.13 Implementation order and release blockers
+
+1. Build and approve a field-level data inventory and vendor/processor register.
+2. Decide lawful basis, controller/processor roles, notices and age-related scope with qualified counsel.
+3. Approve numeric retention schedules per data category and legal-hold rules.
+4. Implement structured redacted logging and secret scanning before adding more telemetry.
+5. Add privacy request state machine, export and deletion workflow; test backup restore reconciliation.
+6. Add player-facing privacy controls and in-app deletion for mobile.
+7. Audit every SDK and third-party processor against actual platform disclosures.
+8. Conduct DPIA/legal review if the actual processing triggers it.
+9. Complete Apple App Privacy, Google Play Data Safety and GDPR readiness review against release candidate binaries and deployed services.
+
+**Current status:** source audit and design only. No privacy dashboard, export endpoint, consent manager, retention worker, deletion worker, processor register, DPIA, production data inventory or compliance certification has been implemented or completed.
+
+### Official references reviewed
+
+- GDPR Regulation (EU) 2016/679, especially Articles 5, 6, 12–22, 25, 28, 30, 32 and 35: https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/
+- European Commission — GDPR principles, data minimisation and storage limitation: https://commission.europa.eu/law/law-topic/data-protection/data-protection-explained/principles-gdpr_en
+- European Commission — Data protection by design and by default: https://commission.europa.eu/law/law-topic/data-protection/data-protection-explained/obligations_en
+- Apple — App Store Review Guidelines, 5.1 Privacy: https://developer.apple.com/app-store/review/guidelines/
+- Google Play — Account deletion requirements: https://support.google.com/googleplay/android-developer/answer/13327111
+- OWASP — Logging Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
+
+Section status: research/design only; no runtime feature or compliance claim.
