@@ -93,13 +93,13 @@ Body:
 The provider can be `steam`, `apple` or `google`, but only if its verifier is configured. The response includes `challengeId`, `challengeToken`, `provider`, `expiresAt`, and a provider-specific field:
 
 - Steam: `steamTicketIdentity`. Pass this exact identity to Steam `GetAuthTicketForWebApi`.
-- Apple: `providerNonce` is SHA-256(Base64URL) of the returned raw `challengeToken`. Pass the raw `challengeToken` as `ASAuthorizationAppleIDRequest.nonce`; Apple hashes it and returns the digest in the ID token.
+- Apple: `providerNonce` is SHA-256(Base64URL) of the returned raw `challengeToken`. Pass `providerNonce` as `ASAuthorizationAppleIDRequest.nonce`; the signed ID token nonce claim must match that value. Keep the raw `challengeToken` only for the PSZ completion request.
 - Google: pass the returned `providerNonce` directly to Credential Manager `setNonce()`.
 
 ### 2. Obtain proof from the selected provider
 
 - Steam: retrieve a Web API authentication ticket using the exact `steamTicketIdentity`.
-- Apple: complete AuthenticationServices using the raw `challengeToken` as the request nonce; retain the resulting signed ID token.
+- Apple: complete AuthenticationServices using the returned `providerNonce` as the request nonce; retain the resulting signed ID token.
 - Google: complete Credential Manager using the response `providerNonce`; retain the resulting signed ID token.
 
 ### 3. Complete linking
