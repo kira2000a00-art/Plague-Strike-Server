@@ -20,6 +20,17 @@ The private route remains service-to-service and rejects browser Origin requests
 7. The issuer creates an ES256 Admission Grant bound to account, Steam subject, match, server instance, reservation, issuer, audience, and protocol version.
 8. PostgreSQL persists the reservation and an AES-256-GCM encrypted copy of the grant. The plaintext grant is returned only to the authenticated matchmaker service.
 
+## Player-facing route security properties
+
+- Cookie sessions require an allowlisted Origin and a valid session-bound CSRF token.
+- Native Bearer sessions are accepted only without a browser Origin header.
+- The account ID comes exclusively from the authenticated PSZ session. The client cannot submit account, match, server, allocation, or provider-subject identifiers.
+- The route reads an already-linked Steam subject for that account and the account's active allocation from PostgreSQL; it never creates or links identities.
+- The submitted build ID must match the assigned Dedicated Server's registered build. The protocol version must match the runtime configuration.
+- The existing issuer's persisted allocation-request idempotency recovers the original reservation and encrypted grant response after a lost response.
+- A draining server may recover an existing issuance retry but cannot receive a new reservation.
+- Responses are `no-store`, and issuance uses shared account/client rate limits.
+
 ## Security properties
 
 - Client-supplied account, match, server, and allocation IDs are not accepted as authority.
