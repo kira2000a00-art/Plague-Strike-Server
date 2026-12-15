@@ -44,6 +44,7 @@ async function main(): Promise<void> {
         serverOrchestratorServiceSecret: config.serverOrchestratorServiceSecret,
       } : {}),
       serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
+      serverProvisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       dedicatedServerServiceKeys: config.dedicatedServerServiceKeys,
       getTrustedClientKey: createTrustedProxyClientKeyResolver(config.trustedProxyIps),
     });
