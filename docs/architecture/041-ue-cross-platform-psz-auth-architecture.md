@@ -86,6 +86,8 @@ First login:
 2. Pass the server challenge nonce to the platform bridge using the provider-specific representation below.
 3. Receive the signed provider ID token from the native bridge.
 4. Submit exactly `challengeId` and `idToken` to `POST /v1/auth/{apple|google}`.
+
+**Apple release gate:** the current contract verifies only the ID token. It does not send/exchange Apple's authorization code or store an Apple refresh token. Before iOS release, add the authorization-code exchange and secure refresh-token storage needed for deletion-time token revocation; see [043 — account deletion release contract](043-cross-platform-account-deletion-release-contract.md).
 5. Validate the response shape and expiry; store the returned PSZ bearer credential only through the secure session-store abstraction.
 
 Identity linking:
