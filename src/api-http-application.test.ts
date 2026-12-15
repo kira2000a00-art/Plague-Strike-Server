@@ -136,3 +136,39 @@ test("routes private reservation issuance only when the runtime explicitly provi
     path: "/internal/reservations",
   });
 });
+
+
+test("routes Apple and Google login only when the runtime provides their handlers", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/v1/auth/apple/challenge", {
+    method: "POST",
+  }))).status, 404);
+  assert.equal((await app(new Request("https://api.example/v1/auth/google", {
+    method: "POST",
+  }))).status, 404);
+
+  const calls: string[] = [];
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response("steam"),
+    mobileAuthApple: async request => {
+      calls.push(new URL(request.url).pathname);
+      return new Response("apple");
+    },
+    mobileAuthGoogle: async request => {
+      calls.push(new URL(request.url).pathname);
+      return new Response("google");
+    },
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+  });
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/apple/challenge", {
+    method: "POST",
+  }))).text(), "apple");
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/google", {
+    method: "POST",
+  }))).text(), "google");
+  assert.deepEqual(calls, ["/v1/auth/apple/challenge", "/v1/auth/google"]);
+});
