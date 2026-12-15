@@ -99,6 +99,17 @@ Keep a provider-neutral contract in our backend:
 
 Start with a modular backend and a small allocator adapter. Keep Open Match and Agones behind interfaces; do not introduce Kubernetes or a paid fleet before measured need and a cost model. This is an architectural direction, not implemented code.
 
+## Current Plague-Strike backend progress (2026-12-15)
+
+The backend now has a provider-neutral PostgreSQL allocation primitive and private HMAC-protected control-plane route:
+
+- `PostgresMatchAllocationStore.allocateMatch` selects a fresh ready server by region/build and atomically allocates an already-formed roster to that one server.
+- Concurrent selection uses row locks and `SKIP LOCKED`; exact retries are idempotent only when roster, request IDs, expiry and server heartbeat still match.
+- `POST /internal/matches/allocate` is restricted to the configured matchmaker HMAC principal with `match:allocate`.
+- This does not implement matchmaking tickets, party membership verification, skill/playlist/latency scoring, provider provisioning, or UE client travel. No hosting provider has been selected.
+
+Architecture records: `docs/architecture/029-atomic-server-bound-player-allocation.md` and `docs/architecture/030-internal-match-allocation-endpoint.md`.
+
 ## Decisions deliberately NOT made
 
 - No cloud vendor selected.
