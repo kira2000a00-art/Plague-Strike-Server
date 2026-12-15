@@ -181,7 +181,10 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       if (result === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
       if (result === "not_drained") return json({ error: "SERVER_NOT_DRAINED" }, 409);
       if (result === "still_in_use") return json({ error: "SERVER_STILL_IN_USE" }, 409);
-      return json({ status: result, serverInstanceId }, 200);
+      if (result.status === "termination_queued") {
+        return json({ status: result.status, operationId: result.operationId, serverInstanceId }, 202);
+      }
+      return json({ status: result.status, operationId: result.operationId, serverInstanceId }, 200);
     } catch {
       return json({ error: "SERVER_CONTROL_UNAVAILABLE" }, 503);
     }
