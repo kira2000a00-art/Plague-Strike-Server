@@ -32,7 +32,7 @@ Concurrent first logins for the same SteamID converge on one account; losing req
 - Steam Web API ticket identity string configured identically in client and backend.
 - Session binding pepper and database connection settings.
 - Exact HTTPS browser Origin allowlist.
-- Shared rate limiter and trusted proxy configuration.
+- `PostgresSteamAuthRateLimiter` migration 012, a unique rate-limit pepper, and trusted proxy configuration.
 - Framework route mounting and TLS termination.
 
 No production Steam API call is claimed: the verifier is covered by mocked provider-response tests. No real Steam AppID or Publisher key is committed. This is a backend component, not a deployed production login service.
