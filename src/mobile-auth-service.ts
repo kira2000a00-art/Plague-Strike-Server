@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { AccountSessionIssuer } from "./steam-auth-service.js";
 import type { MobileIdentityProvider } from "./oidc-id-token-verifier.js";
 
@@ -63,7 +63,13 @@ export function createMobileAuthService(dependencies: {
       });
       if (!challenge) return { status: "invalid_challenge" as const };
 
-      const verified = await dependencies.verifier.verifyProof(input.idToken, { nonce: challenge.nonce });
+      // Apple AuthenticationServices expects the SHA-256 digest in the
+      // authorization request and returns that digest in the signed ID token.
+      // Google Credential Manager returns the nonce supplied to setNonce().
+      const expectedTokenNonce = dependencies.provider === "apple"
+        ? createHash("sha256").update(challenge.nonce, "utf8").digest("base64url")
+        : challenge.nonce;
+      const verified = await dependencies.verifier.verifyProof(input.idToken, { nonce: expectedTokenNonce });
       if (verified.status === "invalid") return { status: "invalid_proof" as const };
       if (verified.status === "unavailable") return { status: "provider_unavailable" as const };
       if (typeof verified.providerSubject !== "string" ||
