@@ -4,6 +4,9 @@ import type {
   SupportedPlatformProvider,
 } from "./trusted-reservation-command.js";
 
+const SUBJECT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+
 /** Read-only resolver; identity linking is a separate authenticated workflow. */
 export class PostgresPlayerAccountIdentityStore implements PlayerAccountIdentityStore {
   constructor(private readonly pool: Pool) {}
@@ -12,11 +15,15 @@ export class PostgresPlayerAccountIdentityStore implements PlayerAccountIdentity
     provider: SupportedPlatformProvider,
     providerSubject: string,
   ): Promise<string | null> {
+    if ((provider !== "steam" && provider !== "eos") || !SUBJECT_PATTERN.test(providerSubject)) {
+      throw new TypeError("Invalid verified platform identity.");
+    }
     const result = await this.pool.query<{ account_id: string }>(
       "SELECT account_id FROM account_platform_identities " +
       "WHERE provider = $1 AND provider_subject = $2 LIMIT 1",
       [provider, providerSubject],
     );
-    return result.rows[0]?.account_id ?? null;
+    const accountId = result.rows[0]?.account_id;
+    return typeof accountId === "string" && ACCOUNT_PATTERN.test(accountId) ? accountId : null;
   }
 }
