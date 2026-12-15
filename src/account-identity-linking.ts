@@ -138,10 +138,10 @@ export function createAccountIdentityLinkingService(dependencies: {
 
       const tokenHash = createHash("sha256").update(input.challengeToken, "utf8").digest();
       const proofResult = await verifier.verifyProof(input.platformProof, {
-        ticketIdentity: input.provider === "steam" ? `psz-link-${input.challengeId}` : undefined,
-        nonce: input.provider === "apple" || input.provider === "google"
-          ? createHash("sha256").update(input.challengeToken, "utf8").digest("base64url")
-          : undefined,
+        ...(input.provider === "steam" ? { ticketIdentity: `psz-link-${input.challengeId}` } : {}),
+        ...(input.provider === "apple" || input.provider === "google"
+          ? { nonce: createHash("sha256").update(input.challengeToken, "utf8").digest("base64url") }
+          : {}),
       });
       if (proofResult.status !== "verified" ||
           typeof proofResult.providerSubject !== "string" ||
