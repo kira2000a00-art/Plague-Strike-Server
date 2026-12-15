@@ -32,6 +32,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     });
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.equal(provisioned.processGeneration, 1);
 
     const stored = await pool.query<{ heartbeat_token_hash: string }>(
       "SELECT heartbeat_token_hash FROM server_instances WHERE server_instance_id = $1",
@@ -40,6 +42,23 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(stored.rows[0]?.heartbeat_token_hash,
       createHash("sha256").update(provisioned.heartbeatToken).digest("hex"));
     assert.notEqual(stored.rows[0]?.heartbeat_token_hash, provisioned.heartbeatToken);
+    assert.equal(stored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
+    assert.notEqual(stored.rows[0]?.admission_credential_hash, provisioned.admissionCredential);
+    assert.equal(stored.rows[0]?.process_generation, "1");
+
+    const rotatedCredential = await registry.rotateAdmissionCredential(serverInstanceId);
+    assert.notEqual(rotatedCredential, "not_found");
+    assert.notEqual(rotatedCredential, "terminated");
+    if (typeof rotatedCredential === "string") throw new Error("Expected a rotated process credential.");
+    assert.equal(rotatedCredential.processGeneration, 2);
+    assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string }>(
+      "SELECT admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(rotatedCredential.admissionCredential).digest("hex"));
+    assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
+    assert.equal(rotatedStored.rows[0]?.process_generation, "2");
 
     const first = await registry.heartbeat(provisioned.heartbeatToken, {
       sequence: 1, status: "ready", currentPlayers: 3,
