@@ -2,7 +2,7 @@
 
 ## Explicit migration commands
 
-The API process never applies schema changes at startup. Apply migrations as a separate deployment step:
+The API process never applies schema changes at startup. Apply migrations as a separate deployment step. Current schema includes migrations 001–016:
 
 - `npm run migrate -- plan` — list pending/applied migrations without modifying the database.
 - `npm run migrate -- status` — inspect migration state.
