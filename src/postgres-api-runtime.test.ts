@@ -33,6 +33,11 @@ function config() {
     matchmakerServiceKeyId: "matchmaker-v1",
     matchmakerServiceSecret: secret,
     serverHeartbeatMaxAgeSeconds: 30,
+    dedicatedServerServiceKeys: [{
+      keyId: "server-v1",
+      serverInstanceId: "10000000-0000-4000-8000-000000000001",
+      secret,
+    }],
     getTrustedClientKey: () => "test-client",
   };
 }
@@ -70,6 +75,13 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: "SERVICE_AUTH_REQUIRED" });
+  const redeem = await runtime.application(new Request("https://api.example/internal/admission/redeem", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "signed" }),
+  }));
+  assert.equal(redeem.status, 401);
+  assert.deepEqual(await redeem.json(), { error: "SERVICE_AUTH_REQUIRED" });
 });
 
 test("runtime issues a signed grant only after HMAC, Steam verification, account lookup and live allocation", async () => {
