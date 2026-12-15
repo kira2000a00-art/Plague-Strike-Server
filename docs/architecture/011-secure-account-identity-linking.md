@@ -1,5 +1,7 @@
 # Secure account identity linking
 
+> **Status update:** This document records the original Steam/EOS-only linking stage. Its historical statements that Apple/Google linking and unlinking were not implemented have been superseded. The current backend supports Steam linking, conditional Apple/Google linking, authenticated linked-identity listing, and fresh-proof unlink with last-usable-login protection and audit. See [036](036-cross-platform-identity-and-mobile-login.md) and [039](039-native-mobile-auth-and-identity-link-client-contract.md) for the current contract and implementation status.
+
 ## Purpose
 
 This module links a newly verified Steam/EOS identity to the canonical PSZ
@@ -64,10 +66,11 @@ create accounts, merge accounts, or transfer an identity.
 - Production rate limiting must be shared across backend instances and should
   combine account and trusted client/network dimensions. Do not trust arbitrary
   forwarding headers unless the reverse proxy strips and rewrites them.
-- `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()` and
-  `PostgresAccountLinkRateLimiter.cleanupExpiredBuckets()` provide bounded
-  cleanup operations. The host must schedule them from a trusted maintenance
-  worker. Account recovery policy, monitoring, and alerting remain deployment
+- Expired account-link and account-unlink challenges and account-link rate-limit
+  buckets are included in the bounded PostgreSQL maintenance CLI. The CLI is
+  explicit and does not schedule itself; deployments must schedule
+  `npm run maintenance -- --apply` from a trusted external scheduler. See
+  [024](024-postgres-maintenance.md). Account recovery policy, monitoring, and alerting remain deployment
   tasks.
 - A trusted adapter must return the canonical account ID and high-entropy
   session binding secret from the server-side session store; the HTTP adapter
@@ -79,6 +82,10 @@ create accounts, merge accounts, or transfer an identity.
   a concrete EOS Connect verifier that proves challenge binding and product
   identity. The current repository still has no such verifier. An unverified EOS subject must never
   be accepted.
-- Unlinking is deliberately not implemented. It requires recovery safeguards
-  and a policy ensuring an account cannot be left without a usable login method.
+- Historical limitation at the time this note was written: unlinking was not
+  implemented. It is now implemented in the current API using a separate
+  provider-bound, one-use challenge and fresh provider proof. PostgreSQL
+  serializes identity mutations per account, refuses removal of the last
+  configured Steam/Apple/Google sign-in identity, and appends an audit event
+  in the same transaction as deletion.
 - No live Steam API call or UE client integration is claimed by these tests.
