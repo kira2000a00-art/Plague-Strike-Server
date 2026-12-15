@@ -32,6 +32,8 @@ function config() {
     admissionTokenEncryptionKey: new Uint8Array(32).fill(7),
     matchmakerServiceKeyId: "matchmaker-v1",
     matchmakerServiceSecret: secret,
+    serverOrchestratorServiceKeyId: "orchestrator-v1",
+    serverOrchestratorServiceSecret: secret,
     serverHeartbeatMaxAgeSeconds: 30,
     dedicatedServerServiceKeys: [{
       keyId: "server-v1",
@@ -103,6 +105,19 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(heartbeat.status, 401);
   assert.deepEqual(await heartbeat.json(), { error: "SERVER_CREDENTIAL_REQUIRED" });
+  const registration = await runtime.application(new Request("https://api.example/internal/servers/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      providerServerId: "provider-server-1",
+      region: "europe",
+      buildId: "psz-0.1.0",
+      gamePort: 7777,
+      maxPlayers: 16,
+    }),
+  }));
+  assert.equal(registration.status, 401);
+  assert.deepEqual(await registration.json(), { error: "SERVICE_AUTH_REQUIRED" });
 });
 
 test("runtime issues a signed grant only after HMAC, Steam verification, account lookup and live allocation", async () => {
