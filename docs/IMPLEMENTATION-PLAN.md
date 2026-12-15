@@ -48,7 +48,7 @@ The game server is authoritative for gameplay. The backend is authoritative for 
 
 **Baseline audit (main at `7b599c92abca09b79a16c007689f5a72630f1de0`):** the persistence/idempotency sub-slice is already present. Migration 015 stores the issuance fingerprint and encrypted grant; `PostgresAdmissionStore.createOrGetReservation` converges concurrent retries by allocation request ID; `createReservationIssuer` recovers the original reservation, token and expiry. The issuer tests cover response-loss retry and signer failure, and PostgreSQL tests cover concurrent insert convergence and encrypted-token clearing. Do not duplicate this work.
 
-The remaining Stage 1 gap was the player-facing session-authenticated route. It is being implemented separately in [Draft PR #6](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/6); its CI result is not yet confirmed. Stage 1 remains incomplete until that route and its full test suite pass.
+The remaining Stage 1 gap was the player-facing session-authenticated route. It is implemented in [Draft PR #6](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/6). CI run #732 passed TypeScript typecheck, production build, the full test suite with PostgreSQL 16, and the backup/restore drill. PR #6 remains Draft and unmerged, so Stage 1 is not yet considered merged or complete.
 
 Implement the player-facing grant issuance path using the existing PSZ session as the source of the canonical account ID.
 
