@@ -173,3 +173,31 @@ test("routes Apple and Google login only when the runtime provides their handler
   }))).text(), "google");
   assert.deepEqual(calls, ["/v1/auth/apple/challenge", "/v1/auth/google"]);
 });
+
+
+test("routes the player-facing admission grant endpoint only when configured", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/v1/admission/grant", {
+    method: "POST",
+  }))).status, 404);
+
+  let calls = 0;
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response("steam"),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    playerAdmissionIssue: async request => {
+      calls += 1;
+      return new Response(new URL(request.url).pathname);
+    },
+  });
+  const response = await configured(new Request("https://api.example/v1/admission/grant", {
+    method: "POST",
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "/v1/admission/grant");
+  assert.equal(calls, 1);
+});
