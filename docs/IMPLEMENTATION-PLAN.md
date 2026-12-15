@@ -64,18 +64,19 @@ Required work:
 
 ### Stage 2 — Establish Dedicated Server identity and one-time admission
 
-**Backend process-fencing slice:** [Draft PR #7](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/7) now connects the process credential lifecycle to player admission.
+**Backend process-fencing slice:** [Draft PR #7](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/7) now binds admission and heartbeat to the active Dedicated Server process generation.
 
-- Registration creates a distinct `pszproc_` admission workload credential at generation 1; PostgreSQL stores only its SHA-256 digest.
-- The orchestrator can rotate the credential and increment the generation atomically.
-- Dedicated Server redemption authenticates with the active process credential and a shared PostgreSQL nonce claim.
+- Registration creates independent heartbeat and `pszproc_` admission credentials at generation 1; PostgreSQL stores only their SHA-256 digests.
+- The orchestrator can rotate the process credential and increment the generation atomically.
+- Admission redemption authenticates with the active process credential and a shared PostgreSQL nonce claim.
+- Heartbeat requires both the separate heartbeat bearer and the active process credential; its `processGeneration` must match the locked registry row. An old process cannot continue reporting liveness after rotation.
 - Match allocations, admission reservations and signed ES256 grants carry `server_process_generation`.
-- The PostgreSQL consume transaction locks the server row and checks the active generation before consuming the reservation and grant ID. Rotation uses the same row lock, so an old generation cannot win a race after rotation commits.
+- The PostgreSQL consume transaction locks the server row and checks the active generation before consuming the reservation and grant ID. Rotation, heartbeat and grant consumption serialize on that row.
 - Generation-0 legacy rows fail closed for new process-bound grants.
 
-**Verification:** CI run #783 passed on commit `510a46d4e45de429646415b6d9b73035dd715f5a`: TypeScript typecheck, production build, full tests including PostgreSQL integration tests, and PostgreSQL 16 backup/restore. PR #7 remains Draft and unmerged.
+**Verification:** CI run #792 passed on code commit `5489866fc5e32d142209866e35b87b4ab7323d17`: TypeScript typecheck, production build, full tests including PostgreSQL integration tests, and PostgreSQL 16 backup/restore. The latest PR head contains subsequent documentation clarification. PR #7 remains Draft and unmerged.
 
-**Still incomplete:** process credential delivery into the actual UE Dedicated Server, provider/orchestrator restart and secret-injection integration, process-generation binding for heartbeat requests, and real server lifecycle/join testing. Backend CI does not verify any of those deployment or UE behaviors.
+**Still incomplete:** secure credential delivery into the actual UE Dedicated Server, provider/orchestrator secret injection and controlled process restart, and real server lifecycle/join testing. Backend CI does not verify production deployment or UE behavior.
 
 
 - Create an authenticated enrollment path for an orchestrator to register a server process against a PSZ instance and provider resource.
@@ -148,8 +149,8 @@ No production secrets, provider accounts, cloud resources, billing or deployment
 
 ## Immediate next implementation slice
 
-Keep PR #6 (Stage 1) and PR #7 (Stage 2 backend fencing) separate from `main` pending review/merge. Their CI runs #732 and #783 passed respectively.
+Keep PR #6 (Stage 1) and PR #7 (Stage 2 backend process fencing) separate from `main` pending review/merge. Their backend CI runs #732 and #792 passed respectively.
 
-The next Stage 2 slice is process lifecycle integration: require the active process credential for heartbeat reporting as well as admission, define secure secret delivery/restart behavior for the orchestrator, and test that a replaced process cannot continue reporting liveness or redeeming grants. Do not claim full Dedicated Server process fencing until that lifecycle is implemented and tested with a real server process.
+The next Stage 2 slice is real process lifecycle integration: define the orchestrator's secure secret-delivery and restart contract, inject both credentials into a UE Dedicated Server without exposing them to clients or logs, and validate restart/replacement with a real process. Do not claim full Dedicated Server lifecycle integration until this is tested with a packaged UE 5.8 Dedicated Server.
 
 Keep PR #5 separate from production runtime changes. Do not merge the research branch automatically.
