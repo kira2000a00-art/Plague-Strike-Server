@@ -33,7 +33,7 @@ test(
       await pool.query(serverMigration);
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 8 }, () => randomUUID());
+      const serverIds = Array.from({ length: 10 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(serverInstanceId: string, status = "ready", heartbeatAgeSeconds = 0) {
         serverSeed += 1;
@@ -159,6 +159,31 @@ test(
           matchId: "different-match",
           serverInstanceId: serverId,
           expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+      });
+
+      await t.test("does not assign an occupied server without a live match reservation", async () => {
+        await pool.query(
+          "UPDATE server_instances SET status = 'allocated', current_players = 1 " +
+          "WHERE server_instance_id = $1",
+          [serverIds[8]],
+        );
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "allocation-occupied-server",
+          accountId: "psz-account-occupied",
+          matchId: "match-occupied",
+          serverInstanceId: serverIds[8]!,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+      });
+
+      await t.test("rejects allocations that are already expired", async () => {
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "allocation-expired-on-arrival",
+          accountId: "psz-account-expired",
+          matchId: "match-expired",
+          serverInstanceId: serverIds[9]!,
+          expiresAtSeconds: now - 10,
         }), { status: "allocation_conflict" });
       });
 
