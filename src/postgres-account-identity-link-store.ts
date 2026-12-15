@@ -18,6 +18,20 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     );
   }
 
+  /** Remove challenges only after their expiry plus the configured audit/retry retention. */
+  async cleanupExpiredChallenges(retentionSeconds = 86_400): Promise<number> {
+    if (!Number.isSafeInteger(retentionSeconds) || retentionSeconds < 60 ||
+        retentionSeconds > 31_536_000) {
+      throw new TypeError("Challenge retention must be from 60 seconds to one year.");
+    }
+    const result = await this.pool.query(
+      "DELETE FROM account_identity_link_challenges " +
+      "WHERE expires_at < clock_timestamp() - make_interval(secs => $1::integer)",
+      [retentionSeconds],
+    );
+    return result.rowCount ?? 0;
+  }
+
   async completeLink(input: {
     challengeId: string;
     tokenHash: Buffer;
