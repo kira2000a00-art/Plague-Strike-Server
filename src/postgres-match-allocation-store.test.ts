@@ -63,6 +63,28 @@ test(
         }), { status: "allocation_conflict" });
       });
 
+      await t.test("concurrent allocation attempts for one account serialize safely", async () => {
+        const attempts = await Promise.all([
+          store.createAllocation({
+            allocationRequestId: "allocation-concurrent-a",
+            accountId: "psz-account-concurrent",
+            matchId: "match-concurrent-a",
+            serverInstanceId: "PS-10004",
+            expiresAtSeconds: now + 120,
+          }),
+          store.createAllocation({
+            allocationRequestId: "allocation-concurrent-b",
+            accountId: "psz-account-concurrent",
+            matchId: "match-concurrent-b",
+            serverInstanceId: "PS-10005",
+            expiresAtSeconds: now + 120,
+          }),
+        ]);
+        assert.equal(attempts.filter(result => result.status === "created").length, 1);
+        assert.equal(attempts.filter(result => result.status === "allocation_conflict").length, 1);
+        assert.ok(await store.findActiveAllocation("psz-account-concurrent"));
+      });
+
       await t.test("expired allocations are not returned and can be replaced", async () => {
         await pool.query(
           "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
