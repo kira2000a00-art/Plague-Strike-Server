@@ -214,21 +214,14 @@ export function createAccountIdentityLinkHttpHandler(
 
     const challengeId = finishMatch?.[1] ?? "";
     if (!CHALLENGE_ID_PATTERN.test(challengeId) ||
-        !hasExactKeys(body, ["challengeToken", "platformProof"]) ||
+        !hasExactKeys(body, ["provider", "challengeToken", "platformProof"]) ||
+        !validProvider(body.provider, enabledProviders) ||
         typeof body.challengeToken !== "string" ||
         typeof body.platformProof !== "string") {
       return json({ error: "INVALID_REQUEST" }, 400);
     }
 
-    // The provider is taken from the persisted challenge flow, not request JSON.
-    // Steam challenge identity is derived from challengeId; the service verifies
-    // the challenge token/account/session binding before committing the link.
-    // Provider selection is included in the body only after challenge creation
-    // by the trusted UI, and is validated against the enabled verifier set.
-    const providerHeader = request.headers.get("x-psz-link-provider");
-    if (!validProvider(providerHeader, enabledProviders)) {
-      return json({ error: "INVALID_REQUEST" }, 400);
-    }
+    const provider = body.provider;
 
     try {
       const result = await dependencies.service.finish({
@@ -236,7 +229,7 @@ export function createAccountIdentityLinkHttpHandler(
         sessionBindingHash,
         challengeId,
         challengeToken: body.challengeToken,
-        provider: providerHeader,
+        provider,
         platformProof: body.platformProof,
       });
       if (result.status === "linked") return json({ status: "linked" }, 200);
