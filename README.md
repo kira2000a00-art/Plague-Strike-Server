@@ -20,10 +20,17 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issuer.ts`: internal reservation issuer binding authenticated player identity and trusted match allocation to an ES256 admission grant; not a public endpoint.
 - `src/reservation-issue-gateway.ts`: framework-neutral gateway that requires authenticated service permission before resolving a trusted player session/allocation and issuing a reservation.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
+- `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
+- `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
+- `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup.
+- `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
+- `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
+- `docs/architecture/008-trusted-player-and-match-resolution.md`: Steam/EOS proof-verifier contract, account mapping, allocation lookup, and remaining integrations.
 - `docs/architecture/007-authenticated-reservation-issue-gateway.md`: gateway integration contract and remaining deployment boundaries.
 - `src/service-request-auth.ts`: HMAC-SHA-256 backend request signer/authenticator with timestamp checks, per-principal permissions, constant-time signature comparison, and nonce replay protection.
 - `src/postgres-service-request-nonce-store.ts`: shared PostgreSQL atomic nonce store for replay protection across backend instances.
 - `migrations/003_service_request_nonces.sql`: replay-protection nonce table.
+- `migrations/004_match_allocations.sql`: trusted match-allocation table; apply after migrations 001–003 in the documented deployment sequence.
 - `src/service-request-auth.test.ts`: request signature, body/method/path tampering, timestamp, authorization, replay, and fail-closed tests.
 - `docs/architecture/006-service-to-service-authentication.md`: service authentication protocol, key rotation, replay protection, integration order, and limitations.
 - `migrations/001_admission_store.sql`: initial PostgreSQL schema for reservations and consumed grants.
