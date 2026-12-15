@@ -92,7 +92,7 @@ The following are not implemented and must remain marked as outstanding until ve
 1. Final data inventory and retention matrix approved for all account-related tables and external processors.
 2. Authenticated backend deletion-request endpoint and durable deletion workflow.
 3. Fresh-authentication / confirmation contract and replay protection.
-4. Apple token revocation for linked Sign in with Apple accounts.
+4. Apple authorization-code exchange and encrypted refresh-token storage during login, followed by token revocation during account deletion.
 5. UE 5.8 PC, iOS and Android account-settings entry points.
 6. Public external request path tested from a signed-out browser and from an uninstalled-app scenario.
 7. Tests for duplicate requests, provider outage, partial processor failure, retries, account-linking races, session revocation and retained records.
