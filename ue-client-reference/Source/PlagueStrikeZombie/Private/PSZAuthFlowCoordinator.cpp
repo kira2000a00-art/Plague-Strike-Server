@@ -212,7 +212,7 @@ void FPSZAuthFlowCoordinator::LinkMobileProvider(
                         ChallengeId,
                         ChallengeToken,
                         Proof.IdToken,
-                        [Callback = MoveTemp(Callback)](
+                        [Self, Callback = MoveTemp(Callback)](
                             TPSZApiResult<FPSZAccountLinkResult>&& LinkResult) mutable
                         {
                             Self->FinishLinkResult(
