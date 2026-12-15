@@ -32,30 +32,62 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     });
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.equal(provisioned.processGeneration, 1);
 
-    const stored = await pool.query<{ heartbeat_token_hash: string }>(
-      "SELECT heartbeat_token_hash FROM server_instances WHERE server_instance_id = $1",
+    const stored = await pool.query<{ heartbeat_token_hash: string; admission_credential_hash: string; process_generation: string }>(
+      "SELECT heartbeat_token_hash, admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(stored.rows[0]?.heartbeat_token_hash,
       createHash("sha256").update(provisioned.heartbeatToken).digest("hex"));
     assert.notEqual(stored.rows[0]?.heartbeat_token_hash, provisioned.heartbeatToken);
+    assert.equal(stored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
+    assert.notEqual(stored.rows[0]?.admission_credential_hash, provisioned.admissionCredential);
+    assert.equal(stored.rows[0]?.process_generation, "1");
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
 
-    const first = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 1, status: "ready", currentPlayers: 3,
+    const rotatedCredential = await registry.rotateAdmissionCredential(serverInstanceId);
+    assert.notEqual(rotatedCredential, "not_found");
+    assert.notEqual(rotatedCredential, "terminated");
+    if (typeof rotatedCredential === "string") throw new Error("Expected a rotated process credential.");
+    assert.equal(rotatedCredential.processGeneration, 2);
+    assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string }>(
+      "SELECT admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(rotatedCredential.admissionCredential).digest("hex"));
+    assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
+    assert.equal(rotatedStored.rows[0]?.process_generation, "2");
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
+
+    const staleCredentialHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, provisioned.admissionCredential, {
+      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
+    });
+    assert.deepEqual(staleCredentialHeartbeat, { status: "not_found" });
+
+    const staleHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
+    });
+    assert.deepEqual(staleHeartbeat, { status: "stale_process" });
+
+    const first = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(first, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
 
-    const replay = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 1, status: "ready", currentPlayers: 3,
+    const replay = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(replay, { status: "replayed" });
 
     await assert.rejects(
-      registry.heartbeat(provisioned.heartbeatToken, {
-        sequence: 2, status: "ready", currentPlayers: 17,
+      registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+        processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 17,
       }),
       /capacity/,
     );
@@ -64,8 +96,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    const preserved = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 2, status: "ready", currentPlayers: 4,
+    const preserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 4,
     });
     assert.deepEqual(preserved, {
       status: "accepted", serverInstanceId, serverStatus: "allocated",
@@ -82,22 +114,22 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     );
     assert.equal(offline.rows[0]?.status, "offline");
 
-    const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 3, status: "ready", currentPlayers: 1,
+    const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 3, status: "ready", currentPlayers: 1,
     });
     assert.deepEqual(offlineReady, {
       status: "accepted", serverInstanceId, serverStatus: "offline",
     });
 
-    const restarting = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 4, status: "starting", currentPlayers: 0,
+    const restarting = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 4, status: "starting", currentPlayers: 0,
     });
     assert.deepEqual(restarting, {
       status: "accepted", serverInstanceId, serverStatus: "starting",
     });
 
-    const recovered = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 5, status: "ready", currentPlayers: 0,
+    const recovered = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 5, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(recovered, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
@@ -105,8 +137,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
 
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
-    const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, {
-      sequence: 6, status: "ready", currentPlayers: 0,
+    const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+      processGeneration: 2, sequence: 6, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
@@ -156,15 +188,15 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     );
     assert.deepEqual(lifecycleRows.rows[0], { allocation_status: "expired", reservation_status: "expired" });
     assert.deepEqual(
-      await registry.heartbeat(provisioned.heartbeatToken, {
-        sequence: 7, status: "ready", currentPlayers: 0,
+      await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+        processGeneration: 2, sequence: 7, status: "ready", currentPlayers: 0,
       }),
       { status: "not_found" },
     );
 
     assert.deepEqual(
-      await registry.heartbeat("pszsrv_" + "A".repeat(43), {
-        sequence: 1, status: "ready", currentPlayers: 0,
+      await registry.heartbeat("pszsrv_" + "A".repeat(43), rotatedCredential.admissionCredential, {
+        processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 0,
       }),
       { status: "not_found" },
     );
