@@ -35,7 +35,7 @@ The registry preserves allocator-owned allocated, in_match and draining states w
 
 ## Stale-server handling
 
-A bounded sweep marks provisioning, starting, ready, allocated, in_match and draining instances as offline when the last heartbeat is older than the configured threshold; provisioning instances with no heartbeat are evaluated from created_at. It uses database time and FOR UPDATE SKIP LOCKED; it does not delete rows or release match allocations. Recovery/reconciliation is a separate allocator responsibility.
+A bounded sweep marks starting, ready, allocated, in_match, draining and unhealthy instances as offline when their last heartbeat is older than SERVER_HEARTBEAT_MAX_AGE_SECONDS (default 30 seconds). Provisioning instances without a heartbeat use the separate SERVER_PROVISIONING_TIMEOUT_SECONDS startup timeout (default 300 seconds) and are evaluated from created_at. It uses database time and FOR UPDATE SKIP LOCKED; it does not delete rows or release match allocations. Recovery/reconciliation is a separate allocator responsibility.
 
 The private orchestrator can trigger POST /internal/servers/sweep-stale; alternatively npm run maintenance -- --dry-run previews stale instances and --apply runs the bounded sweep. The CLI can be invoked by an external scheduler, but no scheduler is configured by this repository. Select the interval and threshold using measured heartbeat interval, tolerated packet loss and hosting-provider behavior.
 
