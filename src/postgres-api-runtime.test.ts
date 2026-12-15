@@ -56,3 +56,14 @@ test("runtime rejects missing production secrets and non-HTTPS origins", () => {
   assert.throws(() => createPostgresApiRuntime({ ...config(), csrfSecret: "short" }));
   assert.throws(() => createPostgresApiRuntime({ ...config(), publicOrigin: "http://api.example" }));
 });
+
+test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
+  const runtime = await createPostgresApiRuntime(config());
+  const response = await runtime.application(new Request("https://api.example/internal/reservations", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "steam", platformProof: "aabbcc" }),
+  }));
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "SERVICE_AUTH_REQUIRED" });
+});
