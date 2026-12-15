@@ -22,7 +22,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/dedicated-server-admission-http-handler.ts`: HMAC-authenticated Dedicated Server endpoint that verifies a server-bound ES256 grant and atomically consumes it once.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
-- `src/postgres-platform-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
+- `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
 - `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration, including immutable provider binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
