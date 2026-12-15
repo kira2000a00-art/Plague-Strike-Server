@@ -43,15 +43,15 @@ RELEASE_REAL="$(realpath -e "$RELEASE_DIR")"
   echo "Release path resolves outside the expected releases directory." >&2
   exit 1
 }
-if [[ -L "$CURRENT" && "$(readlink -f "$CURRENT")" == "$RELEASE_REAL" ]]; then
-  echo "Release is already active; refusing to modify it in place." >&2
-  exit 1
-fi
 exec 9>"$LOCK"
 flock -n 9 || {
   echo "Another provider-worker release switch is already running." >&2
   exit 1
 }
+if [[ -L "$CURRENT" && "$(readlink -f "$CURRENT")" == "$RELEASE_REAL" ]]; then
+  echo "Release is already active; refusing to modify it in place." >&2
+  exit 1
+fi
 
 # The release is immutable to the service account and other unprivileged users.
 chown -R root:root "$RELEASE_DIR"
