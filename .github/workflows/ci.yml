@@ -81,8 +81,6 @@ jobs:
               restored_migrations="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
                 --command="SELECT count(*) FROM public.schema_migrations")"
               test "$restored_migrations" = "13"
-              restored_accounts="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
-                --command="SELECT to_regclass('public.accounts') IS NOT NULL")"
-              test "$restored_accounts" = "t"
+              psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
               echo "Backup archive restored and verified in disposable database."
             '
