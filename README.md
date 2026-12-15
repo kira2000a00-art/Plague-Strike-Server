@@ -16,8 +16,12 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/file-backed-handler.test.ts`: end-to-end in-process test from persisted snapshot to HTTP response.
 - `src/http-handler.ts`: framework-neutral read-only HTTP API for server list and status; storage read failures return a generic HTTP 503 without leaking internal errors.
 - `src/admission.ts`: provider-neutral dedicated-server admission orchestration and replay-store contract.
-- `src/postgres-admission-store.ts`: transactional PostgreSQL store that atomically consumes reservations and globally unique admission grant IDs.
+- `src/postgres-admission-store.ts`: PostgreSQL store that creates reservations with allocation-request uniqueness and atomically consumes reservations and globally unique admission grant IDs.
+- `src/reservation-issuer.ts`: internal reservation issuer binding authenticated player identity and trusted match allocation to an ES256 admission grant; not a public endpoint.
 - `migrations/001_admission_store.sql`: initial PostgreSQL schema for reservations and consumed grants.
+- `migrations/002_reservation_allocation_request.sql`: unique idempotency key for trusted allocation requests.
+- `src/reservation-issuer.test.ts`: issuance binding, duplicate allocation, signer failure, and malformed allocation tests.
+- `docs/architecture/005-reservation-issuance.md`: reservation issuance flow, trust boundary, migration order, and limitations.
 - `src/postgres-admission-store.test.ts`: real PostgreSQL integration tests for cross-client concurrency, replay rollback, identity mismatch, and expiry.
 - `docs/architecture/004-postgres-admission-store.md`: PostgreSQL schema, transaction flow, CI test scope, and deployment limitations.
 - `src/jose-admission.ts`: ES256 JWT admission-grant signing and verification adapter using a configured private/public key pair.
@@ -41,7 +45,7 @@ Initial backend foundation for the community dedicated-server browser.
 Requires Node.js 22 or newer.
 
 ```sh
-npm install
+npm ci
 npm run typecheck
 npm test
 ```
