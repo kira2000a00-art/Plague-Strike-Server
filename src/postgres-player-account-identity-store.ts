@@ -26,4 +26,22 @@ export class PostgresPlayerAccountIdentityStore implements PlayerAccountIdentity
     const accountId = result.rows[0]?.account_id;
     return typeof accountId === "string" && ACCOUNT_PATTERN.test(accountId) ? accountId : null;
   }
+
+  /** Returns an already-linked identity for a canonical PSZ account; never creates or links one. */
+  async findIdentityForAccount(
+    accountId: string,
+    provider: SupportedPlatformProvider,
+  ): Promise<{ provider: SupportedPlatformProvider; providerSubject: string } | null> {
+    if (!ACCOUNT_PATTERN.test(accountId) || (provider !== "steam" && provider !== "eos")) {
+      throw new TypeError("Invalid canonical account identity lookup.");
+    }
+    const result = await this.pool.query<{ provider_subject: string }>(
+      "SELECT provider_subject FROM account_platform_identities " +
+      "WHERE account_id = $1 AND provider = $2 LIMIT 1",
+      [accountId, provider],
+    );
+    const providerSubject = result.rows[0]?.provider_subject;
+    if (typeof providerSubject !== "string" || !SUBJECT_PATTERN.test(providerSubject)) return null;
+    return { provider, providerSubject };
+  }
 }
