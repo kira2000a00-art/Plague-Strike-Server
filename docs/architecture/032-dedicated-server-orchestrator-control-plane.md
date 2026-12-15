@@ -34,7 +34,7 @@ Request:
 
 The API validates the strict request schema, creates a UUID registry identity, generates a random 256-bit heartbeat bearer token, and stores only its SHA-256 digest. The raw heartbeat token is returned once in the 201 response with Cache-Control: no-store. The orchestrator must securely deliver it to the correct Dedicated Server process secret store. The endpoint does not accept a client-supplied serverInstanceId.
 
-A provider providerServerId uniqueness conflict or database failure fails closed; no fake instance is returned.
+A providerServerId uniqueness conflict or database failure fails closed; no fake instance is returned.
 
 ### Trigger stale-server reconciliation
 
@@ -46,7 +46,7 @@ The body must be exactly {}. The registry marks at most 1,000 instances offline 
 
 POST /internal/servers/{serverInstanceId}/drain
 
-The body must be exactly {}. A non-terminated server transitions to draining. The match allocator selects only ready servers, so a draining instance receives no new match. Existing active allocations remain resolvable for admission and completion of the assigned match. Repeating the request is idempotent.
+The body must be exactly {}. A server in provisioning, starting, ready, allocated, in_match or unhealthy state transitions to draining. An offline instance cannot be drained because the process is not known to be reachable. The match allocator selects only ready servers, so a draining instance receives no new match. Existing active allocations remain resolvable for admission and completion of the assigned match. Repeating the request is idempotent.
 
 ### Terminate a drained instance
 
