@@ -66,6 +66,7 @@ export async function createJoseAdmissionGrantIssuer(options: JoseAdmissionGrant
       return new SignJWT({
         match_id: parsed.match_id,
         server_instance_id: parsed.server_instance_id,
+        server_process_generation: parsed.server_process_generation,
         reservation_id: parsed.reservation_id,
         identity_provider: parsed.identity_provider,
         identity_subject: parsed.identity_subject,
@@ -105,7 +106,7 @@ export async function createJoseAdmissionGrantVerifier(
           clockTolerance: clockSkewSeconds,
           requiredClaims: [
             "iss", "aud", "sub", "jti", "iat", "nbf", "exp",
-            "match_id", "server_instance_id", "reservation_id",
+            "match_id", "server_instance_id", "server_process_generation", "reservation_id",
             "identity_provider", "identity_subject", "protocol_version",
           ],
         });
