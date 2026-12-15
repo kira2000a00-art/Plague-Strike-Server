@@ -113,6 +113,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
     authenticate,
     csrf,
     allowedOrigins: origins,
+    readinessCheck: async () => { await config.pool.query("SELECT 1"); },
   });
   const server = createNodeApiServer({
     handler: application,
