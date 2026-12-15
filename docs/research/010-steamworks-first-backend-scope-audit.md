@@ -333,3 +333,61 @@ Official references:
 - Apple — App Review Guidelines, section 4.8 Login Services: https://developer.apple.com/app-store/review/guidelines/
 
 **Verification status:** official docs establish browser OpenID and Apple's published login rule. No mobile OpenID callback, EOS Connect exchange, entitlement flow, or App Store review outcome has been tested.
+
+
+## Steam Datagram Relay for non-Steam mobile clients — deeper findings (2026-12-15)
+
+### Valve's documented cross-platform path
+
+Valve explicitly documents that, in most cases, players on other platforms and stores can access SDR if the game meets conditions. The published conditions include: a Steam-distributed version of the game; willingness to ship timely bug/security updates; acceptance that Valve does not guarantee perpetual SDR availability to non-Steam users; a matchmaking/game-coordinator service that issues authentication credentials; and contacting Valve for the relevant SDKs and commercial/technical details. Valve says cross-platform SDR access may not be available to every partner/game.
+
+This is stronger than the earlier assumption that mobile clients necessarily cannot use SDR. The correct status is: **technically supported as a partner-approved possibility, not automatically enabled and not guaranteed**.
+
+### What our game coordinator would need to do
+
+Valve's documentation describes a separate Game Coordinator SDK for non-Steam platforms. It includes:
+- downloading and periodically refreshing Valve's network configuration;
+- maintaining an authenticated game keypair/certificate workflow;
+- issuing identity certificates for players on other platforms/stores;
+- issuing time-limited SteamDatagramRelayAuthTicket credentials for a specific client-to-dedicated-server connection;
+- optionally parsing relay ping locations and calculating data-center latency.
+
+Valve says every client needs a unique identity; for non-Steam clients, a generic string identity meaningful to the matchmaker can be used where platform-specific identity is unavailable. This is a real game-coordinator responsibility and explains why some custom backend may remain even when Steamworks provides the network relay itself.
+
+### Dedicated server requirements and hosting implications
+
+For the SDR hosted-dedicated-server path, the server must expose the expected relay-facing UDP listener and routing identity. Valve's docs describe environment values such as SDR_LISTEN_PORT and SDR_IP and require the server to receive unsolicited traffic from relays. For optimal routing, Valve recommends hosting in a known data center participating in SDR; developers using a major hosting provider should contact Valve to discuss adding/recognizing that data center and relay placement.
+
+Important: Valve's relay network is not the same as Valve paying for or operating our game-server compute. A third-party provider may still run our Unreal Dedicated Server process. Valve's SDR relays carry traffic and provide network protection/routing; they do not provision the match server.
+
+### Recommended PSZ network design after this finding
+
+Do not prematurely freeze the earlier standard UDP-only proposal. Keep two transport candidates in the prototype plan:
+
+A. **Preferred candidate if Valve approves:** Steam Networking Sockets / SDR for Steam PC and approved Android/iOS clients, using the Game Coordinator SDK and ticket/certificate flow for non-Steam identities. Confirm that the selected integration can be used by the pinned UE 5.8 NetDriver and by Android/iOS builds; Valve's SDK access alone does not prove Unreal NetDriver integration or mobile packaging.
+
+B. **Fallback baseline:** standard Unreal IP/UDP Dedicated Server connectivity for clients/platforms not eligible for SDR, or during SDR unavailability. This requires a reachable public UDP endpoint and robust server-side admission/authentication. It does not automatically provide relay/NAT traversal or DDoS protection; hosting network design and DDoS mitigation must be addressed separately.
+
+Do not use player-hosted P2P/listen servers for official matches. Both candidates retain the authoritative dedicated server.
+
+### Specific prototype and partner questions
+
+1. Contact Valve through Steamworks Partner support and ask for the Game Coordinator SDK and cross-platform SDR access for Plague-Strike Zombie's Android/iOS builds.
+2. Ask whether a UE 5.8 Unreal NetDriver integration is supported/recommended for the Game Coordinator SDK path, or whether PSZ must implement a custom SocketSubsystem/NetDriver adapter.
+3. Confirm Android arm64 and iOS support, SDK distribution terms, certificate/key custody, signing/rotation, revocation, and how non-Steam mobile identities map to SteamNetworkingIdentity.
+4. Ask whether the planned hosting provider/data-center regions can be included in the SDR network and whether the provider needs a separate agreement.
+5. Build a minimal UE 5.8 Linux Dedicated Server and test PC Steam client + Android client + iOS client against the same server, including direct UDP fallback, relay route, reconnect and packet loss.
+6. Measure latency and packet loss from Ukraine and target regions; do not select relay or hosting regions based only on map proximity.
+7. Document a failover policy if Valve SDR access is unavailable for non-Steam players. Do not silently switch official matches to player-hosted P2P.
+
+### Architecture consequence
+
+A small PSZ game coordinator may still be justified even with Steamworks, because Valve's cross-platform SDR route explicitly requires a coordinator to issue credentials for non-Steam clients. However, this does **not** justify duplicating all Steamworks services or building a large custom matchmaker. Keep the coordinator narrow: authenticate/link PSZ player identity, authorize the exact match/server, issue SDR certificates/tickets, and provide a controlled fallback route. Queue/ranking/party services remain a separate decision and may use Steam/EOS where appropriate.
+
+### Official Valve references
+
+- Steam Datagram Relay — requirements for other platforms/stores: https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay
+- Steam Datagram Relay — Game Coordinator SDK, non-Steam identities, certificates and server tickets: https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay
+- Steam Datagram Relay — hosted dedicated server requirements, relay listener and data-center guidance: https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay
+
+**Verification status:** Valve's published documentation confirms a conditional cross-platform SDR path. We have not received Valve partner approval or SDK access, and have not tested the path in UE 5.8 or on Android/iOS. Treat it as a strong candidate, not an available/approved project capability.
