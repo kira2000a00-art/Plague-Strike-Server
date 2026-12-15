@@ -1,0 +1,129 @@
+# 035 — Provider worker Linux systemd deployment template
+
+## Scope
+
+This document packages the existing standalone Node.js provider worker as a Linux systemd service. It is a deployment template, not a production deployment. It does not select a cloud provider, install a provider SDK, create a provider adapter, provision a VM, configure a database, or create credentials.
+
+The service assumes this filesystem layout:
+
+- application release: `/opt/plague-strike/server`
+- trusted provider adapter: `/opt/plague-strike/providers/provider-adapter.mjs`
+- environment file: `/etc/plague-strike/provider-worker.env`
+- service identity: `psz-worker:psz-worker`
+
+Change the unit and instructions together if a deployment uses another layout. Do not place adapter code or the environment file in a user-writable directory.
+
+## Release prerequisites
+
+Before enabling the service, the deployment must have:
+
+1. A supported Linux host with systemd and Node.js 22 or newer at `/usr/bin/node`.
+2. A trusted, reviewed provider adapter module exporting `createDedicatedServerProviderAdapter({ signal })`.
+3. A PostgreSQL database reachable from the host, with migrations 001–017 applied by the database migration owner.
+4. A runtime database identity with only the privileges required by the API and worker. Do not run the worker as the schema owner or PostgreSQL superuser.
+5. A valid TLS trust chain for PostgreSQL. Keep `DATABASE_SSL=true`; do not disable certificate verification to bypass a TLS error.
+6. A deployment-managed secret source for the database URL and any provider credentials used by the adapter.
+
+The API and worker must connect to the same database/schema. The API's worker-summary endpoint uses its configured heartbeat threshold; the worker heartbeat interval defaults to 10 seconds.
+
+## Build the release
+
+From a clean checkout of the intended commit:
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+Deploy the complete release, including `dist/`, `migrations/`, `package.json`, `package-lock.json`, and production dependencies. The worker starts the compiled entry point and does not run TypeScript source.
+
+Apply database migrations as a separate controlled release step, using the migration-owner credentials and the project's documented migration procedure. Confirm migration status is clean before starting the API or worker. Do not give schema-owner credentials to the worker.
+
+## Install the service
+
+Create a dedicated system account and directories (adapt ownership to the release process):
+
+```sh
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-worker
+sudo install -d -o root -g root -m 0755 /opt/plague-strike/server
+sudo install -d -o root -g root -m 0755 /opt/plague-strike/providers
+sudo install -d -o root -g psz-worker -m 0750 /etc/plague-strike
+```
+
+Install the reviewed application release and provider adapter as root-owned, non-writable by the service account. Copy `ops/systemd/provider-worker.env.example` to `/etc/plague-strike/provider-worker.env`, replace placeholders, and restrict access:
+
+```sh
+sudo chown root:psz-worker /etc/plague-strike/provider-worker.env
+sudo chmod 0640 /etc/plague-strike/provider-worker.env
+```
+
+The environment file is a secret-bearing deployment artifact. Never commit the real file, print it in logs, attach it to support tickets, or expose it through a web server. Use the deployment platform's secret-management process to inject database and provider credentials.
+
+Install and enable the unit:
+
+```sh
+sudo install -o root -g root -m 0644 ops/systemd/psz-provider-worker.service /etc/systemd/system/psz-provider-worker.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now psz-provider-worker.service
+```
+
+Do not enable the service until the real adapter module, database permissions, migrations, and secret injection have been verified. The example adapter path is intentionally not supplied by this repository.
+
+## Service behavior and hardening
+
+The unit:
+
+- runs as an unprivileged dedicated system user;
+- reads a root-owned environment file;
+- restarts on process failure;
+- sends SIGTERM during normal stop/restart;
+- allows up to 360 seconds for graceful shutdown;
+- uses a private temporary directory and device namespace;
+- makes the host filesystem read-only to the service;
+- blocks privilege escalation and restricts address families;
+- writes structured application output to the system journal.
+
+The worker must not require local writable state. Provider adapter code and configuration must remain root-owned. If a future adapter requires a local writable directory, document the exact need and grant only that path; do not remove filesystem hardening globally.
+
+`TimeoutStopSec=360s` is an operational ceiling, not a guarantee that an arbitrary adapter will stop. The adapter must honor AbortSignal and finish provider requests within the configured operation timeout. Align the systemd stop timeout with the maximum batch/shutdown duration after measuring the actual adapter behavior.
+
+## Operations
+
+Inspect service status and recent logs:
+
+```sh
+sudo systemctl status psz-provider-worker.service
+sudo journalctl -u psz-provider-worker.service --since "1 hour ago"
+```
+
+Restart after a controlled release:
+
+```sh
+sudo systemctl restart psz-provider-worker.service
+```
+
+The worker does not expose a public health port. Use both:
+
+- journal events for process startup, batches, health transitions and shutdown;
+- authenticated API route `POST /internal/provider-workers/summary` for DB-backed process liveness;
+- authenticated API route `POST /internal/provider-operations/summary` for queue backlog, expired leases and dead-letter count.
+
+Alert on stale workers, dead-letter operations, expired leases, and sustained growth in pending-operation age. A fresh DB heartbeat proves process-to-database communication, not provider API health or game-server health.
+
+## Rollback and failure handling
+
+If a release fails, stop the worker before replacing its files. Restore the previous immutable application release and adapter version, then start the service. Do not roll back already-applied schema migrations by deleting migration records or manually editing schema_migrations. Database schema rollback requires a separately reviewed forward-compatible migration plan.
+
+If a worker is killed unexpectedly, the operation lease expires and another worker can claim the operation. The provider adapter must use the operation ID as an idempotency/reconciliation key because the provider may have completed the side effect before the worker persisted its acknowledgement.
+
+## Not yet implemented or verified
+
+- No actual Linux host or systemd service has been installed or started.
+- No real provider adapter or cloud provider has been selected.
+- No provider credentials, production database, firewall rules, DNS, TLS endpoint, backup schedule or alert destination has been configured.
+- The unit has not been exercised on a real target distribution.
+- The 360-second shutdown allowance must be validated against a real provider adapter and expected batch duration.
+
+This repository template is a reviewable starting point. It is not evidence of a live deployment.
