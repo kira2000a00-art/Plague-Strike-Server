@@ -391,3 +391,45 @@ A small PSZ game coordinator may still be justified even with Steamworks, becaus
 - Steam Datagram Relay — hosted dedicated server requirements, relay listener and data-center guidance: https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay
 
 **Verification status:** Valve's published documentation confirms a conditional cross-platform SDR path. We have not received Valve partner approval or SDK access, and have not tested the path in UE 5.8 or on Android/iOS. Treat it as a strong candidate, not an available/approved project capability.
+
+
+## EOS services versus actual dedicated-server transport — clarification (2026-12-15)
+
+Do not conflate EOS identity/session services with the packet transport used by Unreal gameplay replication:
+- EOS Connect authenticates platform identities and returns Product User IDs.
+- EOS Lobbies/Sessions provide party/session discovery and membership coordination. Epic's Sessions documentation exposes session host address metadata; it does not mean the service itself forwards Unreal gameplay packets.
+- EOS P2P is a separate SDK interface for data exchange between player game clients. Epic's P2P guide explicitly describes connections between player clients. It must not be substituted for PSZ's authoritative dedicated-server requirement or treated as a dedicated-server relay guarantee.
+- Unreal's NetDriver / SocketSubsystem is the component that carries the game's replicated network traffic.
+
+UE 5.8 has an API entry for OnlineSubsystemEOS and an API entry for SocketSubsystemEOS::UNetDriverEOS (derived from UIpNetDriver). This confirms engine-level classes exist in the pinned engine documentation. It does not, by itself, prove that a particular EOS NetDriver configuration works for a Linux Dedicated Server with Windows + Android + iOS clients. Epic's general Unreal configuration article currently surfaced in this research is UE 5.9, so its sample INI configuration must not be copied into the UE 5.8 project without checking the exact 5.8 plugin source and build.
+
+### Transport candidates to test, not assume
+
+1. Valve SDR / Steam Networking Sockets with Valve-approved Game Coordinator SDK for Steam PC and eligible non-Steam mobile clients. This is promising because Valve documents non-Steam cross-platform access, but it requires partner access and a compatible UE 5.8 integration.
+2. Standard Unreal IP/UDP NetDriver from Android/iOS/PC to a publicly reachable Linux Dedicated Server. This is a broadly compatible baseline candidate, but direct UDP requires network reachability and does not automatically provide relay/NAT traversal or DDoS protection.
+3. EOS NetDriver / SocketSubsystemEOS. UE 5.8 API classes exist, but verify whether the relevant dedicated-server mode uses EOS P2P semantics or supports the intended dedicated-server topology. Do not assume EOS Sessions alone transports gameplay.
+
+### Revised prototype test matrix
+
+For each candidate, test all of the following against the same authoritative Linux Dedicated Server:
+- Windows Steam client;
+- Android client on mobile carrier network (not only same Wi-Fi);
+- iOS client on mobile carrier network;
+- party/session discovery separately from gameplay packet transport;
+- join authorization and exact-match roster checks;
+- restrictive NAT / UDP blocked network behavior;
+- relay route, direct route and fallback behavior;
+- packet loss, jitter, latency, reconnect and server restart;
+- server IP exposure and DDoS/abuse protections;
+- whether Steam SDR non-Steam access is approved and whether the hosting data center is eligible.
+
+**Decision remains open:** do not freeze standard UDP, EOS NetDriver or Steam SDR as the sole transport until the exact UE 5.8 build and three-platform connection tests are complete.
+
+Official references:
+- Epic — UE 5.8 OnlineSubsystemEOS API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemEOS?application_version=5.8
+- Epic — UE 5.8 UNetDriverEOS API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/SocketSubsystemEOS/UNetDriverEOS?application_version=5.8
+- Epic — EOS P2P guide: https://dev.epicgames.com/docs/epic-online-services/multiplayer/nat-p2p-interface/p2p-guide/p2p-intro
+- Epic — EOS Sessions and Lobbies: https://dev.epicgames.com/docs/epic-online-services/multiplayer/lobbies-and-sessions/lobbies-and-sessions-introduction
+- Epic — UE 5.8 Steam Sockets: https://dev.epicgames.com/documentation/unreal-engine/using-steam-sockets-in-unreal-engine
+
+**Verification status:** documentation review only. No NetDriver has been configured or built, and no gameplay packet has been sent between a UE 5.8 dedicated server and Windows/Android/iOS clients.
