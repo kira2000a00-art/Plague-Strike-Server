@@ -20,15 +20,25 @@ export interface ProvisionDedicatedServerCommand {
 export interface ProvisionedDedicatedServer {
   serverInstanceId: string;
   heartbeatToken: string;
+  admissionCredential: string;
+  processGeneration: number;
   status: "provisioning";
+}
+
+export interface RotatedAdmissionCredential {
+  serverInstanceId: string;
+  admissionCredential: string;
+  processGeneration: number;
 }
 
 export type HeartbeatResult =
   | { status: "accepted"; serverInstanceId: string; serverStatus: DedicatedServerStatus }
   | { status: "replayed" }
+  | { status: "stale_process" }
   | { status: "not_found" };
 
 export interface DedicatedServerHeartbeat {
+  processGeneration: number;
   sequence: number;
   status: "starting" | "ready" | "draining" | "unhealthy";
   currentPlayers: number;
@@ -38,6 +48,8 @@ const REGIONS: readonly DedicatedServerRegion[] = [
   "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
 ];
 const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
+const ADMISSION_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
+const SERVER_INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
 function hashToken(token: string): string {
@@ -81,9 +93,11 @@ function validateProvisionCommand(command: ProvisionDedicatedServerCommand): voi
   }
 }
 
-function validateHeartbeat(token: string, heartbeat: DedicatedServerHeartbeat): void {
+function validateHeartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): void {
   if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
+      typeof processCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(processCredential) ||
       !heartbeat || typeof heartbeat !== "object" ||
+      !Number.isSafeInteger(heartbeat.processGeneration) || heartbeat.processGeneration < 1 ||
       !Number.isSafeInteger(heartbeat.sequence) || heartbeat.sequence < 0 ||
       !["starting", "ready", "draining", "unhealthy"].includes(heartbeat.status) ||
       !Number.isSafeInteger(heartbeat.currentPlayers) || heartbeat.currentPlayers < 0) {
@@ -102,22 +116,96 @@ export class PostgresDedicatedServerRegistry {
     validateProvisionCommand(command);
     const serverInstanceId = randomUUID();
     const heartbeatToken = `pszsrv_${randomBytes(32).toString("base64url")}`;
+    const admissionCredential = `pszproc_${randomBytes(32).toString("base64url")}`;
+    const processGeneration = 1;
     await this.pool.query(
       "INSERT INTO server_instances " +
-      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash) " +
-      "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash, " +
+      "process_generation, admission_credential_hash, admission_credential_issued_at) " +
+      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())",
       [serverInstanceId, command.providerServerId, command.region, command.buildId,
-        command.gamePort, command.maxPlayers, hashToken(heartbeatToken)],
+        command.gamePort, command.maxPlayers, hashToken(heartbeatToken),
+        processGeneration, hashToken(admissionCredential)],
     );
-    return { serverInstanceId, heartbeatToken, status: "provisioning" };
+    return { serverInstanceId, heartbeatToken, admissionCredential, processGeneration, status: "provisioning" };
+  }
+
+  /**
+   * Rotate the process-scoped admission credential. The generation increment
+   * and digest replacement are atomic; the previous raw credential stops
+   * matching immediately. Heartbeat credentials are deliberately untouched.
+   */
+  async rotateAdmissionCredential(serverInstanceId: string): Promise<RotatedAdmissionCredential | "not_found" | "terminated"> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId)) {
+      throw new TypeError("Invalid server instance ID.");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{ status: string; process_generation: string }>(
+        "SELECT status, process_generation FROM server_instances " +
+        "WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      if (server.status === "terminated") {
+        await client.query("COMMIT");
+        return "terminated";
+      }
+      const currentGeneration = Number(server.process_generation);
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
+          currentGeneration >= Number.MAX_SAFE_INTEGER) {
+        throw new Error("Server process generation is invalid or exhausted.");
+      }
+      const processGeneration = currentGeneration + 1;
+      const admissionCredential = `pszproc_${randomBytes(32).toString("base64url")}`;
+      await client.query(
+        "UPDATE server_instances SET process_generation = $2, admission_credential_hash = $3, " +
+        "admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverInstanceId, processGeneration, hashToken(admissionCredential)],
+      );
+      await client.query("COMMIT");
+      return { serverInstanceId, admissionCredential, processGeneration };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Authenticate the currently enrolled Dedicated Server process credential.
+   * Only the active digest for this instance can resolve a generation.
+   */
+  async authenticateAdmissionCredential(serverInstanceId: string, credential: string): Promise<number | null> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
+        typeof credential !== "string" || !/^pszproc_[A-Za-z0-9_-]{43}$/.test(credential)) {
+      return null;
+    }
+    const result = await this.pool.query<{ process_generation: string }>(
+      "SELECT process_generation FROM server_instances " +
+      "WHERE server_instance_id = $1::uuid AND admission_credential_hash = $2 " +
+      "AND status <> 'terminated'",
+      [serverInstanceId, hashToken(credential)],
+    );
+    const value = result.rows[0]?.process_generation;
+    if (value === undefined) return null;
+    const generation = Number(value);
+    return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
   }
 
   /**
    * Monotonic sequence numbers reject replay across API instances. Heartbeats
    * cannot change provisioned identity, region, build, port or capacity.
    */
-  async heartbeat(token: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
-    validateHeartbeat(token, heartbeat);
+  async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
+    validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -125,16 +213,22 @@ export class PostgresDedicatedServerRegistry {
         server_instance_id: string;
         status: DedicatedServerStatus;
         heartbeat_sequence: string;
+        process_generation: string;
         max_players: number;
       }>(
-        "SELECT server_instance_id, status, heartbeat_sequence, max_players " +
-        "FROM server_instances WHERE heartbeat_token_hash = $1 AND status <> 'terminated' FOR UPDATE",
-        [hashToken(token)],
+        "SELECT server_instance_id, status, heartbeat_sequence, process_generation, max_players " +
+        "FROM server_instances WHERE heartbeat_token_hash = $1 AND admission_credential_hash = $2 " +
+        "AND status <> 'terminated' FOR UPDATE",
+        [hashToken(token), hashToken(processCredential)],
       );
       const server = selected.rows[0];
       if (!server) {
         await client.query("COMMIT");
         return { status: "not_found" };
+      }
+      if (heartbeat.processGeneration !== Number(server.process_generation)) {
+        await client.query("COMMIT");
+        return { status: "stale_process" };
       }
       if (heartbeat.sequence <= Number(server.heartbeat_sequence)) {
         await client.query("COMMIT");
@@ -253,7 +347,7 @@ export class PostgresDedicatedServerRegistry {
       }
       await client.query(
         "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
-        "updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
+        "admission_credential_hash = NULL, updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );
       const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
