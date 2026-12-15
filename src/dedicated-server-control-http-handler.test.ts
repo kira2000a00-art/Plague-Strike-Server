@@ -205,6 +205,9 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   const forbidden = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
+  const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {}));
+  assert.equal(forbiddenRotation.status, 403);
+  assert.deepEqual(await forbiddenRotation.json(), { error: "SERVICE_PERMISSION_DENIED" });
 
   const authorizedSetup = setup();
   const first = authorizedSetup.request("/internal/servers/sweep-stale", {});
