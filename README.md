@@ -131,7 +131,6 @@ npm test
 - `docs/architecture/040-ue58-provider-neutral-auth-client.md`: UE 5.8 provider-neutral C++ client boundary, exact HTTP contract, nonce rules, secure storage requirements and implementation status.
 - `docs/architecture/041-ue-cross-platform-psz-auth-architecture.md`: earlier UE cross-platform auth blueprint, retained as historical design context.
 - `docs/architecture/043-cross-platform-account-deletion-release-contract.md`: Apple/Google store requirements, in-app/external deletion entry points, data-removal workflow and release gates.
-- `docs/architecture/044-account-data-inventory.md`: schema-level inventory of all 20 current migrations, account/security data, foreign-key relationships, existing retention behavior and prerequisites for safe account deletion.
 - `docs/architecture/044-postgres-account-data-inventory-and-deletion-matrix.md`: verified PostgreSQL account-data tables, foreign-key dependencies, current cleanup behavior and unresolved retention/deletion decisions.
 - `docs/architecture/042-pre-release-readiness-gates.md`: current implementation, deployment, legal, data-retention and account-deletion release gates; distinguishes tested repository code from production-ready services.
 - `ue-client-reference/`: transfer-ready C++ HTTP client and coordinator for login, identity linking/listing/unlink, plus native-provider/credential-vault interfaces. Reference source only; not compiled by Unreal Build Tool or device-tested.
