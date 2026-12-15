@@ -86,13 +86,13 @@ Before retrying, an operator must inspect the provider resource state. The same 
 
 Not yet implemented/configured:
 - a concrete provider adapter and its credentials in a secret manager;
-- a worker process or scheduler that continuously calls processProviderOperationBatch;
+- a deployed/supervised worker process with a concrete provider adapter;
 - worker supervision, shutdown handling and lease duration matched to provider API timeouts;
 - an external monitor/alert policy that polls the summary endpoint and pages on stale backlog, expired leases or dead-letter operations;
 - provider-side idempotency or a reliable resource-state lookup;
 - a manual incident runbook for dead-lettered resources.
 
-The API route only persists and exposes queue state; it does not start a worker. The worker module is a callable library, not a deployed process.
+The API route only persists and exposes queue state; it does not start a worker. A standalone worker process is implemented in src/provider-operation-worker-main.ts and launched with npm run worker:provider-operations after the production build. It requires a trusted absolute-path adapter module. The process itself is not deployed or supervised yet.
 
 ## Verification
 
