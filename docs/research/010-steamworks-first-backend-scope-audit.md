@@ -1866,3 +1866,115 @@ The two are related but not interchangeable implementation choices:
 - Valve — Steamworks API Overview / Dedicated Server Redistributables: https://partner.steamgames.com/doc/sdk/api
 
 **Section status:** research-only. No UE 5.8 compatibility claim beyond the exact documented API surface; all integration gates remain untested.
+
+
+---
+
+## 16. Cross-platform UE 5.8 game transport architecture (Windows / Android / iOS clients + Linux Dedicated Server)
+
+### A. Decision problem
+
+This section separates four layers that must not be conflated:
+
+1. **Gameplay transport and replication:** Unreal NetDriver, connections, packet delivery, Actor replication and RPCs.
+2. **Online identity and social/session services:** Steamworks and/or EOS login, friends, lobbies, sessions and server discovery.
+3. **PSZ admission/control plane:** canonical PSZ account, match roster, reservation, server allocation, sanctions and admission grant.
+4. **Hosting/network edge:** Linux server process, public UDP reachability, firewall, DDoS protection, relay where justified, compute lifecycle and bandwidth cost.
+
+A successful EOS or Steam login does not by itself establish a gameplay network path. A lobby/session is not the replicated game connection. A valid transport connection does not itself authorize a player to join a particular PSZ match.
+
+### B. UE 5.8 evidence
+
+- The pinned UE 5.8 API reference exposes the generic `UNetDriver` / `UIpNetDriver` networking stack and the `OnlineSubsystemUtils` plugin. The API index lists `UNetDriverEOS` as a derived `UIpNetDriver` class.
+- The pinned UE 5.8 API reference exposes `UNetDriverEOS` in the `SocketSubsystemEOS` plugin. Its API documents `InitConnect`, `InitListen`, socket-subsystem selection and a P2P socket configuration property. This confirms that an EOS NetDriver class exists in the UE 5.8 API surface; it does not prove the exact PSZ topology works on all target platforms.
+- The pinned UE 5.8 API reference exposes `OnlineSubsystemEOS`, and the UE 5.8 plugin index lists Online Subsystem implementations including Steam, EOS, Google Play and iOS.
+- Epic's official `EOS-Getting-Started` repository explicitly describes itself as an Unreal Engine 5.8 OSS tutorial. It distinguishes EOS Lobbies (P2P) from EOS Sessions (dedicated-server path), and marks its default `P2PMODE=0` as the dedicated-server topology. It is a valuable implementation reference, not proof that PSZ's chosen server transport, hosting provider or mobile builds have been tested.
+- Epic's generic networking documentation describes the client/server replication model and server authority. The generic engine networking stack is therefore the gameplay layer; provider plugins should not replace PSZ's authoritative gameplay rules.
+
+### C. Candidate architecture for PSZ prototype
+
+**Recommended first prototype candidate — not yet selected as a production transport:**
+
+- Use Unreal's standard IP networking path (`UIpNetDriver` / standard UDP socket path) between Windows, Android and iOS clients and a Linux Dedicated Server.
+- Keep the Linux Dedicated Server as the only authoritative gameplay host for official matches. No listen-server or player-hosted fallback.
+- Use EOS Connect / Sessions only for the specific identity and session functions that survive the prototype; use Steam platform integration on Steam PC where required. Keep PSZ backend as the authority for canonical account, roster, reservation and global sanctions.
+- At server admission, validate the provider proof and PSZ-issued, short-lived, server/match/account-bound admission grant. Then validate the roster and all gameplay state on the server. Never treat an EOS session membership or Steam login alone as PSZ match authorization.
+- Make the transport endpoint a server allocation output, not a client-selected arbitrary host. The client receives a trusted server address/connection descriptor only after PSZ matchmaking and admission workflow succeeds.
+- Keep transport behind a narrow project-level connection/provider facade so discovery/auth providers can change without rewriting weapon, movement, replication or damage code. Do not create a custom replication stack or a second raw socket gameplay protocol.
+
+**Why this is the leading candidate:** a common IP/UDP gameplay path avoids making Steam-only transport a requirement for Android/iOS and avoids requiring listen-server P2P. It also keeps Unreal's native replication model intact. However, Android/iOS package behavior, network restrictions, Linux server interoperability, packet sizing, NAT reachability, latency and security must be proven in real builds before production selection.
+
+### D. EOS and Steam boundaries
+
+- **EOS P2P:** do not select it as the official match transport. Epic's UE 5.8 sample explicitly separates its P2P lobby/listen-server mode from its dedicated-server Sessions path. PSZ has already ruled out player-hosted/listen-server official matches.
+- **EOS Sessions:** can be evaluated as a cross-store session/discovery/handshake service for dedicated-server matches. It does not, by itself, prove the game packet path or replace the PSZ matchmaker, allocation and admission checks.
+- **EOS NetDriver:** exists in UE 5.8 API documentation. Do not assume it is automatically the correct dedicated-server transport or that its P2P-related socket mode is appropriate. Test the exact client-to-Linux-server mode with P2P disabled and verify whether the path is direct IP, EOS relay, or another supported mode before adopting it.
+- **Steam OSS:** use for Steam-specific identity/platform integration and Steam-native server discovery where desired. Steam Sockets remains optional for PC-only experiments and cannot be the one transport shared by Android/iOS.
+- **Steam Datagram Relay:** keep as a separate candidate for protected/relayed traffic only after Valve partner eligibility, Game Coordinator requirements, SDK access, mobile-client integration and cost/operational design are verified. SDR does not create or pay for server compute.
+- **Do not run EOS P2P and Steam Sockets as two competing gameplay transports by default.** One cross-platform transport baseline should be tested first; provider services can still differ by platform.
+
+### E. Required network and server behavior
+
+- Linux Dedicated Server opens only the required game UDP port(s); hosting firewall/security group and provider allocation must agree with the advertised endpoint.
+- Server starts with an allocated match/server identity and a short-lived backend credential. Secrets remain server-side and are not embedded in clients or public config.
+- Client connection is followed by server-side provider proof verification and PSZ admission validation. Admission is one-time and replay-resistant.
+- Network connection loss, EOS outage, Steam outage, relay outage or backend outage must fail closed for new admission without silently converting an official match into a player-hosted session.
+- Existing active matches should continue under the defined server-authoritative policy during a control-plane outage where safe; the match server must not depend on a live browser/panel connection for every gameplay tick.
+- Standard IP transport requires a reachable server endpoint. NAT traversal, relay, DDoS protection, UDP filtering, IPv4/IPv6 and mobile carrier behavior are deployment questions, not solved merely by enabling a UE plugin.
+- Keep control-plane HTTPS traffic separate from the high-frequency UDP gameplay channel.
+
+### F. What UE provides vs what PSZ must implement
+
+| Area | Unreal / provider capability | PSZ responsibility |
+|---|---|---|
+| Replication and RPC | UE NetDriver, Actor replication, RPC framework | Server-authoritative gameplay, RPC validation, rate limits and anti-cheat checks |
+| IP transport | UE IP NetDriver / UDP networking | Endpoint allocation, firewall/provider setup, connection policy and production network protection |
+| EOS identity/sessions | UE EOS OSS integration and EOS services | Canonical PSZ account mapping, roster, match rules and backend admission |
+| Steam identity/server browser | UE Steam OSS / Steamworks APIs | PSZ account linking, PSZ-specific access policy and cross-platform discovery path |
+| Dedicated server | UE Server target/runtime | Build pipeline, Linux deployment, autoscaling/provider adapter, health/readiness and lifecycle |
+| Cross-platform UI/input | UE platform abstraction and platform-specific input systems | Same gameplay rules, separate control layouts, device profiles and mobile performance |
+| Relay | EOS/Valve/provider-specific services, subject to their respective capabilities and eligibility | Choose one supported route, validate platform coverage, monitor cost and handle relay failure |
+
+### G. Prototype sequence and pass/fail gates
+
+1. Build a minimal UE 5.8 C++ project with a Linux Dedicated Server target and one Windows client using the standard IP NetDriver.
+2. Verify connect, disconnect, reconnect, travel, packet loss simulation, server restart, server authority and replication.
+3. Build Android and iOS clients from the same gameplay/network code and connect each to the same Linux Dedicated Server. Test real devices and real mobile networks, not editor PIE alone.
+4. Validate UDP reachability across home broadband, mobile carrier NAT, restrictive Wi-Fi and the chosen hosting provider. Record RTT, packet loss, jitter, disconnect rate and bandwidth per player.
+5. Add EOS Connect and EOS Sessions as a separate test layer without changing the gameplay transport. Prove that the session returns the allocated dedicated-server endpoint and that the server independently validates PSZ admission.
+6. Add Steam PC login/server discovery separately; verify Steam users can join the same PSZ match as non-Steam mobile clients.
+7. Only if direct UDP has a demonstrated reliability, security or reachability gap, prototype a relay path (EOS/SDR/provider) and compare its platform coverage, operational constraints and per-GB cost.
+8. Test control-plane outages and provider/relay outages. No P2P/listen-server fallback is permitted for official competitive matches.
+
+**Required acceptance evidence:** successful packaged builds for all three client platforms, Linux server build, repeatable connection tests, server-side admission rejection tests, packet-loss/latency measurements, network logs with secrets redacted, and a documented cost/coverage comparison for direct vs relay traffic.
+
+### H. Explicit unresolved questions
+
+- Exact UE 5.8 plugin binaries/source and platform allow-list for `SocketSubsystemEOS` and `OnlineSubsystemEOS` in the installed distribution.
+- Whether the UE 5.8 EOS NetDriver supports the intended Linux Dedicated Server topology without P2P/listen-server assumptions.
+- Whether EOS Sessions can consistently return the selected PSZ-allocated server endpoint across Steam PC, Android and iOS clients in the intended storefront configuration.
+- Whether Steam PC + EOS Connect users and mobile users can share the chosen identity/session flow without requiring an Epic Account login UI that conflicts with the product's Steam-first account policy.
+- Android/iOS UDP behavior on real devices/carriers, IPv6-only networks, restrictive NAT and background/resume transitions.
+- Hosting provider support for public UDP, IPv6, DDoS mitigation, on-demand server lifecycle, geographic placement and usage-based billing.
+- Whether a relay is needed at all after direct UDP tests; if so, which relay has platform coverage and acceptable cost/partner requirements.
+
+### I. Source confidence and limitations
+
+- **Confirmed in UE 5.8 API reference:** `UIpNetDriver`, `UNetDriverEOS`, `OnlineSubsystemEOS`, `OnlineSubsystemUtils` API/plugin entries exist.
+- **Confirmed in Epic's official UE 5.8 sample repository:** it is an UE 5.8 Online Subsystem EOS tutorial and distinguishes P2P Lobbies/listen-server from EOS Sessions for dedicated servers.
+- **Confirmed by Epic crossplay documentation:** EOS services such as Authentication, Lobbies and Sessions are platform-agnostic on supported EOS platforms; this does not guarantee every UE plugin feature, platform build or transport configuration is supported for PSZ.
+- **Not confirmed:** a working UE 5.8 Windows + Android + iOS client to Linux Dedicated Server build using one selected transport; production-grade EOS NetDriver dedicated-server topology; SDR mobile coverage; any real latency, packet-loss, relay or cost measurement.
+- **Not performed:** no UE project/build/device test exists in this repository; no engine/plugin source was compiled; no EOS product credentials, Steam AppID, hosting provider or relay service was configured.
+
+### Official references reviewed
+
+- Epic — UE 5.8 `UNetDriverEOS` API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/SocketSubsystemEOS/UNetDriverEOS?application_version=5.8
+- Epic — UE 5.8 `UIpNetDriver` API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemUtils/UIpNetDriver?application_version=5.8
+- Epic — UE 5.8 `OnlineSubsystemEOS` API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemEOS?application_version=5.8
+- Epic — UE 5.8 `OnlineSubsystemUtils` plugin index: https://dev.epicgames.com/documentation/unreal-engine/API/PluginIndex/OnlineSubsystemUtils?application_version=5.8
+- Epic — UE 5.8 Networking module API: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Networking?application_version=5.8
+- Epic — official UE 5.8 EOS OSS tutorial repository: https://github.com/EpicGames/EOS-Getting-Started/blob/main/OnlineSubsystemEOS/README.md
+- Epic — EOS crossplay introduction: https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/crossplay/crossplay-introduction
+- Epic — Networking Overview (currently surfaced detailed guide is UE 5.9; use as general concept reference, not pinned 5.8 proof): https://dev.epicgames.com/documentation/en-us/unreal-engine/networking-overview-for-unreal-engine
+
+**Section status:** research/design only. No transport has been selected as production-ready. The standard IP/UDP path is the recommended first prototype candidate, pending packaged cross-platform and Linux server tests.
