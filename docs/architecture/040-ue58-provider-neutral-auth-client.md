@@ -13,11 +13,19 @@ The common game layer speaks only the PSZ HTTP contract and provider-neutral res
 | `FPSZAuthApiClient` | HTTPS challenge, completion, account-link HTTP calls | No |
 | `IPSZNativeIdentityProvider` | Obtain Apple/Google ID token | Yes |
 | `IPSZSteamTicketProvider` | Obtain Steam Web API session ticket through Steamworks | PC only |
-
-| `IPSZCredentialVault` | Store/load/revoke PSZ session token securely | Yes |
+| `IPSZCredentialVault` | Store/load/clear the local PSZ session token securely | Yes |
 | Game UI / gameplay | Display signed-in state and call auth flow | No |
 
 The common client uses Unreal's HTTP runtime module (`FHttpModule`, `IHttpRequest`) and JSON serialization. Epic's UE 5.8 API documents these exact HTTP interfaces: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP?application_version=5.8 and https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP/IHttpRequest?application_version=5.8.
+
+## Source package
+
+- `ue-client-reference/Source/PlagueStrikeZombie/Public/PSZAuthApiClient.h` and `Private/PSZAuthApiClient.cpp` — HTTPS API calls.
+- `Public/PSZAuthFlowCoordinator.h` and `Private/PSZAuthFlowCoordinator.cpp` — shared asynchronous login/link orchestration.
+- `Public/PSZNativeIdentityProvider.h` — Apple/Google native identity bridge.
+- `Public/PSZSteamTicketProvider.h` — PC Steamworks ticket bridge.
+- `Public/PSZCredentialVault.h` — secure session-storage interface.
+- `PSZAuthClient.Build.cs.example` — module dependency example.
 
 ## Backend endpoint contract
 
@@ -66,7 +74,7 @@ Apple documents the AuthenticationServices authorization request and credential 
 
 ## Session storage
 
-`IPSZCredentialVault` intentionally has no insecure default implementation. Required concrete implementations:
+`IPSZCredentialVault` intentionally has no insecure default implementation. `ClearLocalSession()` only clears this device's stored token; it does not revoke the server-side session. Required concrete implementations:
 
 - iOS: Keychain through native Objective-C++ / platform bridge.
 - Android: Keystore-backed protected storage through a native Java/Kotlin bridge.
