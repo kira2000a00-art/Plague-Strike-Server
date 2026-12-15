@@ -15,7 +15,7 @@ This is a process bootstrap, not a deployment. It does not provision PostgreSQL,
 - `ALLOWED_ORIGINS`: comma-separated exact HTTPS browser origins.
 - `STEAM_PUBLISHER_API_KEY`, `STEAM_APP_ID`.
 - `SESSION_BINDING_PEPPER`, `CSRF_SECRET`, `STEAM_RATE_LIMIT_PEPPER`, `SESSION_RATE_LIMIT_PEPPER`, `ACCOUNT_LINK_RATE_LIMIT_PEPPER`: independent secrets of at least 32 UTF-8 bytes.
-- Optional `HOST` (default `127.0.0.1`), `PORT` (default `8080`), `PG_POOL_MAX` (default `10`).
+- Optional `HOST` (default `127.0.0.1`), `PORT` (default `8080`), `PG_POOL_MAX` (default `10`), and `TRUSTED_PROXY_IPS` (comma-separated exact IP addresses; empty by default).
 
 Never commit real environment values. Keep production secrets in a secret manager.
 
@@ -37,7 +37,11 @@ The API responds to browser CORS requests only for exact HTTPS origins listed in
 
 ## Client identity and rate limits
 
-The bootstrap uses the TCP peer address for rate-limit client identity and ignores forwarded headers. This prevents spoofed forwarding headers but, behind a reverse proxy, may group all users under the proxy address. Before production behind a proxy, replace the resolver with a narrowly configured trusted-proxy-chain implementation. Do not enable arbitrary `X-Forwarded-For` trust.
+By default, the bootstrap uses the TCP peer address and ignores all forwarding headers. This is the safe behavior when the API is directly reachable or when proxy identity is not configured.
+
+If the API is behind one or more reverse proxies, set `TRUSTED_PROXY_IPS` to the exact IP addresses of every proxy hop that may appear in the forwarding chain. CIDR ranges, hostnames, and ports are rejected. The resolver considers `X-Forwarded-For` only when the immediate TCP peer is on that allowlist, validates every address, walks the chain right-to-left, skips configured trusted proxies, and uses the first untrusted address as the client. Missing, malformed, overlong, or all-trusted chains fail closed. Forwarded headers from non-allowlisted peers are ignored.
+
+The proxy must append the address it actually observed to the right side of `X-Forwarded-For`; it must not pass through a client-controlled value as the sole authoritative address. Restrict network access so only the configured proxy addresses can reach the API listener. Keep the allowlist synchronized with the deployment's static proxy addresses. If proxy addresses are dynamic, do not guess a range: design and review an explicit network trust policy before enabling forwarding-header trust.
 
 ## Build and run
 
@@ -45,4 +49,4 @@ The bootstrap uses the TCP peer address for rate-limit client identity and ignor
 - `npm start` runs the compiled process.
 - `npm run dev` runs the TypeScript entrypoint for local development.
 
-The bootstrap is covered by configuration unit tests and CI type-checking. No live PostgreSQL, Steam Publisher API, TLS terminator, or production deployment is implied by those tests.
+The bootstrap and proxy resolver are covered by configuration, unit, and CI tests. No live PostgreSQL, Steam Publisher API, TLS terminator, or production deployment is implied by those tests.
