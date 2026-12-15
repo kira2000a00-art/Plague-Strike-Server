@@ -53,7 +53,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         "SELECT allocation_request_id FROM match_allocations " +
         "WHERE allocation_request_id = $1 AND account_id = $2 AND match_id = $3 " +
         "AND server_instance_id = $4 AND status = 'allocated' " +
-        "AND expires_at > clock_timestamp() AND to_timestamp($5) <= expires_at FOR UPDATE",
+        "AND expires_at > clock_timestamp() AND to_timestamp($5) > clock_timestamp() " +
+        "AND to_timestamp($5) <= expires_at FOR UPDATE",
         [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.expiresAtSeconds],
       );
       if (allocation.rowCount !== 1) {
