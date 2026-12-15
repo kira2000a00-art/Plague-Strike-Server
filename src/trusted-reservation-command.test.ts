@@ -7,6 +7,7 @@ const allocation = {
   allocationRequestId: "allocation-1",
   matchId: "match-1",
   serverInstanceId: "PS-10003",
+  serverProcessGeneration: 1,
 };
 
 function setup() {
