@@ -223,7 +223,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     serviceKeys[config.serverOrchestratorServiceKeyId] = {
       secret: config.serverOrchestratorServiceSecret,
       principalId: "server-orchestrator",
-      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate"],
+      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
     };
   }
   for (const serverKey of config.dedicatedServerServiceKeys) {
