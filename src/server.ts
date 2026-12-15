@@ -16,7 +16,7 @@ async function main(): Promise<void> {
       : false,
   });
 
-  let runtime: ReturnType<typeof createPostgresApiRuntime> | undefined;
+  let runtime: Awaited<ReturnType<typeof createPostgresApiRuntime>> | undefined;
   try {
     await pool.query("SELECT 1");
     runtime = await createPostgresApiRuntime({
