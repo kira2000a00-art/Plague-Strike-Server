@@ -115,6 +115,7 @@ npm test
 - `scripts/verify-provider-worker-deployment.mjs` and `npm run verify:deployment`: static checks for the systemd unit and placeholder-only environment example; also executed by GitHub Actions.
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
 - `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
+- `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
