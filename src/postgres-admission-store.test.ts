@@ -38,6 +38,11 @@ test(
         "utf8",
       );
       await pool.query(nonceMigration);
+      const idempotencyMigration = await readFile(
+        new URL("../migrations/015_idempotent_reservation_issuance.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(idempotencyMigration);
       const store = new PostgresAdmissionStore(pool);
 
       await t.test("service request nonce claims are atomic and become reusable only after expiry", async () => {
@@ -71,10 +76,20 @@ test(
           serverInstanceId: "PS-ALLOC-1",
           expiresAtSeconds: now + 120,
         };
-        assert.deepEqual(await store.createReservation(command), { status: "created" });
-        assert.deepEqual(await store.createReservation({
-          ...command, reservationId: "reservation-allocation-duplicate",
-        }), { status: "allocation_request_conflict" });
+        const fingerprint = "a".repeat(64);
+        const first = await store.createOrGetReservation(command, fingerprint, "protected-grant-one");
+        assert.deepEqual(first, { status: "created" });
+        const retry = await store.createOrGetReservation({
+          ...command, reservationId: "reservation-allocation-retry",
+        }, fingerprint, "protected-grant-two");
+        assert.equal(retry.status, "reused");
+        if (retry.status === "reused") {
+          assert.equal(retry.reservationId, command.reservationId);
+          assert.equal(retry.protectedGrantToken, "protected-grant-one");
+        }
+        assert.deepEqual(await store.createOrGetReservation({
+          ...command, reservationId: "reservation-allocation-conflict",
+        }, "b".repeat(64), "other-grant"), { status: "allocation_request_conflict" });
         const rows = await pool.query(
           "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
           [command.allocationRequestId],
