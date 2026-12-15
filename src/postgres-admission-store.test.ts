@@ -27,6 +27,11 @@ test(
         "utf8",
       );
       await pool.query(migration);
+      const reservationMigration = await readFile(
+        new URL("../migrations/002_reservation_allocation_request.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(reservationMigration);
       const store = new PostgresAdmissionStore(pool);
       const now = Math.floor(Date.now() / 1000);
       const base: ConsumeGrantCommand = {
