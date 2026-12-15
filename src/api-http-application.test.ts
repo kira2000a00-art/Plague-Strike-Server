@@ -21,8 +21,9 @@ test("routes authentication, sessions and account linking through one applicatio
   const { app, calls } = makeApp();
   assert.equal(await (await app(new Request("https://api.example/v1/auth/steam", { method: "POST" }))).text(), "steam");
   assert.equal(await (await app(new Request("https://api.example/v1/session/rotate", { method: "POST" }))).text(), "sessions");
+  assert.equal(await (await app(new Request("https://api.example/v1/account-links", { method: "GET" }))).text(), "account-links");
   assert.equal(await (await app(new Request("https://api.example/v1/account-links/challenges", { method: "POST" }))).text(), "account-links");
-  assert.deepEqual(calls, ["steam", "sessions", "account-links"]);
+  assert.deepEqual(calls, ["steam", "sessions", "account-links", "account-links"]);
 });
 test("issues CSRF token only to an authenticated same-origin browser session", async () => {
   const { app } = makeApp();
