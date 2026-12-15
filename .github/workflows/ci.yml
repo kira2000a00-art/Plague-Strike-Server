@@ -80,7 +80,7 @@ jobs:
 
               restored_migrations="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
                 --command="SELECT count(*) FROM public.schema_migrations")"
-              test "$restored_migrations" = "14"
+              test "$restored_migrations" = "15"
               psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
               echo "Backup archive restored and verified in disposable database."
             '
