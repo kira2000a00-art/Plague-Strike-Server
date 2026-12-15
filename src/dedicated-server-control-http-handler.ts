@@ -184,6 +184,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       if (result.status === "termination_queued") {
         return json({ status: result.status, operationId: result.operationId, serverInstanceId }, 202);
       }
+      if (result.status === "termination_failed") {
+        return json({ error: "PROVIDER_TERMINATION_REQUIRES_OPERATOR", operationId: result.operationId }, 503);
+      }
       return json({ status: result.status, operationId: result.operationId, serverInstanceId }, 200);
     } catch {
       return json({ error: "SERVER_CONTROL_UNAVAILABLE" }, 503);
