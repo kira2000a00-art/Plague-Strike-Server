@@ -18,7 +18,7 @@
 
 Supply a live PostgreSQL `Pool`, exact public HTTPS origin, exact allowed HTTPS browser origins, Steam Publisher API key and AppID, existing session/rate-limit secrets, a trusted client-key resolver, an unencrypted PKCS#8 P-256 private key for ES256 Admission Grants, a separate Base64-encoded 32-byte token-encryption key, grant issuer/audience/key ID/lifetime, matchmaker HMAC key ID and secret, and server heartbeat freshness threshold.
 
-The matchmaker service key is configured with `reservation:issue` and `match:allocate`; each Dedicated Server key receives only `admission:redeem`. Each configured Dedicated Server key is mapped to one exact `server_instance_id` and receives only `admission:redeem`. The API overwrites `x-psz-runtime-client-key` using the trusted resolver; PostgreSQL rate limiters consume only that internal header.
+The matchmaker service key receives `reservation:issue` and `match:allocate`. Each configured Dedicated Server key is mapped to one exact `server_instance_id` and receives only `admission:redeem`. The API overwrites `x-psz-runtime-client-key` using the trusted resolver; PostgreSQL rate limiters consume only that internal header.
 
 ## Operational requirements
 
