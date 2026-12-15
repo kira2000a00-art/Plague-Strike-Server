@@ -39,8 +39,10 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      - name: Verify Linux provider worker deployment template
-        run: npm run verify:deployment
+      - name: Verify Linux provider worker deployment and release switch
+        run: |
+          npm run verify:deployment
+          bash -n scripts/switch-provider-worker-release.sh
 
       - name: Install locked dependencies
         run: npm ci
