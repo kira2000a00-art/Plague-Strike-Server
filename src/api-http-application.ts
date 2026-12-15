@@ -8,6 +8,7 @@ export interface ApiHttpApplicationDependencies {
   accountLinks(request: Request): Promise<Response>;
   reservationIssue?(request: Request): Promise<Response>;
   matchAllocation?(request: Request): Promise<Response>;
+  dedicatedServerHeartbeat?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
@@ -127,6 +128,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
         return finish(json({ error: "AUTHENTICATION_REQUIRED" }, 401));
       }
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
+    }
+
+    if (url.pathname === "/internal/servers/heartbeat") {
+      if (!dependencies.dedicatedServerHeartbeat) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.dedicatedServerHeartbeat(request));
     }
 
     if (url.pathname === "/internal/matches/allocate") {
