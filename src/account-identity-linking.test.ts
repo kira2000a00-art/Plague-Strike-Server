@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { createAccountIdentityLinkingService, type AccountIdentityLinkStore } from "./account-identity-linking.js";
+import {
+  AccountLinkProofError,
+  createAccountIdentityLinkingService,
+  type AccountIdentityLinkStore,
+} from "./account-identity-linking.js";
 
 const accountId = "psz-account-1";
 const sessionBindingHash = "a".repeat(64);
@@ -194,5 +198,47 @@ test("unlink requires a fresh provider proof and passes only the verified subjec
         nonce: createHash("sha256").update(started.challengeToken, "utf8").digest("base64url"),
       });
     }
+  }
+});
+
+
+test("link and unlink distinguish invalid provider proof from verifier outage", async () => {
+  for (const reason of ["invalid", "unavailable"] as const) {
+    const store: AccountIdentityLinkStore = {
+      async createChallenge() {},
+      async completeLink() { return { status: "linked" }; },
+      async createUnlinkChallenge() {},
+      async completeUnlink() { return { status: "unlinked" }; },
+    };
+    const service = createAccountIdentityLinkingService({
+      store,
+      platformVerifiers: {
+        steam: {
+          provider: "steam",
+          async verifyProof() {
+            return reason === "invalid"
+              ? { status: "invalid" as const }
+              : { status: "unavailable" as const };
+          },
+        },
+      },
+    });
+    const linkChallenge = await service.start({ accountId, sessionBindingHash, provider: "steam" });
+    await assert.rejects(
+      service.finish({
+        accountId, sessionBindingHash, challengeId: linkChallenge.challengeId,
+        challengeToken: linkChallenge.challengeToken, provider: "steam", platformProof: "proof",
+      }),
+      error => error instanceof AccountLinkProofError && error.reason === reason,
+    );
+
+    const unlinkChallenge = await service.startUnlink({ accountId, sessionBindingHash, provider: "steam" });
+    await assert.rejects(
+      service.finishUnlink({
+        accountId, sessionBindingHash, challengeId: unlinkChallenge.challengeId,
+        challengeToken: unlinkChallenge.challengeToken, provider: "steam", platformProof: "proof",
+      }),
+      error => error instanceof AccountLinkProofError && error.reason === reason,
+    );
   }
 });
