@@ -27,8 +27,8 @@ The module name follows the project's technical passport: `PlagueStrikeZombie`.
 - Account-link list, link and unlink requests require the current PSZ Bearer session.
 - Unlink always obtains a new provider proof bound to the unlink challenge. A PSZ session alone is insufficient; the backend refuses to remove the final configured sign-in method.
 - Session tokens must be stored only through a platform-secure vault implementation (iOS Keychain / Android Keystore-backed native storage). Never use SaveGame, config, plain files, logs, analytics, or crash metadata.
-- Apple adapter behavior: hash the raw login challenge nonce with SHA-256 and Base64URL before setting the AuthenticationServices request nonce; for linking, use the already-hashed `providerNonce` returned by PSZ unchanged.
-- Google adapter behavior: use the raw login challenge nonce with Credential Manager `setNonce()`; for linking, use the returned `providerNonce` unchanged.
+- Apple adapter behavior: hash the raw first-login challenge nonce with SHA-256 and Base64URL before setting the AuthenticationServices request nonce. For linking and unlinking, pass the raw `providerNonce` (equal to the challenge token) unchanged; AuthenticationServices hashes it for the signed ID-token nonce claim.
+- Google adapter behavior: use the raw first-login challenge nonce with Credential Manager `setNonce()`. For linking and unlinking, pass the returned SHA-256/Base64URL `providerNonce` unchanged.
 - The adapter returns only the provider ID token to the common layer. It must not claim the user is authenticated until PSZ backend completion succeeds.
 
 ## Verification status
