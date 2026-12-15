@@ -194,6 +194,7 @@ export class PostgresDedicatedServerRegistry {
   async markTerminated(serverInstanceId: string): Promise<
     | { status: "termination_queued"; operationId: string }
     | { status: "terminated"; operationId: string }
+    | { status: "termination_failed"; operationId: string }
     | "not_found" | "not_drained" | "still_in_use"
   > {
     if (typeof serverInstanceId !== "string" ||
@@ -218,7 +219,9 @@ export class PostgresDedicatedServerRegistry {
         await client.query("COMMIT");
         return operation.status === "completed"
           ? { status: "terminated", operationId: operation.operationId }
-          : { status: "termination_queued", operationId: operation.operationId };
+          : operation.status === "dead_letter"
+            ? { status: "termination_failed", operationId: operation.operationId }
+            : { status: "termination_queued", operationId: operation.operationId };
       }
       if (server.status !== "draining" && server.status !== "offline") {
         await client.query("COMMIT");
@@ -257,7 +260,9 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return operation.status === "completed"
         ? { status: "terminated", operationId: operation.operationId }
-        : { status: "termination_queued", operationId: operation.operationId };
+        : operation.status === "dead_letter"
+          ? { status: "termination_failed", operationId: operation.operationId }
+          : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
