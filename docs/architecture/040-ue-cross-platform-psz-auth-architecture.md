@@ -1,6 +1,6 @@
 # UE 5.8 Cross-Platform PSZ Authentication Architecture
 
-Status: implementation blueprint only. No Unreal Engine client source, platform plugin, provider SDK integration, or device test is included in this backend repository.
+Status: earlier implementation blueprint. A transfer-ready UE 5.8 C++ reference package now exists under `ue-client-reference/Source/PlagueStrikeZombie/`; see `040-ue58-provider-neutral-auth-client.md`. That package is not compiled by Unreal Build Tool and does not establish native SDK or device-test completion.
 
 ## 1. Scope and fixed constraints
 
