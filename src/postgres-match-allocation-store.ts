@@ -391,9 +391,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       allocation_request_id: string;
       match_id: string;
       server_instance_id: string;
+      server_process_generation: string;
       build_id: string;
     }>(
-      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id, server.build_id " +
+      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id, allocation.server_process_generation, server.build_id " +
       "FROM match_allocations AS allocation " +
       "INNER JOIN server_instances AS server " +
       "ON server.server_instance_id::text = allocation.server_instance_id " +
@@ -411,6 +412,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       allocationRequestId: row.allocation_request_id,
       matchId: row.match_id,
       serverInstanceId: row.server_instance_id,
+      serverProcessGeneration: Number(row.server_process_generation),
       buildId: row.build_id,
     };
   }
