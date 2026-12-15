@@ -1,8 +1,8 @@
 # Research 024 — Purchases, Payment Verification, Entitlements, Refunds and Cross-Platform Commerce
 
 **Project:** Plague-Strike Zombie (PSZ)  
-**Repository:** \`kira2000a00-art/Plague-Strike-Server\`  
-**Branch:** \`research/steamworks-backend-scope-audit\`  
+**Repository:** `kira2000a00-art/Plague-Strike-Server`  
+**Branch:** `research/steamworks-backend-scope-audit`  
 **Status:** Research and architecture proposal; no commerce implementation  
 **Engine constraint:** Unreal Engine 5.8 remains the pinned target. This document is backend/platform research and does not claim UE client or server builds have been tested.
 
@@ -41,30 +41,30 @@ A platform purchase is not itself a PSZ entitlement. The server must verify the 
 
 ## 2. Verified current repository state
 
-The audit was performed against the current \`main\` source, not against uncommitted files or imagined future services.
+The audit was performed against the current `main` source, not against uncommitted files or imagined future services.
 
 ### 2.1 Inspected backend surface
 
 Files inspected:
 
-- \`src/api-http-application.ts\`
-- \`src/postgres-api-runtime.ts\`
-- \`src/contracts.ts\`
-- \`src/postgres-steam-account-store.ts\`
-- \`src/steam-auth-service.ts\`
-- \`src/steam-ticket-verifier.ts\`
-- \`src/account-identity-linking.ts\`
-- \`src/postgres-account-identity-link-store.ts\`
-- \`src/session-service.ts\`
-- \`migrations/001\` through \`014\`
-- \`package.json\`, \`README.md\`, and the complete \`src/\` and \`migrations/\` directory listings.
+- `src/api-http-application.ts`
+- `src/postgres-api-runtime.ts`
+- `src/contracts.ts`
+- `src/postgres-steam-account-store.ts`
+- `src/steam-auth-service.ts`
+- `src/steam-ticket-verifier.ts`
+- `src/account-identity-linking.ts`
+- `src/postgres-account-identity-link-store.ts`
+- `src/session-service.ts`
+- `migrations/001` through `014`
+- `package.json`, `README.md`, and the complete `src/` and `migrations/` directory listings.
 
 Verified observations:
 
 1. The HTTP application currently routes Steam authentication, session operations and account-link operations. It has no purchase, store-notification, catalogue, inventory, wallet, refund or entitlement routes.
-2. The PostgreSQL runtime composes Steam ticket verification, Steam account storage, session services, account-linking and rate limiters. The account-link handler is configured with \`enabledProviders: ["steam"]\`; the runtime does not configure Google Play, Apple App Store, Steam MicroTxn or EOS Ecom purchase verification.
+2. The PostgreSQL runtime composes Steam ticket verification, Steam account storage, session services, account-linking and rate limiters. The account-link handler is configured with `enabledProviders: ["steam"]`; the runtime does not configure Google Play, Apple App Store, Steam MicroTxn or EOS Ecom purchase verification.
 3. The package manifest contains TypeScript, PostgreSQL, JOSE and test/build tooling; no commerce SDK or store server library is present.
-4. The current migration sequence ends at \`014_dedicated_server_registry.sql\`. The inspected migrations contain canonical accounts, platform identities, sessions, match allocation/admission and rate limits, but no commerce tables.
+4. The current migration sequence ends at `014_dedicated_server_registry.sql`. The inspected migrations contain canonical accounts, platform identities, sessions, match allocation/admission and rate limits, but no commerce tables.
 5. The inspected API contracts describe dedicated-server directory records, not products, orders, transactions, inventory or entitlements.
 6. Steam authentication verifies a Steam login ticket and maps the Steam identity to a canonical PSZ account. This is authentication, not proof of a purchase and not a Steam Microtransaction transaction verifier.
 7. The current backend repository README describes an initial backend foundation/server directory. It does not document a commerce subsystem.
@@ -108,8 +108,8 @@ Do not collapse all product types into a single integer currency balance. Perman
 
 A server-owned catalogue should include:
 
-- stable internal \`product_id\`;
-- immutable or versioned \`sku\` per provider/environment;
+- stable internal `product_id`;
+- immutable or versioned `sku` per provider/environment;
 - product type and fulfillment policy;
 - localized display metadata key (not client-authoritative price);
 - enabled/disabled sale state and availability window;
@@ -126,17 +126,17 @@ Store prices may vary by region, tax treatment and store configuration. PSZ shou
 
 Recommended conceptual entities:
 
-- \`products\`: canonical product definitions and lifecycle state;
-- \`product_skus\`: provider, environment, external SKU/product ID and catalogue version;
-- \`purchase_orders\`: PSZ order ID, canonical account, product, quantity, expected provider, creation/expiry and order state;
-- \`store_transactions\`: provider transaction identity, environment, external transaction/order IDs, account binding, verification state, amounts/currency where available, timestamps and provider response digest/reference;
-- \`entitlement_grants\`: immutable grant event linked to verified transaction/order or non-payment issuer;
-- \`entitlement_balances\` or derived projections: current owned/available quantity, updated atomically with ledger events;
-- \`entitlement_events\`: append-only grant, consume, expire, revoke, restore and adjustment events;
-- \`store_notifications\`: provider event identity, payload digest, received/processed timestamps and outcome;
-- \`commerce_outbox\`: durable external acknowledgements, notification dispatch and reconciliation tasks;
-- \`refund_cases\`: refund/chargeback/revocation state and linked original transaction;
-- \`commerce_audit_events\`: staff/system actions, reason codes and correlation IDs.
+- `products`: canonical product definitions and lifecycle state;
+- `product_skus`: provider, environment, external SKU/product ID and catalogue version;
+- `purchase_orders`: PSZ order ID, canonical account, product, quantity, expected provider, creation/expiry and order state;
+- `store_transactions`: provider transaction identity, environment, external transaction/order IDs, account binding, verification state, amounts/currency where available, timestamps and provider response digest/reference;
+- `entitlement_grants`: immutable grant event linked to verified transaction/order or non-payment issuer;
+- `entitlement_balances` or derived projections: current owned/available quantity, updated atomically with ledger events;
+- `entitlement_events`: append-only grant, consume, expire, revoke, restore and adjustment events;
+- `store_notifications`: provider event identity, payload digest, received/processed timestamps and outcome;
+- `commerce_outbox`: durable external acknowledgements, notification dispatch and reconciliation tasks;
+- `refund_cases`: refund/chargeback/revocation state and linked original transaction;
+- `commerce_audit_events`: staff/system actions, reason codes and correlation IDs.
 
 These are proposed schema names, not existing tables. The ledger should be the source of truth; a balance or inventory projection is a rebuildable view/cache, not an independent authority.
 
@@ -190,11 +190,11 @@ Steamworks Microtransactions is a provider-specific payment flow. The official i
 
 Relevant API operations include:
 
-- \`ISteamMicroTxn/InitTxn\` to create a transaction;
+- `ISteamMicroTxn/InitTxn` to create a transaction;
 - authorization result delivered to the game/client callback and forwarded to the purchasing server;
-- \`ISteamMicroTxn/FinalizeTxn\` to capture/complete an authorized transaction;
-- \`ISteamMicroTxn/QueryTxn\` to query an existing order;
-- \`ISteamMicroTxn/GetReport\` to reconcile transaction/settlement/chargeback data.
+- `ISteamMicroTxn/FinalizeTxn` to capture/complete an authorized transaction;
+- `ISteamMicroTxn/QueryTxn` to query an existing order;
+- `ISteamMicroTxn/GetReport` to reconcile transaction/settlement/chargeback data.
 
 Security requirements:
 
@@ -213,11 +213,11 @@ Steam inventory/Inventory Service is a separate platform capability with its own
 
 ### 6.2 Google Play on Android
 
-Google Play Billing flow should send the purchase token to the secure PSZ backend. The backend should use the Google Play Developer API to verify the purchase and only grant after the purchase state is \`PURCHASED\`, not \`PENDING\`.
+Google Play Billing flow should send the purchase token to the secure PSZ backend. The backend should use the Google Play Developer API to verify the purchase and only grant after the purchase state is `PURCHASED`, not `PENDING`.
 
 Important provider facts from Google's current documentation:
 
-- \`purchaseToken\` is globally unique and suitable for duplicate detection; do not rely on \`orderId\` as the sole key because some purchases have no order ID.
+- `purchaseToken` is globally unique and suitable for duplicate detection; do not rely on `orderId` as the sole key because some purchases have no order ID.
 - Verify the product/subscription using the corresponding Play Developer API endpoint.
 - Bind the purchase to the expected PSZ account using an obfuscated account/profile identifier where configured, then verify that mapping on the backend.
 - Acknowledge non-consumables and subscriptions; consume consumables after fulfillment, using the secure backend where possible.
@@ -271,31 +271,31 @@ Account merge, account transfer and entitlement migration are separate privilege
 
 A suggested transaction state model:
 
-\`created → awaiting_authorization → authorized → finalized → verified\`
+`created → awaiting_authorization → authorized → finalized → verified`
 
 Exceptional states:
 
-- \`pending\`
-- \`declined\`
-- \`cancelled\`
-- \`verification_failed\`
-- \`provider_unknown\`
-- \`refunded\`
-- \`partially_refunded\`
-- \`charged_back\`
-- \`revoked\`
-- \`disputed\`
+- `pending`
+- `declined`
+- `cancelled`
+- `verification_failed`
+- `provider_unknown`
+- `refunded`
+- `partially_refunded`
+- `charged_back`
+- `revoked`
+- `disputed`
 
 A separate entitlement state model:
 
-- \`active\`
-- \`partially_consumed\`
-- \`consumed\`
-- \`expired\`
-- \`revoked\`
-- \`suspended_review\`
+- `active`
+- `partially_consumed`
+- `consumed`
+- `expired`
+- `revoked`
+- `suspended_review`
 
-Do not overload one \`status\` field to represent both payment and current access.
+Do not overload one `status` field to represent both payment and current access.
 
 ### 7.2 Refund/chargeback handling
 
@@ -355,23 +355,23 @@ No route or job below currently exists. These are candidates for a future implem
 
 | Candidate route | Purpose | Required controls |
 |---|---|---|
-| \`GET /v1/store/catalogue\` | Read active catalogue | public-safe metadata, cache/version |
-| \`POST /v1/store/orders\` | Create purchase order | authenticated account, SKU allowlist, price from server |
-| \`GET /v1/store/orders/{orderId}\` | Read own order status | account ownership, no provider secrets |
-| \`POST /v1/store/transactions/steam/authorization\` | Submit Steam authorization signal | bound order, query Steam authoritative state |
-| \`POST /v1/store/transactions/google-play\` | Submit Google purchase token | server verification, token uniqueness |
-| \`POST /v1/store/transactions/apple\` | Submit Apple signed transaction | JWS verification, bundle/environment checks |
-| \`GET /v1/player/entitlements\` | Read current ownership | authenticated canonical account, no client mutation |
-| \`POST /v1/player/entitlements/restore\` | Reconcile purchases for caller | provider verification, rate limit, no blind grants |
+| `GET /v1/store/catalogue` | Read active catalogue | public-safe metadata, cache/version |
+| `POST /v1/store/orders` | Create purchase order | authenticated account, SKU allowlist, price from server |
+| `GET /v1/store/orders/{orderId}` | Read own order status | account ownership, no provider secrets |
+| `POST /v1/store/transactions/steam/authorization` | Submit Steam authorization signal | bound order, query Steam authoritative state |
+| `POST /v1/store/transactions/google-play` | Submit Google purchase token | server verification, token uniqueness |
+| `POST /v1/store/transactions/apple` | Submit Apple signed transaction | JWS verification, bundle/environment checks |
+| `GET /v1/player/entitlements` | Read current ownership | authenticated canonical account, no client mutation |
+| `POST /v1/player/entitlements/restore` | Reconcile purchases for caller | provider verification, rate limit, no blind grants |
 
-The server should not expose a generic \`POST /v1/player/entitlements/grant\` to clients.
+The server should not expose a generic `POST /v1/player/entitlements/grant` to clients.
 
 ### 9.2 Provider notification endpoints
 
 Candidate provider routes:
 
-- \`POST /v1/store/webhooks/apple/app-store-server-notifications-v2\`
-- \`POST /v1/store/webhooks/google-play/rtdn\`
+- `POST /v1/store/webhooks/apple/app-store-server-notifications-v2`
+- `POST /v1/store/webhooks/google-play/rtdn`
 
 Steam MicroTxn authorization is generally a client callback forwarded to the purchasing server, followed by server-side transaction status/finalization calls; do not assume it uses the same webhook protocol as Apple/Google.
 
@@ -379,16 +379,16 @@ Each provider receiver must verify authenticity, persist a deduplication record 
 
 ### 9.3 Internal jobs
 
-- \`commerce.verify_transaction\`
-- \`commerce.finalize_steam_transaction\`
-- \`commerce.acknowledge_google_purchase\`
-- \`commerce.consume_google_purchase\`
-- \`commerce.process_store_notification\`
-- \`commerce.reconcile_provider_transactions\`
-- \`commerce.apply_refund_or_revocation\`
-- \`commerce.expire_entitlement\`
-- \`commerce.rebuild_entitlement_projection\`
-- \`commerce.audit_catalogue_change\`
+- `commerce.verify_transaction`
+- `commerce.finalize_steam_transaction`
+- `commerce.acknowledge_google_purchase`
+- `commerce.consume_google_purchase`
+- `commerce.process_store_notification`
+- `commerce.reconcile_provider_transactions`
+- `commerce.apply_refund_or_revocation`
+- `commerce.expire_entitlement`
+- `commerce.rebuild_entitlement_projection`
+- `commerce.audit_catalogue_change`
 
 Jobs require stable idempotency keys, bounded retries, dead-letter/manual-review paths and a durable outcome. External API calls should not run inside a long database transaction; use outbox/lease patterns and commit state transitions around them.
 
