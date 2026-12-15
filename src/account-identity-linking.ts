@@ -34,6 +34,7 @@ export type CompleteAccountLinkResult =
   | { status: "identity_conflict" };
 
 export interface AccountIdentityLinkStore {
+  listLinkedIdentities?(accountId: string): Promise<Array<{ provider: AccountLinkProvider; linkedAt: string }>>;
   createChallenge(challenge: AccountLinkChallenge): Promise<void>;
   completeLink(input: {
     challengeId: string;
@@ -80,6 +81,12 @@ export function createAccountIdentityLinkingService(dependencies: {
   }
 
   return {
+    async list(accountId: string) {
+      if (!ACCOUNT_PATTERN.test(accountId)) throw new TypeError("Invalid authenticated account ID.");
+      if (!dependencies.store.listLinkedIdentities) throw new Error("Identity listing is not configured.");
+      return dependencies.store.listLinkedIdentities(accountId);
+    },
+
     async start(input: StartAccountLinkInput) {
       if (!ACCOUNT_PATTERN.test(input.accountId) ||
           !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
