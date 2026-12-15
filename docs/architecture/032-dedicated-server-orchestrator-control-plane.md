@@ -86,6 +86,12 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 - 409 SERVER_STILL_IN_USE: active players, allocations or reservations remain.
 - 503: registry/database operation unavailable; internal errors are not returned.
 
+### Inspect provider operation health
+
+POST /internal/provider-operations/summary
+
+The body must be exactly {} and the caller needs server:maintenance. The response reports pending, processing, completed and dead-letter counts, expired processing leases, and the age of the oldest pending operation. It is intended for an external monitor; it does not start or run the worker.
+
 ### Retry a dead-lettered provider operation
 
 POST /internal/provider-operations/{operationId}/retry
