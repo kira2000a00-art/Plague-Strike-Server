@@ -41,7 +41,13 @@ JWKS resolution uses a 5-second timeout, a 30-second refresh cooldown, and a con
 
 For authenticated account linking, the challenge response includes `providerNonce`, derived from the high-entropy, single-use challenge token using SHA-256 and Base64URL encoding. The completion path derives the same expected nonce from the submitted challenge token and passes it to the provider verifier. First-login uses a separately persisted server-generated 256-bit nonce returned by the login challenge endpoint.
 
-The native client must place this exact nonce value into the provider authorization request using the provider SDK's documented nonce handling. Before shipping a client, verify that the resulting signed ID token contains the exact expected nonce claim; do not assume that raw and hashed nonce handling is interchangeable between SDKs.
+Nonce handling is provider-specific:
+- Apple first-login: compute SHA-256/Base64URL of the raw server challenge nonce and pass that digest as `ASAuthorizationAppleIDRequest.nonce`.
+- Google first-login: pass the raw server challenge nonce to Credential Manager `setNonce()`.
+- Apple account linking: pass the returned `providerNonce` (SHA-256/Base64URL of the raw challenge token) as the Apple request nonce; keep the raw challenge token for the PSZ completion request.
+- Google account linking: pass the returned `providerNonce` directly to Credential Manager `setNonce()`.
+
+Do not assume raw and hashed nonce handling are interchangeable between SDKs. Verify the actual ID-token nonce claim on real devices before release.
 
 The challenge remains bound to the authenticated PSZ account and server-side session. The database consumes it atomically with the identity insertion and audit event. The unique provider-subject and account/provider constraints prevent identity reuse and multiple identities of the same provider on one account.
 
