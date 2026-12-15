@@ -16,6 +16,16 @@ export interface ServerEnvironment {
   steamRateLimitPepper: string;
   sessionRateLimitPepper: string;
   accountLinkRateLimitPepper: string;
+  admissionGrantPrivateKeyPem: string;
+  admissionGrantKeyId: string;
+  admissionGrantIssuer: string;
+  admissionGrantAudience: string;
+  admissionGrantLifetimeSeconds: number;
+  admissionProtocolVersion: number;
+  admissionTokenEncryptionKey: Uint8Array;
+  matchmakerServiceKeyId: string;
+  matchmakerServiceSecret: string;
+  serverHeartbeatMaxAgeSeconds: number;
   poolMax: number;
 }
 
@@ -52,6 +62,17 @@ function exactHttpsOrigin(value: string, name: string): string {
   return parsed.origin;
 }
 
+function base64Key(value: string, name: string): Uint8Array {
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) {
+    throw new Error(`${name} must be a canonical Base64-encoded 32-byte key.`);
+  }
+  const decoded = Buffer.from(value, "base64");
+  if (decoded.byteLength !== 32 || decoded.toString("base64") !== value) {
+    throw new Error(`${name} must be a canonical Base64-encoded 32-byte key.`);
+  }
+  return new Uint8Array(decoded);
+}
+
 export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironment {
   const databaseUrl = required(env, "DATABASE_URL");
   let database: URL;
@@ -77,14 +98,25 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
+  const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\\n/g, "\n");
+  if (!grantPrivateKeyPem.includes("-----BEGIN PRIVATE KEY-----") ||
+      !grantPrivateKeyPem.includes("-----END PRIVATE KEY-----")) {
+    throw new Error("ADMISSION_GRANT_PRIVATE_KEY_PEM must be an unencrypted PKCS#8 PEM private key.");
+  }
+  const admissionGrantKeyId = required(env, "ADMISSION_GRANT_KEY_ID");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(admissionGrantKeyId)) {
+    throw new Error("ADMISSION_GRANT_KEY_ID has an invalid format.");
+  }
+  const matchmakerServiceKeyId = required(env, "MATCHMAKER_SERVICE_KEY_ID");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(matchmakerServiceKeyId)) {
+    throw new Error("MATCHMAKER_SERVICE_KEY_ID has an invalid format.");
+  }
 
   return {
     databaseUrl,
     databaseSsl,
     ...(databaseSslCa ? { databaseSslCa } : {}),
     port,
-    // Loopback is the safe default for a local TLS-terminating reverse proxy.
-    // Container deployments must explicitly set HOST=0.0.0.0 when required.
     host: env.HOST?.trim() || "127.0.0.1",
     publicOrigin: exactHttpsOrigin(required(env, "PUBLIC_ORIGIN"), "PUBLIC_ORIGIN"),
     allowedOrigins,
@@ -96,6 +128,28 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     steamRateLimitPepper: secret(env, "STEAM_RATE_LIMIT_PEPPER"),
     sessionRateLimitPepper: secret(env, "SESSION_RATE_LIMIT_PEPPER"),
     accountLinkRateLimitPepper: secret(env, "ACCOUNT_LINK_RATE_LIMIT_PEPPER"),
+    admissionGrantPrivateKeyPem: grantPrivateKeyPem,
+    admissionGrantKeyId,
+    admissionGrantIssuer: exactHttpsOrigin(required(env, "ADMISSION_GRANT_ISSUER"), "ADMISSION_GRANT_ISSUER"),
+    admissionGrantAudience: required(env, "ADMISSION_GRANT_AUDIENCE"),
+    admissionGrantLifetimeSeconds: positiveInteger(
+      env.ADMISSION_GRANT_LIFETIME_SECONDS?.trim() || "90",
+      "ADMISSION_GRANT_LIFETIME_SECONDS", 1, 300,
+    ),
+    admissionProtocolVersion: positiveInteger(
+      env.ADMISSION_PROTOCOL_VERSION?.trim() || "1",
+      "ADMISSION_PROTOCOL_VERSION", 1, 65535,
+    ),
+    admissionTokenEncryptionKey: base64Key(
+      required(env, "ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64"),
+      "ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64",
+    ),
+    matchmakerServiceKeyId,
+    matchmakerServiceSecret: secret(env, "MATCHMAKER_SERVICE_SECRET"),
+    serverHeartbeatMaxAgeSeconds: positiveInteger(
+      env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
+      "SERVER_HEARTBEAT_MAX_AGE_SECONDS", 5, 3600,
+    ),
     poolMax,
   };
 }
