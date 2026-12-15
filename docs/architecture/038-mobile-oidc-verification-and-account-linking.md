@@ -1,0 +1,69 @@
+# Mobile OIDC Verification and Account Linking
+
+Status: implemented backend building blocks; not yet enabled in production or integrated into mobile clients.
+
+## Scope
+
+This stage adds server-side Apple and Google ID-token verification for the existing authenticated account-linking flow. It does not add mobile first-login/account creation, a native UE client, or a production provider configuration.
+
+Steam remains the only default-enabled provider. Apple and Google account linking become available only when their exact ID-token audiences are configured.
+
+## Provider configuration
+
+Optional environment variables:
+
+- `APPLE_ID_TOKEN_AUDIENCE`: exact Apple client ID expected in the ID token `aud` claim.
+- `GOOGLE_ID_TOKEN_AUDIENCE`: exact Google OAuth client ID expected in the ID token `aud` claim.
+
+Values are identifiers, not secrets. Do not put private keys or client secrets in these variables. If an audience is absent, that provider is not instantiated and is not exposed as an enabled account-link provider.
+
+## Verification policy
+
+The server uses fixed provider JWKS endpoints:
+
+- Apple: `https://appleid.apple.com/auth/keys`
+- Google: `https://www.googleapis.com/oauth2/v3/certs`
+
+The token header cannot choose a key URL. Verification requires:
+
+- RS256 signature against the provider's pinned JWKS endpoint;
+- exact provider issuer (Google accepts its two documented issuer spellings);
+- configured audience;
+- required `sub`, `nonce`, `iat`, and `exp` claims;
+- maximum token age of 600 seconds and 5 seconds of clock tolerance;
+- exact equality between the ID-token nonce and the account-link challenge nonce.
+
+The canonical identity subject is the verified `sub` claim. Email, display name, and other profile fields are not used to identify or merge accounts.
+
+JWKS resolution uses a 5-second timeout, a 30-second refresh cooldown, and a configurable cache age (default 10 minutes). Verification fails closed if keys cannot be obtained or claims/signatures do not validate.
+
+## Challenge binding
+
+For Apple and Google, the account-link challenge response includes `providerNonce`. It is derived from the high-entropy, single-use challenge token using SHA-256 and Base64URL encoding. The completion path derives the same expected nonce from the submitted challenge token and passes it to the provider verifier.
+
+The native client must place this exact nonce value into the provider authorization request using the provider SDK's documented nonce handling. Before shipping a client, verify that the resulting signed ID token contains the exact expected nonce claim; do not assume that raw and hashed nonce handling is interchangeable between SDKs.
+
+The challenge remains bound to the authenticated PSZ account and server-side session. The database consumes it atomically with the identity insertion and audit event. The unique provider-subject and account/provider constraints prevent identity reuse and multiple identities of the same provider on one account.
+
+## Database
+
+Migration `018_mobile_identity_providers.sql` extends the provider allowlists for:
+
+- `account_platform_identities`
+- `account_identity_link_challenges`
+- `account_identity_audit_events`
+
+The migration does not change match-admission proof verification. Match admission remains limited to the separately configured Steam/EOS proof adapters; Apple/Google ID tokens are not accepted as Dedicated Server admission tickets.
+
+## Current limitations
+
+- Mobile clients do not yet call the account-link endpoints.
+- There is no Apple/Google first-login endpoint that creates a new PSZ account and issues a session.
+- There is no native Unreal Engine integration or device-level validation.
+- No Apple/Google client IDs are configured in a production environment.
+- The backend's account-linking runtime only enables Apple/Google when their audience variables are explicitly supplied.
+- App Store / Google Play policy review, account deletion UX, and final login UX remain separate release gates.
+
+## Verification
+
+CI covers TypeScript type-checking, production build, unit tests for Apple/Google issuer/audience/signature/nonce validation, PostgreSQL account-linking tests, and migration/backup checks. A passing CI run does not replace live provider configuration or device testing.
