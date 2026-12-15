@@ -37,7 +37,7 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
       },
       async consume(input) {
         calls.push("consume-challenge");
-        assert.deepEqual(input, { challengeId, provider: "apple", nonce });
+        assert.deepEqual(input, { challengeId, provider: "apple", nonce: challengeNonce || nonce });
         if (consumed) { consumed = false; return true; }
         return false;
       },
