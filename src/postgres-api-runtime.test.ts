@@ -4,9 +4,13 @@ import { once } from "node:events";
 import test from "node:test";
 import type { Pool } from "pg";
 import { createPostgresApiRuntime } from "./postgres-api-runtime.js";
+import { createServiceRequestSigner } from "./service-request-auth.js";
+import { createJoseAdmissionGrantVerifier } from "./jose-admission.js";
 
 const secret = "a-secret-value-that-is-at-least-thirty-two-characters";
-const admissionKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const admissionKeyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const admissionKey = admissionKeyPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const admissionPublicKey = admissionKeyPair.publicKey.export({ type: "spki", format: "pem" }).toString();
 function config() {
   return {
     pool: {} as Pool,
@@ -66,4 +70,83 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: "SERVICE_AUTH_REQUIRED" });
+});
+
+test("runtime issues a signed grant only after HMAC, Steam verification, account lookup and live allocation", async () => {
+  let protectedGrantToken: string | undefined;
+  const pool = {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes("INSERT INTO service_request_nonces")) {
+        return { rows: [{ nonce: params[1] }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT account_id FROM account_platform_identities")) {
+        assert.deepEqual(params, ["steam", "76561198000000001"]);
+        return { rows: [{ account_id: "psz-account-1001" }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT allocation.allocation_request_id")) {
+        assert.deepEqual(params, ["psz-account-1001", 30]);
+        return { rows: [{
+          allocation_request_id: "allocation-request-1001",
+          match_id: "match-1001",
+          server_instance_id: "server-instance-1001",
+        }], rowCount: 1 };
+      }
+      if (sql.includes("INSERT INTO admission_reservations")) {
+        protectedGrantToken = String(params[7]);
+        return { rows: [{ reservation_id: params[0] }], rowCount: 1 };
+      }
+      throw new Error("Unexpected SQL in reservation runtime test: " + sql);
+    },
+  } as unknown as Pool;
+  const runtime = await createPostgresApiRuntime({
+    ...config(),
+    pool,
+    steamTicketFetcher: async () => new Response(JSON.stringify({
+      response: { params: { result: "OK", steamid: "76561198000000001" } },
+    }), { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  const body = JSON.stringify({ provider: "steam", platformProof: "aabbcc" });
+  const path = "/internal/reservations";
+  const signer = createServiceRequestSigner({
+    keyId: "matchmaker-v1",
+    secret,
+  });
+  const signature = signer.sign({ method: "POST", path, body });
+  const response = await runtime.application(new Request("https://api.example" + path, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": signature.keyId,
+      "x-psz-service-timestamp": signature.timestamp,
+      "x-psz-service-nonce": signature.nonce,
+      "x-psz-service-signature": signature.signature,
+    },
+    body,
+  }));
+  assert.equal(response.status, 200);
+  const issued = await response.json() as {
+    reservationId: string; token: string; expiresAtSeconds: number;
+  };
+  assert.equal(typeof issued.reservationId, "string");
+  assert.equal(typeof issued.token, "string");
+  assert.equal(typeof issued.expiresAtSeconds, "number");
+  assert.ok(protectedGrantToken);
+  assert.notEqual(protectedGrantToken, issued.token);
+
+  const verifier = await createJoseAdmissionGrantVerifier({
+    publicKeyPem: admissionPublicKey,
+    issuer: "https://api.example",
+    audience: "psz-dedicated-admission",
+  });
+  const verified = await verifier.verify(issued.token);
+  assert.equal(verified.status, "verified");
+  if (verified.status === "verified") {
+    const claims = verified.payload as Record<string, unknown>;
+    assert.equal(claims.sub, "psz-account-1001");
+    assert.equal(claims.match_id, "match-1001");
+    assert.equal(claims.server_instance_id, "server-instance-1001");
+    assert.equal(claims.reservation_id, issued.reservationId);
+    assert.equal(claims.identity_provider, "steam");
+    assert.equal(claims.identity_subject, "76561198000000001");
+  }
 });
