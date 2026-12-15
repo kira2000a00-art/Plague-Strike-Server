@@ -96,6 +96,33 @@ test(
         );
         assert.equal(rows.rows[0]?.count, 1);
       });
+
+      await t.test("concurrent retries recover one committed grant envelope", async () => {
+        const command = {
+          reservationId: "reservation-concurrent-1",
+          allocationRequestId: "allocator-request-concurrent-1",
+          accountId: "psz-account-concurrent",
+          matchId: "match-concurrent",
+          serverInstanceId: "PS-CONCURRENT-1",
+          expiresAtSeconds: now + 120,
+        };
+        const attempts = await Promise.all([
+          store.createOrGetReservation(command, "c".repeat(64), "first-protected-envelope"),
+          store.createOrGetReservation({
+            ...command, reservationId: "reservation-concurrent-2",
+          }, "c".repeat(64), "second-protected-envelope"),
+        ]);
+        assert.equal(attempts.filter(x => x.status === "created").length, 1);
+        assert.equal(attempts.filter(x => x.status === "reused").length, 1);
+        const reused = attempts.find(x => x.status === "reused");
+        assert.equal(reused?.status, "reused");
+        if (reused?.status === "reused") {
+          assert.equal(reused.reservationId, command.reservationId);
+          assert.ok([
+            "first-protected-envelope", "second-protected-envelope",
+          ].includes(reused.protectedGrantToken));
+        }
+      });
       const base: ConsumeGrantCommand = {
         grantId: "jti-concurrent-001",
         accountId: "psz-account-1",
