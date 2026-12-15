@@ -26,7 +26,7 @@ The HTTP adapter fails closed (503) if the limiter throws. A deployment should t
 
 ## Migration and cleanup
 
-Apply migration 008 after migrations 001–007. The `cleanupExpiredBuckets()` method deletes old fixed-window rows; call it periodically from a trusted maintenance worker. The method defaults to one day of retention and validates the requested retention period.
+Apply migration 008 after migrations 001–007. The bounded PostgreSQL maintenance CLI deletes old fixed-window rows and expired account-link/account-unlink challenges. It is explicit and does not schedule itself; deployments must schedule `npm run maintenance -- --apply` from a trusted external scheduler. See architecture document [024](024-postgres-maintenance.md). The method defaults to one day of retention and validates the requested retention period.
 
 ## Limits
 
