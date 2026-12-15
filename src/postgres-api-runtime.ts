@@ -91,7 +91,7 @@ export function createPostgresApiRuntime(config: PostgresApiRuntimeConfig) {
   const sessionHandler = createSessionHttpHandler({
     service: sessions,
     authenticate,
-    verifyCsrf: (request, session) => csrf.verify(request, session),
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
     rateLimit: sessionRateLimit,
     allowedOrigins: origins,
     cookieName,
