@@ -23,7 +23,7 @@ export interface AccountLinkRateLimit {
 }
 
 export interface AccountLinkHttpHandlerDependencies {
-  service: Pick<AccountIdentityLinkingService, "start" | "finish">;
+  service: Pick<AccountIdentityLinkingService, "start" | "finish"> & Partial<Pick<AccountIdentityLinkingService, "list">>;
   authenticate(request: Request): Promise<AuthenticatedAccountLinkSession | null>;
   /** Must validate the application's CSRF token against the authenticated session. */
   verifyCsrf(request: Request, session: AuthenticatedAccountLinkSession): Promise<boolean>;
@@ -151,10 +151,11 @@ export function createAccountIdentityLinkHttpHandler(
 
   return async function handleAccountLinkRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const listRoute = url.pathname === "/v1/account-links";
     const startRoute = url.pathname === "/v1/account-links/challenges";
     const finishMatch = /^\/v1\/account-links\/challenges\/([^/]+)\/complete$/.exec(url.pathname);
-    if (!startRoute && !finishMatch) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    if (!listRoute && !startRoute && !finishMatch) return json({ error: "NOT_FOUND" }, 404);
+    if (listRoute ? request.method !== "GET" : request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
 
     const origin = request.headers.get("origin");
     if (origin !== null && !allowedOrigins.has(origin)) {
@@ -183,6 +184,16 @@ export function createAccountIdentityLinkHttpHandler(
       try { csrfValid = await dependencies.verifyCsrf(request, session); }
       catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
       if (!csrfValid) return json({ error: "CSRF_REJECTED" }, 403);
+    }
+
+    if (listRoute) {
+      if (!dependencies.service.list) return json({ error: "IDENTITY_LIST_UNAVAILABLE" }, 503);
+      try {
+        const identities = await dependencies.service.list(session.accountId);
+        return json({ identities }, 200);
+      } catch {
+        return json({ error: "IDENTITY_LIST_UNAVAILABLE" }, 503);
+      }
     }
 
     const action = startRoute ? "start" : "finish";
