@@ -44,7 +44,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/steam-ticket-verifier.test.ts`: verifies request construction, provider response handling, invalid ticket rejection, and fail-closed network behavior.
 - `docs/architecture/009-steam-ticket-verification.md`: Valve Steam ticket verification details and EOS identity distinction.
 - `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
-- `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup, including fresh Dedicated Server heartbeat checks.
+- `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup, including fresh Dedicated Server heartbeat checks. Its writes atomically lock account/server state, transition ready servers to allocated, bind the server to one match, and enforce a conservative player-capacity ceiling.
 - `src/postgres-api-runtime.ts`: composes private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
 - `migrations/005_account_platform_identities.sql`: canonical account links for verified Steam/EOS provider subjects.
