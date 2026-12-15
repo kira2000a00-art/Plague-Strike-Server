@@ -2,31 +2,31 @@
 
 ## Purpose
 
-`createReservationIssueGateway` composes backend service authentication with reservation issuance. It requires the `reservation:issue` permission before it calls any identity/allocation resolver or the reservation issuer.
+`createReservationIssueGateway` is composed into the PostgreSQL API runtime and exposed at the private route `POST /internal/reservations`.
 
-## Required resolver contract
+## Request contract
 
-The injected `resolveTrustedCommand` receives the authenticated service principal and the exact raw request body. It must:
+The JSON request body contains exactly these two fields:
 
-- validate an opaque player session credential against a trusted Steam/EOS/platform authentication adapter;
-- resolve the canonical PSZ account ID and provider subject from that verified session;
-- load the match allocation from trusted matchmaking state;
-- reject client-supplied account, match, server, or allocation identifiers as authority;
-- return only a server-validated `AuthenticatedPlayerIdentity` and `TrustedMatchAllocation`.
+- `provider`: currently `steam` only in the runtime.
+- `platformProof`: raw Steam Web API ticket encoded as hexadecimal text.
 
-The gateway intentionally does not parse the body or invent an identity provider. This keeps provider/session validation in an explicit adapter rather than silently treating JSON fields as authenticated identity.
+The matchmaker signs the exact method, origin-form path (including query when present), timestamp, nonce, and raw body digest using HMAC-SHA-256. The API requires the configured key ID and the `reservation:issue` permission. The nonce is claimed in shared PostgreSQL storage before identity resolution. Requests with a browser `Origin` header are rejected.
 
-## Request flow
+## Trusted resolution
 
-1. HTTP adapter captures exact method, request target, raw body bytes, and HMAC headers.
-2. Gateway authenticates HMAC, timestamp, nonce, and `reservation:issue` permission.
-3. Only after successful service authentication does it invoke the trusted resolver.
-4. The resolver verifies the player session and obtains trusted allocation.
-5. The gateway calls the internal reservation issuer.
-6. Only the successful result is returned to the authenticated caller.
+After service authentication succeeds:
 
-Authentication and resolver failures fail closed. Detailed internal errors are not returned to the caller.
+1. The Steam verifier calls the fixed Steam Publisher Web API endpoint with the server-only Publisher API key and configured AppID.
+2. The verified SteamID is resolved through `account_platform_identities` to an existing canonical PSZ account.
+3. The active allocation is loaded from `match_allocations` and joined to `server_instances`.
+4. The allocation is returned only if it is unexpired, its server status is eligible, and the server heartbeat is newer than the configured freshness threshold.
+5. The reservation issuer signs and persists the grant before returning it to the matchmaker.
+
+The request body does not accept account IDs, match IDs, server IDs, or allocation IDs. EOS is deliberately not enabled in the runtime until its verifier exists.
 
 ## Deployment boundary
 
-This is a framework-neutral gateway function, not a deployed HTTP route. The host must still provide TLS, network policy, rate limits, raw-body capture, secret injection, and operational monitoring. The player-session resolver and matchmaking-state adapter are required integrations and are not included in this change.
+The route is private by protocol, not by a browser-facing access token. Deploy it behind a private network boundary and configure a unique high-entropy matchmaker HMAC secret. The API does not expose this route through CORS. Apply migrations 001–015 before startup and provide the admission ES256 private key plus a separate 32-byte AES-256-GCM token-encryption key through secret management.
+
+This route does not implement matchmaking queueing, server capacity reservation, server provisioning, or Dedicated Server redemption. The current CI verifies the code path with test doubles; it does not contact live Steam or a production database.
