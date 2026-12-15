@@ -58,6 +58,7 @@ function setup(options: { permissions?: string[] } = {}) {
     authenticator,
     registry,
     staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
   });
   function request(path: string, body: unknown) {
     const raw = JSON.stringify(body);
@@ -100,7 +101,7 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   assert.equal(terminate.status, 200);
   assert.deepEqual(await terminate.json(), { status: "terminated", serverInstanceId: serverId });
   assert.deepEqual(calls.map(x => x.method), ["markStale", "markDraining", "markTerminated"]);
-  assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, limit: 1000 }]);
+  assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
 });
@@ -172,6 +173,7 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
       async markTerminated() { return "still_in_use"; },
     },
     staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
   });
   const drain = await conflictHandler(base.request("/internal/servers/" + serverId + "/drain", {}));
   assert.equal(drain.status, 409);
