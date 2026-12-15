@@ -235,9 +235,10 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
       permissions: ["admission:redeem"],
     };
   }
+  const serviceNonceStore = new PostgresServiceRequestNonceStore(config.pool);
   const serviceAuthenticator = createServiceRequestAuthenticator({
     keys: serviceKeys,
-    nonceStore: new PostgresServiceRequestNonceStore(config.pool),
+    nonceStore: serviceNonceStore,
   });
   const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
     ? createDedicatedServerControlHttpHandler({
@@ -276,7 +277,8 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     audience: config.admissionGrantAudience,
   });
   const dedicatedServerAdmissionHandler = createDedicatedServerAdmissionHttpHandler({
-    authenticator: serviceAuthenticator,
+    registry: dedicatedServerRegistry,
+    nonceStore: serviceNonceStore,
     verifier: grantVerifier,
     store: admissionStore,
     policy: {
