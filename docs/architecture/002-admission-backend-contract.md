@@ -1,6 +1,6 @@
 # Admission backend contract — initial implementation boundary
 
-**Status:** Domain orchestration and contract tests added. No JWT signing/verifier adapter or production reservation database is selected or implemented.
+**Status:** Domain orchestration, contract tests, and an ES256 JOSE signing/verifier adapter are implemented and CI-verified. Production key management and reservation database are not implemented.
 
 ## Trust boundaries
 
@@ -65,12 +65,16 @@ Any invalid signature, unknown key, malformed claims, identity mismatch, wrong m
 
 ## Not yet implemented
 
-- JWT key generation, secure key custody, rotation, JWS signing, and production verification
+- Production key generation, secure key custody, key rotation, and key-ring verification
 - Steam/EOS/Apple/Google authentication adapters
 - PostgreSQL or Redis schema/transaction adapter
 - server allocation and reservation creation endpoint
 - DTLS/TLS secure transport and UE 5.8 integration
 - production deployment, monitoring, rate limits, and abuse controls
+
+## JOSE adapter status
+
+The backend now includes `src/jose-admission.ts` and `src/jose-admission.test.ts`. The adapter signs and verifies ES256 grants using the protected type `psz-admission+jwt`, explicit issuer/audience/algorithm checks, and a trusted configured public key. See [003-jose-admission-grants.md](003-jose-admission-grants.md). CI tests use ephemeral keys only. This does not implement production key custody or the Unreal Engine dedicated-server verifier.
 
 ## References
 
