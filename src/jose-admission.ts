@@ -59,8 +59,9 @@ export async function createJoseAdmissionGrantIssuer(options: JoseAdmissionGrant
         throw new TypeError("Admission grant lifetime is invalid.");
       }
 
-      const protectedHeader: Record<string, string> = { alg: ADMISSION_GRANT_ALGORITHM, typ: ADMISSION_GRANT_TYP };
-      if (options.keyId) protectedHeader.kid = options.keyId;
+      const protectedHeader = options.keyId
+        ? { alg: ADMISSION_GRANT_ALGORITHM, typ: ADMISSION_GRANT_TYP, kid: options.keyId }
+        : { alg: ADMISSION_GRANT_ALGORITHM, typ: ADMISSION_GRANT_TYP };
 
       return new SignJWT({
         match_id: parsed.match_id,
