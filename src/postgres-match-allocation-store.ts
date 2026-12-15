@@ -370,6 +370,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       "ON server.server_instance_id::text = allocation.server_instance_id " +
       "WHERE allocation.account_id = $1 AND allocation.status = 'allocated' " +
       "AND allocation.expires_at > clock_timestamp() " +
+      "AND allocation.server_process_generation = server.process_generation " +
       "AND server.status IN ('allocated', 'in_match', 'draining') " +
       "AND server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second') " +
       "ORDER BY allocation.created_at DESC LIMIT 1",
