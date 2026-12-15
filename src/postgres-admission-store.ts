@@ -39,15 +39,16 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       protected_grant_token: string | null;
       expires_at: Date;
       status: string;
+      is_active: boolean;
     }>(
-      "SELECT reservation_id, issuance_fingerprint, protected_grant_token, expires_at, status " +
+      "SELECT reservation_id, issuance_fingerprint, protected_grant_token, expires_at, status, " +
+      "(expires_at > clock_timestamp()) AS is_active " +
       "FROM admission_reservations WHERE allocation_request_id = $1",
       [command.allocationRequestId],
     );
     const row = existing.rows[0];
     if (!row || row.issuance_fingerprint !== issuanceFingerprint ||
-        !row.protected_grant_token || row.status !== "reserved" ||
-        new Date(row.expires_at).getTime() <= Date.now()) {
+        !row.protected_grant_token || row.status !== "reserved" || !row.is_active) {
       return { status: "allocation_request_conflict" };
     }
     return {
