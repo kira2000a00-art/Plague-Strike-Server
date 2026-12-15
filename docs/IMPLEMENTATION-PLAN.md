@@ -64,9 +64,18 @@ Required work:
 
 ### Stage 2 — Establish Dedicated Server identity and one-time admission
 
-**First sub-slice:** [Draft PR #7](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/7) adds a separate admission workload credential for each process generation. Registration creates generation 1 and returns a raw credential once; PostgreSQL stores only its SHA-256 digest. An orchestrator-only rotation endpoint atomically increments the generation and replaces the digest without changing the independent heartbeat credential. Termination clears the admission credential digest.
+**Backend process-fencing slice:** [Draft PR #7](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/7) now connects the process credential lifecycle to player admission.
 
-PR #7 is Draft. CI has not yet started or been confirmed. This sub-slice does **not** yet switch the redemption endpoint to process credentials, bind signed grants to a generation, or atomically compare the current generation during grant consumption. Stage 2 remains incomplete.
+- Registration creates a distinct `pszproc_` admission workload credential at generation 1; PostgreSQL stores only its SHA-256 digest.
+- The orchestrator can rotate the credential and increment the generation atomically.
+- Dedicated Server redemption authenticates with the active process credential and a shared PostgreSQL nonce claim.
+- Match allocations, admission reservations and signed ES256 grants carry `server_process_generation`.
+- The PostgreSQL consume transaction locks the server row and checks the active generation before consuming the reservation and grant ID. Rotation uses the same row lock, so an old generation cannot win a race after rotation commits.
+- Generation-0 legacy rows fail closed for new process-bound grants.
+
+**Verification:** CI run #783 passed on commit `510a46d4e45de429646415b6d9b73035dd715f5a`: TypeScript typecheck, production build, full tests including PostgreSQL integration tests, and PostgreSQL 16 backup/restore. PR #7 remains Draft and unmerged.
+
+**Still incomplete:** process credential delivery into the actual UE Dedicated Server, provider/orchestrator restart and secret-injection integration, process-generation binding for heartbeat requests, and real server lifecycle/join testing. Backend CI does not verify any of those deployment or UE behaviors.
 
 
 - Create an authenticated enrollment path for an orchestrator to register a server process against a PSZ instance and provider resource.
@@ -139,6 +148,8 @@ No production secrets, provider accounts, cloud resources, billing or deployment
 
 ## Immediate next implementation slice
 
-Keep Stage 1 in [Draft PR #6](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/6) pending review/merge; its CI run #732 passed. In parallel, complete Stage 2 process fencing: switch redemption to the current process-scoped admission credential, add `server_process_generation` to signed grant claims, and compare that generation atomically in the PostgreSQL consume transaction. Do not claim server process fencing until the redemption integration and concurrency/replacement tests pass.
+Keep PR #6 (Stage 1) and PR #7 (Stage 2 backend fencing) separate from `main` pending review/merge. Their CI runs #732 and #783 passed respectively.
+
+The next Stage 2 slice is process lifecycle integration: require the active process credential for heartbeat reporting as well as admission, define secure secret delivery/restart behavior for the orchestrator, and test that a replaced process cannot continue reporting liveness or redeeming grants. Do not claim full Dedicated Server process fencing until that lifecycle is implemented and tested with a real server process.
 
 Keep PR #5 separate from production runtime changes. Do not merge the research branch automatically.
