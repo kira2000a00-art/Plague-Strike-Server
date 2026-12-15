@@ -111,6 +111,42 @@ export class PostgresProviderOperationStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
+  async getSummary(): Promise<{
+    pending: number;
+    processing: number;
+    completed: number;
+    deadLetter: number;
+    expiredLeases: number;
+    oldestPendingAgeSeconds: number | null;
+  }> {
+    const result = await this.pool.query<{
+      pending: number;
+      processing: number;
+      completed: number;
+      dead_letter: number;
+      expired_leases: number;
+      oldest_pending_age_seconds: number | null;
+    }>(
+      "SELECT " +
+      "COUNT(*) FILTER (WHERE status = 'pending')::int AS pending, " +
+      "COUNT(*) FILTER (WHERE status = 'processing')::int AS processing, " +
+      "COUNT(*) FILTER (WHERE status = 'completed')::int AS completed, " +
+      "COUNT(*) FILTER (WHERE status = 'dead_letter')::int AS dead_letter, " +
+      "COUNT(*) FILTER (WHERE status = 'processing' AND locked_until <= clock_timestamp())::int AS expired_leases, " +
+      "EXTRACT(EPOCH FROM (clock_timestamp() - MIN(created_at) FILTER (WHERE status = 'pending')))::int AS oldest_pending_age_seconds " +
+      "FROM provider_operations",
+    );
+    const row = result.rows[0];
+    return {
+      pending: row?.pending ?? 0,
+      processing: row?.processing ?? 0,
+      completed: row?.completed ?? 0,
+      deadLetter: row?.dead_letter ?? 0,
+      expiredLeases: row?.expired_leases ?? 0,
+      oldestPendingAgeSeconds: row?.oldest_pending_age_seconds ?? null,
+    };
+  }
+
   async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provider operation ID.");
     const result = await this.pool.query(
