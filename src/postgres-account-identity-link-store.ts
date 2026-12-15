@@ -2,11 +2,11 @@ import type { Pool } from "pg";
 import type {
   AccountIdentityLinkStore,
   AccountLinkChallenge,
-  CompleteAccountLinkResult,
+  CompleteAccountLinkResult,\n  AccountLinkProvider,
 } from "./account-identity-linking.js";
 
 export interface LinkedPlatformIdentity {
-  provider: "steam" | "eos";
+  provider: AccountLinkProvider;
   providerSubject: string;
 }
 
@@ -17,7 +17,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
   /** Resolve a previously linked provider subject from the authenticated PSZ account. */
   async findLinkedIdentity(
     accountId: string,
-    provider: "steam" | "eos",
+    provider: AccountLinkProvider,
   ): Promise<LinkedPlatformIdentity | null> {
     if (typeof accountId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(accountId) ||
         (provider !== "steam" && provider !== "eos")) {
@@ -61,7 +61,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     tokenHash: Buffer;
     accountId: string;
     sessionBindingHash: string;
-    provider: "steam" | "eos";
+    provider: AccountLinkProvider;
     providerSubject: string;
   }): Promise<CompleteAccountLinkResult> {
     const client = await this.pool.connect();
