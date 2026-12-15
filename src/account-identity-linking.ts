@@ -44,6 +44,15 @@ export interface AccountIdentityLinkStore {
     provider: AccountLinkProvider;
     providerSubject: string;
   }): Promise<CompleteAccountLinkResult>;
+  createUnlinkChallenge?(challenge: AccountLinkChallenge): Promise<void>;
+  completeUnlink?(input: {
+    challengeId: string;
+    tokenHash: Buffer;
+    accountId: string;
+    sessionBindingHash: string;
+    provider: AccountLinkProvider;
+    providerSubject: string;
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }>;
 }
 
 export interface StartAccountLinkInput {
@@ -130,6 +139,79 @@ export function createAccountIdentityLinkingService(dependencies: {
             : null,
         expiresAt: expiresAt.toISOString(),
       };
+    },
+
+    async startUnlink(input: StartAccountLinkInput) {
+      if (!ACCOUNT_PATTERN.test(input.accountId) ||
+          !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
+          !isAccountLinkProvider(input.provider)) {
+        throw new TypeError("Invalid authenticated account-unlink context.");
+      }
+      const verifier = dependencies.platformVerifiers[input.provider];
+      if (!verifier || verifier.provider !== input.provider) {
+        throw new Error("Platform verifier is not configured.");
+      }
+      if (!dependencies.store.createUnlinkChallenge) throw new Error("Identity unlinking is not configured.");
+      const challengeId = randomUUID();
+      const challengeToken = randomBytes(tokenBytes).toString("base64url");
+      const expiresAt = new Date(now().getTime() + lifetime * 1000);
+      await dependencies.store.createUnlinkChallenge({
+        challengeId,
+        tokenHash: createHash("sha256").update(challengeToken, "utf8").digest(),
+        accountId: input.accountId,
+        sessionBindingHash: input.sessionBindingHash,
+        provider: input.provider,
+        expiresAt,
+      });
+      return {
+        challengeId,
+        challengeToken,
+        provider: input.provider,
+        steamTicketIdentity: input.provider === "steam" ? `psz-unlink-${challengeId}` : null,
+        providerNonce: input.provider === "apple"
+          ? challengeToken
+          : input.provider === "google"
+            ? createHash("sha256").update(challengeToken, "utf8").digest("base64url")
+            : null,
+        expiresAt: expiresAt.toISOString(),
+      };
+    },
+
+    async finishUnlink(input: FinishAccountLinkInput) {
+      if (!ACCOUNT_PATTERN.test(input.accountId) ||
+          !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.challengeId) ||
+          typeof input.challengeToken !== "string" ||
+          !/^[A-Za-z0-9_-]{43,86}$/.test(input.challengeToken) ||
+          typeof input.platformProof !== "string" ||
+          input.platformProof.length === 0 || input.platformProof.length > PROOF_MAX_LENGTH ||
+          input.platformProof.trim() !== input.platformProof ||
+          !isAccountLinkProvider(input.provider)) {
+        throw new TypeError("Invalid account-unlink completion request.");
+      }
+      const verifier = dependencies.platformVerifiers[input.provider];
+      if (!verifier || verifier.provider !== input.provider) throw new Error("Platform verifier is not configured.");
+      if (!dependencies.store.completeUnlink) throw new Error("Identity unlinking is not configured.");
+      const tokenHash = createHash("sha256").update(input.challengeToken, "utf8").digest();
+      const proofResult = await verifier.verifyProof(input.platformProof, {
+        ...(input.provider === "steam" ? { ticketIdentity: `psz-unlink-${input.challengeId}` } : {}),
+        ...(input.provider === "apple" || input.provider === "google"
+          ? { nonce: createHash("sha256").update(input.challengeToken, "utf8").digest("base64url") }
+          : {}),
+      });
+      if (proofResult.status !== "verified" ||
+          typeof proofResult.providerSubject !== "string" ||
+          !/^[A-Za-z0-9._:-]{1,256}$/.test(proofResult.providerSubject)) {
+        throw new Error("Platform proof could not be verified.");
+      }
+      return dependencies.store.completeUnlink({
+        challengeId: input.challengeId,
+        tokenHash,
+        accountId: input.accountId,
+        sessionBindingHash: input.sessionBindingHash,
+        provider: input.provider,
+        providerSubject: proofResult.providerSubject,
+      });
     },
 
     async finish(input: FinishAccountLinkInput): Promise<CompleteAccountLinkResult> {
