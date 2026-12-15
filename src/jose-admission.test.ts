@@ -79,6 +79,7 @@ test("rejects an unexpected protected typ header", async () => {
   })]);
   const token = await new SignJWT({
     match_id: claims.match_id, server_instance_id: claims.server_instance_id,
+    server_process_generation: claims.server_process_generation,
     reservation_id: claims.reservation_id, identity_provider: claims.identity_provider,
     identity_subject: claims.identity_subject, protocol_version: claims.protocol_version,
   }).setProtectedHeader({ alg: "ES256", typ: "JWT" })
