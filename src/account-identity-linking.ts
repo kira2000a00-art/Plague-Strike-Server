@@ -111,9 +111,16 @@ export function createAccountIdentityLinkingService(dependencies: {
         challengeToken,
         provider: input.provider,
         steamTicketIdentity: input.provider === "steam" ? `psz-link-${challengeId}` : null,
-        providerNonce: input.provider === "apple" || input.provider === "google"
-          ? createHash("sha256").update(challengeToken, "utf8").digest("base64url")
-          : null,
+        // Apple AuthenticationServices hashes the nonce supplied by the app
+        // before placing it in the ID token. Give Apple the raw challenge token
+        // so its signed nonce claim becomes SHA-256(challengeToken). Google
+        // Credential Manager uses the supplied nonce verbatim, so give Google
+        // the digest that the backend verifies below.
+        providerNonce: input.provider === "apple"
+          ? challengeToken
+          : input.provider === "google"
+            ? createHash("sha256").update(challengeToken, "utf8").digest("base64url")
+            : null,
         expiresAt: expiresAt.toISOString(),
       };
     },
