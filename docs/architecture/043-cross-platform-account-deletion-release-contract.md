@@ -24,7 +24,8 @@ Apple's current FAQ is stricter than an email-only support flow: apps outside hi
 For Sign in with Apple, securely retain the authorization credentials needed for future revocation and use Apple's server-side revocation endpoint as part of deletion. Apple's TN3194 explains that if a valid refresh token, access token or authorization code is unavailable, the developer must still fulfill the app-account deletion request and follow Apple's documented manual-revocation fallback. The current PSZ backend does not persist Apple refresh/access credentials and has no revocation integration; this remains a release blocker if Sign in with Apple is used.
 
 Official sources:
-- App Review Guideline 5.1.1(v), including the account-deletion FAQ: https://developer.apple.com/app-store/review/guidelines/
+- App Review Guideline 5.1.1(v): https://developer.apple.com/app-store/review/guidelines/
+- Apple’s detailed 5.1.1(v) account-deletion FAQ: https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion
 - Apple Human Interface Guidelines — Managing accounts: https://developer.apple.com/design/human-interface-guidelines/managing-accounts
 - Apple Technical Note TN3194 — Handling account deletions and revoking tokens for Sign in with Apple: https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple
 
