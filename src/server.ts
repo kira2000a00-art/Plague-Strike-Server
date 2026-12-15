@@ -39,6 +39,10 @@ async function main(): Promise<void> {
       admissionTokenEncryptionKey: config.admissionTokenEncryptionKey,
       matchmakerServiceKeyId: config.matchmakerServiceKeyId,
       matchmakerServiceSecret: config.matchmakerServiceSecret,
+      ...(config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret ? {
+        serverOrchestratorServiceKeyId: config.serverOrchestratorServiceKeyId,
+        serverOrchestratorServiceSecret: config.serverOrchestratorServiceSecret,
+      } : {}),
       serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
       dedicatedServerServiceKeys: config.dedicatedServerServiceKeys,
       getTrustedClientKey: createTrustedProxyClientKeyResolver(config.trustedProxyIps),
