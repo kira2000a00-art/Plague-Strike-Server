@@ -93,6 +93,7 @@ test("rejects malformed completion proof before provider verification", async ()
 test("Apple and Google are supported by the account-linking provider contract without changing Steam admission proofs", async () => {
   for (const provider of ["apple", "google"] as const) {
     let linkedProvider: string | undefined;
+    let verifiedNonce: string | undefined;
     const store: AccountIdentityLinkStore = {
       async createChallenge(challenge) {
         assert.equal(challenge.provider, provider);
@@ -104,7 +105,8 @@ test("Apple and Google are supported by the account-linking provider contract wi
     };
     const verifier = {
       provider,
-      async verifyProof(_proof: string) {
+      async verifyProof(_proof: string, context?: { nonce?: string }) {
+        verifiedNonce = context?.nonce;
         return { status: "verified" as const, providerSubject: provider + "-subject-123" };
       },
     };
@@ -116,6 +118,7 @@ test("Apple and Google are supported by the account-linking provider contract wi
     const started = await service.start({ accountId, sessionBindingHash, provider });
     assert.equal(started.provider, provider);
     assert.equal(started.steamTicketIdentity, null);
+    assert.match(started.providerNonce ?? "", /^[A-Za-z0-9_-]{43}$/);
     const completed = await service.finish({
       accountId,
       sessionBindingHash,
@@ -126,5 +129,6 @@ test("Apple and Google are supported by the account-linking provider contract wi
     });
     assert.deepEqual(completed, { status: "linked" });
     assert.equal(linkedProvider, provider);
+    assert.equal(verifiedNonce, started.providerNonce);
   }
 });
