@@ -5,4 +5,7 @@ coverage/
 .env.*
 !.env.example
 *.log
+*.dump
+*.dump.sha256
+backups/
 .DS_Store
