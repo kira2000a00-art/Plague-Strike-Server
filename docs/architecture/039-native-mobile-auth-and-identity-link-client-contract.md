@@ -82,6 +82,7 @@ Before iOS release:
 3. Encrypt and store the returned refresh token in a dedicated server-side secret/token store. Never return it to UE, expose it in logs, or store it as plaintext in the account identity table.
 4. During account deletion, revoke the Apple token before deleting the stored token; reconcile provider outages without falsely marking revocation complete.
 5. If no valid Apple token is available, still complete account deletion and provide the user with Apple's documented manual-revocation fallback.
+6. Register an Apple server-to-server notification endpoint. Validate notification JWS signatures and handle `consent-revoked` and `account-deleted` events idempotently; revoke affected PSZ sessions and reconcile account state. On iOS, observe `credentialRevokedNotification` and query `getCredentialState(forUserID:)` so the native client returns to an unauthenticated state.
 
 Official Apple references: [Token validation](https://developer.apple.com/documentation/SigninwithAppleRESTAPI/Generate-and-validate-tokens), [Token revocation](https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens), [TN3194](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple).
 
