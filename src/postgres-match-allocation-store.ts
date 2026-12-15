@@ -11,6 +11,20 @@ export type CreateMatchAllocationResult =
   | { status: "created" }
   | { status: "allocation_conflict" };
 
+export interface AllocateMatchCommand {
+  matchId: string;
+  region: "europe" | "north_america" | "south_america" | "asia" | "oceania" | "middle_east" | "africa";
+  buildId: string;
+  accountIds: string[];
+  allocationRequestIds: string[];
+  expiresAtSeconds: number;
+}
+
+export type AllocateMatchResult =
+  | { status: "allocated"; serverInstanceId: string; allocations: Array<{ accountId: string; allocationRequestId: string }> }
+  | { status: "no_server_capacity" }
+  | { status: "allocation_conflict" };
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     "code" in error && (error as { code?: unknown }).code === "23505";
@@ -29,6 +43,109 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
         serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 3600) {
       throw new TypeError("serverHeartbeatMaxAgeSeconds must be from 5 to 3600.");
+    }
+  }
+
+  /**
+   * Atomically selects one healthy idle server for an already-formed match and
+   * creates every player's allocation in the same transaction. Matchmaking
+   * policy/party formation stays outside this persistence adapter.
+   */
+  async allocateMatch(command: AllocateMatchCommand): Promise<AllocateMatchResult> {
+    const { matchId, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
+    const regions = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
+    if (typeof matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(matchId) ||
+        !regions.has(region) || typeof buildId !== "string" ||
+        !/^[A-Za-z0-9._+-]{1,128}$/.test(buildId) ||
+        !Array.isArray(accountIds) || accountIds.length < 1 || accountIds.length > 256 ||
+        !Array.isArray(allocationRequestIds) || allocationRequestIds.length !== accountIds.length ||
+        !Number.isSafeInteger(expiresAtSeconds)) {
+      throw new TypeError("Invalid trusted match allocation command.");
+    }
+    const validIds = (values: string[]) => values.every(value =>
+      typeof value === "string" && /^[A-Za-z0-9._:-]{1,256}$/.test(value));
+    if (!validIds(accountIds) || !validIds(allocationRequestIds) ||
+        new Set(accountIds).size !== accountIds.length ||
+        new Set(allocationRequestIds).size !== allocationRequestIds.length) {
+      throw new TypeError("Match allocation account and request IDs must be valid and unique.");
+    }
+
+    const client: PoolClient = await this.pool.connect();
+    let transactionOpen = false;
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      // Stable ordering prevents deadlocks when matches overlap account sets.
+      for (const accountId of [...accountIds].sort()) {
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          [accountId],
+        );
+        await client.query(
+          "UPDATE match_allocations SET status = 'expired' " +
+          "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
+          [accountId],
+        );
+      }
+
+      const candidate = await client.query<{ server_instance_id: string }>(
+        "SELECT server.server_instance_id FROM server_instances AS server " +
+        "WHERE server.region = $1 AND server.build_id = $2 AND server.status = 'ready' " +
+        "AND server.current_players = 0 AND server.max_players >= $4 " +
+        "AND server.last_heartbeat_at > clock_timestamp() - ($3 * INTERVAL '1 second') " +
+        "AND NOT EXISTS (SELECT 1 FROM match_allocations AS allocation " +
+        "WHERE allocation.server_instance_id = server.server_instance_id::text " +
+        "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp()) " +
+        "ORDER BY server.last_heartbeat_at DESC, server.created_at ASC " +
+        "FOR UPDATE OF server SKIP LOCKED LIMIT 1",
+        [region, buildId, this.serverHeartbeatMaxAgeSeconds, accountIds.length],
+      );
+      const serverInstanceId = candidate.rows[0]?.server_instance_id;
+      if (!serverInstanceId) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "no_server_capacity" };
+      }
+
+      const transitioned = await client.query(
+        "UPDATE server_instances SET status = 'allocated', updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid AND status = 'ready'",
+        [serverInstanceId],
+      );
+      if (transitioned.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "no_server_capacity" };
+      }
+
+      for (let index = 0; index < accountIds.length; index += 1) {
+        await client.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          [allocationRequestIds[index], accountIds[index], matchId, serverInstanceId, expiresAtSeconds],
+        );
+      }
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return {
+        status: "allocated",
+        serverInstanceId,
+        allocations: accountIds.map((accountId, index) => ({
+          accountId,
+          allocationRequestId: allocationRequestIds[index]!,
+        })),
+      };
+    } catch (error) {
+      if (transactionOpen) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      }
+      if (isUniqueViolation(error)) return { status: "allocation_conflict" };
+      throw error;
+    } finally {
+      client.release();
     }
   }
 
