@@ -184,6 +184,8 @@ export function createDedicatedServerAdmissionHttpHandler(dependencies: {
         return json({ error: "ADMISSION_WRONG_SERVER" }, 403);
       case "reservation_already_used":
         return json({ error: "ADMISSION_ALREADY_USED" }, 409);
+      case "stale_server_process":
+        return json({ error: "ADMISSION_STALE_PROCESS" }, 409);
       default:
         return json({ error: "ADMISSION_REJECTED" }, 401);
     }
