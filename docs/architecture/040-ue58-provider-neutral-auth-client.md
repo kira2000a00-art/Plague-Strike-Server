@@ -10,7 +10,7 @@ The common game layer speaks only the PSZ HTTP contract and provider-neutral res
 
 | Layer | Responsibility | Platform-specific |
 |---|---|---|
-| `FPSZAuthApiClient` | HTTPS challenge, completion, account-link HTTP calls | No |
+| `FPSZAuthApiClient` | HTTPS login, identity list, link and unlink HTTP calls | No |
 | `IPSZNativeIdentityProvider` | Obtain Apple/Google ID token | Yes |
 | `IPSZSteamTicketProvider` | Obtain Steam Web API session ticket through Steamworks | PC only |
 | `IPSZCredentialVault` | Store/load/clear the local PSZ session token securely | Yes |
@@ -56,7 +56,17 @@ Login endpoints must be called without `Origin`, `Cookie` or `Authorization` hea
 4. `POST /v1/account-links/challenges/{challengeId}/complete` with Bearer auth and exactly `provider`, `challengeToken`, `platformProof`.
 5. HTTP 200 + `{"status":"linked"}` means linked. HTTP 409 `IDENTITY_CONFLICT` means that provider identity belongs to another PSZ account; never merge automatically.
 
-The reference HTTP client does not add browser `Origin` or `Cookie` headers. It adds Authorization only to account-link requests.
+The reference HTTP client does not add browser `Origin` or `Cookie` headers. It adds Authorization only to authenticated account-link management requests.
+
+### Linked identity listing and unlink
+
+- `GET /v1/account-links` returns the current account's provider names and link timestamps. The client does not receive external provider subject identifiers.
+- `POST /v1/account-links/unlink-challenges` starts a short-lived challenge for a selected provider.
+- `POST /v1/account-links/unlink-challenges/{challengeId}/complete` submits the fresh provider proof and challenge token.
+- The C++ reference exposes `ListLinkedIdentities`, `StartAccountUnlink`, `CompleteAccountUnlink`, `UnlinkMobileProvider` and `UnlinkSteam`.
+- Apple/Google unlink repeats native provider authorization using the challenge's provider nonce. Steam unlink obtains a new Steam Web API ticket using the exact returned `steamTicketIdentity`.
+- `LAST_SIGN_IN_IDENTITY` is a deliberate refusal, not a retryable success. The backend counts only currently configured sign-in providers; legacy EOS rows are not treated as a login fallback.
+- After successful unlink, refresh the list with `GET /v1/account-links`. The current PSZ session remains active.
 
 ## Nonce contract
 
