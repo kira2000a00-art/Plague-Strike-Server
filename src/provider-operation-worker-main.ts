@@ -43,6 +43,9 @@ async function main(): Promise<void> {
     abort.abort();
   };
 
+  const onSigint = () => onSignal("SIGINT");
+  const onSigterm = () => onSignal("SIGTERM");
+
   try {
     await pool.query("SELECT 1");
     process.once("SIGINT", onSigint);
@@ -61,11 +64,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(error => {
-  const message = error instanceof Error ? error.message : "unknown_startup_error";
+main().catch(() => {
   process.stderr.write(JSON.stringify({
     event: "provider_worker_startup_failed",
-    error: message.slice(0, 240),
+    errorCode: "startup_failed",
   }) + "\n");
   process.exitCode = 1;
 });
