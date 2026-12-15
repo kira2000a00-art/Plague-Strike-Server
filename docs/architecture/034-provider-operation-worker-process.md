@@ -10,10 +10,10 @@ The worker is provider-neutral. It does not contain cloud credentials, vendor SD
 
 The configured module must export:
 
-- createDedicatedServerProviderAdapter(): DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>
+- createDedicatedServerProviderAdapter({ signal }): DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>
 - the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<void>
 
-The adapter module is executable code loaded into the worker process. Its factory receives the worker startup AbortSignal. Only deploy code from a controlled, reviewed artifact location. Do not point this variable at a user-writable directory or downloaded/unverified source.
+The worker installs SIGINT/SIGTERM handlers before parsing configuration, importing the adapter or connecting to PostgreSQL. Its factory receives the startup AbortSignal and should stop initialization promptly when aborted. If shutdown is requested during startup, the worker does not begin polling or claiming operations. Any PostgreSQL pool already created is closed before exit.\n\nThe adapter module is executable code loaded into the worker process. Its factory receives the worker startup AbortSignal. Only deploy code from a controlled, reviewed artifact location. Do not point this variable at a user-writable directory or downloaded/unverified source.
 
 The provider adapter must:
 - use operationId as the provider idempotency key or equivalent reconciliation key;
