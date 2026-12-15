@@ -1,6 +1,6 @@
 import { parseTrustedProxyAddresses } from "./trusted-proxy-client-key.js";
 
-export interface ServerEnvironment {
+export interface DedicatedServerServiceKey {\n  keyId: string;\n  serverInstanceId: string;\n  secret: string;\n}\n\nexport interface ServerEnvironment {
   databaseUrl: string;
   databaseSsl: boolean;
   databaseSslCa?: string;
@@ -25,7 +25,7 @@ export interface ServerEnvironment {
   admissionTokenEncryptionKey: Uint8Array;
   matchmakerServiceKeyId: string;
   matchmakerServiceSecret: string;
-  serverHeartbeatMaxAgeSeconds: number;
+  serverHeartbeatMaxAgeSeconds: number;\n  dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
 }
 
@@ -110,6 +110,35 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   const matchmakerServiceKeyId = required(env, "MATCHMAKER_SERVICE_KEY_ID");
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(matchmakerServiceKeyId)) {
     throw new Error("MATCHMAKER_SERVICE_KEY_ID has an invalid format.");
+  }
+  let dedicatedServerServiceKeys: DedicatedServerServiceKey[] = [];
+  const dedicatedKeysRaw = env.DEDICATED_SERVER_SERVICE_KEYS_JSON?.trim();
+  if (dedicatedKeysRaw) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(dedicatedKeysRaw); }
+    catch { throw new Error("DEDICATED_SERVER_SERVICE_KEYS_JSON must be valid JSON."); }
+    if (!Array.isArray(parsed) || parsed.length > 256) {
+      throw new Error("DEDICATED_SERVER_SERVICE_KEYS_JSON must be an array with at most 256 entries.");
+    }
+    const seenKeyIds = new Set<string>([matchmakerServiceKeyId]);
+    dedicatedServerServiceKeys = parsed.map((entry, index) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new Error(`DEDICATED_SERVER_SERVICE_KEYS_JSON[${index}] must be an object.`);
+      }
+      const record = entry as Record<string, unknown>;
+      if (Object.keys(record).sort().join(",") !== "keyId,secret,serverInstanceId" ||
+          typeof record.keyId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(record.keyId) ||
+          typeof record.serverInstanceId !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.serverInstanceId) ||
+          typeof record.secret !== "string" || Buffer.byteLength(record.secret, "utf8") < 32) {
+        throw new Error(`DEDICATED_SERVER_SERVICE_KEYS_JSON[${index}] has invalid keyId, serverInstanceId, or secret.`);
+      }
+      if (seenKeyIds.has(record.keyId)) {
+        throw new Error("DEDICATED_SERVER_SERVICE_KEYS_JSON contains a duplicate service key ID.");
+      }
+      seenKeyIds.add(record.keyId);
+      return { keyId: record.keyId, serverInstanceId: record.serverInstanceId, secret: record.secret };
+    });
   }
 
   return {
