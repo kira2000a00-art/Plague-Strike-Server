@@ -34,15 +34,15 @@ Initial backend foundation for the community dedicated-server browser.
 - `migrations/016_provider_operation_outbox.sql`: durable provider-operation outbox and lease constraints.
 - `docs/architecture/033-provider-operation-outbox-and-reconciliation.md`: transaction boundary, retry policy, lease recovery, idempotency and deployment requirements.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
-- `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
-- `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
-- `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS/Apple/Google link and unlink challenge orchestration, including provider-specific proof context and mobile OIDC nonce binding.
+- `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified proof and maps it to a canonical PSZ account. The current API runtime injects Steam only for trusted reservation issuance; an EOS verifier is not wired.
+- `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup for supported Steam/EOS provider subjects; the current runtime uses the Steam verifier for reservation issuance, not an EOS verifier.
+- `src/account-identity-linking.ts`: generic authenticated-session-bound, expiring, single-use identity link/unlink orchestration. The current runtime enables Steam and conditionally Apple/Google when audiences are configured; EOS verifier wiring is not implemented.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter supporting browser cookie sessions (Origin + CSRF) and verified native Bearer sessions, with bounded JSON bodies and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, challenge-bound Steam flow, native Apple/Google linking, linked-identity listing and proof-verified unlink.
 - `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
-- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL Steam/EOS/Apple/Google identity linking and unlinking, per-account mutation serialization, last-identity protection, challenge consumption and audit-event persistence.
+- `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL storage for Steam/EOS/Apple/Google identity records, link/unlink serialization, configured-login last-identity protection, challenge consumption and audit-event persistence. The public API does not currently enable EOS linking.
 - `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, unlink replay protection, last-identity guard and audit atomicity.
 - `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
 - `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
@@ -122,12 +122,13 @@ npm test
 - `scripts/switch-provider-worker-release.sh`: guarded immutable-release activation, serialized atomic symlink switch, service activation check and best-effort rollback; see architecture document 035.
 - `scripts/verify-provider-worker-deployment.mjs` and `npm run verify:deployment`: static checks for the systemd unit and placeholder-only environment example; also executed by GitHub Actions.
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
-- `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current Steam authentication/account model, PC ticket flow, mobile login feasibility, Apple App Store login constraint, and unimplemented integration work.
-- `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed Steam PC + Apple iOS + Google Android sign-in strategy, explicit identity linking, security requirements, and implementation sequence.
-- `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple ES256 / Google RS256 verification, provider-specific nonce rules, one-time login challenges, first-login account creation, sessions and remaining deployment limitations.
+- `docs/architecture/036-cross-platform-identity-and-mobile-login.md`: current backend provider status, Apple/Google configuration gates, remaining mobile SDK/device work and Steam OpenID limitations.
+- `docs/architecture/037-proposed-mobile-sign-in-and-account-linking.md`: proposed (not product-approved) Steam PC + Apple iOS + Google Android account strategy, with completed backend work and remaining release gates.
+- `docs/architecture/038-mobile-oidc-verification-and-account-linking.md`: Apple ES256 / Google RS256 verification, nonce rules, one-time login challenges, first-login account creation, account linking and runtime configuration limitations.
 - `docs/architecture/039-native-mobile-auth-and-identity-link-client-contract.md`: exact iOS/Android native login, Steam/Apple/Google account link/unlink API, token handling, UE integration boundaries and device/store release gates.
 - `docs/architecture/040-ue58-provider-neutral-auth-client.md`: UE 5.8 provider-neutral C++ client boundary, exact HTTP contract, nonce rules, secure storage requirements and implementation status.
-- `ue-client-reference/`: transfer-ready C++ HTTP client and native-provider/credential-vault interfaces. Reference source only; not yet compiled by Unreal Build Tool or device-tested.
+- `docs/architecture/041-ue-cross-platform-psz-auth-architecture.md`: earlier UE cross-platform auth blueprint, retained as historical design context.
+- `ue-client-reference/`: transfer-ready C++ HTTP client and coordinator for login, identity linking/listing/unlink, plus native-provider/credential-vault interfaces. Reference source only; not compiled by Unreal Build Tool or device-tested.
 
 The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
 
