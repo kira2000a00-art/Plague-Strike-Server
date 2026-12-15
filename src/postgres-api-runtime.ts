@@ -18,7 +18,7 @@ import { createSteamAuthService } from "./steam-auth-service.js";
 import { SteamTicketVerifier } from "./steam-ticket-verifier.js";
 import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
 import { createServiceRequestAuthenticator } from "./service-request-auth.js";
-import { PostgresPlatformIdentityStore } from "./postgres-platform-identity-store.js";
+import { PostgresPlayerAccountIdentityStore } from "./postgres-player-account-identity-store.js";
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresAdmissionStore } from "./postgres-admission-store.js";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
@@ -114,7 +114,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     config.pool,
     config.serverHeartbeatMaxAgeSeconds,
   );
-  const platformIdentityStore = new PostgresPlatformIdentityStore(config.pool);
+  const platformIdentityStore = new PostgresPlayerAccountIdentityStore(config.pool);
   const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
   const grantSigner = await createJoseAdmissionGrantIssuer({
     privateKeyPem: config.admissionGrantPrivateKeyPem,
