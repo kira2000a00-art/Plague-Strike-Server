@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   let runtime: ReturnType<typeof createPostgresApiRuntime> | undefined;
   try {
     await pool.query("SELECT 1");
-    runtime = createPostgresApiRuntime({
+    runtime = await createPostgresApiRuntime({
       pool,
       publicOrigin: config.publicOrigin,
       allowedOrigins: config.allowedOrigins,
@@ -30,6 +30,16 @@ async function main(): Promise<void> {
       steamRateLimitPepper: config.steamRateLimitPepper,
       sessionRateLimitPepper: config.sessionRateLimitPepper,
       accountLinkRateLimitPepper: config.accountLinkRateLimitPepper,
+      admissionGrantPrivateKeyPem: config.admissionGrantPrivateKeyPem,
+      admissionGrantKeyId: config.admissionGrantKeyId,
+      admissionGrantIssuer: config.admissionGrantIssuer,
+      admissionGrantAudience: config.admissionGrantAudience,
+      admissionGrantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
+      admissionProtocolVersion: config.admissionProtocolVersion,
+      admissionTokenEncryptionKey: config.admissionTokenEncryptionKey,
+      matchmakerServiceKeyId: config.matchmakerServiceKeyId,
+      matchmakerServiceSecret: config.matchmakerServiceSecret,
+      serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
       getTrustedClientKey: createTrustedProxyClientKeyResolver(config.trustedProxyIps),
     });
 
