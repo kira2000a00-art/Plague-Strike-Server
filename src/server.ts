@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { Pool } from "pg";
 import { createPostgresApiRuntime } from "./postgres-api-runtime.js";
 import { parseServerEnvironment } from "./server-config.js";
+import { createTrustedProxyClientKeyResolver } from "./trusted-proxy-client-key.js";
 
 async function main(): Promise<void> {
   const config = parseServerEnvironment(process.env);
@@ -29,9 +30,7 @@ async function main(): Promise<void> {
       steamRateLimitPepper: config.steamRateLimitPepper,
       sessionRateLimitPepper: config.sessionRateLimitPepper,
       accountLinkRateLimitPepper: config.accountLinkRateLimitPepper,
-      // Deliberately use the TCP peer address only. Forwarded headers are not trusted.
-      // Deployments behind a proxy must replace this resolver with a validated proxy-chain policy.
-      getTrustedClientKey: (_request, socket) => socket.remoteAddress ?? "",
+      getTrustedClientKey: createTrustedProxyClientKeyResolver(config.trustedProxyIps),
     });
 
     runtime.server.listen(config.port, config.host);
