@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import type { Pool } from "pg";
 import { createPostgresApiRuntime } from "./postgres-api-runtime.js";
 
 const secret = "a-secret-value-that-is-at-least-thirty-two-characters";
+const admissionKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 function config() {
   return {
     pool: {} as Pool,
@@ -17,12 +19,22 @@ function config() {
     steamRateLimitPepper: secret,
     sessionRateLimitPepper: secret,
     accountLinkRateLimitPepper: secret,
+    admissionGrantPrivateKeyPem: admissionKey,
+    admissionGrantKeyId: "admission-v1",
+    admissionGrantIssuer: "https://api.example",
+    admissionGrantAudience: "psz-dedicated-admission",
+    admissionGrantLifetimeSeconds: 90,
+    admissionProtocolVersion: 1,
+    admissionTokenEncryptionKey: new Uint8Array(32).fill(7),
+    matchmakerServiceKeyId: "matchmaker-v1",
+    matchmakerServiceSecret: secret,
+    serverHeartbeatMaxAgeSeconds: 30,
     getTrustedClientKey: () => "test-client",
   };
 }
 
 test("PostgreSQL runtime composes all routes and can start its Node listener", async () => {
-  const runtime = createPostgresApiRuntime(config());
+  const runtime = await createPostgresApiRuntime(config());
   runtime.server.listen(0, "127.0.0.1");
   await once(runtime.server, "listening");
   const address = runtime.server.address();
