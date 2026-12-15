@@ -35,6 +35,7 @@ function config() {
     serverOrchestratorServiceKeyId: "orchestrator-v1",
     serverOrchestratorServiceSecret: secret,
     serverHeartbeatMaxAgeSeconds: 30,
+    serverProvisioningTimeoutSeconds: 300,
     dedicatedServerServiceKeys: [{
       keyId: "server-v1",
       serverInstanceId: "10000000-0000-4000-8000-000000000001",
