@@ -26,7 +26,7 @@ The server uses fixed provider JWKS endpoints:
 
 The token header cannot choose a key URL. Verification requires:
 
-- RS256 signature against the provider's pinned JWKS endpoint;
+- provider-specific signature against the provider's pinned JWKS endpoint (Apple ES256; Google RS256);
 - exact provider issuer (Google accepts its two documented issuer spellings);
 - configured audience;
 - required `sub`, `nonce`, `iat`, and `exp` claims;
@@ -57,8 +57,7 @@ Migration `019_mobile_auth_challenges.sql` creates the provider-bound, short-liv
 
 ## Current limitations
 
-- Mobile clients do not yet call the account-link endpoints.
-- There is no Apple/Google first-login endpoint that creates a new PSZ account and issues a session.
+- Mobile clients do not yet call the first-login or account-link endpoints.
 - There is no native Unreal Engine integration or device-level validation.
 - No Apple/Google client IDs are configured in a production environment.
 - The backend's account-linking runtime only enables Apple/Google when their audience variables are explicitly supplied.
@@ -66,4 +65,4 @@ Migration `019_mobile_auth_challenges.sql` creates the provider-bound, short-liv
 
 ## Verification
 
-CI covers TypeScript type-checking, production build, Apple/Google issuer/audience/signature/nonce tests, mobile first-login and HTTP-handler tests, PostgreSQL account-linking tests, and migration/backup checks. A passing CI run does not replace live provider configuration or device testing.
+CI covers TypeScript type-checking, production build, Apple ES256 and Google RS256 issuer/audience/signature/nonce tests, provider-specific mobile first-login nonce tests and HTTP-handler tests, PostgreSQL account-linking tests, and migration/backup checks. A passing CI run does not replace live provider configuration or device testing.
