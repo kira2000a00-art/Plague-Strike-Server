@@ -1,0 +1,79 @@
+# UE 5.8 provider-neutral authentication client boundary
+
+## Status
+
+Reference C++ source has been added under `ue-client-reference/Source/PlagueStrikeZombie/`. It is not yet compiled by Unreal Build Tool. The connected GitHub account currently exposes no dedicated UE game-client repository, so these files are isolated as a transfer-ready reference package and are not mixed into the Node.js server source tree.
+
+## Design
+
+The common game layer speaks only the PSZ HTTP contract and provider-neutral result types. Native identity SDKs are behind `IPSZNativeIdentityProvider`; secure token persistence is behind `IPSZCredentialVault`.
+
+| Layer | Responsibility | Platform-specific |
+|---|---|---|
+| `FPSZAuthApiClient` | HTTPS challenge, completion, account-link HTTP calls | No |
+| `IPSZNativeIdentityProvider` | Obtain Apple/Google ID token or other native proof | Yes |
+| `IPSZCredentialVault` | Store/load/revoke PSZ session token securely | Yes |
+| Game UI / gameplay | Display signed-in state and call auth flow | No |
+
+The common client uses Unreal's HTTP runtime module (`FHttpModule`, `IHttpRequest`) and JSON serialization. Epic's UE 5.8 API documents these exact HTTP interfaces: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP?application_version=5.8 and https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP/IHttpRequest?application_version=5.8.
+
+## Backend endpoint contract
+
+### Mobile first login
+
+1. `POST /v1/auth/{apple|google}/challenge` with `{}`.
+2. Native provider SDK receives the nonce using provider-specific rules.
+3. `POST /v1/auth/{apple|google}` with exactly `challengeId` and `idToken`.
+4. On HTTP 200, response contains `accountId`, `isNewAccount`, `token`, `sessionId`, `expiresAt`.
+5. Persist only `token` via the secure credential vault. Never persist it in SaveGame, config, ordinary files, analytics or logs.
+
+Login endpoints must be called without `Origin`, `Cookie` or `Authorization` headers. The current server rejects ambient credentials on these public endpoints.
+
+### Account linking
+
+1. Load the current PSZ session token from the secure vault.
+2. `POST /v1/account-links/challenges` with Bearer auth and `{"provider":"apple"}`, `google`, or `steam`.
+3. Complete the provider proof using the returned provider-specific value.
+4. `POST /v1/account-links/challenges/{challengeId}/complete` with Bearer auth and exactly `provider`, `challengeToken`, `platformProof`.
+5. HTTP 200 + `{"status":"linked"}` means linked. HTTP 409 `IDENTITY_CONFLICT` means that provider identity belongs to another PSZ account; never merge automatically.
+
+The reference HTTP client does not add browser `Origin` or `Cookie` headers. It adds Authorization only to account-link requests.
+
+## Nonce contract
+
+Do not unify the provider nonce logic:
+
+- Apple first login: PSZ returns raw challenge nonce. The Apple adapter computes SHA-256 over UTF-8 bytes, encodes Base64URL without padding, and passes that digest to AuthenticationServices.
+- Google first login: pass the raw PSZ challenge nonce to Credential Manager `setNonce()`.
+- Apple linking: PSZ returns `providerNonce`, already SHA-256/Base64URL of the raw link challenge token. Pass it unchanged to AuthenticationServices; keep the raw `challengeToken` only for the PSZ completion body.
+- Google linking: pass the returned `providerNonce` unchanged to Credential Manager `setNonce()`.
+
+Apple documents the AuthenticationServices authorization request and credential callback flow. Google documents `setNonce()` for server-side replay protection in Credential Manager. References:
+- https://developer.apple.com/documentation/authenticationservices/asauthorizationappleidprovider
+- https://developer.apple.com/documentation/authenticationservices/asauthorizationcontroller
+- https://developer.android.com/identity/sign-in/credential-manager-siwg-implementation
+
+## Session storage
+
+`IPSZCredentialVault` intentionally has no insecure default implementation. Required concrete implementations:
+
+- iOS: Keychain through native Objective-C++ / platform bridge.
+- Android: Keystore-backed protected storage through a native Java/Kotlin bridge.
+- Windows: OS-protected credential storage appropriate to the final Steam client packaging.
+
+Do not implement the vault using `USaveGame`, `GConfig`, plaintext files, or unencrypted preferences. The server session is a bearer credential: anyone who obtains it can act as that session until expiry/revocation.
+
+## Module dependencies
+
+The example Build.cs lists `Core`, `CoreUObject`, `Engine`, `HTTP`, `Json`, and `JsonUtilities`. The API client itself does not require Blueprint exposure and does not perform cryptographic ID-token verification. The server remains the only authority for signature, issuer, audience, expiry, subject and nonce verification.
+
+## Not implemented yet
+
+- Concrete iOS AuthenticationServices adapter and Keychain vault.
+- Concrete Android Credential Manager adapter and Keystore-backed vault.
+- PC Steamworks login adapter and Steam Web API ticket callback integration.
+- Common `UGameInstanceSubsystem` orchestration and game UI.
+- Logout/revocation endpoint wiring and session refresh strategy.
+- UE 5.8 compilation, packaging, Android/iOS signing, and physical-device tests.
+
+These are deliberately separate next tasks. The native bridges require the actual UE project, bundle/package identifiers, SDK/toolchain versions, and platform build configuration. No credentials or platform-specific secrets belong in this repository.
