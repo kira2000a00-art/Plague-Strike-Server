@@ -36,7 +36,7 @@ Only the monotonically increasing sequence, observed lifecycle state (`starting`
 - `400 INVALID_HEARTBEAT`: malformed payload.
 - `503 HEARTBEAT_UNAVAILABLE`: registry/database unavailable.
 
-The registry transaction locks the server row, checks the credential digest and monotonic sequence, enforces the provisioned player capacity, preserves allocator-owned `allocated`/`in_match` states against ordinary `ready` heartbeats, and updates heartbeat time using the database clock.
+The registry transaction locks the server row, checks the credential digest and monotonic sequence, enforces the provisioned player capacity, preserves allocator-owned `allocated`/`in_match`/`draining` states against ordinary `ready` heartbeats, and requires an `offline` server to report `starting` before it can return to `ready`. and updates heartbeat time using the database clock.
 
 ## Remaining operations
 
