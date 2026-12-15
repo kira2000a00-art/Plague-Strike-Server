@@ -91,6 +91,16 @@ test(
       );
       assert.equal(linked.rows[0]?.account_id, "psz-account-1");
 
+      assert.deepEqual(
+        await store.findLinkedIdentity("psz-account-1", "steam"),
+        { provider: "steam", providerSubject: "76561198000000001" },
+      );
+      assert.equal(await store.findLinkedIdentity("psz-account-1", "eos"), null);
+      await assert.rejects(
+        () => store.findLinkedIdentity("client-supplied-account", "steam"),
+        /Invalid account identity lookup/,
+      );
+
       const audit = await pool.query(
         "SELECT count(*)::int AS count FROM account_identity_audit_events " +
         "WHERE challenge_id = $1 AND action = 'linked'",
