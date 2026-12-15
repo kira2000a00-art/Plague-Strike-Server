@@ -4,19 +4,36 @@ import { createSessionAuthenticator, createSessionService, type NewSession, type
 
 class MemorySessionStore implements SessionStore {
   rows = new Map<string, StoredSession>();
+  consumed = new Set<string>();
   async create(s: NewSession) { this.rows.set(s.tokenHash, { ...s, revokedAt: null }); }
   async findActiveByTokenHash(hash: string, now: Date) {
     const s = this.rows.get(hash);
-    return s && s.expiresAt > now && s.absoluteExpiresAt > now && !s.revokedAt ? s : null;
+    if (!s) return null;
+    if (s.revokedAt || s.expiresAt <= now || s.absoluteExpiresAt <= now) return null;
+    if (this.consumed.has(hash)) {
+      for (const [key, current] of this.rows) {
+        if (current.id === s.id && !this.consumed.has(key)) current.revokedAt = now;
+      }
+      return null;
+    }
+    return s;
   }
   async extend(i: {id:string;tokenHash:string;now:Date;expiresAt:Date}) {
     const s = this.rows.get(i.tokenHash);
-    if (!s || s.id !== i.id || s.revokedAt || s.expiresAt <= i.now) return false;
+    if (!s || s.id !== i.id || s.revokedAt || this.consumed.has(i.tokenHash) || s.expiresAt <= i.now) return false;
     s.expiresAt = i.expiresAt; return true;
+  }
+  async rotate(i: {id:string;oldTokenHash:string;newTokenHash:string;now:Date;expiresAt:Date}) {
+    const s = this.rows.get(i.oldTokenHash);
+    if (!s || s.id !== i.id || s.revokedAt || this.consumed.has(i.oldTokenHash) || s.expiresAt <= i.now) return false;
+    this.consumed.add(i.oldTokenHash);
+    const replacement = { ...s, tokenHash: i.newTokenHash, expiresAt: i.expiresAt };
+    this.rows.set(i.newTokenHash, replacement);
+    return true;
   }
   async revoke(i: {id:string;tokenHash:string;now:Date}) {
     const s = this.rows.get(i.tokenHash);
-    if (!s || s.id !== i.id || s.revokedAt) return false;
+    if (!s || s.id !== i.id || s.revokedAt || this.consumed.has(i.tokenHash)) return false;
     s.revokedAt = i.now; return true;
   }
 }
@@ -52,6 +69,35 @@ test("revokes a session and rejects it afterwards", async () => {
   assert.equal(await service.revoke(issued.token), false);
 });
 
+test("rotation invalidates the old token and authenticates the replacement", async () => {
+  const store = new MemorySessionStore();
+  const service = createSessionService({ store, bindingPepper: pepper });
+  const issued = await service.issue("account-rotate");
+  const rotated = await service.rotate(issued.token);
+  assert.ok(rotated);
+  assert.notEqual(rotated.token, issued.token);
+  assert.equal(await service.authenticateToken(issued.token), null);
+  assert.equal((await service.authenticateToken(rotated.token))?.accountId, "account-rotate");
+});
+
+test("reuse of a rotated token revokes the active session", async () => {
+  const store = new MemorySessionStore();
+  const service = createSessionService({ store, bindingPepper: pepper });
+  const issued = await service.issue("account-reuse");
+  const rotated = await service.rotate(issued.token);
+  assert.ok(rotated);
+  assert.equal(await service.authenticateToken(issued.token), null);
+  assert.equal(await service.authenticateToken(rotated.token), null);
+});
+
+test("only one concurrent rotation succeeds", async () => {
+  const store = new MemorySessionStore();
+  const service = createSessionService({ store, bindingPepper: pepper });
+  const issued = await service.issue("account-race");
+  const results = await Promise.all([service.rotate(issued.token), service.rotate(issued.token)]);
+  assert.equal(results.filter(Boolean).length, 1);
+});
+
 test("authenticator accepts exactly one cookie or Bearer transport", async () => {
   const store = new MemorySessionStore();
   const service = createSessionService({ store, bindingPepper: pepper });
@@ -65,6 +111,10 @@ test("authenticator accepts exactly one cookie or Bearer transport", async () =>
     authorization: `Bearer ${issued.token}`, cookie: `__Host-psz_session=${issued.token}`,
   } }));
   assert.equal(ambiguous, null);
+  const malformedCookie = await authenticate(new Request("https://psz.example/api", { headers: {
+    cookie: "__Host-psz_session=%E0%A4%A",
+  } }));
+  assert.equal(malformedCookie, null);
 });
 
 test("rejects malformed credentials and invalid configuration", async () => {

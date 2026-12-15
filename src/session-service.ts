@@ -20,8 +20,10 @@ export interface NewSession {
 }
 export interface SessionStore {
   create(session: NewSession): Promise<void>;
+  /** A consumed token hash is treated as reuse and must revoke its session atomically. */
   findActiveByTokenHash(tokenHash: string, now: Date): Promise<StoredSession | null>;
   extend(input: { id: string; tokenHash: string; now: Date; expiresAt: Date }): Promise<boolean>;
+  rotate(input: { id: string; oldTokenHash: string; newTokenHash: string; now: Date; expiresAt: Date }): Promise<boolean>;
   revoke(input: { id: string; tokenHash: string; now: Date }): Promise<boolean>;
 }
 export interface SessionConfig {
@@ -79,6 +81,21 @@ export function createSessionService(config: SessionConfig) {
     return updated ? { expiresAt: expiresAt.toISOString() } : null;
   }
 
+  async function rotate(token: string) {
+    if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) return null;
+    const current = now();
+    const oldTokenHash = digestToken(token);
+    const session = await config.store.findActiveByTokenHash(oldTokenHash, current);
+    if (!session || session.revokedAt || session.expiresAt <= current || session.absoluteExpiresAt <= current) return null;
+    const replacementToken = newToken();
+    const expiresAt = new Date(Math.min(current.getTime() + idleTtl * 1000, session.absoluteExpiresAt.getTime()));
+    const rotated = await config.store.rotate({
+      id: session.id, oldTokenHash, newTokenHash: digestToken(replacementToken), now: current, expiresAt,
+    });
+    if (!rotated) return null;
+    return { token: replacementToken, sessionId: session.id, expiresAt: expiresAt.toISOString() };
+  }
+
   async function revoke(token: string) {
     if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) return false;
     const current = now();
@@ -86,7 +103,7 @@ export function createSessionService(config: SessionConfig) {
     if (!session || session.revokedAt) return false;
     return config.store.revoke({ id: session.id, tokenHash: digestToken(token), now: current });
   }
-  return { issue, authenticateToken, extend, revoke };
+  return { issue, authenticateToken, extend, rotate, revoke };
 }
 
 export type SessionService = ReturnType<typeof createSessionService>;
@@ -100,7 +117,12 @@ export function createSessionAuthenticator(input: {
     const authorization = request.headers.get("authorization");
     const cookieHeader = request.headers.get("cookie");
     const cookieValue = cookieHeader?.split(";").map(v => v.trim()).find(v => v.startsWith(input.cookieName + "="));
-    const cookieToken = cookieValue ? decodeURIComponent(cookieValue.slice(input.cookieName.length + 1)) : null;
+    let cookieToken: string | null = null;
+    try {
+      cookieToken = cookieValue ? decodeURIComponent(cookieValue.slice(input.cookieName.length + 1)) : null;
+    } catch {
+      return null;
+    }
     const bearerMatch = authorization?.match(/^Bearer (pszs_[A-Za-z0-9_-]{43})$/);
     const bearerToken = bearerMatch?.[1] ?? null;
     if ((authorization !== null && !bearerToken) || (cookieToken !== null && bearerToken !== null)) return null;

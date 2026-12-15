@@ -23,7 +23,8 @@
 
 - Provider login / Steam ticket exchange endpoint and initial PSZ account registration.
 - A public HTTP server or framework-specific route wiring.
-- Refresh-token rotation, multi-device session management UI, logout-all, password recovery, MFA, and account recovery.
+- A public HTTP rotation endpoint or framework-specific route wiring (token rotation and reuse detection are documented in architecture note 014).
+- Multi-device session management UI, logout-all, password recovery, MFA, and account recovery.
 - Production secret management, database TLS/HA/backups, operational monitoring, and live deployment.
 - EOS Connect verifier and any assertion that Steam/EOS login is production-enabled.
 
