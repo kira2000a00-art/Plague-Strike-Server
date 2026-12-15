@@ -13,7 +13,13 @@ The registry is a control-plane record, not a hosting provider, fleet manager, a
 - The backend generates a random 256-bit heartbeat bearer credential.
 - The raw credential is returned once. PostgreSQL stores only its SHA-256 digest.
 - The credential belongs in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response.
-- This milestone deliberately does not expose a public provisioning HTTP route. A later control-plane adapter must authenticate the orchestrator and authorize this operation.
+- Provisioning still has no HTTP route; only trusted orchestration code can call the registry method. The runtime now exposes a heartbeat-only route for already provisioned instances.
+
+## Heartbeat HTTP route
+
+The runtime registers `POST /internal/servers/heartbeat`. It requires `Authorization: Bearer pszsrv_<random-token>`, accepts only JSON containing `sequence`, `status`, and `currentPlayers`, rejects browser Origin headers, and relies on the API's HTTPS-only router. The raw bearer token is SHA-256 hashed by the registry and compared with the stored digest. Responses do not reveal whether another server instance exists.
+
+The bearer token is a high-entropy per-instance credential; store it only in the Dedicated Server secret environment. Rotation/revocation is currently performed by replacing the registry credential through trusted control-plane/database operations; an automated rotation endpoint is not implemented.
 
 ## Heartbeat contract
 
