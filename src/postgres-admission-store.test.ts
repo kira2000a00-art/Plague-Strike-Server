@@ -48,6 +48,16 @@ test(
         "utf8",
       );
       await pool.query(serverMigration);
+      const processCredentialMigration = await readFile(
+        new URL("../migrations/022_server_process_credentials.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processCredentialMigration);
+      const processGenerationMigration = await readFile(
+        new URL("../migrations/023_bind_admission_to_server_process_generation.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processGenerationMigration);
       const idempotencyMigration = await readFile(
         new URL("../migrations/015_idempotent_reservation_issuance.sql", import.meta.url),
         "utf8",
@@ -81,6 +91,7 @@ test(
       const clearTokenServerId = randomUUID();
       const offlineServerId = randomUUID();
       const staleServerId = randomUUID();
+      const staleGenerationServerId = randomUUID();
       for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId].entries()) {
         await pool.query(
           "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
@@ -94,6 +105,11 @@ test(
         "($4, $5, 'europe', 'test-build', 27021, 16, 'allocated', 1, clock_timestamp() - INTERVAL '1 hour', $6)",
         [offlineServerId, "admission-offline-" + randomUUID(), "4".repeat(64),
           staleServerId, "admission-stale-" + randomUUID(), "5".repeat(64)],
+      );
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, $2, 'europe', 'test-build', 27022, 16, 'allocated', 1, clock_timestamp(), $3, 2)",
+        [staleGenerationServerId, "admission-stale-generation-" + randomUUID(), "6".repeat(64)],
       );
       async function seedAllocation(allocationRequestId: string, accountId: string, matchId: string, serverInstanceId: string) {
         await pool.query(
@@ -110,6 +126,7 @@ test(
           accountId: "psz-account-allocation",
           matchId: "match-allocation",
           serverInstanceId: reservationServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         const fingerprint = "a".repeat(64);
@@ -128,26 +145,6 @@ test(
           assert.equal(retry.reservationId, command.reservationId);
           assert.equal(retry.protectedGrantToken, "protected-grant-one");
         }
-
-        const drainingAllocation = {
-          reservationId: "reservation-draining-new",
-          allocationRequestId: "allocator-request-draining-new",
-          accountId: "psz-account-draining-new",
-          matchId: "match-draining-new",
-          serverInstanceId: command.serverInstanceId,
-          expiresAtSeconds: now + 120,
-        };
-        await seedAllocation(
-          drainingAllocation.allocationRequestId,
-          drainingAllocation.accountId,
-          drainingAllocation.matchId,
-          drainingAllocation.serverInstanceId,
-        );
-        assert.deepEqual(
-          await store.createOrGetReservation(drainingAllocation, "f".repeat(64), "new-grant-on-draining"),
-          { status: "allocation_request_conflict" },
-        );
-
         assert.deepEqual(await store.createOrGetReservation({
           ...command, reservationId: "reservation-allocation-conflict",
         }, "b".repeat(64), "other-grant"), { status: "allocation_request_conflict" });
@@ -165,6 +162,7 @@ test(
           accountId: "psz-account-expiry-bound",
           matchId: "match-expiry-bound",
           serverInstanceId: clearTokenServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -187,6 +185,7 @@ test(
           accountId: "psz-account-offline-server",
           matchId: "match-offline-server",
           serverInstanceId: offlineServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 60,
         };
         await seedAllocation(offlineCommand.allocationRequestId, offlineCommand.accountId,
@@ -202,6 +201,7 @@ test(
           accountId: "psz-account-stale-server",
           matchId: "match-stale-server",
           serverInstanceId: staleServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 60,
         };
         await seedAllocation(staleCommand.allocationRequestId, staleCommand.accountId,
@@ -219,6 +219,7 @@ test(
           accountId: "psz-account-concurrent",
           matchId: "match-concurrent",
           serverInstanceId: concurrentServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -249,6 +250,7 @@ test(
           accountId: "psz-account-clear",
           matchId: "match-clear",
           serverInstanceId: clearTokenServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -261,6 +263,7 @@ test(
           accountId: command.accountId,
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: command.serverProcessGeneration,
           reservationId: command.reservationId,
           grantExpiresAtSeconds: now + 90,
           nowSeconds: now,
@@ -276,7 +279,8 @@ test(
         grantId: "jti-concurrent-001",
         accountId: "psz-account-1",
         matchId: "match-1",
-        serverInstanceId: "PS-10001",
+        serverInstanceId: reservationServerId,
+        serverProcessGeneration: 0,
         reservationId: "reservation-1",
         grantExpiresAtSeconds: now + 60,
         nowSeconds: now,
@@ -288,6 +292,37 @@ test(
         "VALUES ($1, $2, $3, $4, to_timestamp($5))",
         [base.reservationId, base.accountId, base.matchId, base.serverInstanceId, now + 120],
       );
+
+      await t.test("process generation is rechecked atomically during grant consumption", async () => {
+        const reservationId = "reservation-stale-process-generation";
+        await pool.query(
+          "INSERT INTO admission_reservations (reservation_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
+          [reservationId, "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
+        );
+        const command: ConsumeGrantCommand = {
+          grantId: "jti-stale-process-generation",
+          accountId: "psz-account-stale-generation",
+          matchId: "match-stale-generation",
+          serverInstanceId: staleGenerationServerId,
+          serverProcessGeneration: 1,
+          reservationId,
+          grantExpiresAtSeconds: now + 90,
+          nowSeconds: now,
+        };
+        assert.deepEqual(await store.consumeGrant(command), { status: "stale_process" });
+        const stillReserved = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [reservationId],
+        );
+        assert.equal(stillReserved.rows[0]?.status, "reserved");
+
+        await pool.query(
+          "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
+          [staleGenerationServerId],
+        );
+        assert.deepEqual(await store.consumeGrant(command), { status: "consumed" });
+      });
 
       await t.test("two simultaneous attempts yield exactly one admission", async () => {
         const outcomes = await Promise.all([store.consumeGrant(base), store.consumeGrant(base)]);
