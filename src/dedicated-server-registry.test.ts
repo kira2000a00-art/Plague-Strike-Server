@@ -35,8 +35,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     assert.equal(provisioned.processGeneration, 1);
 
-    const stored = await pool.query<{ heartbeat_token_hash: string }>(
-      "SELECT heartbeat_token_hash FROM server_instances WHERE server_instance_id = $1",
+    const stored = await pool.query<{ heartbeat_token_hash: string; admission_credential_hash: string; process_generation: string }>(
+      "SELECT heartbeat_token_hash, admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(stored.rows[0]?.heartbeat_token_hash,
