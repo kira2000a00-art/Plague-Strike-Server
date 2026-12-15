@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { createPublicKey } from "node:crypto";
 import { createAccountIdentityLinkHttpHandler } from "./account-identity-link-http-handler.js";
 import { createAccountIdentityLinkingService } from "./account-identity-linking.js";
 import { createApiHttpApplication } from "./api-http-application.js";
@@ -21,7 +22,8 @@ import { PostgresPlatformIdentityStore } from "./postgres-platform-identity-stor
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresAdmissionStore } from "./postgres-admission-store.js";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
-import { createJoseAdmissionGrantIssuer } from "./jose-admission.js";
+import { createJoseAdmissionGrantIssuer, createJoseAdmissionGrantVerifier } from "./jose-admission.js";
+import { createDedicatedServerAdmissionHttpHandler } from "./dedicated-server-admission-http-handler.js";
 import { createReservationIssuer } from "./reservation-issuer.js";
 import { createTrustedReservationCommandResolver } from "./trusted-reservation-command.js";
 import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
@@ -50,6 +52,7 @@ export interface PostgresApiRuntimeConfig {
   matchmakerServiceKeyId: string;
   matchmakerServiceSecret: string;
   serverHeartbeatMaxAgeSeconds: number;
+  dedicatedServerServiceKeys: Array<{ keyId: string; serverInstanceId: string; secret: string }>;
   getTrustedClientKey(request: IncomingMessage, socket: Socket): string;
   cookieName?: string;
   cookieSameSite?: "Strict" | "Lax";
@@ -129,14 +132,25 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     grantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
     protocolVersion: config.admissionProtocolVersion,
   });
-  const serviceAuthenticator = createServiceRequestAuthenticator({
-    keys: {
-      [config.matchmakerServiceKeyId]: {
-        secret: config.matchmakerServiceSecret,
-        principalId: "matchmaker",
-        permissions: ["reservation:issue"],
-      },
+  const serviceKeys: Record<string, { secret: string; principalId: string; permissions: string[] }> = {
+    [config.matchmakerServiceKeyId]: {
+      secret: config.matchmakerServiceSecret,
+      principalId: "matchmaker",
+      permissions: ["reservation:issue"],
     },
+  };
+  for (const serverKey of config.dedicatedServerServiceKeys) {
+    if (Object.hasOwn(serviceKeys, serverKey.keyId)) {
+      throw new TypeError("Dedicated Server service key IDs must be unique.");
+    }
+    serviceKeys[serverKey.keyId] = {
+      secret: serverKey.secret,
+      principalId: serverKey.serverInstanceId,
+      permissions: ["admission:redeem"],
+    };
+  }
+  const serviceAuthenticator = createServiceRequestAuthenticator({
+    keys: serviceKeys,
     nonceStore: new PostgresServiceRequestNonceStore(config.pool),
   });
   const trustedCommandResolver = createTrustedReservationCommandResolver({
@@ -151,6 +165,25 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   });
   const reservationIssueHandler = createReservationIssueHttpHandler({
     gateway: reservationGateway,
+  });
+
+  const grantPublicKeyPem = createPublicKey(config.admissionGrantPrivateKeyPem)
+    .export({ type: "spki", format: "pem" }).toString();
+  const grantVerifier = await createJoseAdmissionGrantVerifier({
+    publicKeyPem: grantPublicKeyPem,
+    issuer: config.admissionGrantIssuer,
+    audience: config.admissionGrantAudience,
+  });
+  const dedicatedServerAdmissionHandler = createDedicatedServerAdmissionHttpHandler({
+    authenticator: serviceAuthenticator,
+    verifier: grantVerifier,
+    store: admissionStore,
+    policy: {
+      issuer: config.admissionGrantIssuer,
+      audience: config.admissionGrantAudience,
+      maxGrantLifetimeSeconds: config.admissionGrantLifetimeSeconds,
+      clockSkewSeconds: 5,
+    },
   });
 
   const steamAuthHandler = createSteamAuthHttpHandler({
@@ -183,6 +216,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
     reservationIssue: reservationIssueHandler,
+    dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     authenticate,
     csrf,
     allowedOrigins: origins,
@@ -197,7 +231,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   return {
     server,
     application,
-    services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway },
+    services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway, grantVerifier },
     stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore },
   };
 }
