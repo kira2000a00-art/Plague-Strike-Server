@@ -21,7 +21,15 @@ function isUniqueViolation(error: unknown): boolean {
  * receive a write-capable instance; game clients must never write allocations.
  */
 export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly serverHeartbeatMaxAgeSeconds: number,
+  ) {
+    if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
+        serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 3600) {
+      throw new TypeError("serverHeartbeatMaxAgeSeconds must be from 5 to 3600.");
+    }
+  }
 
   async createAllocation(command: CreateMatchAllocationCommand): Promise<CreateMatchAllocationResult> {
     if (!command.accountId || !command.allocationRequestId || !command.matchId ||
@@ -71,10 +79,16 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       match_id: string;
       server_instance_id: string;
     }>(
-      "SELECT allocation_request_id, match_id, server_instance_id " +
-      "FROM match_allocations WHERE account_id = $1 AND status = 'allocated' " +
-      "AND expires_at > clock_timestamp() ORDER BY created_at DESC LIMIT 1",
-      [accountId],
+      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id " +
+      "FROM match_allocations AS allocation " +
+      "INNER JOIN server_instances AS server " +
+      "ON server.server_instance_id::text = allocation.server_instance_id " +
+      "WHERE allocation.account_id = $1 AND allocation.status = 'allocated' " +
+      "AND allocation.expires_at > clock_timestamp() " +
+      "AND server.status IN ('ready', 'allocated', 'in_match') " +
+      "AND server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second') " +
+      "ORDER BY allocation.created_at DESC LIMIT 1",
+      [accountId, this.serverHeartbeatMaxAgeSeconds],
     );
     const row = result.rows[0];
     if (!row) return null;
