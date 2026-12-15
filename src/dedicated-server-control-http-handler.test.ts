@@ -57,9 +57,16 @@ function setup(options: { permissions?: string[] } = {}) {
       };
     },
   };
+  const operations = {
+    async retryDeadLetter(id: string) {
+      calls.push({ method: "retryDeadLetter", args: [id] });
+      return "requeued" as const;
+    },
+  };
   const handler = createDedicatedServerControlHttpHandler({
     authenticator,
     registry,
+    operations,
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
@@ -111,6 +118,15 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
+});
+
+test("orchestrator can explicitly retry a dead-lettered provider operation", async () => {
+  const { handler, request, calls } = setup();
+  const operationId = "20000000-0000-4000-8000-000000000002";
+  const response = await handler(request("/internal/provider-operations/" + operationId + "/retry", {}));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { status: "requeued", operationId });
+  assert.deepEqual(calls, [{ method: "retryDeadLetter", args: [operationId] }]);
 });
 
 test("orchestrator endpoint rejects missing credentials, wrong permissions and replay", async () => {
@@ -179,6 +195,7 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
       async markDraining() { return "invalid_state"; },
       async markTerminated() { return "still_in_use"; },
     },
+    operations: { async retryDeadLetter() { return "not_dead_letter"; } },
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
