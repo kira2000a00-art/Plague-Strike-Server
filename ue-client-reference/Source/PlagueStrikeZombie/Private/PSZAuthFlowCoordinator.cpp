@@ -298,3 +298,181 @@ bool FPSZAuthFlowCoordinator::ClearLocalSession()
     // This operation only removes the bearer token from this device's vault.
     return Vault->ClearSessionToken();
 }
+
+
+void FPSZAuthFlowCoordinator::FinishUnlinkResult(
+    TPSZApiResult<FPSZAccountUnlinkResult>&& ApiResult,
+    FPSZAccountLinkFlowCallback Callback)
+{
+    FPSZAccountLinkFlowOutcome Outcome;
+    Outcome.bSuccess = ApiResult.bSuccess && ApiResult.Value.bUnlinked;
+    Outcome.Error = MoveTemp(ApiResult.Error);
+    Callback(MoveTemp(Outcome));
+}
+
+void FPSZAuthFlowCoordinator::ListLinkedIdentities(
+    FPSZLinkedIdentityListCallback Callback)
+{
+    FString SessionToken;
+    if (!Vault->LoadSessionToken(SessionToken) || SessionToken.IsEmpty())
+    {
+        TPSZApiResult<FPSZLinkedIdentityList> Result;
+        Result.Error.Code = TEXT("PSZ_SESSION_REQUIRED");
+        Callback(MoveTemp(Result));
+        return;
+    }
+    Api->ListLinkedIdentities(SessionToken, MoveTemp(Callback));
+}
+
+void FPSZAuthFlowCoordinator::UnlinkMobileProvider(
+    EPSZIdentityProvider Provider,
+    FPSZAccountLinkFlowCallback Callback)
+{
+    if ((Provider != EPSZIdentityProvider::Apple &&
+         Provider != EPSZIdentityProvider::Google) ||
+        MobileIdentity->GetProvider() != Provider)
+    {
+        FPSZAccountLinkFlowOutcome Outcome;
+        Outcome.Error.Code = TEXT("MOBILE_PROVIDER_NOT_AVAILABLE");
+        Callback(MoveTemp(Outcome));
+        return;
+    }
+
+    FString SessionToken;
+    if (!Vault->LoadSessionToken(SessionToken) || SessionToken.IsEmpty())
+    {
+        FPSZAccountLinkFlowOutcome Outcome;
+        Outcome.Error.Code = TEXT("PSZ_SESSION_REQUIRED");
+        Callback(MoveTemp(Outcome));
+        return;
+    }
+
+    const TSharedRef<FPSZAuthFlowCoordinator, ESPMode::ThreadSafe> Self = AsShared();
+    Api->StartAccountUnlink(
+        Provider,
+        SessionToken,
+        [Self, Provider, SessionToken = MoveTemp(SessionToken),
+         Callback = MoveTemp(Callback)](
+            TPSZApiResult<FPSZAccountLinkChallenge>&& Challenge) mutable
+        {
+            if (!Challenge.bSuccess || Challenge.Value.ProviderNonce.IsEmpty())
+            {
+                FPSZAccountLinkFlowOutcome Outcome;
+                Outcome.Error = MoveTemp(Challenge.Error);
+                if (Outcome.Error.Code.IsEmpty())
+                {
+                    Outcome.Error.Code = TEXT("UNLINK_CHALLENGE_INVALID");
+                }
+                Callback(MoveTemp(Outcome));
+                return;
+            }
+
+            const FString ChallengeId = Challenge.Value.ChallengeId;
+            const FString ChallengeToken = Challenge.Value.ChallengeToken;
+
+            // Unlink requires a fresh provider authorization using the unlink
+            // challenge nonce; a PSZ session by itself is not sufficient.
+            Self->MobileIdentity->BeginLink(
+                Challenge.Value.ProviderNonce,
+                [Self, Provider, SessionToken = MoveTemp(SessionToken),
+                 ChallengeId, ChallengeToken, Callback = MoveTemp(Callback)](
+                    bool bProofSuccess,
+                    FPSZNativeIdentityProof&& Proof,
+                    const FString& ProofError) mutable
+                {
+                    if (!bProofSuccess || Proof.IdToken.IsEmpty())
+                    {
+                        FPSZAccountLinkFlowOutcome Outcome;
+                        Outcome.Error.Code = ProofError.IsEmpty()
+                            ? TEXT("NATIVE_IDENTITY_REAUTH_CANCELLED")
+                            : ProofError;
+                        Callback(MoveTemp(Outcome));
+                        return;
+                    }
+
+                    Self->Api->CompleteAccountUnlink(
+                        Provider,
+                        SessionToken,
+                        ChallengeId,
+                        ChallengeToken,
+                        Proof.IdToken,
+                        [Self, Callback = MoveTemp(Callback)](
+                            TPSZApiResult<FPSZAccountUnlinkResult>&& UnlinkResult) mutable
+                        {
+                            Self->FinishUnlinkResult(
+                                MoveTemp(UnlinkResult),
+                                MoveTemp(Callback));
+                        });
+                });
+        });
+}
+
+void FPSZAuthFlowCoordinator::UnlinkSteam(
+    FPSZAccountLinkFlowCallback Callback)
+{
+    FString SessionToken;
+    if (!Vault->LoadSessionToken(SessionToken) || SessionToken.IsEmpty())
+    {
+        FPSZAccountLinkFlowOutcome Outcome;
+        Outcome.Error.Code = TEXT("PSZ_SESSION_REQUIRED");
+        Callback(MoveTemp(Outcome));
+        return;
+    }
+
+    const TSharedRef<FPSZAuthFlowCoordinator, ESPMode::ThreadSafe> Self = AsShared();
+    Api->StartAccountUnlink(
+        EPSZIdentityProvider::Steam,
+        SessionToken,
+        [Self, SessionToken = MoveTemp(SessionToken),
+         Callback = MoveTemp(Callback)](
+            TPSZApiResult<FPSZAccountLinkChallenge>&& Challenge) mutable
+        {
+            if (!Challenge.bSuccess || Challenge.Value.SteamTicketIdentity.IsEmpty())
+            {
+                FPSZAccountLinkFlowOutcome Outcome;
+                Outcome.Error = MoveTemp(Challenge.Error);
+                if (Outcome.Error.Code.IsEmpty())
+                {
+                    Outcome.Error.Code = TEXT("STEAM_UNLINK_CHALLENGE_INVALID");
+                }
+                Callback(MoveTemp(Outcome));
+                return;
+            }
+
+            const FString ChallengeId = Challenge.Value.ChallengeId;
+            const FString ChallengeToken = Challenge.Value.ChallengeToken;
+
+            Self->SteamTickets->BeginSteamLinkTicket(
+                Challenge.Value.SteamTicketIdentity,
+                [Self, SessionToken = MoveTemp(SessionToken), ChallengeId,
+                 ChallengeToken, Callback = MoveTemp(Callback)](
+                    bool bTicketSuccess,
+                    FString&& Ticket,
+                    const FString& TicketError) mutable
+                {
+                    if (!bTicketSuccess || Ticket.IsEmpty())
+                    {
+                        FPSZAccountLinkFlowOutcome Outcome;
+                        Outcome.Error.Code = TicketError.IsEmpty()
+                            ? TEXT("STEAM_TICKET_UNAVAILABLE")
+                            : TicketError;
+                        Callback(MoveTemp(Outcome));
+                        return;
+                    }
+
+                    Self->Api->CompleteAccountUnlink(
+                        EPSZIdentityProvider::Steam,
+                        SessionToken,
+                        ChallengeId,
+                        ChallengeToken,
+                        Ticket,
+                        [Self, Callback = MoveTemp(Callback)](
+                            TPSZApiResult<FPSZAccountUnlinkResult>&& UnlinkResult) mutable
+                        {
+                            Self->FinishUnlinkResult(
+                                MoveTemp(UnlinkResult),
+                                MoveTemp(Callback));
+                        });
+                });
+        });
+}
