@@ -6,7 +6,7 @@ Reference C++ source has been added under `ue-client-reference/Source/PlagueStri
 
 ## Design
 
-The common game layer speaks only the PSZ HTTP contract and provider-neutral result types. Native identity SDKs are behind `IPSZNativeIdentityProvider`; secure token persistence is behind `IPSZCredentialVault`.
+The common game layer speaks only the PSZ HTTP contract and provider-neutral result types. `FPSZAuthFlowCoordinator` sequences the login/link flows; native identity SDKs are behind `IPSZNativeIdentityProvider` and `IPSZSteamTicketProvider`; secure token persistence is behind `IPSZCredentialVault`.
 
 | Layer | Responsibility | Platform-specific |
 |---|---|---|
@@ -83,7 +83,7 @@ The example Build.cs lists `Core`, `CoreUObject`, `Engine`, `HTTP`, `Json`, and 
 - Concrete iOS AuthenticationServices adapter and Keychain vault.
 - Concrete Android Credential Manager adapter and Keystore-backed vault.
 - Concrete PC Steamworks login adapter and Steam Web API ticket callback integration.
-- Common `UGameInstanceSubsystem` orchestration and game UI.
+- `UGameInstanceSubsystem` / UI wrapper around the coordinator (the coordinator itself is present as a plain C++ reference class).
 - Logout/revocation endpoint wiring and session refresh strategy.
 - UE 5.8 compilation, packaging, Android/iOS signing, and physical-device tests.
 
