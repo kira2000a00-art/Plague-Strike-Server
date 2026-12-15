@@ -3,8 +3,10 @@ import { strict as assert } from "node:assert";
 
 const unitPath = new URL("../ops/systemd/psz-provider-worker.service", import.meta.url);
 const envPath = new URL("../ops/systemd/provider-worker.env.example", import.meta.url);
+const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
+const releaseSwitch = await readFile(switchPath, "utf8");
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
@@ -19,9 +21,9 @@ for (const [expression, message] of [
   [/^Type=simple$/m, "systemd service must use Type=simple"],
   [/^User=psz-worker$/m, "service must run as the dedicated psz-worker user"],
   [/^Group=psz-worker$/m, "service must use the dedicated psz-worker group"],
-  [/^WorkingDirectory=\/opt\/plague-strike\/server$/m, "unexpected application working directory"],
+  [/^WorkingDirectory=\/opt\/plague-strike\/current$/m, "unexpected active-release working directory"],
   [/^EnvironmentFile=\/etc\/plague-strike\/provider-worker\.env$/m, "unexpected environment file path"],
-  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/server\/dist\/provider-operation-worker-main\.js$/m, "unexpected worker entry point"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-operation-worker-main\.js$/m, "unexpected worker entry point"],
   [/^Restart=on-failure$/m, "worker must restart after failure"],
   [/^KillSignal=SIGTERM$/m, "worker must receive SIGTERM for graceful shutdown"],
   [/^UMask=0077$/m, "service umask must restrict newly created files"],
@@ -52,4 +54,14 @@ forbidLine(env, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PR
   "example must not contain populated credentials");
 forbidLine(unit, /^ExecStart=.*(?:tsx|src\/)/m, "production unit must run compiled JavaScript, not TypeScript source");
 
-console.log("Provider worker deployment template checks passed.");
+for (const [expression, message] of [
+  [/^flock -n 9/m, "release switch must serialize concurrent deployments"],
+  [/^mv -Tf /m, "release switch must atomically replace the active symlink"],
+  [/^systemctl restart "\$SERVICE" && sleep 3 && systemctl is-active --quiet "\$SERVICE"$/m, "release switch must verify service activation"],
+  [/attempting rollback/i, "release switch must attempt rollback after activation failure"],
+  [/^RELEASE_ID="\$1"$/m, "release switch must consume a validated release identifier"],
+]) requireLine(releaseSwitch, expression, message);
+
+forbidLine(releaseSwitch, /npm (?:install|ci|update)/, "release switch must not mutate dependencies on the production host");
+
+console.log("Provider worker deployment and release-switch checks passed.");
