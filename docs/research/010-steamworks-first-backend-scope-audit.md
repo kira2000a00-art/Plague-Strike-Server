@@ -3641,3 +3641,279 @@ This section is research/design only. No migration, route, service, dashboard, s
 - OWASP — Logging Cheat Sheet (security event logging and data minimization): https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet
 
 Section status: research/design only. No moderation runtime implementation or live provider test has been performed.
+
+## 24. Account security, provider linking, compromise recovery and administrator protection
+
+### A. Canonical account security principles
+
+PSZ owns the canonical player account (account_id). Steam, EOS, Google and Apple are external identity providers, not independent PSZ progression accounts. A verified provider subject maps to one canonical PSZ account. Email address, display name, platform nickname, client-supplied account ID, device ID and an unverified profile field are not proof of account ownership.
+
+Security invariants:
+1. A provider identity already linked to an account must never be silently reassigned to another account.
+2. Linking a provider requires a recently authenticated PSZ session and fresh proof from the provider being linked.
+3. Switching platforms must resolve the existing canonical PSZ account; it must not create a second account merely because the player is on another device.
+4. Account merge is a separate high-risk operation, not a side effect of login or provider linking.
+5. Losing one provider credential must not automatically transfer the account to a newly supplied email, phone number or device.
+6. Recovery must use previously established independent evidence, not only contact information added during a suspected compromise.
+7. Recovery, provider changes and other high-risk events invalidate affected sessions and outstanding recovery/link challenges and notify established contact channels.
+8. Support employees and community-server administrators must never ask players for passwords, Steam tickets, OAuth access/refresh tokens, recovery codes or session tokens.
+
+### B. Existing backend implementation verified
+
+**Steam authentication**
+- The public Steam auth handler accepts only a bounded platformProof request body and rejects pre-existing Cookie/Authorization credentials on the login endpoint.
+- Steam identity is verified by the configured provider verifier; the Steam auth service validates the returned SteamID format and atomically finds or creates a canonical PSZ account.
+- Browser-origin requests receive an HttpOnly, Secure, __Host- session cookie; native requests without Origin receive a Bearer token in the response.
+- Steam login has a shared rate-limit dependency and fails closed if that limiter is unavailable.
+- Browser requests are constrained by exact HTTPS origins and cross-site request checks.
+
+**PSZ sessions**
+- Session tokens are 256-bit random opaque values with the pszs_ prefix.
+- PostgreSQL stores SHA-256 token digests rather than raw session tokens.
+- Sessions have idle and absolute expiry.
+- Rotation retires the old token and inserts a replacement transactionally.
+- Reuse of a consumed/rotated token causes the associated session to be revoked.
+- Session routes support extend, rotate and revoke for the authenticated current session.
+- Browser cookie sessions use Secure, HttpOnly, __Host- cookies and SameSite configuration.
+- Session and account-link handlers require CSRF verification for cookie transport and apply rate-limit dependencies.
+- The router exposes a CSRF bootstrap route for authenticated cookie sessions.
+
+**Platform identity linking**
+- Account-link challenges are generated with a random UUID and high-entropy random token; only the SHA-256 challenge-token digest is stored.
+- Challenge lifetime is configurable but constrained to 60–600 seconds; default is 300 seconds.
+- The challenge is bound to canonical account ID, authenticated session binding, provider and expiry.
+- Completion verifies the platform proof server-side and consumes the challenge atomically.
+- Database constraints enforce one provider subject globally and at most one identity per provider for a given canonical account.
+- Successful link operations produce an account identity audit event.
+- The account-link HTTP handler derives account ID from the authenticated server-side session, not request JSON, and checks CSRF for cookie transport.
+
+These are source-inspection findings, not a claim that a live production deployment or provider integration has been tested.
+
+### C. Current gaps and limitations
+
+The inspected repository does not currently contain:
+- account recovery request/challenge/approval routes or recovery tables;
+- MFA enrollment, verification, reset or recovery-code management;
+- passkey/WebAuthn registration or authentication;
+- a user-facing list/revoke-all-sessions endpoint;
+- a service operation to revoke every active session for an account;
+- an account security activity page or notification delivery pipeline;
+- a provider unlink route/service and corresponding unlink audit event;
+- a secure provider replacement workflow;
+- an account-merge service, merge review or rollback process;
+- a compromised-account lock/recovery state machine;
+- administrator MFA/step-up authentication or privileged-action approval workflow.
+
+The identity schema permits steam and eos, but runtime enables only providers with a concrete verifier; inspected composition has Steam configured and no EOS verifier. Google and Apple are not currently represented as supported providers in the backend provider type/schema. EOS Connect is planned, not an active recovery provider.
+
+The current account-link store records successful links but not a full provider unlink lifecycle. The existing current-session revoke operation is not equivalent to revoke-all-sessions. Do not advertise these missing features as available.
+
+### D. Provider login and linking policy
+
+**Steam**
+- In-game Steam session tickets must be verified by the PSZ backend using Valve's documented server-side flow; never trust a SteamID sent by the client.
+- Browser Steam OpenID is a separate web authentication flow. Do not treat a browser OpenID assertion as an in-game session ticket or vice versa.
+- Keep Valve Publisher Web API credentials on the backend only.
+- Re-authenticate the currently signed-in PSZ account before linking a different Steam identity.
+
+**EOS Connect**
+- EOS Connect uses provider credentials to resolve a Product User ID (PUID) and supports linking external identities to an existing PUID through its Connect link flow.
+- EOS PUID is an EOS service identity, not a replacement for PSZ's canonical account ID.
+- If adopted, store the PUID as an additional provider identity mapped to the canonical PSZ account; keep PSZ account/progression ownership authoritative.
+- EOS Connect has its own LinkAccount and UnlinkAccount APIs. PSZ must keep its own mapping, audit and recovery semantics consistent with EOS operations.
+- Do not enable Epic Account Services as a mandatory login requirement merely to obtain EOS Connect Game Services unless that product decision is explicitly changed.
+
+**Google and Apple mobile identities**
+- Treat Google and Apple as separate future provider adapters, each with its own platform-native authorization and server-side token verification.
+- Use authorization-code/PKCE or the provider's recommended native SDK flow where applicable; do not accept an unverified email address or profile payload as proof.
+- Keep client secrets and provider refresh tokens out of the game client, logs and repository. Store provider credentials only when needed, encrypted at rest with restricted access and revocation support.
+- Do not assume a Steam PC session ticket is available to an Android/iOS client.
+- Cross-platform login resolves to the same PSZ canonical account only after a previously linked provider identity or explicit secure link flow proves ownership.
+
+**Linking flow**
+1. Player signs into an existing PSZ account using an already linked provider.
+2. For a sensitive link operation, require recent authentication or step-up verification.
+3. Player explicitly selects the provider to link and sees which PSZ account will receive it.
+4. Backend creates a short-lived, single-use, session-bound challenge.
+5. Client obtains fresh provider proof using the exact provider flow and sends it to PSZ.
+6. Backend validates signature/issuer/audience/nonce/expiry and provider-specific subject; no client-supplied subject is trusted.
+7. In a transaction, verify challenge binding, provider-subject uniqueness and account-provider uniqueness; consume the challenge and append the audit event.
+8. Notify existing verified contact channels that a new identity was linked.
+9. Rotate the current session and offer the user a security-activity view.
+
+If the provider subject is already linked to another PSZ account, reject the operation and direct the user to account recovery/support. Never silently merge accounts or move the identity.
+
+### E. Unlinking and provider replacement
+
+Unlinking is security-sensitive because it may remove the player's only usable login method.
+
+Proposed rules:
+- Require recent authentication with a different still-linked provider or a high-assurance recovery method.
+- Never permit unlinking the last recoverable authentication method unless the player first establishes and verifies a replacement.
+- Explain which devices/platforms may lose login access before confirmation.
+- Require step-up verification and CSRF protection for browser cookie sessions.
+- Apply a cooling-off period or notification/alert for high-risk provider replacement; define the exact delay after usability and abuse testing rather than inventing a fixed value now.
+- Notify all previously verified channels; provide a route to report an unauthorized change.
+- Revoke sessions associated with the removed credential or, for suspected compromise, all account sessions.
+- Record provider, provider subject, actor, time, reason and outcome in an append-only identity audit trail. Never put raw tokens or provider proofs in audit records.
+- Prevent provider identity reuse conflicts and race conditions with database constraints and a transaction.
+- If EOS is used, coordinate PSZ mapping updates with EOS_Connect_UnlinkAccount and reconcile partial failures. Provider unlink must not delete the canonical PSZ account or progression.
+
+### F. Account recovery and compromised-account process
+
+Do not build recovery around security questions, a user-provided screenshot of a profile, a display name, an email address alone, IP address, device fingerprint or a support agent's subjective confidence.
+
+Candidate recovery methods, in descending preference:
+1. Authenticate with another provider already linked to the same canonical PSZ account.
+2. Use a previously issued single-use recovery code, stored by the player offline; store only a secure verifier/hash server-side.
+3. Use a previously verified recovery contact or independent authenticator, with risk-based additional proof.
+4. Manual support review only as a documented exception, requiring multiple independent account-history signals and a second reviewer for account transfer/provider replacement.
+
+Recovery code requirements:
+- Cryptographically secure random generation with at least 64 bits of entropy; prefer a sufficiently long human-readable code set.
+- Display once at enrollment and allow replacement only after strong reauthentication.
+- Store only a keyed/one-way verifier, never plaintext.
+- Single use, atomic consumption, brute-force protection and notification on use.
+- Never ask the user to email or post a recovery code to support.
+
+Proposed compromised-account workflow:
+1. Player reports loss/compromise through a public support route that does not reveal whether an account exists.
+2. Apply bounded protective controls to recovery attempts; do not lock an account solely because an attacker submitted a report.
+3. Verify ownership using a previously linked provider or pre-established recovery evidence.
+4. If credible compromise is established, temporarily suspend the affected authenticator(s), revoke all active sessions and invalidate outstanding login/link/recovery challenges.
+5. Review recent provider links/unlinks, session rotations, recovery changes, purchases/entitlements and other security events.
+6. Remove unauthorized provider links only after ownership is re-established and the player confirms the corrected identity set.
+7. Re-bind a secure login method, issue new recovery codes and require reauthentication.
+8. Notify established contact channels and provide an appeal/escalation route if a legitimate player is mistakenly restricted.
+9. Preserve a minimal security audit trail under a documented retention policy.
+
+Recovery must not automatically restore an old email/phone/recovery address that was superseded during the compromise. Newly added contact details must not become the sole proof for reversing a recent security change.
+
+### G. Sessions, devices and high-risk actions
+
+Add a security page showing active sessions with session ID (non-secret), created/last-used time, platform/client type and app build where reliably known, approximate region only if derived lawfully and accurately, current-session marker and revoke action.
+
+Do not display raw IP addresses by default or claim exact physical location from IP. Do not collect invasive device fingerprints. Device labels should be user-editable or coarse and must not be treated as authentication proof.
+
+Add:
+- revoke this session;
+- revoke all other sessions;
+- revoke all sessions (including current) and require fresh login;
+- account-wide security event notifications;
+- current-session rotation after provider link/unlink, recovery or MFA changes;
+- short-lived reauthentication/step-up grants bound to one operation, account, session, action and expiry.
+
+Require step-up for provider link/unlink/replacement, recovery method changes, MFA/passkey reset, account merge, sensitive privacy/security changes, purchases or entitlement transfers if those are later added, and administrator role/credential changes.
+
+If a rotated token is reused, the existing store revokes that session. Future account-wide compromise response should revoke all account sessions, not just the token presented. Avoid automatic global account lockout based only on IP change or an untrusted client risk score.
+
+### H. MFA, passkeys and administrator security
+
+**Player accounts**
+- Offer passkeys/WebAuthn as a future strong authentication option where platform support and UX permit.
+- Offer TOTP as an additional option if passkeys are not available; SMS should not be the primary high-assurance factor.
+- Issue single-use recovery codes when MFA is enabled.
+- MFA reset must be at least as strong as MFA enrollment/recovery; support staff must not bypass it informally.
+- Re-authenticate for sensitive account operations and after suspicious session/recovery events.
+
+**Web administration and staff**
+- Require MFA for every privileged PSZ staff and community control-panel account; prefer passkeys/WebAuthn, with TOTP as a fallback.
+- Separate account support, moderation, security administration and production infrastructure permissions.
+- Require step-up and, for high-impact operations, two-person approval for account identity transfer, global sanctions, recovery override, credential rotation and production secrets.
+- Deny by default and validate permissions on every request.
+- Log privileged reads, exports, role changes, recovery actions and security-setting changes; redact secrets.
+- Do not rely on a hidden URL, Steam nickname, IP allowlist or shared password as administrator authentication.
+
+### I. Proposed data model and APIs
+
+Proposed entities (not implemented):
+- account_authenticators — provider/factor binding metadata, state, created/verified/revoked timestamps.
+- account_recovery_codes — one-way verifiers, issued/consumed/revoked timestamps.
+- account_recovery_cases — recovery state, evidence references, reviewer and decision.
+- account_recovery_events — append-only recovery audit.
+- account_security_events — provider links/unlinks, session events, MFA changes, suspicious activity and notifications.
+- account_session_devices — non-secret session metadata for the security page.
+- account_step_up_grants — one-operation, short-lived authorization grants.
+- account_provider_link_events — link/unlink/replacement audit with conflict outcomes.
+- admin_authenticators and admin_privileged_action_approvals — staff MFA and dual-control records, if staff identity is separated from player identity.
+
+Proposed route families (design only):
+- GET /v1/account/security — own linked providers, authenticators and security summary.
+- GET /v1/account/sessions — own active session metadata.
+- POST /v1/account/sessions/revoke-others — revoke other sessions.
+- POST /v1/account/sessions/revoke-all — revoke all sessions.
+- POST /v1/account/providers/{provider}/unlink — secure provider unlink.
+- POST /v1/account/recovery-codes/rotate — rotate recovery codes after step-up.
+- POST /v1/account/recovery/start and /complete — recovery challenge flow.
+- POST /v1/account/step-up — issue operation-bound step-up grant.
+- POST /v1/account/compromise/report — public, privacy-preserving compromise intake.
+- Separate staff routes for recovery review and privileged approvals.
+
+All routes must resolve account identity from the authenticated session or verified provider proof. Do not accept account_id, provider subject, session ID or staff role as caller-controlled authority.
+
+### J. Privacy and notification boundaries
+
+- Store the minimum provider data needed to authenticate and map the account.
+- Keep provider access/refresh tokens encrypted and isolated if retained; otherwise discard them after verification.
+- Never log session tokens, OAuth codes, provider tickets, recovery codes, authorization headers, client secrets or full identity tokens.
+- Notify through established verified channels after provider link/unlink, recovery, session revocation, MFA/passkey changes and suspected compromise.
+- Notifications should include time, action and a safe support path, but no secret or one-click destructive action without fresh authentication.
+- Use short-lived signed notification/action links only when necessary and bind them to the intended account/action.
+- Define retention for security events and recovery evidence; keep evidence access role-scoped and audited.
+- Do not use IP/device fingerprint as a definitive identity or sole account-recovery signal.
+
+### K. Repository-specific security test matrix
+
+| Test | Expected result |
+|---|---|
+| Client submits arbitrary account ID during provider link | Ignore/reject; use authenticated session account |
+| Provider proof is expired, forged, wrong audience or wrong nonce | Reject |
+| Link challenge replayed or expired | Reject atomically |
+| Same provider identity linked concurrently to two accounts | Exactly one succeeds; other receives safe conflict |
+| Attempt to link provider already used by same account | Reject/idempotent only under explicitly defined policy |
+| Link attempt without recent authentication/step-up | Reject for sensitive linking policy |
+| Browser link request without valid CSRF | Reject |
+| Unlink last recovery method | Reject until replacement method is verified |
+| Provider unlink API fails after PSZ update | Reconcile safely; do not leave silent inconsistent mappings |
+| Reuse a rotated session token | Revoke associated session and emit security event |
+| Revoke all sessions while requests race | No old active session survives except a newly authenticated recovery session |
+| Recovery code guessed/replayed | Rate-limit; code is single-use and stored only as verifier |
+| Recovery requested for unknown account | Generic response; no account enumeration |
+| Recently changed recovery email used to reverse compromise | Require independent previously established proof |
+| Support agent attempts MFA/recovery bypass | Deny; require documented privileged approval |
+| Admin without MFA attempts privileged route | Deny |
+| Session/security page queried for another account | Deny; no IDOR |
+| Logs or error telemetry contain secrets | Test fails; redact before persistence |
+| Provider revocation notification received | Invalidate relevant provider session and require safe reauthentication |
+
+### L. Implementation order and decision gates
+
+1. Keep existing Steam auth, hashed opaque sessions, rotation/reuse detection, CSRF and short-lived account-link challenge protections.
+2. Add account-wide session listing and revoke-all/revoke-others, with race-safe store operations and notifications.
+3. Add append-only provider link/unlink events and safe unlink/replacement workflow; do not enable unlink until last-login protection is tested.
+4. Implement account security activity and notification delivery.
+5. Choose recovery assurance based on NIST guidance and project risk; issue single-use recovery codes and establish a documented support exception process.
+6. Add player MFA/passkeys and secure MFA recovery.
+7. Add privileged staff MFA, role separation, step-up and dual approval for high-impact actions.
+8. Add Google/Apple provider adapters only after platform-specific native flows, server verification, token storage/revocation and store policy are validated.
+9. Add EOS Connect verifier and PUID mapping only after UE 5.8 provider prototype and account-link lifecycle tests; keep PSZ canonical account authoritative.
+10. Run race, replay, account enumeration, CSRF, IDOR, provider outage, recovery abuse, session hijack and notification tests before enabling production recovery.
+
+### Official references reviewed
+
+- NIST SP 800-63B-4 — Account Recovery and Authenticator Events (recovery codes, independent authenticators, notifications and prompt suspension/invalidation of compromised authenticators): https://pages.nist.gov/800-63-4/sp800-63b.html
+- NIST SP 800-63B-4 — Authenticator Event Management: https://pages.nist.gov/800-63-4/sp800-63b/events/
+- OWASP — Forgot Password Cheat Sheet (non-enumerating responses, rate limits, secure tokens, compromised-account recovery, session invalidation and notifications): https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html
+- OWASP — Session Management Cheat Sheet (reauthentication after risk events): https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+- OWASP — Multifactor Authentication Cheat Sheet (recovery methods and reset safeguards): https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html
+- Valve — User Authentication and Ownership (Steam session tickets, backend verification and browser OpenID are distinct flows): https://partner.steamgames.com/doc/features/auth
+- Epic — EOS Connect Interface API Reference (Connect login, link and unlink APIs): https://dev.epicgames.com/docs/api-ref/interfaces/connect
+- Epic — EOS Connect Link Account (link external credentials to an existing Product User): https://dev.epicgames.com/docs/api-ref/functions/eos-connect-link-account
+- Epic — Identity Provider Management (provider token verification and external account mapping): https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/identity-provider-management
+- Epic — Player Search / Unlink a Player's Account (unlinking removes that provider's ability to sign in until re-linked; does not remove the EOS player): https://dev.epicgames.com/docs/epic-online-services/player-and-game-data/player-search
+- Google — OAuth 2.0 Best Practices (secure client credentials/tokens and native platform storage): https://developers.google.com/identity/protocols/oauth2/resources/best-practices
+- Google — Account Linking with OAuth (authorization-code flow and explicit link/unlink UX): https://developers.google.com/identity/account-linking/oauth-linking
+- Apple — TN3194: Handling account deletions and revoking tokens for Sign in with Apple: https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple
+- Apple — Sign in with Apple Token Revocation API: https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens
+
+Section status: research/design only. No account-recovery, MFA, passkey, unlink, revoke-all or security-notification runtime feature has been implemented or live-tested.
