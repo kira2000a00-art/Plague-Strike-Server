@@ -34,6 +34,7 @@ export interface ServerEnvironment {
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
+  serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
 }
@@ -205,6 +206,10 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     serverHeartbeatMaxAgeSeconds: positiveInteger(
       env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
       "SERVER_HEARTBEAT_MAX_AGE_SECONDS", 5, 3600,
+    ),
+    serverProvisioningTimeoutSeconds: positiveInteger(
+      env.SERVER_PROVISIONING_TIMEOUT_SECONDS?.trim() || "300",
+      "SERVER_PROVISIONING_TIMEOUT_SECONDS", 30, 3600,
     ),
     dedicatedServerServiceKeys,
     poolMax,
