@@ -2,7 +2,12 @@
 
 ## Scope
 
-The backend composes the reservation issuer into two distinct HTTP routes:\n\n- `POST /internal/reservations`: private matchmaker-to-backend route authenticated with service HMAC.\n- `POST /v1/admission/grant`: player-facing route authenticated with a PSZ session.\n\nThe private route remains service-to-service and rejects browser Origin requests. The player route derives the canonical account from the session, reads the linked Steam identity and active allocation from trusted PostgreSQL state, and accepts only `buildId` plus `protocolVersion` from the client.
+The backend composes the reservation issuer into two distinct HTTP routes:
+
+- `POST /internal/reservations`: private matchmaker-to-backend route authenticated with service HMAC.
+- `POST /v1/admission/grant`: player-facing route authenticated with a PSZ session.
+
+The private route remains service-to-service and rejects browser Origin requests. The player route derives the canonical account from the session, reads the linked Steam identity and active allocation from trusted PostgreSQL state, and accepts only `buildId` plus `protocolVersion` from the client.
 
 ## Runtime flow
 
@@ -36,4 +41,4 @@ Apply migrations 001–021 in order before starting the runtime. Migration 021 a
 - A separate authenticated Dedicated Server redemption endpoint/service must be composed and integration-tested. The existing admission verifier/store primitives alone do not mean the game server redemption flow is live.
 - UE Dedicated Server integration, live Steam credentials, production key management, and production database deployment have not been tested.
 
-This is an integrated private issuance route, not a complete production matchmaking or Dedicated Server admission deployment.
+This integrates private service issuance and player-facing session issuance, but it is not a complete production matchmaking or Dedicated Server admission deployment.
