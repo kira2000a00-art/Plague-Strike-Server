@@ -89,12 +89,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         status: string;
         expires_at_seconds: string;
         is_active: boolean;
+        server_status: string;
+        heartbeat_fresh: boolean;
       }>(
-        "SELECT allocation_request_id, account_id, server_instance_id, status, " +
-        "EXTRACT(EPOCH FROM expires_at)::bigint::text AS expires_at_seconds, " +
-        "(expires_at > clock_timestamp()) AS is_active " +
-        "FROM match_allocations WHERE match_id = $1",
-        [matchId],
+        "SELECT allocation.allocation_request_id, allocation.account_id, allocation.server_instance_id, allocation.status, " +
+        "EXTRACT(EPOCH FROM allocation.expires_at)::bigint::text AS expires_at_seconds, " +
+        "(allocation.expires_at > clock_timestamp()) AS is_active, server.status AS server_status, " +
+        "(server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM match_allocations AS allocation INNER JOIN server_instances AS server " +
+        "ON server.server_instance_id::text = allocation.server_instance_id " +
+        "WHERE allocation.match_id = $1",
+        [matchId, this.serverHeartbeatMaxAgeSeconds],
       );
       if (existingMatch.rows.length > 0) {
         const first = existingMatch.rows[0]!;
@@ -107,6 +112,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           existingMatch.rows.every(row =>
             row.server_instance_id === first.server_instance_id &&
             row.status === "allocated" && row.is_active === true &&
+            (row.server_status === "allocated" || row.server_status === "in_match") &&
+            row.heartbeat_fresh === true &&
             row.expires_at_seconds === String(expiresAtSeconds));
         await client.query("COMMIT");
         transactionOpen = false;
