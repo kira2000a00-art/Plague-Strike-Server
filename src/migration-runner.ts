@@ -98,16 +98,18 @@ export async function runMigrations(
         throw new Error(`Database contains unknown migration version ${version}; refusing to continue.`);
       }
     }
+    // Validate the entire applied history before executing any pending migration.
+    for (const migration of migrations) {
+      const record = applied.get(migration.version);
+      if (record && (record.name !== migration.name || record.checksum !== checksum(migration.sql))) {
+        throw new Error(`Applied migration ${migration.name} has changed; refusing to modify database history.`);
+      }
+    }
 
     for (const migration of migrations) {
       const digest = checksum(migration.sql);
       const record = applied.get(migration.version);
-      if (record) {
-        if (record.name !== migration.name || record.checksum !== digest) {
-          throw new Error(`Applied migration ${migration.name} has changed; refusing to modify database history.`);
-        }
-        continue;
-      }
+      if (record) continue;
 
       await client.query("BEGIN");
       try {
