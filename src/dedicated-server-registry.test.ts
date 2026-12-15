@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { Pool } from "pg";
+import test from "node:test";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { runMigrations } from "./migration-runner.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test("dedicated server registry provisions, authenticates heartbeats and marks stale instances offline", { skip: !databaseUrl }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 2 });
+  const providerServerId = `registry-test-${randomUUID()}`;
+  const registry = new PostgresDedicatedServerRegistry(pool);
+  let serverInstanceId: string | undefined;
+  try {
+    const names = (await readdir(new URL("../migrations/", import.meta.url)))
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
+    const migrations = await Promise.all(names.map(async name => ({
+      version: name.slice(0, name.indexOf("_")),
+      name,
+      sql: await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"),
+    })));
+    await runMigrations(pool, migrations, "up");
+
+    const provisioned = await registry.provision({
+      providerServerId,
+      region: "europe",
+      buildId: "psz-0.1.0",
+      gamePort: 27015,
+      maxPlayers: 16,
+    });
+    serverInstanceId = provisioned.serverInstanceId;
+    assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+
+    const stored = await pool.query<{ heartbeat_token_hash: string }>(
+      "SELECT heartbeat_token_hash FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(stored.rows[0]?.heartbeat_token_hash,
+      createHash("sha256").update(provisioned.heartbeatToken).digest("hex"));
+    assert.notEqual(stored.rows[0]?.heartbeat_token_hash, provisioned.heartbeatToken);
+
+    const first = await registry.heartbeat(provisioned.heartbeatToken, {
+      sequence: 1, status: "ready", currentPlayers: 3,
+    });
+    assert.deepEqual(first, {
+      status: "accepted", serverInstanceId, serverStatus: "ready",
+    });
+
+    const replay = await registry.heartbeat(provisioned.heartbeatToken, {
+      sequence: 1, status: "ready", currentPlayers: 3,
+    });
+    assert.deepEqual(replay, { status: "replayed" });
+
+    await assert.rejects(
+      registry.heartbeat(provisioned.heartbeatToken, {
+        sequence: 2, status: "ready", currentPlayers: 17,
+      }),
+      /capacity/,
+    );
+
+    await pool.query(
+      "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    const preserved = await registry.heartbeat(provisioned.heartbeatToken, {
+      sequence: 2, status: "ready", currentPlayers: 4,
+    });
+    assert.deepEqual(preserved, {
+      status: "accepted", serverInstanceId, serverStatus: "allocated",
+    });
+
+    await pool.query(
+      "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 1);
+    const offline = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(offline.rows[0]?.status, "offline");
+
+    const recovered = await registry.heartbeat(provisioned.heartbeatToken, {
+      sequence: 3, status: "ready", currentPlayers: 1,
+    });
+    assert.deepEqual(recovered, {
+      status: "accepted", serverInstanceId, serverStatus: "ready",
+    });
+
+    assert.deepEqual(
+      await registry.heartbeat("pszsrv_" + "A".repeat(43), {
+        sequence: 1, status: "ready", currentPlayers: 0,
+      }),
+      { status: "not_found" },
+    );
+  } finally {
+    if (serverInstanceId) {
+      await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});

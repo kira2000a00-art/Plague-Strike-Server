@@ -1,0 +1,51 @@
+# 026 — Official dedicated-server registry and heartbeat
+
+## Scope
+
+This milestone adds the durable registry for official matchmaking dedicated-server instances. It is separate from the existing community server browser in src/directory.ts, which represents independently operated public servers.
+
+The registry is a control-plane record, not a hosting provider, fleet manager, allocator or game transport. It does not start processes, discover public endpoints, reserve capacity for a match, issue player join tickets, or integrate Unreal Engine.
+
+## Provisioning trust boundary
+
+- Only trusted backend/orchestration code may call PostgresDedicatedServerRegistry.provision.
+- Provisioning requires a provider-owned server ID, configured region/build, game port and maximum player capacity.
+- The backend generates a random 256-bit heartbeat bearer credential.
+- The raw credential is returned once. PostgreSQL stores only its SHA-256 digest.
+- The credential belongs in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response.
+- This milestone deliberately does not expose a public provisioning HTTP route. A later control-plane adapter must authenticate the orchestrator and authorize this operation.
+
+## Heartbeat contract
+
+The process reports only:
+- strictly increasing per-instance sequence number;
+- lifecycle observation: starting, ready, draining or unhealthy;
+- current player count.
+
+The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A sequence not greater than the last accepted sequence is rejected as replay.
+
+The registry preserves allocator-owned allocated and in_match states when a server sends an ordinary starting or ready heartbeat. It accepts draining and unhealthy so the process can report that it should no longer receive matches.
+
+## Stale-server handling
+
+A bounded sweep marks starting, ready, allocated and in_match instances as offline when their last heartbeat is older than the caller-supplied threshold. It uses database time and FOR UPDATE SKIP LOCKED; it does not delete rows or release match allocations. Recovery/reconciliation is a separate allocator responsibility.
+
+The sweep is not scheduled automatically. The production worker schedule and threshold must be selected with measured heartbeat interval, tolerated packet loss and hosting-provider behavior.
+
+## Lifecycle vocabulary
+
+provisioning → starting → ready → allocated → in_match → draining → terminated
+
+Exceptional states include unhealthy and offline. This milestone persists the vocabulary but does not yet implement the allocator's atomic ready → allocated transition or the match lifecycle.
+
+## Database and operations
+
+- Migration: migrations/014_dedicated_server_registry.sql.
+- Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
+- API startup does not auto-apply migrations.
+- Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
+- No production DB, provider credentials, hosting account, scheduler, alerting or UE dedicated-server process is configured.
+
+## Validation status
+
+PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 16 service only; it will not prove production deployment or Unreal integration.
