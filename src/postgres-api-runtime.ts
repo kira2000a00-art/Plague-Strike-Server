@@ -16,6 +16,7 @@ import { createSessionHttpHandler } from "./session-http-handler.js";
 import { createSteamAuthHttpHandler } from "./steam-auth-http-handler.js";
 import { createSteamAuthService } from "./steam-auth-service.js";
 import { SteamTicketVerifier } from "./steam-ticket-verifier.js";
+import { OidcIdTokenVerifier } from "./oidc-id-token-verifier.js";
 import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
 import { createServiceRequestAuthenticator } from "./service-request-auth.js";
 import { PostgresPlayerAccountIdentityStore } from "./postgres-player-account-identity-store.js";
@@ -43,6 +44,8 @@ export interface PostgresApiRuntimeConfig {
   allowedOrigins: readonly string[];
   steamPublisherApiKey: string;
   steamAppId: number;
+  appleIdTokenAudience?: string;
+  googleIdTokenAudience?: string;
   sessionBindingPepper: string;
   csrfSecret: string;
   steamRateLimitPepper: string;
@@ -113,9 +116,19 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     clientKeyHashPepper: config.accountLinkRateLimitPepper,
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
   });
+  const appleIdTokenVerifier = config.appleIdTokenAudience
+    ? new OidcIdTokenVerifier({ provider: "apple", audience: config.appleIdTokenAudience })
+    : undefined;
+  const googleIdTokenVerifier = config.googleIdTokenAudience
+    ? new OidcIdTokenVerifier({ provider: "google", audience: config.googleIdTokenAudience })
+    : undefined;
   const accountLinking = createAccountIdentityLinkingService({
     store: new PostgresAccountIdentityLinkStore(config.pool),
-    platformVerifiers: { steam: steamVerifier },
+    platformVerifiers: {
+      steam: steamVerifier,
+      ...(appleIdTokenVerifier ? { apple: appleIdTokenVerifier } : {}),
+      ...(googleIdTokenVerifier ? { google: googleIdTokenVerifier } : {}),
+    },
   });
 
   const admissionStore = new PostgresAdmissionStore(config.pool, config.serverHeartbeatMaxAgeSeconds);
@@ -251,7 +264,11 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     verifyCsrf: async (request, session) => csrf.verify(request, session),
     rateLimit: accountLinkRateLimit,
     allowedOrigins: origins,
-    enabledProviders: ["steam"],
+    enabledProviders: [
+      "steam",
+      ...(appleIdTokenVerifier ? ["apple" as const] : []),
+      ...(googleIdTokenVerifier ? ["google" as const] : []),
+    ],
   });
 
   const application = createApiHttpApplication({
