@@ -12,6 +12,7 @@ export interface TrustedMatchAllocation {
   allocationRequestId: string;
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
 }
 
 export interface AdmissionGrantSigner {
@@ -55,7 +56,8 @@ export function createReservationIssuer(dependencies: {
     async issue(identity: AuthenticatedPlayerIdentity, allocation: TrustedMatchAllocation): Promise<ReservationIssueResult> {
       if (!validIdentifier(identity.accountId) || !validIdentifier(identity.providerSubject) ||
           !validIdentifier(allocation.allocationRequestId) || !validIdentifier(allocation.matchId) ||
-          !validIdentifier(allocation.serverInstanceId)) {
+          !validIdentifier(allocation.serverInstanceId) ||
+          !Number.isSafeInteger(allocation.serverProcessGeneration) || allocation.serverProcessGeneration < 1) {
         throw new TypeError("Identity and trusted allocation fields must be valid identifiers.");
       }
       const issuedAt = now();
@@ -72,6 +74,7 @@ export function createReservationIssuer(dependencies: {
         exp: expiresAtSeconds,
         match_id: allocation.matchId,
         server_instance_id: allocation.serverInstanceId,
+        server_process_generation: allocation.serverProcessGeneration,
         reservation_id: reservationId,
         identity_provider: identity.provider,
         identity_subject: identity.providerSubject,
@@ -85,6 +88,7 @@ export function createReservationIssuer(dependencies: {
         allocationRequestId: allocation.allocationRequestId,
         matchId: allocation.matchId,
         serverInstanceId: allocation.serverInstanceId,
+        serverProcessGeneration: allocation.serverProcessGeneration,
         issuer: dependencies.issuer,
         audience: dependencies.audience,
         protocolVersion: dependencies.protocolVersion,
@@ -101,6 +105,7 @@ export function createReservationIssuer(dependencies: {
         accountId: identity.accountId,
         matchId: allocation.matchId,
         serverInstanceId: allocation.serverInstanceId,
+        serverProcessGeneration: allocation.serverProcessGeneration,
         expiresAtSeconds,
       };
       const persisted: CreateReservationResult = await dependencies.store.createOrGetReservation(
