@@ -53,11 +53,12 @@ test("provider worker executes termination and acknowledges the same idempotency
   assert.deepEqual(result, {
     claimed: 1, completed: 1, retryScheduled: 0, deadLettered: 0, leaseLost: 0,
   });
-  assert.deepEqual(providerCalls, [{
-    operationId: operation.operationId,
-    serverInstanceId: operation.serverInstanceId,
-    providerServerId: operation.providerServerId,
-  }]);
+  assert.equal(providerCalls.length, 1);
+  const providerCall = providerCalls[0] as Record<string, unknown>;
+  assert.equal(providerCall.operationId, operation.operationId);
+  assert.equal(providerCall.serverInstanceId, operation.serverInstanceId);
+  assert.equal(providerCall.providerServerId, operation.providerServerId);
+  assert.ok(providerCall.signal instanceof AbortSignal);
   assert.deepEqual(mock.calls.map(call => call.method), ["claim", "complete"]);
 });
 
