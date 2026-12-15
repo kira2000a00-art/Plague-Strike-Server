@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { parseServerEnvironment } from "./server-config.js";
 
-const key = "x".repeat(40);\nconst admissionPrivateKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const key = "x".repeat(40);
+const admissionPrivateKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 function validEnv(): NodeJS.ProcessEnv {
   return {
     DATABASE_URL: "postgresql://psz:secret@db.example.test:5432/psz",
@@ -18,7 +19,17 @@ function validEnv(): NodeJS.ProcessEnv {
     CSRF_SECRET: key,
     STEAM_RATE_LIMIT_PEPPER: key,
     SESSION_RATE_LIMIT_PEPPER: key,
-    ACCOUNT_LINK_RATE_LIMIT_PEPPER: key,\n    ADMISSION_GRANT_PRIVATE_KEY_PEM: admissionPrivateKey,\n    ADMISSION_GRANT_KEY_ID: "admission-v1",\n    ADMISSION_GRANT_ISSUER: "https://api.example.test",\n    ADMISSION_GRANT_AUDIENCE: "psz-dedicated-admission",\n    ADMISSION_GRANT_LIFETIME_SECONDS: "90",\n    ADMISSION_PROTOCOL_VERSION: "1",\n    ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64: Buffer.alloc(32, 9).toString("base64"),\n    MATCHMAKER_SERVICE_KEY_ID: "matchmaker-v1",\n    MATCHMAKER_SERVICE_SECRET: key,\n    SERVER_HEARTBEAT_MAX_AGE_SECONDS: "30",
+    ACCOUNT_LINK_RATE_LIMIT_PEPPER: key,
+    ADMISSION_GRANT_PRIVATE_KEY_PEM: admissionPrivateKey,
+    ADMISSION_GRANT_KEY_ID: "admission-v1",
+    ADMISSION_GRANT_ISSUER: "https://api.example.test",
+    ADMISSION_GRANT_AUDIENCE: "psz-dedicated-admission",
+    ADMISSION_GRANT_LIFETIME_SECONDS: "90",
+    ADMISSION_PROTOCOL_VERSION: "1",
+    ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64: Buffer.alloc(32, 9).toString("base64"),
+    MATCHMAKER_SERVICE_KEY_ID: "matchmaker-v1",
+    MATCHMAKER_SERVICE_SECRET: key,
+    SERVER_HEARTBEAT_MAX_AGE_SECONDS: "30",
     PG_POOL_MAX: "12",
   };
 }
@@ -28,7 +39,11 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.port, 8080);
   assert.equal(config.host, "127.0.0.1");
   assert.equal(config.databaseSsl, true);
-  assert.equal(config.poolMax, 12);\n  assert.equal(config.admissionGrantLifetimeSeconds, 90);\n  assert.equal(config.admissionProtocolVersion, 1);\n  assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);\n  assert.equal(config.matchmakerServiceKeyId, "matchmaker-v1");
+  assert.equal(config.poolMax, 12);
+  assert.equal(config.admissionGrantLifetimeSeconds, 90);
+  assert.equal(config.admissionProtocolVersion, 1);
+  assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
+  assert.equal(config.matchmakerServiceKeyId, "matchmaker-v1");
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
   assert.deepEqual(config.trustedProxyIps, []);
 });
