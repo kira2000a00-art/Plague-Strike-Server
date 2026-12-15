@@ -33,6 +33,37 @@ test("verifies Steam tickets through the fixed publisher endpoint and returns on
   assert.equal(requestedUrl?.searchParams.get("key"), config.publisherApiKey);
 });
 
+test("uses a per-challenge Steam ticket identity when linking an account", async () => {
+  let requestedUrl: URL | undefined;
+  const verifier = new SteamTicketVerifier({
+    ...config,
+    fetcher: async (input) => {
+      requestedUrl = new URL(String(input));
+      return response({ response: { params: { result: "OK", steamid: "76561198000000002" } } });
+    },
+  });
+  const result = await verifier.verifyProof("a1b2c3d4", {
+    ticketIdentity: "psz-link-123e4567-e89b-42d3-a456-426614174000",
+  });
+  assert.deepEqual(result, { status: "verified", providerSubject: "76561198000000002" });
+  assert.equal(
+    requestedUrl?.searchParams.get("identity"),
+    "psz-link-123e4567-e89b-42d3-a456-426614174000",
+  );
+});
+
+test("rejects malformed per-challenge Steam ticket identities", async () => {
+  let called = false;
+  const verifier = new SteamTicketVerifier({
+    ...config,
+    fetcher: async () => { called = true; return response({}); },
+  });
+  assert.deepEqual(await verifier.verifyProof("a1b2", { ticketIdentity: "bad identity" }), {
+    status: "invalid",
+  });
+  assert.equal(called, false);
+});
+
 test("rejects malformed Steam ticket input without making a network request", async () => {
   let called = false;
   const verifier = new SteamTicketVerifier({
