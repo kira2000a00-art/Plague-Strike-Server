@@ -8,7 +8,15 @@ import type { AdmissionStore, ConsumeGrantCommand, ConsumeGrantResult } from "./
  * transaction. Reservation expiry is evaluated using the database clock.
  */
 export class PostgresAdmissionStore implements AdmissionStore, ReservationCreationStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly serverHeartbeatMaxAgeSeconds = 30,
+  ) {
+    if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
+        serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 3600) {
+      throw new TypeError("Invalid Dedicated Server heartbeat age.");
+    }
+  }
 
   async createOrGetReservation(
     command: CreateReservationCommand,
@@ -20,49 +28,96 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         protectedGrantToken.length > 16_384) {
       throw new TypeError("Invalid idempotent reservation issuance data.");
     }
-    const inserted = await this.pool.query<{ reservation_id: string }>(
-      "INSERT INTO admission_reservations " +
-      "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at, " +
-      "issuance_fingerprint, protected_grant_token) " +
-      "VALUES ($1, $2, $3, $4, $5, to_timestamp($6), $7, $8) " +
-      "ON CONFLICT (allocation_request_id) WHERE allocation_request_id IS NOT NULL DO NOTHING " +
-      "RETURNING reservation_id",
-      [command.reservationId, command.allocationRequestId, command.accountId,
-        command.matchId, command.serverInstanceId, command.expiresAtSeconds,
-        issuanceFingerprint, protectedGrantToken],
-    );
-    if (inserted.rowCount === 1) return { status: "created" };
+    const client = await this.pool.connect();
+    let transactionOpen = false;
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
 
-    const existing = await this.pool.query<{
-      reservation_id: string;
-      account_id: string;
-      match_id: string;
-      server_instance_id: string;
-      issuance_fingerprint: string | null;
-      protected_grant_token: string | null;
-      expires_at: Date;
-      status: string;
-      is_active: boolean;
-    }>(
-      "SELECT reservation_id, account_id, match_id, server_instance_id, " +
-      "issuance_fingerprint, protected_grant_token, expires_at, status, " +
-      "(expires_at > clock_timestamp()) AS is_active " +
-      "FROM admission_reservations WHERE allocation_request_id = $1",
-      [command.allocationRequestId],
-    );
-    const row = existing.rows[0];
-    if (!row || row.account_id !== command.accountId || row.match_id !== command.matchId ||
-        row.server_instance_id !== command.serverInstanceId ||
-        row.issuance_fingerprint !== issuanceFingerprint || !row.protected_grant_token ||
-        row.status !== "reserved" || !row.is_active) {
-      return { status: "allocation_request_conflict" };
+      // Serialize reservation issuance with server drain/termination and allocation writes.
+      const server = await client.query<{ status: string; heartbeat_fresh: boolean }>(
+        "SELECT status, (last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const serverRow = server.rows[0];
+      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
+          serverRow.heartbeat_fresh !== true) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+
+      const allocation = await client.query(
+        "SELECT allocation_request_id FROM match_allocations " +
+        "WHERE allocation_request_id = $1 AND account_id = $2 AND match_id = $3 " +
+        "AND server_instance_id = $4 AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp() FOR UPDATE",
+        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId],
+      );
+      if (allocation.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+
+      const inserted = await client.query<{ reservation_id: string }>(
+        "INSERT INTO admission_reservations " +
+        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at, " +
+        "issuance_fingerprint, protected_grant_token) " +
+        "VALUES ($1, $2, $3, $4, $5, to_timestamp($6), $7, $8) " +
+        "ON CONFLICT (allocation_request_id) WHERE allocation_request_id IS NOT NULL DO NOTHING " +
+        "RETURNING reservation_id",
+        [command.reservationId, command.allocationRequestId, command.accountId,
+          command.matchId, command.serverInstanceId, command.expiresAtSeconds,
+          issuanceFingerprint, protectedGrantToken],
+      );
+      if (inserted.rowCount === 1) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "created" };
+      }
+
+      const existing = await client.query<{
+        reservation_id: string;
+        account_id: string;
+        match_id: string;
+        server_instance_id: string;
+        issuance_fingerprint: string | null;
+        protected_grant_token: string | null;
+        expires_at: Date;
+        status: string;
+        is_active: boolean;
+      }>(
+        "SELECT reservation_id, account_id, match_id, server_instance_id, " +
+        "issuance_fingerprint, protected_grant_token, expires_at, status, " +
+        "(expires_at > clock_timestamp()) AS is_active " +
+        "FROM admission_reservations WHERE allocation_request_id = $1 FOR UPDATE",
+        [command.allocationRequestId],
+      );
+      const row = existing.rows[0];
+      if (!row || row.account_id !== command.accountId || row.match_id !== command.matchId ||
+          row.server_instance_id !== command.serverInstanceId ||
+          row.issuance_fingerprint !== issuanceFingerprint || !row.protected_grant_token ||
+          row.status !== "reserved" || !row.is_active) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return {
+        status: "reused",
+        reservationId: row.reservation_id,
+        protectedGrantToken: row.protected_grant_token,
+        expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
+      };
+    } catch (error) {
+      if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
     }
-    return {
-      status: "reused",
-      reservationId: row.reservation_id,
-      protectedGrantToken: row.protected_grant_token,
-      expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
-    };
   }
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
