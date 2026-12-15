@@ -124,13 +124,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
-  const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
-    ? createDedicatedServerControlHttpHandler({
-        authenticator: serviceAuthenticator,
-        registry: dedicatedServerRegistry,
-        staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
-      })
-    : undefined;
   const platformIdentityStore = new PostgresPlayerAccountIdentityStore(config.pool);
   const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
   const grantSigner = await createJoseAdmissionGrantIssuer({
@@ -183,6 +176,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     keys: serviceKeys,
     nonceStore: new PostgresServiceRequestNonceStore(config.pool),
   });
+  const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
+    ? createDedicatedServerControlHttpHandler({
+        authenticator: serviceAuthenticator,
+        registry: dedicatedServerRegistry,
+        staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
+      })
+    : undefined;
   const trustedCommandResolver = createTrustedReservationCommandResolver({
     platformVerifiers: { steam: steamVerifier },
     accounts: platformIdentityStore,
