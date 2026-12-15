@@ -13,6 +13,7 @@ test("PostgreSQL session limiter atomically applies account and client threshold
   const pool = new Pool({ connectionString: databaseUrl, max: 4, options: "-c search_path=" + schema });
   try {
     await pool.query(await readFile(new URL("../migrations/013_session_rate_limits.sql", import.meta.url), "utf8"));
+    await pool.query(await readFile(new URL("../migrations/021_session_admission_rate_limit.sql", import.meta.url), "utf8"));
     const limiter = new PostgresSessionRateLimiter(pool, {
       getTrustedClientKey: request => request.headers.get("x-test-client") ?? "",
       maxRotatePerAccount: 2, maxRotatePerClient: 10,
@@ -27,6 +28,10 @@ test("PostgreSQL session limiter atomically applies account and client threshold
     assert.equal(rows.rowCount, 2);
     assert.deepEqual(rows.rows.map(row => row.scope_type), ["account", "client"]);
     assert.deepEqual(rows.rows.map(row => row.request_count), [3, 3]);
+    const admissionInput = { accountId: "account-a", action: "admission" as const, request };
+    assert.equal(await limiter.consume(admissionInput), true);
+    const admissionRows = await pool.query("SELECT count(*)::int AS count FROM session_rate_limit_buckets WHERE action = $1", ["admission"]);
+    assert.equal(admissionRows.rows[0]?.count, 2);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

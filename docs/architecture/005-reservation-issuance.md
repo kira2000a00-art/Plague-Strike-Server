@@ -2,7 +2,12 @@
 
 ## Scope
 
-The backend now composes the reservation issuer into a private HTTP route at `POST /internal/reservations`. The route is not a player-facing endpoint and is not exposed through browser CORS.
+The backend composes the reservation issuer into two distinct HTTP routes:
+
+- `POST /internal/reservations`: private matchmaker-to-backend route authenticated with service HMAC.
+- `POST /v1/admission/grant`: player-facing route authenticated with a PSZ session.
+
+The private route remains service-to-service and rejects browser Origin requests. The player route derives the canonical account from the session, reads the linked Steam identity and active allocation from trusted PostgreSQL state, and accepts only `buildId` plus `protocolVersion` from the client.
 
 ## Runtime flow
 
@@ -14,6 +19,17 @@ The backend now composes the reservation issuer into a private HTTP route at `PO
 6. PostgreSQL loads the account's active match allocation and requires the assigned server to be in an eligible state with a fresh heartbeat.
 7. The issuer creates an ES256 Admission Grant bound to account, Steam subject, match, server instance, reservation, issuer, audience, and protocol version.
 8. PostgreSQL persists the reservation and an AES-256-GCM encrypted copy of the grant. The plaintext grant is returned only to the authenticated matchmaker service.
+
+## Player-facing route security properties
+
+- Cookie sessions require an allowlisted Origin and a valid session-bound CSRF token.
+- Native Bearer sessions are accepted only without a browser Origin header.
+- The account ID comes exclusively from the authenticated PSZ session. The client cannot submit account, match, server, allocation, or provider-subject identifiers.
+- The route reads an already-linked Steam subject for that account and the account's active allocation from PostgreSQL; it never creates or links identities.
+- The submitted build ID must match the assigned Dedicated Server's registered build. The protocol version must match the runtime configuration.
+- The existing issuer's persisted allocation-request idempotency recovers the original reservation and encrypted grant response after a lost response.
+- A draining server may recover an existing issuance retry but cannot receive a new reservation.
+- Responses are `no-store`, and issuance uses shared account/client rate limits.
 
 ## Security properties
 
@@ -27,7 +43,7 @@ The backend now composes the reservation issuer into a private HTTP route at `PO
 
 ## Required migrations
 
-Apply migrations 001–015 in order before starting the runtime. The API process does not run migrations automatically. Migration 014 provides the Dedicated Server registry used by the heartbeat eligibility check; migration 015 adds encrypted idempotent issuance persistence.
+Apply migrations 001–021 in order before starting the runtime. Migration 021 adds the `admission` action to the shared session/account/client rate-limit bucket constraint. The API process does not run migrations automatically. Migration 014 provides the Dedicated Server registry used by the heartbeat eligibility check; migration 015 adds encrypted idempotent issuance persistence.
 
 ## Remaining work
 
@@ -36,4 +52,4 @@ Apply migrations 001–015 in order before starting the runtime. The API process
 - A separate authenticated Dedicated Server redemption endpoint/service must be composed and integration-tested. The existing admission verifier/store primitives alone do not mean the game server redemption flow is live.
 - UE Dedicated Server integration, live Steam credentials, production key management, and production database deployment have not been tested.
 
-This is an integrated private issuance route, not a complete production matchmaking or Dedicated Server admission deployment.
+This integrates private service issuance and player-facing session issuance, but it is not a complete production matchmaking or Dedicated Server admission deployment.

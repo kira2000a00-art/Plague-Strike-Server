@@ -2,11 +2,12 @@
 
 ## Current implementation
 
-The PostgreSQL API runtime now composes the existing issuance primitives into a private HTTP route:
+The PostgreSQL API runtime composes the issuance primitives into two routes:
 
-`POST /internal/reservations`
+- Private matchmaker route: `POST /internal/reservations`
+- Player route: `POST /v1/admission/grant`
 
-The route requires:
+The private matchmaker route requires:
 
 - `Content-Type: application/json`;
 - no browser `Origin` header;
@@ -41,6 +42,14 @@ The runtime currently wires only the Steam verifier. EOS is not enabled and requ
 
 The player, match, server, and allocation IDs are never accepted from the request body. The matchmaker must provide a real platform ticket and the allocation must already exist in trusted backend state.
 
+## Player-facing route
+
+The player route uses the existing PSZ session authenticator. Cookie sessions require an allowlisted Origin and a session-bound CSRF token; native Bearer sessions are accepted only without a browser Origin header.
+
+The request body contains exactly `buildId` and `protocolVersion`. The canonical account ID comes from the authenticated session. The route reads an already-linked Steam identity and the active allocation from PostgreSQL, including the assigned server's registered build ID. It rejects build or protocol mismatches before signing and accepts no client-supplied account, match, server, allocation, or provider-subject identifiers.
+
+The route calls the same persisted reservation issuer as the private matchmaker route. Retries against the same active allocation recover the original grant; a draining server may serve an existing issuance retry but cannot receive a new reservation. The route uses the shared account/client admission rate-limit action and returns `no-store` responses.
+
 ## Configuration
 
 The process requires the following additional deployment secrets/configuration:
@@ -54,7 +63,7 @@ The process requires the following additional deployment secrets/configuration:
 - `ADMISSION_PROTOCOL_VERSION`: default 1.
 - `SERVER_HEARTBEAT_MAX_AGE_SECONDS`: default 30, allowed 5–3600.
 
-The API startup validates the configuration and imports the ES256 private key before listening. Apply migrations 001–015 separately before startup. No real secret belongs in Git.
+The API startup validates the configuration and imports the ES256 private key before listening. Apply migrations 001–021 separately before startup. Migration 021 extends the shared session rate-limit action constraint for player admission. No real secret belongs in Git.
 
 ## What CI verifies
 

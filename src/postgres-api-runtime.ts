@@ -33,6 +33,7 @@ import { createReservationIssuer } from "./reservation-issuer.js";
 import { createTrustedReservationCommandResolver } from "./trusted-reservation-command.js";
 import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
+import { createPlayerAdmissionHttpHandler } from "./player-admission-http-handler.js";
 import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
@@ -263,6 +264,17 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     gateway: reservationGateway,
   });
 
+  const playerAdmissionIssueHandler = createPlayerAdmissionHttpHandler({
+    authenticate,
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
+    rateLimit: sessionRateLimit,
+    allowedOrigins: origins,
+    identities: platformIdentityStore,
+    allocations: allocationStore,
+    issuer: reservationIssuer,
+    protocolVersion: config.admissionProtocolVersion,
+  });
+
   const matchAllocationHandler = createMatchAllocationHttpHandler({
     authenticator: serviceAuthenticator,
     store: allocationStore,
@@ -323,6 +335,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     sessions: sessionHandler,
     accountLinks: accountLinkHandler,
     reservationIssue: reservationIssueHandler,
+    playerAdmissionIssue: playerAdmissionIssueHandler,
     matchAllocation: matchAllocationHandler,
     dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
     dedicatedServerControl: dedicatedServerControlHandler,

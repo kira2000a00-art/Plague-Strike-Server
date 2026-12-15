@@ -39,6 +39,12 @@ test(
         "psz-account-1",
       );
       assert.equal(await store.findAccount("eos", "76561198000000001"), null);
+      assert.deepEqual(await store.findIdentityForAccount("psz-account-1", "steam"), {
+        provider: "steam",
+        providerSubject: "76561198000000001",
+      });
+      assert.equal(await store.findIdentityForAccount("psz-account-1", "eos"), null);
+      assert.equal(await store.findIdentityForAccount("psz-account-missing", "steam"), null);
       assert.equal(await store.findAccount("steam", "76561198000000002"), null);
     } finally {
       await pool.end();

@@ -12,13 +12,15 @@ export interface PostgresSessionRateLimiterConfig {
   maxExtendPerClient?: number;
   maxRotatePerClient?: number;
   maxRevokePerClient?: number;
+  maxAdmissionPerAccount?: number;
+  maxAdmissionPerClient?: number;
   clientKeyHashPepper: string;
 }
 
 /** Shared PostgreSQL fixed-window limiter for authenticated session lifecycle operations. */
 export class PostgresSessionRateLimiter implements SessionRateLimit {
   private readonly windowSeconds: number;
-  private readonly limits: Record<"extend" | "rotate" | "revoke", { account: number; client: number }>;
+  private readonly limits: Record<"extend" | "rotate" | "revoke" | "admission", { account: number; client: number }>;
 
   constructor(private readonly pool: Pool, private readonly config: PostgresSessionRateLimiterConfig) {
     this.windowSeconds = config.windowSeconds ?? 60;
@@ -26,6 +28,7 @@ export class PostgresSessionRateLimiter implements SessionRateLimit {
       extend: { account: config.maxExtendPerAccount ?? 30, client: config.maxExtendPerClient ?? 120 },
       rotate: { account: config.maxRotatePerAccount ?? 10, client: config.maxRotatePerClient ?? 60 },
       revoke: { account: config.maxRevokePerAccount ?? 10, client: config.maxRevokePerClient ?? 60 },
+      admission: { account: config.maxAdmissionPerAccount ?? 20, client: config.maxAdmissionPerClient ?? 120 },
     };
     if (!Number.isSafeInteger(this.windowSeconds) || this.windowSeconds < 10 || this.windowSeconds > 3600) {
       throw new TypeError("Session rate-limit window must be from 10 to 3600 seconds.");
@@ -44,7 +47,7 @@ export class PostgresSessionRateLimiter implements SessionRateLimit {
 
   async consume(input: {
     accountId: string;
-    action: "extend" | "rotate" | "revoke";
+    action: "extend" | "rotate" | "revoke" | "admission";
     request: Request;
   }): Promise<boolean> {
     if (!/^[A-Za-z0-9._:-]{1,256}$/.test(input.accountId) || !(input.action in this.limits)) {

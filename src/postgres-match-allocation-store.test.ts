@@ -76,6 +76,12 @@ test(
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
         });
+        assert.deepEqual(await store.findActiveAllocationWithBuild(command.accountId), {
+          allocationRequestId: command.allocationRequestId,
+          matchId: command.matchId,
+          serverInstanceId: command.serverInstanceId,
+          buildId: "test-build",
+        });
       });
 
       await t.test("rejects duplicate allocation requests and parallel active allocations", async () => {

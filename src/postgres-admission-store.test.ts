@@ -128,6 +128,26 @@ test(
           assert.equal(retry.reservationId, command.reservationId);
           assert.equal(retry.protectedGrantToken, "protected-grant-one");
         }
+
+        const drainingAllocation = {
+          reservationId: "reservation-draining-new",
+          allocationRequestId: "allocator-request-draining-new",
+          accountId: "psz-account-draining-new",
+          matchId: "match-draining-new",
+          serverInstanceId: command.serverInstanceId,
+          expiresAtSeconds: now + 120,
+        };
+        await seedAllocation(
+          drainingAllocation.allocationRequestId,
+          drainingAllocation.accountId,
+          drainingAllocation.matchId,
+          drainingAllocation.serverInstanceId,
+        );
+        assert.deepEqual(
+          await store.createOrGetReservation(drainingAllocation, "f".repeat(64), "new-grant-on-draining"),
+          { status: "allocation_request_conflict" },
+        );
+
         assert.deepEqual(await store.createOrGetReservation({
           ...command, reservationId: "reservation-allocation-conflict",
         }, "b".repeat(64), "other-grant"), { status: "allocation_request_conflict" });
