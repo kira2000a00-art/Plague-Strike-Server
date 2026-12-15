@@ -74,8 +74,8 @@ Do not unify the provider nonce logic:
 
 - Apple first login: PSZ returns raw challenge nonce. The Apple adapter computes SHA-256 over UTF-8 bytes, encodes Base64URL without padding, and passes that digest to AuthenticationServices.
 - Google first login: pass the raw PSZ challenge nonce to Credential Manager `setNonce()`.
-- Apple linking: PSZ returns `providerNonce`, already SHA-256/Base64URL of the raw link challenge token. Pass it unchanged to AuthenticationServices; keep the raw `challengeToken` only for the PSZ completion body.
-- Google linking: pass the returned `providerNonce` unchanged to Credential Manager `setNonce()`.
+- Apple linking and unlinking: PSZ returns `providerNonce` as the raw `challengeToken`. Pass that raw value unchanged to AuthenticationServices; AuthenticationServices hashes it before placing the nonce claim in the signed ID token. Keep the raw `challengeToken` for the PSZ completion body.
+- Google linking and unlinking: PSZ returns `providerNonce` as SHA-256/Base64URL of the raw challenge token. Pass the returned digest unchanged to Credential Manager `setNonce()`.
 
 Apple documents the AuthenticationServices authorization request and credential callback flow. Google documents `setNonce()` for server-side replay protection in Credential Manager. References:
 - https://developer.apple.com/documentation/authenticationservices/asauthorizationappleidprovider
