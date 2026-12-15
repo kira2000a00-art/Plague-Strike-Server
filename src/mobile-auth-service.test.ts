@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { createMobileAuthService } from "./mobile-auth-service.js";
 
@@ -6,19 +7,21 @@ const challengeId = "10000000-0000-4000-8000-000000000001";
 const nonce = "n".repeat(43);
 const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.signature";
 
-function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; consumed?: boolean } = {}) {
+function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; consumed?: boolean; provider?: "apple" | "google" } = {}) {
+  const provider = options.provider ?? "apple";
   const calls: string[] = [];
   let challengeNonce = "";
   let consumed = options.consumed !== false;
   let sessionAccount = "";
   const service = createMobileAuthService({
-    provider: "apple",
+    provider,
     verifier: {
-      provider: "apple",
+      provider,
       async verifyProof(proof, context) {
         calls.push("verify");
         assert.equal(proof, token);
-        assert.equal(context?.nonce, challengeNonce || nonce);
+        const expectedNonce = provider === "apple" ? createHash("sha256").update(challengeNonce || nonce).digest("base64url") : (challengeNonce || nonce);
+        assert.equal(context?.nonce, expectedNonce);
         if (options.proofStatus === "invalid") return { status: "invalid" };
         if (options.proofStatus === "unavailable") return { status: "unavailable" };
         return { status: "verified", providerSubject: "apple-subject-1" };
@@ -26,18 +29,18 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
     },
     challenges: {
       async create(provider, value) {
-        assert.equal(provider, "apple");
+        assert.equal(provider, options.provider ?? "apple");
         challengeNonce = value;
         return { challengeId, provider, nonce: value, expiresAt: "2027-01-01T00:05:00.000Z" };
       },
       async findActive(input) {
         calls.push("find-challenge");
-        assert.deepEqual(input, { challengeId, provider: "apple" });
-        return { challengeId, provider: "apple", nonce: challengeNonce || nonce, expiresAt: "2027-01-01T00:05:00.000Z" };
+        assert.deepEqual(input, { challengeId, provider });
+        return { challengeId, provider, nonce: challengeNonce || nonce, expiresAt: "2027-01-01T00:05:00.000Z" };
       },
       async consume(input) {
         calls.push("consume-challenge");
-        assert.deepEqual(input, { challengeId, provider: "apple", nonce: challengeNonce || nonce });
+        assert.deepEqual(input, { challengeId, provider, nonce: challengeNonce || nonce });
         if (consumed) { consumed = false; return true; }
         return false;
       },
@@ -45,8 +48,8 @@ function setup(options: { proofStatus?: "verified" | "invalid" | "unavailable"; 
     accounts: {
       async findOrCreate(input) {
         calls.push("account");
-        assert.equal(input.provider, "apple");
-        assert.equal(input.providerSubject, "apple-subject-1");
+        assert.equal(input.provider, provider);
+        assert.equal(input.providerSubject, provider + "-subject-1");
         return { accountId: "psz-account-1", created: true };
       },
     },
@@ -101,4 +104,14 @@ test("rejects malformed challenge IDs and ID tokens before database access", asy
   assert.deepEqual(await h.service.authenticate({ challengeId: "bad", idToken: token }), { status: "invalid_request" });
   assert.deepEqual(await h.service.authenticate({ challengeId, idToken: " " }), { status: "invalid_request" });
   assert.deepEqual(h.calls, []);
+});
+
+
+test("Google login verifies the exact unmodified Credential Manager nonce", async () => {
+  const h = setup({ provider: "google" });
+  const challenge = await h.service.createChallenge();
+  assert.match(challenge.nonce, /^[A-Za-z0-9_-]{43}$/);
+  const result = await h.service.authenticate({ challengeId, idToken: token });
+  assert.equal(result.status, "authenticated");
+  assert.equal(h.calls.includes("session"), true);
 });
