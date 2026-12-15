@@ -24,13 +24,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
-    const changed = migrations.map((migration, index) => index === 0
-      ? { ...migration, sql: migration.sql + "\n-- intentional checksum test\n" }
-      : migration);
+    const changed = [
+      ...migrations.map((migration, index) => index === 0
+        ? { ...migration, sql: migration.sql + "\n-- intentional checksum test\n" }
+        : migration),
+      { version: "999", name: "999_pending_probe.sql", sql: "CREATE TABLE migration_pending_probe (id INTEGER);" },
+    ];
     await assert.rejects(
       runMigrations(pool, changed, "up"),
       /has changed; refusing to modify database history/,
     );
+    const pending = await pool.query("SELECT 1 FROM public.schema_migrations WHERE version = '999'");
+    assert.equal(pending.rowCount, 0);
   } finally {
     await pool.end();
   }
