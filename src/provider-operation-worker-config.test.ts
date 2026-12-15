@@ -61,7 +61,7 @@ test("provider worker rejects unsafe polling, batch and timeout bounds", () => {
 test("provider worker requires PostgreSQL URL and rejects CA without SSL", () => {
   assert.throws(() => parseProviderOperationWorkerEnvironment({
     ...base, DATABASE_URL: "https://example.com",
-  }), /PostgreSQL URL/);
+  }), /postgres:\/\/ or postgresql:\/\//);
   assert.throws(() => parseProviderOperationWorkerEnvironment({
     ...base, DATABASE_SSL_CA: "not-used",
   }), /requires DATABASE_SSL=true/);
