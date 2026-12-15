@@ -9,17 +9,17 @@ async function createSignedIdToken(input: {
   audience: string;
   subject: string;
   nonce: string;
+  algorithm: "ES256" | "RS256";
 }) {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-    publicExponent: 0x10001,
-  });
+  const { privateKey, publicKey } = input.algorithm === "ES256"
+    ? generateKeyPairSync("ec", { namedCurve: "P-256" })
+    : generateKeyPairSync("rsa", { modulusLength: 2048, publicExponent: 0x10001 });
   const jwk = await exportJWK(publicKey);
   const resolver = createLocalJWKSet({
-    keys: [{ ...jwk, kid: "test-key", use: "sig", alg: "RS256" }],
+    keys: [{ ...jwk, kid: "test-key", use: "sig", alg: input.algorithm }],
   });
   const token = await new SignJWT({ nonce: input.nonce })
-    .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+    .setProtectedHeader({ alg: input.algorithm, kid: "test-key" })
     .setIssuer(input.issuer)
     .setAudience(input.audience)
     .setSubject(input.subject)
@@ -32,13 +32,14 @@ async function createSignedIdToken(input: {
   };
 }
 
-test("Apple ID token requires pinned issuer, audience, RS256 signature and challenge nonce", async () => {
+test("Apple ID token requires pinned issuer, audience, ES256 signature and challenge nonce", async () => {
   const nonce = "n".repeat(43);
   const signed = await createSignedIdToken({
     issuer: "https://appleid.apple.com",
     audience: "com.example.psz",
     subject: "apple-subject-123",
     nonce,
+    algorithm: "ES256",
   });
   const verifier = new OidcIdTokenVerifier({
     provider: "apple",
@@ -61,6 +62,7 @@ test("Google ID token accepts only the documented issuer and configured audience
     audience: "psz-android-client-id",
     subject: "google-subject-123",
     nonce,
+    algorithm: "RS256",
   });
   const verifier = new OidcIdTokenVerifier({
     provider: "google",
