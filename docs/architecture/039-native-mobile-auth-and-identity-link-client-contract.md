@@ -116,7 +116,7 @@ Body contains exactly:
 }
 ```
 
-Use the matching provider value for the challenge. On success the server atomically consumes the challenge and inserts the verified provider subject under the authenticated PSZ account. A provider identity already linked to another account returns `409 IDENTITY_CONFLICT`; do not offer an automatic email merge. Expired, mismatched or replayed challenges fail.
+Use the matching provider value for the challenge. On success the server atomically consumes the challenge and inserts the verified provider subject under the authenticated PSZ account. A provider identity already linked to another account returns `409 IDENTITY_CONFLICT`; do not offer an automatic email merge. Invalid or mismatched fresh proof returns `401 PLATFORM_PROOF_INVALID`; a verifier outage returns `503 PLATFORM_PROVIDER_UNAVAILABLE`. Expired, mismatched or replayed challenges fail.
 
 ### 4. Session and UI behavior
 
