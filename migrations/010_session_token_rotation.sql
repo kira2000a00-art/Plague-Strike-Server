@@ -5,7 +5,8 @@ CREATE TABLE IF NOT EXISTS account_session_tokens (
   session_id UUID NOT NULL REFERENCES account_sessions(id) ON DELETE CASCADE,
   issued_at TIMESTAMPTZ NOT NULL,
   consumed_at TIMESTAMPTZ,
-  replaced_by_hash CHAR(64) REFERENCES account_session_tokens(token_hash),
+  replaced_by_hash CHAR(64) REFERENCES account_session_tokens(token_hash)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
   CHECK (
     (consumed_at IS NULL AND replaced_by_hash IS NULL) OR
     (consumed_at IS NOT NULL AND replaced_by_hash IS NOT NULL)

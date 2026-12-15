@@ -97,14 +97,21 @@ export class PostgresSessionStore implements SessionStore {
         await client.query("ROLLBACK");
         return false;
       }
-      await client.query(
-        "INSERT INTO account_session_tokens (token_hash, session_id, issued_at) VALUES ($1, $2, $3)",
-        [input.newTokenHash, input.id, input.now],
-      );
-      await client.query(
+
+      // Retire the old digest first to satisfy the one-active-token-per-session index.
+      // The replacement FK is deferred until commit, so its row can be inserted next.
+      const retired = await client.query(
         "UPDATE account_session_tokens SET consumed_at = $3, replaced_by_hash = $4 " +
         "WHERE session_id = $1 AND token_hash = $2 AND consumed_at IS NULL",
         [input.id, input.oldTokenHash, input.now, input.newTokenHash],
+      );
+      if (retired.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      await client.query(
+        "INSERT INTO account_session_tokens (token_hash, session_id, issued_at) VALUES ($1, $2, $3)",
+        [input.newTokenHash, input.id, input.now],
       );
       const updated = await client.query(
         "UPDATE account_sessions SET token_hash = $2, expires_at = LEAST($4, absolute_expires_at) " +
