@@ -233,22 +233,31 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /** Bounded stale sweep; rows are retained for reconciliation and audit. */
-  async markStale(options: { staleAfterSeconds: number; limit?: number }): Promise<number> {
+  async markStale(options: {
+    staleAfterSeconds: number;
+    provisioningTimeoutSeconds?: number;
+    limit?: number;
+  }): Promise<number> {
     const limit = options.limit ?? 1000;
+    const provisioningTimeoutSeconds = options.provisioningTimeoutSeconds ?? 300;
     if (!Number.isSafeInteger(options.staleAfterSeconds) ||
         options.staleAfterSeconds < 5 || options.staleAfterSeconds > 3600 ||
+        !Number.isSafeInteger(provisioningTimeoutSeconds) ||
+        provisioningTimeoutSeconds < 30 || provisioningTimeoutSeconds > 3600 ||
         !Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) {
       throw new TypeError("Invalid stale-server sweep bounds.");
     }
     const result = await this.pool.query(
       "WITH stale AS (" +
       " SELECT server_instance_id FROM server_instances " +
-      " WHERE status IN ('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'draining') " +
-      " AND COALESCE(last_heartbeat_at, created_at) < clock_timestamp() - ($1 * INTERVAL '1 second') " +
-      " ORDER BY COALESCE(last_heartbeat_at, created_at) ASC LIMIT $2 FOR UPDATE SKIP LOCKED" +
+      " WHERE (status IN ('starting', 'ready', 'allocated', 'in_match', 'draining', 'unhealthy') " +
+      " AND (last_heartbeat_at IS NULL OR last_heartbeat_at < clock_timestamp() - ($1 * INTERVAL '1 second'))) " +
+      " OR (status = 'provisioning' AND created_at < clock_timestamp() - ($2 * INTERVAL '1 second')) " +
+      " ORDER BY CASE WHEN status = 'provisioning' THEN created_at ELSE COALESCE(last_heartbeat_at, created_at) END " +
+      " LIMIT $3 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_instances AS server SET status = 'offline', updated_at = clock_timestamp() " +
       "FROM stale WHERE server.server_instance_id = stale.server_instance_id",
-      [options.staleAfterSeconds, limit],
+      [options.staleAfterSeconds, provisioningTimeoutSeconds, limit],
     );
     return result.rowCount ?? 0;
   }
