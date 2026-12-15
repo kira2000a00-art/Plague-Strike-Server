@@ -31,6 +31,16 @@ test(
         "utf8",
       );
       await pool.query(serverMigration);
+      const processCredentialMigration = await readFile(
+        new URL("../migrations/022_server_process_credentials.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processCredentialMigration);
+      const processGenerationMigration = await readFile(
+        new URL("../migrations/023_bind_admission_to_server_process_generation.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processGenerationMigration);
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
       const serverIds = Array.from({ length: 12 }, () => randomUUID());
@@ -46,9 +56,9 @@ test(
         await pool.query(
           "INSERT INTO server_instances " +
           "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
-          "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+          "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
           "VALUES ($1, $2, 'europe', $3, 7777, $4, $5, 0, " +
-          "clock_timestamp() - ($6 * INTERVAL '1 second'), $7)",
+          "clock_timestamp() - ($6 * INTERVAL '1 second'), $7, 1)",
           [serverInstanceId, "provider-server-" + serverSeed, buildId, maxPlayers, status,
             heartbeatAgeSeconds, String(serverSeed).padStart(64, "0")],
         );
@@ -75,6 +85,7 @@ test(
           allocationRequestId: command.allocationRequestId,
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: 1,
         });
       });
 
