@@ -140,3 +140,50 @@ test("Apple and Google are supported by the account-linking provider contract wi
       createHash("sha256").update(started.challengeToken, "utf8").digest("base64url"));
   }
 });
+
+
+test("unlink requires a fresh provider proof and passes only the verified subject to the atomic store", async () => {
+  for (const provider of ["steam", "apple", "google"] as const) {
+    let saved: unknown;
+    let verifiedContext: { ticketIdentity?: string; nonce?: string } | undefined;
+    const store: AccountIdentityLinkStore = {
+      async createChallenge() {},
+      async completeLink() { return { status: "linked" }; },
+      async createUnlinkChallenge(challenge) { saved = challenge; },
+      async completeUnlink(input) {
+        assert.equal(input.provider, provider);
+        assert.equal(input.providerSubject, provider + "-verified-subject");
+        assert.equal(input.accountId, accountId);
+        assert.equal(input.sessionBindingHash, sessionBindingHash);
+        return { status: "unlinked" };
+      },
+    };
+    const verifier = {
+      provider,
+      async verifyProof(_proof: string, context?: { ticketIdentity?: string; nonce?: string }) {
+        verifiedContext = context;
+        return { status: "verified" as const, providerSubject: provider + "-verified-subject" };
+      },
+    };
+    const service = createAccountIdentityLinkingService({
+      store,
+      platformVerifiers: { [provider]: verifier },
+      now: () => new Date("2026-01-01T00:00:00.000Z"),
+    });
+    const started = await service.startUnlink({ accountId, sessionBindingHash, provider });
+    assert.equal(started.provider, provider);
+    assert.equal((saved as { provider: string }).provider, provider);
+    const result = await service.finishUnlink({
+      accountId, sessionBindingHash, challengeId: started.challengeId,
+      challengeToken: started.challengeToken, provider, platformProof: "fresh-provider-proof",
+    });
+    assert.deepEqual(result, { status: "unlinked" });
+    if (provider === "steam") {
+      assert.deepEqual(verifiedContext, { ticketIdentity: "psz-unlink-" + started.challengeId });
+    } else {
+      assert.deepEqual(verifiedContext, {
+        nonce: createHash("sha256").update(started.challengeToken, "utf8").digest("base64url"),
+      });
+    }
+  }
+});
