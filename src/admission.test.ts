@@ -20,7 +20,8 @@ const claims: AdmissionGrantClaims = {
   nbf: NOW - 10,
   exp: NOW + 50,
   match_id: "match-2001",
-  server_instance_id: "PS-10003",\n  server_process_generation: 1,
+  server_instance_id: "PS-10003",
+  server_process_generation: 1,
   reservation_id: "reservation-3001",
   identity_provider: "steam",
   identity_subject: "76561198000000001",
@@ -28,7 +29,8 @@ const claims: AdmissionGrantClaims = {
 };
 const context = {
   matchId: "match-2001",
-  serverInstanceId: "PS-10003",\n  serverProcessGeneration: 1,
+  serverInstanceId: "PS-10003",
+  serverProcessGeneration: 1,
   identity: {
     accountId: "psz-account-1001",
     provider: "steam" as const,
