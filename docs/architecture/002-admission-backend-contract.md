@@ -20,7 +20,7 @@
 
 ## Important implementation boundary
 
-The test fake uses an in-process Set and synchronous check-and-set. It demonstrates expected service behavior and concurrency semantics in a single Node process only. It is **not** a production replay store and does not prove cross-process or cross-region atomicity.
+The in-process fake uses a Set and synchronous check-and-set and demonstrates service behavior only. A separate PostgreSQL implementation now exists in `src/postgres-admission-store.ts`; its integration test runs against PostgreSQL 16 in CI and exercises concurrent independent connections. Production hosting, failover, and cross-region deployment are not configured.
 
 ## Production transaction requirement
 
@@ -67,10 +67,14 @@ Any invalid signature, unknown key, malformed claims, identity mismatch, wrong m
 
 - Production key generation, secure key custody, key rotation, and key-ring verification
 - Steam/EOS/Apple/Google authentication adapters
-- PostgreSQL or Redis schema/transaction adapter
+- Production database deployment, migration runner, backups, monitoring, and retention cleanup
 - server allocation and reservation creation endpoint
 - DTLS/TLS secure transport and UE 5.8 integration
 - production deployment, monitoring, rate limits, and abuse controls
+
+## PostgreSQL adapter status
+
+`src/postgres-admission-store.ts` now implements `AdmissionStore` using a single PostgreSQL transaction. `migrations/001_admission_store.sql` creates the reservation and consumed-grant tables, including globally unique `jti` and one-grant-per-reservation constraints. Real PostgreSQL integration tests are part of CI. See [004-postgres-admission-store.md](004-postgres-admission-store.md). This is not a deployed production database.
 
 ## JOSE adapter status
 
@@ -83,4 +87,4 @@ The backend now includes `src/jose-admission.ts` and `src/jose-admission.test.ts
 - PostgreSQL `INSERT ... ON CONFLICT` and unique-index semantics: https://www.postgresql.org/docs/current/sql-insert.html
 - PostgreSQL transaction isolation: https://www.postgresql.org/docs/current/transaction-iso.html
 
-**Verification status:** TypeScript CI is the next gate. A passing CI validates compilation and contract tests only; it does not validate cryptographic integration or production database atomicity.
+**Verification status:** GitHub Actions has passed TypeScript checks and the PostgreSQL 16 integration suite (73 tests, 0 failures). This verifies the adapter against the CI PostgreSQL service, not a production deployment or multi-region failover.
