@@ -97,3 +97,14 @@ The API's authenticated POST /internal/provider-operations/summary endpoint rema
 CI verifies TypeScript, production build, unit tests and PostgreSQL 16 integration. The process-level integration test launches the compiled worker against the disposable CI database and a temporary fake adapter module. It deliberately terminates the worker after the fake provider records its side effect but before database acknowledgement, expires the lease, restarts the worker, and verifies that the same operation ID is reconciled without repeating the fake side effect. It then sends SIGTERM and verifies clean process exit. The fake adapter and state files exist only in the test's temporary directory; they are not production provider code. Unit tests also cover graceful shutdown waiting for an active batch, database failure backoff, environment validation, lease/timeout bounds and adapter signal delivery.
 
 No concrete provider adapter, provider credentials, supervisor, container image, deployment, production database or production monitoring has been selected/configured. Therefore this process is implemented as an executable worker host, but it cannot perform real cloud termination until a trusted provider adapter is supplied and deployed.
+
+
+## Worker instance liveness registry
+
+Migration 017 adds `provider_worker_instances`, a retained process-lifecycle registry. Each process registers a fresh UUID in `starting` state before polling. It writes a PostgreSQL heartbeat every 10 seconds by default. All heartbeat timestamps and stale-age calculations use database time.
+
+The authenticated `POST /internal/provider-workers/summary` endpoint returns active, stale and stopped worker counts, the oldest non-stopped heartbeat age, and the configured 30-second stale threshold. It is protected by the existing orchestrator HMAC identity and `server:maintenance` permission. The response contains no worker environment, connection strings, provider identifiers, credentials or raw errors.
+
+A worker is active when it has no stopped timestamp and its last heartbeat is newer than the threshold. A non-stopped row older than the threshold is stale. SIGINT/SIGTERM stops the heartbeat and records `stopped` after the active batch settles. SIGKILL, host failure or prolonged database outage leaves a non-stopped row that becomes stale after the threshold. Rows are retained; no worker history is automatically deleted.
+
+`PROVIDER_WORKER_HEARTBEAT_INTERVAL_MS` defaults to 10000 ms and is bounded to 1000–20000 ms. A DB heartbeat proves only recent process-to-database communication. It does not prove provider adapter health, cloud-provider availability or game-server health; monitor worker liveness and operation queue health separately. If PostgreSQL cannot answer the summary query, the endpoint returns a generic 503 rather than a healthy response.

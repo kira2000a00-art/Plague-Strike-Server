@@ -18,6 +18,7 @@ test("provider worker environment applies bounded defaults and creates runtime c
   assert.equal(parsed.leaseSeconds, 120);
   assert.equal(parsed.operationTimeoutMs, 60_000);
   assert.equal(parsed.maxAttempts, 12);
+  assert.equal(parsed.heartbeatIntervalMs, 10_000);
   assert.equal(parsed.poolMax, 3);
   assert.deepEqual(toWorkerRuntimeConfig("40000000-0000-4000-8000-000000000004", parsed), {
     workerId: "40000000-0000-4000-8000-000000000004",
@@ -26,6 +27,7 @@ test("provider worker environment applies bounded defaults and creates runtime c
     leaseSeconds: 120,
     operationTimeoutMs: 60_000,
     maxAttempts: 12,
+    heartbeatIntervalMs: 10_000,
   });
 });
 

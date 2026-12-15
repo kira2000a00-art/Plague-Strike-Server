@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { processProviderOperationBatch } from "./provider-operation-worker.js";
 import type { DedicatedServerProviderAdapter, ProviderOperationBatchResult } from "./provider-operation-worker.js";
 import type { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
+import type { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 
 export interface ProviderOperationWorkerRuntimeConfig {
   workerId: string;
@@ -10,6 +11,7 @@ export interface ProviderOperationWorkerRuntimeConfig {
   leaseSeconds: number;
   operationTimeoutMs: number;
   maxAttempts: number;
+  heartbeatIntervalMs?: number;
 }
 
 export type ProviderWorkerLog = (entry: Record<string, string | number | null>) => void;
@@ -47,6 +49,7 @@ async function wait(ms: number, signal: AbortSignal): Promise<void> {
  */
 export async function runProviderOperationWorker(input: {
   store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail" | "getSummary">;
+  workerRegistry?: Pick<PostgresProviderWorkerRegistry, "start" | "heartbeat" | "stop">;
   provider: DedicatedServerProviderAdapter;
   config: ProviderOperationWorkerRuntimeConfig;
   signal: AbortSignal;
@@ -56,8 +59,23 @@ export async function runProviderOperationWorker(input: {
   const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\n"));
   let consecutiveFailures = 0;
   let lastSummary = "";
+  const heartbeatIntervalMs = input.config.heartbeatIntervalMs ?? 10_000;
+  if (!Number.isSafeInteger(heartbeatIntervalMs) || heartbeatIntervalMs < 1_000 || heartbeatIntervalMs > 60_000) {
+    throw new TypeError("heartbeatIntervalMs is outside safe bounds.");
+  }
+  await input.workerRegistry?.start(input.config.workerId);
+  let heartbeatInFlight = false;
+  const heartbeatTimer = input.workerRegistry ? setInterval(() => {
+    if (heartbeatInFlight || input.signal.aborted) return;
+    heartbeatInFlight = true;
+    void input.workerRegistry!.heartbeat(input.config.workerId, "healthy")
+      .catch(() => log({ event: "provider_worker_heartbeat_failed", workerId: input.config.workerId, errorCode: "worker_heartbeat_unavailable" }))
+      .finally(() => { heartbeatInFlight = false; });
+  }, heartbeatIntervalMs) : undefined;
+  heartbeatTimer?.unref?.();
 
   log({ event: "provider_worker_started", workerId: input.config.workerId });
+  try {
   while (!input.signal.aborted) {
     try {
       const batch: ProviderOperationBatchResult = await processProviderOperationBatch({
@@ -91,5 +109,9 @@ export async function runProviderOperationWorker(input: {
       await wait(backoffMs(input.config.pollIntervalMs, consecutiveFailures), input.signal);
     }
   }
-  log({ event: "provider_worker_stopped", workerId: input.config.workerId });
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    await input.workerRegistry?.stop(input.config.workerId);
+    log({ event: "provider_worker_stopped", workerId: input.config.workerId });
+  }
 }

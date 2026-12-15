@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
+import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import type { DedicatedServerProviderAdapter } from "./provider-operation-worker.js";
 import {
   parseProviderOperationWorkerEnvironment,
@@ -73,8 +74,10 @@ async function main(): Promise<void> {
     if (abort.signal.aborted) return;
 
     const store = new PostgresProviderOperationStore(pool);
+    const workerRegistry = new PostgresProviderWorkerRegistry(pool);
     await runProviderOperationWorker({
       store,
+      workerRegistry,
       provider,
       config: toWorkerRuntimeConfig(PostgresProviderOperationStore.createWorkerId(), environment),
       signal: abort.signal,

@@ -12,6 +12,7 @@ export interface ProviderOperationWorkerEnvironment {
   leaseSeconds: number;
   operationTimeoutMs: number;
   maxAttempts: number;
+  heartbeatIntervalMs: number;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -58,6 +59,7 @@ export function parseProviderOperationWorkerEnvironment(
   const leaseSeconds = integer(env, "PROVIDER_WORKER_LEASE_SECONDS", 120, 10, 900);
   const operationTimeoutMs = integer(env, "PROVIDER_WORKER_OPERATION_TIMEOUT_MS", 60_000, 1_000, 300_000);
   const maxAttempts = integer(env, "PROVIDER_WORKER_MAX_ATTEMPTS", 12, 1, 100);
+  const heartbeatIntervalMs = integer(env, "PROVIDER_WORKER_HEARTBEAT_INTERVAL_MS", 10_000, 1_000, 20_000);
   if (leaseSeconds < Math.ceil(operationTimeoutMs / 1_000) + 10) {
     throw new Error("PROVIDER_WORKER_LEASE_SECONDS must exceed the operation timeout by at least 10 seconds.");
   }
@@ -73,6 +75,7 @@ export function parseProviderOperationWorkerEnvironment(
     leaseSeconds,
     operationTimeoutMs,
     maxAttempts,
+    heartbeatIntervalMs,
   };
 }
 
@@ -87,5 +90,6 @@ export function toWorkerRuntimeConfig(
     leaseSeconds: environment.leaseSeconds,
     operationTimeoutMs: environment.operationTimeoutMs,
     maxAttempts: environment.maxAttempts,
+    heartbeatIntervalMs: environment.heartbeatIntervalMs,
   };
 }

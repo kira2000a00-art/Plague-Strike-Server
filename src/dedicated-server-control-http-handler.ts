@@ -1,4 +1,5 @@
 import type { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
+import type { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
@@ -92,6 +93,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
+  workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
 }) {
@@ -128,7 +130,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation" | "operation_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation" | "operation_summary" | "worker_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -140,6 +142,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     } else if (route === "/internal/provider-operations/summary") {
       permission = "server:maintenance";
       action = "operation_summary";
+    } else if (route === "/internal/provider-workers/summary" && dependencies.workers) {
+      permission = "server:maintenance";
+      action = "worker_summary";
     } else {
       const retryMatch = /^\/internal\/provider-operations\/([0-9a-f-]{36})\/retry$/.exec(route);
       if (retryMatch && SERVER_ID.test(retryMatch[1]!)) {
@@ -178,6 +183,9 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       if (action === "operation_summary") {
         return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
+      }
+      if (action === "worker_summary") {
+        return json({ status: "ok", ...(await dependencies.workers!.getSummary()) }, 200);
       }
       if (action === "retry_operation") {
         const retried = await dependencies.operations.retryDeadLetter(operationId!);

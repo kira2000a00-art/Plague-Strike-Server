@@ -23,14 +23,14 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/dedicated-server-heartbeat-http-handler.ts`: bearer-token-authenticated Dedicated Server heartbeat endpoint; the registry stores only the SHA-256 token digest and rejects non-increasing sequence numbers.
 - `src/dedicated-server-control-http-handler.ts`: optional, isolated HMAC-authenticated orchestrator API for registering provider-created servers, draining/terminating instances, and triggering a bounded stale-heartbeat sweep.
 - `src/dedicated-server-registry.ts`: provider-neutral server lifecycle registry; guarded termination invalidates the heartbeat credential and atomically enqueues an external provider termination operation.
-- `src/postgres-provider-operation-store.ts`: PostgreSQL outbox with bounded SKIP LOCKED claims, per-operation leases, retry scheduling, stale-lease recovery, safe error codes, dead letters, health summary and explicit operator retry.
+- `src/postgres-provider-operation-store.ts`: PostgreSQL outbox with bounded SKIP LOCKED claims, per-operation leases, retry scheduling, stale-lease recovery, safe error codes, dead letters, health summary and explicit operator retry.\n- `src/postgres-provider-worker-registry.ts` and `migrations/017_provider_worker_registry.sql`: retained DB-backed worker lifecycle, periodic heartbeat, stale-process detection and graceful-stop state.
 - `src/provider-operation-worker.ts`, `src/provider-operation-worker-runtime.ts` and `src/provider-operation-worker-main.ts`: standalone provider worker with bounded concurrent claims, per-operation timeout signals, retry/backoff, aggregate health logging and graceful SIGINT/SIGTERM shutdown.
 - `src/provider-operation-worker-config.ts`: isolated worker environment validation, trusted absolute adapter module path and lease/timeout safety bounds.
 - `src/provider-operation-worker-main.ts`: installs SIGINT/SIGTERM handlers before asynchronous startup, passes a startup AbortSignal to the adapter factory, and closes PostgreSQL on startup cancellation.
 - `src/provider-operation-worker-main.test.ts`: verifies idempotent shutdown-signal handling and listener cleanup.
 - `src/provider-operation-worker-process.integration.test.ts`: launches the compiled worker as a child process, simulates a crash after a provider side effect, verifies idempotent reconciliation after lease expiry, and checks SIGTERM shutdown.
 - `npm run worker:provider-operations`: starts the compiled standalone worker after `npm run build`; startup fails closed unless a trusted provider adapter module is configured.
-- `docs/architecture/034-provider-operation-worker-process.md`: worker process lifecycle, adapter contract, environment, supervision and deployment boundaries.
+- `docs/architecture/034-provider-operation-worker-process.md`: worker process lifecycle, adapter contract, environment, supervision, deployment boundaries and heartbeat monitoring.
 - `migrations/016_provider_operation_outbox.sql`: durable provider-operation outbox and lease constraints.
 - `docs/architecture/033-provider-operation-outbox-and-reconciliation.md`: transaction boundary, retry policy, lease recovery, idempotency and deployment requirements.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.

@@ -33,6 +33,7 @@ import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js"
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
+import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -124,6 +125,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   );
   const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
+  const providerWorkerRegistry = new PostgresProviderWorkerRegistry(config.pool);
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
@@ -184,6 +186,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         authenticator: serviceAuthenticator,
         registry: dedicatedServerRegistry,
         operations: providerOperationStore,
+        workers: providerWorkerRegistry,
         staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
         provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       })
@@ -275,6 +278,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore },
+    stores: { sessionStore, admissionStore, allocationStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry },
   };
 }
