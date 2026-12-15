@@ -137,8 +137,8 @@ The backend is authoritative. The client must never decide or submit a provider 
 Map backend errors to stable client error codes rather than displaying raw server responses.
 
 - `CHALLENGE_INVALID_OR_EXPIRED`: discard the attempt and request a new challenge.
-- `IDENTITY_TOKEN_INVALID` / provider proof invalid: do not retry the same proof indefinitely; restart the provider flow.
-- `IDENTITY_PROVIDER_UNAVAILABLE` or `AUTHENTICATION_UNAVAILABLE`: offer retry with bounded backoff; never assume login succeeded.
+- `PLATFORM_PROOF_INVALID`: provider proof invalid or mismatched; do not retry the same proof, restart provider authorization.
+- `PLATFORM_PROVIDER_UNAVAILABLE` or `AUTHENTICATION_UNAVAILABLE`: offer retry with bounded backoff; never assume login succeeded.
 - `IDENTITY_CONFLICT`: explain that this provider identity belongs to another PSZ account. Do not merge accounts or switch sessions automatically.
 - Network timeout during completion: result may be ambiguous. Reconcile by starting a fresh login flow; do not blindly replay a consumed challenge.
 - User cancellation: return to the signed-out/current-account UI state without treating cancellation as a server error.
