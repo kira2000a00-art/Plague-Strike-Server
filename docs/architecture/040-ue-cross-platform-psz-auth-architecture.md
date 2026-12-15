@@ -181,7 +181,7 @@ Backend CI does not substitute for native SDK builds, platform signing, provider
 4. Implement Windows Steam bridge and test against the existing Steam backend.
 5. Implement iOS Apple bridge and validate the nonce behavior on a real device.
 6. Implement Android Google bridge and validate the nonce behavior on a real device.
-7. Implement account-link UI only after the linked-identity status/listing contract is designed.
+7. Implement account-link and unlink UI using the now-defined linked-identity listing and proof-verified unlink contract.
 8. Run platform builds and security tests before marking any integration implemented.
 
 Do not create speculative UE source files in this server-only repository. The actual UE client code belongs in the future game repository.
