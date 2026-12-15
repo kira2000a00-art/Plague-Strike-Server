@@ -59,19 +59,22 @@ export async function runProviderOperationWorker(input: {
   const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\n"));
   let consecutiveFailures = 0;
   let lastSummary = "";
+  let workerHealth: "healthy" | "degraded" = "healthy";
+  let workerErrorCode: string | undefined;
   const heartbeatIntervalMs = input.config.heartbeatIntervalMs ?? 10_000;
   if (!Number.isSafeInteger(heartbeatIntervalMs) || heartbeatIntervalMs < 1_000 || heartbeatIntervalMs > 60_000) {
     throw new TypeError("heartbeatIntervalMs is outside safe bounds.");
   }
   await input.workerRegistry?.start(input.config.workerId);
   let heartbeatInFlight = false;
-  const heartbeatTimer = input.workerRegistry ? setInterval(() => {
-    if (heartbeatInFlight || input.signal.aborted) return;
+  const sendHeartbeat = () => {
+    if (!input.workerRegistry || heartbeatInFlight || input.signal.aborted) return;
     heartbeatInFlight = true;
-    void input.workerRegistry!.heartbeat(input.config.workerId, "healthy")
+    void input.workerRegistry.heartbeat(input.config.workerId, workerHealth, workerErrorCode)
       .catch(() => log({ event: "provider_worker_heartbeat_failed", workerId: input.config.workerId, errorCode: "worker_heartbeat_unavailable" }))
       .finally(() => { heartbeatInFlight = false; });
-  }, heartbeatIntervalMs) : undefined;
+  };
+  const heartbeatTimer = input.workerRegistry ? setInterval(sendHeartbeat, heartbeatIntervalMs) : undefined;
   heartbeatTimer?.unref?.();
 
   log({ event: "provider_worker_started", workerId: input.config.workerId });
@@ -97,9 +100,19 @@ export async function runProviderOperationWorker(input: {
         log({ event: "provider_worker_health", workerId: input.config.workerId, ...summary });
         lastSummary = summaryKey;
       }
+      if (workerHealth !== "healthy") {
+        workerHealth = "healthy";
+        workerErrorCode = undefined;
+        sendHeartbeat();
+      }
       await wait(input.config.pollIntervalMs, input.signal);
     } catch {
       consecutiveFailures += 1;
+      if (workerHealth !== "degraded") {
+        workerHealth = "degraded";
+        workerErrorCode = "worker_cycle_failed";
+        sendHeartbeat();
+      }
       log({
         event: "provider_worker_cycle_failed",
         workerId: input.config.workerId,
