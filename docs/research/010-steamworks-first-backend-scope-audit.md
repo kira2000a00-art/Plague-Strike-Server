@@ -300,3 +300,36 @@ This recommendation is **not yet a final implementation decision**: UE 5.8 build
 - Epic — EOS SDK for iOS: https://dev.epicgames.com/docs/epic-online-services/platforms/i-os
 
 **Cross-platform research status:** official documentation reviewed; no UE 5.8 multi-platform build, account-link test, mobile session test or dedicated-server crossplay test has been run.
+
+
+### Additional Steam-only mobile login research — 2026-12-15
+
+Valve documents Steam OpenID 2.0 for browser-based authentication. A mobile game can potentially open a system browser, send the player to Steam Community sign-in, receive the redirect on a PSZ-owned HTTPS callback and have the backend validate the OpenID response to obtain the SteamID. This is a plausible way to let a mobile user identify with the same Steam account without embedding the desktop Steamworks SDK in the mobile build.
+
+Important boundaries:
+- Valve documents this as browser-based third-party website authentication, not as a native Steamworks SDK for Android/iOS.
+- OpenID returns a verified SteamID for the relying website. It is not the same credential as an in-game Steam session/auth ticket (GetAuthTicketForWebApi) and must not be treated as one.
+- The mobile game would still need a secure PSZ backend session after the browser callback. The backend must validate OpenID server-side, bind the SteamID to the canonical PSZ identity, issue short-lived/rotatable game credentials, protect callback state/nonce against CSRF/replay, and never trust a SteamID supplied directly by the client.
+- This browser flow does not by itself prove Steam AppID ownership or mobile entitlement. Valve documents separate ownership Web API checks for that purpose. Whether a mobile app should be allowed to use a Steam PC purchase as entitlement for the mobile store build is a separate product/store-policy decision.
+- It has not been verified that a Steam OpenID result can be passed directly into EOS Connect as a Steam credential. Do not assume that it can. A server-side PSZ identity mapping may be needed, or a separate supported EOS identity-link flow.
+- A native in-app webview vs system browser implementation, deep-link return, Steam Guard/2FA behavior, account switching and session revocation must be tested on physical Android/iOS devices.
+
+### Apple App Store login policy risk
+
+Apple App Review Guideline 4.8 says apps that use a third-party/social login service (examples include Google Sign-In and Facebook Login) to establish or authenticate the app's primary account must also offer an equivalent login service meeting Apple's privacy requirements. The guideline lists exceptions, including apps that exclusively use the developer's own account setup/sign-in system.
+
+Therefore, using Steam OpenID as the primary iOS account login may trigger a requirement to provide an additional compliant login option (commonly Sign in with Apple). This is a policy risk to resolve before committing to a Steam-only iOS login design; the exact app flow should be reviewed against the then-current guideline and, if needed, confirmed with Apple. Do not promise App Store approval based on the OpenID technical possibility alone.
+
+### Refined identity recommendation
+
+- Windows/Steam: authenticate natively through Steamworks and link the verified Steam identity to the PSZ canonical identity.
+- Android/iOS: prototype Steam OpenID in the system browser as an optional sign-in/link route, but keep the platform-required login option and store-policy compliance under review.
+- EOS Connect: use only if its supported identity credential flow can be made compatible with the chosen mobile login model. The fact that Steam is listed as an EOS identity provider does not prove Steam OpenID 2.0 can be submitted as an EOS Connect Steam credential.
+- Do not create separate progression for each device. All successful login routes must resolve to one canonical PSZ player identity.
+- Decide entitlement rules independently for Steam PC purchase vs Google Play/App Store distribution; identity linking does not automatically transfer store ownership.
+
+Official references:
+- Valve — Steam User Authentication and Ownership / OpenID 2.0 and web authentication tickets: https://partner.steamgames.com/doc/features/auth
+- Apple — App Review Guidelines, section 4.8 Login Services: https://developer.apple.com/app-store/review/guidelines/
+
+**Verification status:** official docs establish browser OpenID and Apple's published login rule. No mobile OpenID callback, EOS Connect exchange, entitlement flow, or App Store review outcome has been tested.
