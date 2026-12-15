@@ -73,4 +73,4 @@ These checks do not contact Valve, a production database, or a deployed matchmak
 - Verify the Steam ticket identity expected by the actual game client and exercise the flow with a real Steam application ticket.
 - Integrate and test the backend protocol in the UE Dedicated Server. No UE or game-server runtime test has been performed.
 
-Do not mark official matchmaking or player admission as production-ready until these remaining tasks are complete.
+Do not mark official matchmaking or player admission as production-ready until allocator, capacity reservation, per-server key provisioning, private deployment, and UE Dedicated Server integration are complete.
