@@ -144,7 +144,7 @@ Alert on stale workers, dead-letter operations, expired leases, and sustained gr
 
 ## Rollback and failure handling
 
-If a release fails, stop the worker before replacing its files. Restore the previous immutable application release and adapter version, then start the service. Do not roll back already-applied schema migrations by deleting migration records or manually editing schema_migrations. Database schema rollback requires a separately reviewed forward-compatible migration plan.
+If a release fails, use the release-switch script with the previous immutable release ID; do not overwrite release files in place. Restore a previous provider adapter only through a separately reviewed adapter deployment procedure. Do not roll back already-applied schema migrations by deleting migration records or manually editing schema_migrations. Database schema rollback requires a separately reviewed forward-compatible migration plan.
 
 If a worker is killed unexpectedly, the operation lease expires and another worker can claim the operation. The provider adapter must use the operation ID as an idempotency/reconciliation key because the provider may have completed the side effect before the worker persisted its acknowledgement.
 
