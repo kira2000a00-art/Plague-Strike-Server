@@ -175,6 +175,27 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /**
+   * Authenticate the currently enrolled Dedicated Server process credential.
+   * Only the active digest for this instance can resolve a generation.
+   */
+  async authenticateAdmissionCredential(serverInstanceId: string, credential: string): Promise<number | null> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
+        typeof credential !== "string" || !/^pszproc_[A-Za-z0-9_-]{43}$/.test(credential)) {
+      return null;
+    }
+    const result = await this.pool.query<{ process_generation: string }>(
+      "SELECT process_generation FROM server_instances " +
+      "WHERE server_instance_id = $1::uuid AND admission_credential_hash = $2 " +
+      "AND status <> 'terminated'",
+      [serverInstanceId, hashToken(credential)],
+    );
+    const value = result.rows[0]?.process_generation;
+    if (value === undefined) return null;
+    const generation = Number(value);
+    return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
+  }
+
+  /**
    * Monotonic sequence numbers reject replay across API instances. Heartbeats
    * cannot change provisioned identity, region, build, port or capacity.
    */
