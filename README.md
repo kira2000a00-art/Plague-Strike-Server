@@ -25,11 +25,15 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/account-identity-linking.ts`: authenticated-session-bound, expiring, single-use Steam/EOS account-link challenge orchestration, including immutable provider binding.
 - `src/account-identity-link-http-handler.ts`: framework-neutral HTTP adapter requiring an authenticated session, CSRF validation, exact HTTPS Origin allowlisting, bounded JSON bodies, and an injected shared rate limiter.
 - `src/account-identity-link-http-handler.test.ts`: HTTP adapter tests for session-derived identity, origin/CSRF enforcement, rate limiting, provider restrictions, and challenge-bound Steam flow.
+- `src/postgres-account-link-rate-limiter.ts`: shared fixed-window PostgreSQL rate limiter with separate account and trusted-client scopes plus expiry cleanup.
+- `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
 - `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL identity linking, challenge consumption, and audit-event persistence.
 - `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, and audit atomicity.
 - `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
 - `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
 - `migrations/007_account_link_provider_binding.sql`: persists the selected provider on each challenge and invalidates pre-migration pending challenges.
+- `migrations/008_account_link_rate_limits.sql`: shared account/client rate-limit buckets.
+- `docs/architecture/012-account-link-rate-limiting.md`: rate-limit model, trusted client-key boundary, defaults, and cleanup requirements.
 - `docs/architecture/011-secure-account-identity-linking.md`: account-link trust boundaries, flow, and deployment limitations.
 - `src/postgres-player-account-identity-store.test.ts`: PostgreSQL integration coverage for linked and unlinked identities.
 - `migrations/005_account_platform_identities.sql`: unique provider-subject-to-account mapping constraints.
