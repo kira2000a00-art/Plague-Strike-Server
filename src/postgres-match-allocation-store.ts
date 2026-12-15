@@ -76,6 +76,31 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       await client.query("BEGIN");
       transactionOpen = true;
 
+      // A match ID is a one-server capability. Serialize all allocators for
+      // this match before taking account and server locks.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + matchId],
+      );
+      const existingMatch = await client.query(
+        "SELECT 1 FROM match_allocations WHERE match_id = $1 LIMIT 1",
+        [matchId],
+      );
+      if (existingMatch.rowCount !== 0) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+      const expiry = await client.query<{ expiry_future: boolean }>(
+        "SELECT to_timestamp($1) > clock_timestamp() AS expiry_future",
+        [expiresAtSeconds],
+      );
+      if (expiry.rows[0]?.expiry_future !== true) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
       // Stable ordering prevents deadlocks when matches overlap account sets.
       for (const accountId of [...accountIds].sort()) {
         await client.query(
@@ -164,8 +189,24 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       await client.query("BEGIN");
       transactionOpen = true;
 
-      // Stable lock order: account first, then server. Concurrent requests for
-      // one account or one server cannot over-allocate either resource.
+      // Lock match before account/server so every player in one match is
+      // constrained to the same Dedicated Server.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + command.matchId],
+      );
+      const existingMatch = await client.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM match_allocations WHERE match_id = $1 LIMIT 1",
+        [command.matchId],
+      );
+      if (existingMatch.rows[0] &&
+          existingMatch.rows[0].server_instance_id !== command.serverInstanceId) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      // Stable lock order: account first, then server.
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         [command.accountId],
