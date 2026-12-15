@@ -38,6 +38,16 @@ test(
         "utf8",
       );
       await pool.query(nonceMigration);
+      const allocationMigration = await readFile(
+        new URL("../migrations/004_match_allocations.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(allocationMigration);
+      const serverMigration = await readFile(
+        new URL("../migrations/014_dedicated_server_registry.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(serverMigration);
       const idempotencyMigration = await readFile(
         new URL("../migrations/015_idempotent_reservation_issuance.sql", import.meta.url),
         "utf8",
@@ -66,6 +76,23 @@ test(
         );
       });
       const now = Math.floor(Date.now() / 1000);
+      const reservationServerId = randomUUID();
+      const concurrentServerId = randomUUID();
+      const clearTokenServerId = randomUUID();
+      for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId].entries()) {
+        await pool.query(
+          "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+          "VALUES ($1, $2, 'europe', 'test-build', $3, 16, 'allocated', 1, clock_timestamp(), $4)",
+          [serverInstanceId, "admission-test-server-" + index, 27015 + index, String(index + 1).padStart(64, "0")],
+        );
+      }
+      async function seedAllocation(allocationRequestId: string, accountId: string, matchId: string, serverInstanceId: string) {
+        await pool.query(
+          "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          [allocationRequestId, accountId, matchId, serverInstanceId, now + 120],
+        );
+      }
 
       await t.test("reservation creation is protected by a unique allocation request ID", async () => {
         const command = {
@@ -73,10 +100,11 @@ test(
           allocationRequestId: "allocator-request-1",
           accountId: "psz-account-allocation",
           matchId: "match-allocation",
-          serverInstanceId: "PS-ALLOC-1",
+          serverInstanceId: reservationServerId,
           expiresAtSeconds: now + 120,
         };
         const fingerprint = "a".repeat(64);
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
         const first = await store.createOrGetReservation(command, fingerprint, "protected-grant-one");
         assert.deepEqual(first, { status: "created" });
         const retry = await store.createOrGetReservation({
@@ -103,9 +131,10 @@ test(
           allocationRequestId: "allocator-request-concurrent-1",
           accountId: "psz-account-concurrent",
           matchId: "match-concurrent",
-          serverInstanceId: "PS-CONCURRENT-1",
+          serverInstanceId: concurrentServerId,
           expiresAtSeconds: now + 120,
         };
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
         const attempts = await Promise.all([
           store.createOrGetReservation(command, "c".repeat(64), "first-protected-envelope"),
           store.createOrGetReservation({
@@ -132,9 +161,10 @@ test(
           allocationRequestId: "allocator-request-clear-token",
           accountId: "psz-account-clear",
           matchId: "match-clear",
-          serverInstanceId: "PS-CLEAR-1",
+          serverInstanceId: clearTokenServerId,
           expiresAtSeconds: now + 120,
         };
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
         assert.deepEqual(
           await store.createOrGetReservation(command, "d".repeat(64), "encrypted-envelope"),
           { status: "created" },
