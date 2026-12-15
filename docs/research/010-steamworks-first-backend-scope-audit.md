@@ -936,3 +936,86 @@ The backend has meaningful cryptographic service authentication, trusted identit
 The highest-priority next security work is not to add a generic anti-cheat SDK blindly. It is to implement and test the UE 5.8 server-authoritative gameplay path, define a complete RPC/action registry, enforce action-specific server validation and rate/cost limits, and connect the existing admission/sanction boundaries to the actual Dedicated Server.
 
 Verification performed: direct backend source/tree inspection and review of the existing UE networking/admission research documents. No UE source was available in this repository; no client binary, Dedicated Server, anti-cheat product, packet capture or live deployment was tested. No gameplay anti-cheat capability is claimed as implemented.
+
+
+## 10. Cross-platform commerce, purchases and entitlement audit (2026-12-15)
+
+### A. Existing PSZ backend state
+
+Inspected the complete repository tree, all current migration names (001–014), `src/api-http-application.ts`, `src/postgres-api-runtime.ts`, `src/contracts.ts`, `src/reservation-issuer.ts` and `src/trusted-reservation-command.ts`.
+
+No purchase, payment, billing, receipt, store transaction, SKU catalog, entitlement, wallet, virtual-currency, inventory, battle-pass or refund module/table/route was found in the inspected backend repository. The API router currently exposes Steam authentication, session management, account linking and health endpoints. The canonical PSZ account is present and is a suitable future owner key, but there is no commerce implementation connected to it.
+
+**Status:** no purchase verification, item grant, cross-store inventory, refund reversal or paid-content entitlement is implemented in this repository. This is a repository-scope finding; it does not rule out uninspected external systems.
+
+### B. Store rules and provider responsibilities
+
+Official provider documentation reviewed on 2026-12-15:
+
+- **Steam:** for in-game purchases made by Steam customers, Steamworks requires the Microtransaction API so customers purchase through Steam Wallet. The documented flow is server-created unique 64-bit Order ID, `InitTxn`, authorization callback, server-side `FinalizeTxn`, then regular `GetReport` reconciliation. Steam says grant items only after successful finalization. Reversed/refunded/chargeback statuses must be handled, and its fraud guidance recommends restricting trade/gifting of newly purchased items for at least 72 hours and reconciling transaction status at least daily. Sources: https://partner.steamgames.com/doc/features/microtransactions and https://partner.steamgames.com/doc/features/microtransactions/implementation
+- **Apple App Store:** digital goods/features/currency/subscriptions consumed in the app generally require Apple In-App Purchase, subject to the specific guideline exceptions and storefront rules. Apple explicitly allows multiplatform services to let users access content, subscriptions, features and even consumable items acquired on another platform, provided those items are also available as in-app purchases within the app. Purchased IAP currency must not expire. Paid randomized-item mechanics require odds disclosure before purchase. Source: https://developer.apple.com/app-store/review/guidelines/ (sections 3.1.1 and 3.1.3(b)).
+- **Google Play:** digital goods, virtual currency, subscriptions and in-app features in Play-distributed apps generally require Google Play Billing unless an applicable exception/program applies. In-app virtual currency must only be used within the app/game title for which it was purchased. Regional alternative-billing/external-offer programs have enrollment and program requirements; do not assume they apply globally. Paid randomized-item odds must be disclosed in advance. Source: https://support.google.com/googleplay/android-developer/answer/9858738
+- **Google purchase verification:** send the purchase token to the backend, treat it as a unique purchase identifier, verify it with Google Play Developer API, grant only for `PURCHASED` state, and acknowledge/consume from the trusted backend. Process RTDN notifications idempotently and query Google for the authoritative current state because RTDN is a change signal, not a complete purchase record. Sources: https://developer.android.com/google/play/billing/security and https://developer.android.com/google/play/billing/backend
+- **Apple purchase verification:** verify Apple-signed transaction data on the server using the App Store Server API / StoreKit signed transaction JWS and process App Store Server Notifications V2. Apple's legacy `verifyReceipt` endpoint is deprecated. Sources: https://developer.apple.com/documentation/storekit/transaction, https://developer.apple.com/documentation/appstoreserverapi and https://developer.apple.com/documentation/storekit/enabling-app-store-server-notifications
+- **EOS Ecom:** the Ecom interface is documented for monetization and ownership verification for the Epic Games Store. It is not a universal payment processor for Steam, Apple App Store and Google Play. If PSZ uses EOS Connect for identity, that does not make EOS Ecom the common cross-store commerce ledger. Sources: https://dev.epicgames.com/docs/epic-games-store/services/ecom/ecom-overview?lang=en-US and https://dev.epicgames.com/docs/web-api-ref/ecom-web-apis?lang=en-US
+
+Store policies and regional programs change. Re-check the current rules for each storefront/country before enabling purchase links or submitting the mobile apps; this audit is not legal advice or a guarantee of app review approval.
+
+### C. Recommended PSZ commerce architecture (proposal, not implemented)
+
+1. **PSZ canonical account owns the game inventory.** Use internal `account_id` as the owner of entitlements, currency ledger and cosmetic inventory. Never key the inventory only by SteamID, Apple ID, Google account, device ID or display name. A verified store transaction must be mapped to the authenticated PSZ account that initiated it.
+2. **Store providers process payment; PSZ backend authorizes grants.** Keep separate provider adapters for Steam Microtransactions, Apple App Store Server API/Notifications and Google Play Developer API/RTDN. A store's client callback is not sufficient authority to grant items.
+3. **One internal catalog, multiple store product mappings.** Give each PSZ product a stable internal product ID, product type, grant definition and version. Map it to the appropriate Steam item/price, Apple product ID and Google Play product ID. Store prices, tax, currency presentation and availability remain provider/storefront-specific; do not hardcode one global client price as the final charge.
+4. **Persist the purchase before external calls.** Create a pending PSZ order with a unique internal order ID and canonical account ID; then invoke the provider flow. Persist provider transaction identifiers and every state transition. Use provider-specific unique keys: Steam Order ID, Google purchase token, Apple transaction ID (and original transaction ID where subscription lineage matters). Enforce uniqueness and idempotency in PostgreSQL.
+5. **Verify, then grant atomically.** Validate provider signature/status on trusted backend, validate product/SKU, quantity, app/product/environment, currency/price where available, and account mapping. In one database transaction, record the verified provider transaction, append a ledger entry and grant the entitlement exactly once. Never accept client-supplied product grants, balance changes or ownership claims.
+6. **Handle asynchronous state changes.** Implement durable inbox/outbox or equivalent retryable notification processing for Steam GetReport reconciliation, Apple Server Notifications V2 and Google RTDN. Deduplicate notification IDs, tolerate retries/out-of-order delivery, fetch provider state where required, and reconcile periodically.
+7. **Model reversals explicitly.** Refunds, chargebacks, revoked purchases and subscription expiration must create audited compensating ledger entries or entitlement revocations. Do not delete the original transaction or rewrite history. Define what happens if purchased currency was already spent; avoid allowing negative balances or silent loss of unrelated earned items.
+8. **Keep purchase and gameplay inventory separate.** The commerce ledger records money/store events and grants. The gameplay inventory records owned cosmetic/equipment entitlements and their current state. A cosmetic unlock is an entitlement, not a client-side editable item row.
+9. **No paid gameplay advantage.** For PSZ's competitive tactical shooter direction, keep paid content cosmetic or otherwise non-competitive. Battle Pass rewards should not alter weapon damage, movement, hitboxes, health or competitive matchmaking.
+10. **Avoid paid random loot boxes at launch.** If randomized paid rewards are ever considered, implement probability disclosure and all applicable country/store restrictions before sale. A deterministic cosmetic store and transparent Battle Pass are simpler to audit.
+11. **Delay player-to-player trading/gifting.** Steam's guidance highlights fraud and recommends a 72-hour hold for newly purchased tradable goods. If PSZ later permits trading, implement trade locks, account-age/risk controls, immutable transfer history and refund clawback rules first. Initial launch should avoid tradable premium currency and player-to-player resale.
+12. **No client secrets.** Steam Publisher API keys, Apple private API keys, Google service-account credentials, webhook secrets and PSZ signing keys remain server-side. Client sends a provider transaction token/identifier only; backend independently verifies it.
+
+### D. Important cross-platform policy/product decision
+
+A single PSZ account and shared cosmetic inventory is a sound target architecture, but **do not assume that every storefront license or purchase automatically transfers across PC, Android and iOS**.
+
+- Apple guideline 3.1.3(b) expressly permits access across platforms to qualifying content and consumable items acquired elsewhere when those items are also offered as IAP in the app.
+- Google Play requires Play Billing for in-app digital purchases unless a documented program/exception applies, and limits in-app virtual currency to the app/game title for which it was purchased. Confirm the exact product design and regional policy before treating platform-specific currency balances as fully interchangeable.
+- Steam purchases must use the Steam Microtransaction flow for Steam customers. A Steam purchase record is not an Apple or Google receipt, and neither mobile store's receipt proves a Steam Wallet transaction.
+
+Recommended launch policy: shared PSZ account identity and shared cosmetic entitlements after backend verification; each platform uses its required payment rail; SKU and transaction records preserve their originating store. Decide explicitly whether premium currency is platform-scoped or shared, and validate that decision against each store's current terms before implementing it. Do not sell one platform's app license as automatically unlocking another platform's paid app unless the storefront terms and product configuration have been confirmed.
+
+### E. Suggested minimum data model
+
+- `commerce_products`: stable internal product ID, type, active/version state, grant definition.
+- `commerce_store_products`: provider, app/package/product identifiers, storefront/region mapping, provider SKU.
+- `commerce_orders`: internal order ID, canonical account ID, provider, expected product/quantity, pending/terminal state, timestamps.
+- `commerce_provider_transactions`: provider transaction ID/token, order ID, environment, provider status, raw-payload digest/reference, verified time; unique provider transaction key.
+- `commerce_events`: append-only verified purchase/refund/chargeback/renewal/revocation event history with idempotency key.
+- `account_entitlements`: canonical account, product/entitlement, source transaction, grant/revoke status, effective period.
+- `account_currency_ledger`: append-only positive/negative entries with source transaction/reason and idempotency key; balance derived or transactionally maintained with reconciliation.
+- `provider_notification_inbox`: provider notification/event ID, payload digest, received/processed state, retry metadata.
+- `commerce_audit_events`: administrative catalog/grant/reversal changes with actor, reason and audit timestamp.
+
+This is a proposed logical model, not a claim that these tables already exist. Final schema should be driven by selected product types (one-time cosmetic, consumable currency, Battle Pass entitlement, subscription if any) and provider API constraints.
+
+### F. Required tests before enabling purchases
+
+- forged/invalid/expired provider token, wrong App ID/package/product/environment and account mismatch;
+- same transaction submitted repeatedly or concurrently; duplicate callbacks and duplicate notifications;
+- pending, canceled, declined, refunded, partial refund, chargeback, revoked and subscription-expired states;
+- provider outage, delayed callback, notification retry/out-of-order arrival and periodic reconciliation;
+- transaction verified but database grant fails; database commits but provider acknowledgement fails; safe recovery without double-grant;
+- one purchase attempted against two PSZ accounts; one account linked to multiple platforms; account recovery/linking and deletion lifecycle;
+- currency ledger concurrency, insufficient balance, integer precision, currency conversion and no client-authoritative balance changes;
+- platform-specific SKU mapping, regional price display, cross-platform entitlement access and store-policy review;
+- refund after currency spend or item transfer; trade lock and clawback behavior if trading is ever enabled.
+
+### G. Verification status and conclusion
+
+Direct repository tree, migration list, router, runtime composition, contracts and relevant account/admission modules were inspected. No commerce-related table, route, provider adapter, purchase verifier, entitlement grant or inventory ledger was found. Official Steam, Apple, Google and Epic documentation was reviewed.
+
+No payment provider was configured or contacted. No purchase was made, no money moved, no entitlement granted/revoked, no mobile app review was submitted, and no payment integration test was run. The architecture above is a researched proposal only.
+
+**Conclusion:** retain the PSZ canonical account model, but build commerce as a separate provider-verified subsystem. Steam, Apple and Google each confirm their own transaction; PSZ backend owns the unified account-level entitlement ledger and applies grants only after trusted verification. EOS Ecom is not the cross-store solution.
