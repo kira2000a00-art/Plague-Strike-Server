@@ -24,6 +24,7 @@ export interface AdmissionGrantClaims {
   exp: number;
   match_id: string;
   server_instance_id: string;
+  server_process_generation: number;
   reservation_id: string;
   identity_provider: AdmissionIdentityProvider;
   identity_subject: string;
@@ -69,6 +70,7 @@ export interface ConsumeGrantCommand {
   accountId: string;
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
   reservationId: string;
   grantExpiresAtSeconds: number;
   nowSeconds: number;
@@ -139,6 +141,7 @@ export function parseAdmissionGrantClaims(value: unknown): AdmissionGrantClaims 
     !isUnixSeconds(value.exp) ||
     !isBoundedString(value.match_id) ||
     !isBoundedString(value.server_instance_id) ||
+    !Number.isSafeInteger(value.server_process_generation) || (value.server_process_generation as number) < 1 ||
     !isBoundedString(value.reservation_id) ||
     typeof provider !== "string" || !PROVIDERS.has(provider as AdmissionIdentityProvider) ||
     !isBoundedString(value.identity_subject) ||
@@ -156,6 +159,7 @@ export function parseAdmissionGrantClaims(value: unknown): AdmissionGrantClaims 
     exp: value.exp,
     match_id: value.match_id,
     server_instance_id: value.server_instance_id,
+    server_process_generation: value.server_process_generation as number,
     reservation_id: value.reservation_id,
     identity_provider: provider as AdmissionIdentityProvider,
     identity_subject: value.identity_subject,
@@ -235,6 +239,7 @@ export function createAdmissionService(dependencies: {
           accountId: claims.sub,
           matchId: claims.match_id,
           serverInstanceId: claims.server_instance_id,
+          serverProcessGeneration: claims.server_process_generation,
           reservationId: claims.reservation_id,
           grantExpiresAtSeconds: claims.exp,
           nowSeconds,
