@@ -30,7 +30,7 @@ async function loadProviderAdapter(modulePath: string, signal: AbortSignal): Pro
 export function installProviderWorkerShutdownHandlers(
   controller: AbortController,
   writeLog: (entry: Record<string, string>) => void = entry =>
-    process.stdout.write(JSON.stringify(entry) + "\\n"),
+    process.stdout.write(JSON.stringify(entry) + String.fromCharCode(10)),
 ): () => void {
   const onSignal = (signal: string) => {
     if (controller.signal.aborted) return;
@@ -92,7 +92,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     process.stderr.write(JSON.stringify({
       event: "provider_worker_startup_failed",
       errorCode: "startup_failed",
-    }) + "\\n");
+    }) + String.fromCharCode(10));
     process.exitCode = 1;
   });
 }
