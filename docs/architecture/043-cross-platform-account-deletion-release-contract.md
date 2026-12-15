@@ -21,13 +21,14 @@ Apple App Review Guideline 5.1.1(v) requires apps that support account creation 
 
 Apple's current FAQ is stricter than an email-only support flow: apps outside highly regulated industries should not require users to send an email, make a phone call, or use chat support to complete deletion. Therefore the current PSZ mailto-based page is not a sufficient iOS deletion flow. The iOS client needs an authenticated deletion flow or a direct web completion path that meets Apple's guidance.
 
-For Sign in with Apple, securely retain the authorization credentials needed for future revocation and use Apple's server-side revocation endpoint as part of deletion. Apple's TN3194 says to securely send the identity token and authorization code to the app server, exchange the single-use authorization code at `/auth/token` (valid for five minutes), and securely store the returned refresh token. The `/auth/revoke` endpoint requires a valid refresh token or access token and a server-generated client-secret JWT. The current PSZ `/v1/auth/apple` contract accepts only `challengeId` and `idToken`; it does not exchange the authorization code or persist an Apple refresh token. This is a release blocker for programmatic revocation if Sign in with Apple is used. If no valid refresh token, access token or authorization code is available at deletion time, Apple still requires the account deletion request to be fulfilled and documents a manual-revocation fallback.
+For Sign in with Apple, securely retain the authorization credentials needed for future revocation and use Apple's server-side revocation endpoint as part of deletion. Apple's TN3194 says to securely send the identity token and authorization code to the app server, exchange the single-use authorization code at `/auth/token` (valid for five minutes), and securely store the returned refresh token. The `/auth/revoke` endpoint requires a valid refresh token or access token and a server-generated client-secret JWT. The current PSZ `/v1/auth/apple` contract accepts only `challengeId` and `idToken`; it does not exchange the authorization code or persist an Apple refresh token. This is a release blocker for programmatic revocation if Sign in with Apple is used. If no valid refresh token, access token or authorization code is available at deletion time, Apple still requires the account deletion request to be fulfilled and documents a manual-revocation fallback. Apple also documents server-to-server notifications for account changes, including `consent-revoked` and `account-deleted`; register and validate this endpoint so PSZ can reconcile provider-side revocation and account changes. Native iOS should also observe `credentialRevokedNotification` and check `getCredentialState(forUserID:)`.
 
 Official sources:
 - App Review Guideline 5.1.1(v): https://developer.apple.com/app-store/review/guidelines/
 - Apple’s detailed 5.1.1(v) account-deletion FAQ: https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion
 - Apple Human Interface Guidelines — Managing accounts: https://developer.apple.com/design/human-interface-guidelines/managing-accounts
 - Apple Technical Note TN3194 — Handling account deletions and revoking tokens for Sign in with Apple: https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple
+- Apple server-to-server notifications: https://developer.apple.com/documentation/signinwithapple/processing-changes-for-sign-in-with-apple-accounts
 
 ### Google Play
 
@@ -92,7 +93,7 @@ The following are not implemented and must remain marked as outstanding until ve
 1. Final data inventory and retention matrix approved for all account-related tables and external processors; the Privacy Policy accurately discloses any stored provider refresh tokens, their purpose, protection, retention and deletion.
 2. Authenticated backend deletion-request endpoint and durable deletion workflow.
 3. Fresh-authentication / confirmation contract and replay protection.
-4. Apple authorization-code exchange and encrypted refresh-token storage during login, followed by token revocation during account deletion.
+4. Apple authorization-code exchange and encrypted refresh-token storage during login; server-side token revocation during account deletion; and validated Apple server-to-server notifications for consent revocation/account deletion.
 5. UE 5.8 PC, iOS and Android account-settings entry points.
 6. Public external request path tested from a signed-out browser and from an uninstalled-app scenario.
 7. Tests for duplicate requests, provider outage, partial processor failure, retries, account-linking races, session revocation and retained records.
