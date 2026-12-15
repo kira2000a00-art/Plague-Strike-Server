@@ -50,3 +50,37 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Back up and restore the disposable PostgreSQL 16 CI database
+        env:
+          PGPASSWORD: psz_test_password
+          BACKUP_DIR: ${{ runner.temp }}/psz-backups
+        run: |
+          mkdir -p "$BACKUP_DIR"
+          docker run --rm --network host \
+            -e DATABASE_URL='postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_test' \
+            -e BACKUP_DIR=/backup \
+            -e PGPASSWORD=psz_test_password \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -v "$BACKUP_DIR:/backup" \
+            -w /workspace \
+            postgres:16 bash -euo pipefail -c '
+              pg_dump --version
+              pg_restore --version
+              bash scripts/backup-postgres.sh
+              backup_file="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name "psz-*.dump" -print -quit)"
+              test -n "$backup_file"
+              (cd "$BACKUP_DIR" && sha256sum -c "$(basename "$backup_file").sha256")
+              pg_restore --list "$backup_file" >/dev/null
+
+              createdb --host 127.0.0.1 --port 5432 --username psz_test --template template0 psz_restore_test
+              restore_url="postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_restore_test"
+              pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+                --dbname="$restore_url" "$backup_file"
+
+              restored_migrations="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
+                --command="SELECT count(*) FROM public.schema_migrations")"
+              test "$restored_migrations" = "13"
+              psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
+              echo "Backup archive restored and verified in disposable database."
+            '
