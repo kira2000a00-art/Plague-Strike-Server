@@ -112,8 +112,33 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       status: "accepted", serverInstanceId, serverStatus: "draining",
     });
 
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+      "VALUES ('registry-live-allocation', 'registry-account', 'registry-match', $1, to_timestamp($2))",
+      [serverInstanceId, now + 120],
+    );
+    await pool.query(
+      "INSERT INTO admission_reservations (reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+      "VALUES ('registry-live-reservation', 'registry-live-allocation', 'registry-account', 'registry-match', $1, to_timestamp($2))",
+      [serverInstanceId, now + 120],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use");
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE allocation_request_id = 'registry-live-allocation'",
+    );
+    await pool.query(
+      "UPDATE admission_reservations SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE reservation_id = 'registry-live-reservation'",
+    );
     assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
     assert.equal(await registry.markTerminated(serverInstanceId), "terminated");
+    const lifecycleRows = await pool.query<{ allocation_status: string; reservation_status: string }>(
+      "SELECT allocation.status AS allocation_status, reservation.status AS reservation_status " +
+      "FROM match_allocations AS allocation INNER JOIN admission_reservations AS reservation " +
+      "ON reservation.allocation_request_id = allocation.allocation_request_id " +
+      "WHERE allocation.allocation_request_id = 'registry-live-allocation'",
+    );
+    assert.deepEqual(lifecycleRows.rows[0], { allocation_status: "expired", reservation_status: "expired" });
     assert.deepEqual(
       await registry.heartbeat(provisioned.heartbeatToken, {
         sequence: 7, status: "ready", currentPlayers: 0,
