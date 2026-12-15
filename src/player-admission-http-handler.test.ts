@@ -28,7 +28,7 @@ function makeHandler(overrides: Record<string, unknown> = {}) {
       },
     },
     allocations: {
-      findActiveAllocation: async (accountId: string) => {
+      findActiveAllocationWithBuild: async (accountId: string) => {
         calls.push("allocation:" + accountId);
         return allocation;
       },
@@ -137,7 +137,7 @@ test("fails closed when no linked Steam identity or active allocation exists", a
   });
   assert.equal((await identityHandler(request())).status, 409);
   const { handler: allocationHandler } = makeHandler({
-    allocations: { findActiveAllocation: async () => null },
+    allocations: { findActiveAllocationWithBuild: async () => null },
   });
   assert.equal((await allocationHandler(request())).status, 409);
 });
