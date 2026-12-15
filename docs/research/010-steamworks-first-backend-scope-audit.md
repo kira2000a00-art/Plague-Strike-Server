@@ -4176,3 +4176,298 @@ All routes require canonical-account authorization, reauthentication for sensiti
 - OWASP — Logging Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
 
 Section status: research/design only; no runtime feature or compliance claim.
+
+
+---
+
+## Section 26 — Infrastructure Security, DDoS Resilience, Secrets, Database Protection & Disaster Recovery
+
+### 26.1 Scope and status
+
+This section reviews the current backend repository and defines a target infrastructure-security model for PSZ's web/API control plane, PostgreSQL, official Linux Dedicated Servers, community servers, CI/CD and hosting-provider boundary.
+
+It does not select a hosting vendor, certify DDoS capacity, establish production availability, or claim a production deployment exists.
+
+Status labels:
+- **Observed** — confirmed in repository source/configuration/docs.
+- **Proposed** — target design only.
+- **Unverified** — requires production configuration, provider confirmation, load testing or incident exercise.
+
+### 26.2 Current repository inspection — confirmed state
+
+Observed:
+- Backend is a Node.js HTTP API with PostgreSQL. `src/server.ts` creates a PostgreSQL pool, verifies database connectivity before listening, creates the runtime and closes the HTTP server/pool on SIGINT/SIGTERM.
+- `src/node-api-server.ts` uses Node's HTTP server; its documentation explicitly says TLS terminates at the hosting layer. It bounds request body size (default 64 KiB, configurable only within 1 KiB–1 MiB), header size (16 KiB), validates request target and derives client identity through an injected trusted-proxy resolver.
+- `src/trusted-proxy-client-key.ts` trusts forwarding headers only when the direct TCP peer matches an exact configured proxy IP. It walks the X-Forwarded-For chain from right to left, rejects malformed/overlong chains and supports at most 16 entries. CIDR ranges are intentionally unsupported.
+- `src/server-config.ts` requires explicit database URL/SSL choice, exact HTTPS public/allowed origins, trusted proxy addresses, Steam Publisher API key/AppID, session/CSRF/rate-limit secrets and a bounded PostgreSQL pool size. Secret fields have a minimum byte/character length check; this is not a secret vault or rotation system.
+- `src/postgres-steam-auth-rate-limiter.ts` applies a shared PostgreSQL fixed-window limiter to unauthenticated Steam login, default 20 requests per client per 60 seconds, with a keyed hash of the trusted client key.
+- `src/postgres-session-rate-limiter.ts` applies account/client limits to session extend/rotate/revoke. Other rate-limit modules exist for account linking and service requests.
+- `src/postgres-service-request-nonce-store.ts` and service request authentication provide nonce replay protection for authenticated service-to-service requests.
+- `.github/workflows/ci.yml` grants `contents: read`, runs typecheck/build/tests and a disposable PostgreSQL 16 backup/restore test. It does not deploy the game or backend.
+- The CI workflow references `actions/checkout@v7` and `actions/setup-node@v7` by mutable major-version tags, not immutable full commit SHAs.
+- `scripts/backup-postgres.sh` creates a custom-format logical dump, uses restrictive umask, a temporary file/lock, validates the archive listing and writes a SHA-256 checksum. It does not encrypt, upload, schedule, retain off-host copies or archive WAL.
+- `docs/architecture/025-postgres-backup-and-restore.md` explicitly says this is not a complete disaster-recovery system and requires off-host encrypted storage, a retention policy, RPO/RTO decisions and periodic isolated restore drills.
+- No production database, deployed reverse proxy, firewall policy, DDoS service, monitoring/on-call integration, secret manager, production backup destination, WAL archive, standby database, production incident exercise or live dedicated-server fleet is configured in this repository.
+
+### 26.3 Threat model and trust boundaries
+
+Protect these assets:
+1. Canonical PSZ accounts and platform identity links.
+2. Session signing/binding secrets, CSRF secrets, Steam Publisher API key and future provider credentials.
+3. PostgreSQL account, match, reservation, sanctions, commerce and moderation data.
+4. Reservation/admission grants, server registry credentials and heartbeat identities.
+5. Game-server process integrity, match availability and player traffic.
+6. Build artifacts, signing/provenance metadata and deployment credentials.
+7. Backup archives, WAL archives and recovery keys.
+
+Trust zones:
+- Public Internet / clients — untrusted.
+- Edge DDoS/WAF/reverse proxy — trusted only when origin access is restricted to the verified edge and proxy identity chain is configured correctly.
+- PSZ API — public control plane, separately protected from game UDP.
+- PostgreSQL — private data plane, never publicly reachable.
+- Official Dedicated Server — trusted only after cryptographic enrollment and per-server authorization; a process or IP address alone is not proof.
+- Community Dedicated Server — independently operated and not trusted with PSZ global credentials.
+- CI runner/build system — temporary privileged environment; must not receive production secrets for untrusted pull requests.
+- Hosting provider control plane — external administrative trust boundary; provider credentials must be narrowly scoped.
+
+Compromise of a community server must not expose the PSZ database, global signing keys, Steam Publisher key, other servers' credentials or global moderation controls.
+
+### 26.4 DDoS and network protection
+
+Separate the two traffic planes:
+- **Control plane:** HTTPS API, account login, reservation, server registration, web administration.
+- **Gameplay plane:** UE dedicated-server UDP traffic and any explicitly selected relay/transport.
+
+Do not assume a web CDN/WAF automatically protects arbitrary game UDP. Select a network mitigation service that explicitly supports the chosen UDP protocol, destination ports, packet rates, origin concealment and actual hosting topology.
+
+Proposed layers:
+1. Upstream/provider network DDoS mitigation before traffic reaches the origin.
+2. Network firewall/security groups with default-deny inbound rules.
+3. Public HTTPS API behind a supported L7 reverse proxy/WAF, with origin restricted to that proxy.
+4. Application-level request limits, concurrency bounds, body/header/timeouts and cheap validation before expensive work.
+5. Separate database network, no public database port.
+6. Per-match/per-server capacity limits and admission authorization on the game server.
+7. Monitoring for packet rate, bandwidth, connection count, CPU, memory, socket pressure, DB pool saturation and queue depth.
+8. Runbooks for attack declaration, provider escalation, traffic scrubbing, temporary feature degradation and recovery.
+
+For game UDP, evaluate a provider that can proxy or scrub UDP while preserving the game's transport semantics and required client identity/latency. Test with real UE Dedicated Server traffic, not only synthetic HTTP traffic.
+
+Cloudflare Spectrum documentation describes L3/L4 protection for TCP/UDP applications and origin-IP concealment, but custom TCP/UDP applications require an Enterprise plan and paid add-on according to its current product documentation. Magic Transit is a different network-prefix product with its own prerequisites and pricing. These are research candidates, not a PSZ selection or assumed affordable solution. A web-only Cloudflare proxy is not evidence that UE game UDP is protected.
+
+Origin protection is mandatory if a proxy/scrubbing provider is used:
+- Restrict origin ingress to the provider's documented source ranges or private tunnel.
+- Replace/rotate exposed origin addresses after migration where possible.
+- Reject direct-origin traffic.
+- Trust forwarded client identity only from the exact proxy chain.
+- Keep management/admin endpoints private or separately authenticated.
+- Revalidate provider IP ranges and firewall rules as part of operational change control.
+
+### 26.5 API and resource-exhaustion controls
+
+Current code already has body/header bounds, explicit proxy identity, and selected rate limits. Production target should extend protection to every expensive or abuse-sensitive route:
+- Independent limits by trusted client IP, canonical account, session, provider identity, endpoint and global service budget where applicable.
+- Use token-bucket or sliding-window controls for burst tolerance; review current fixed-window boundaries for burst behavior.
+- Separate authentication attempts from per-account abuse controls to avoid an attacker locking a victim out by exhausting a single account-only quota.
+- Bound concurrent requests, database pool waiters, outbound Valve/provider calls, request timeouts and response sizes.
+- Apply circuit breakers and bounded retries to external dependencies; never retry unboundedly.
+- Reject malformed/oversized input before cryptographic, database or third-party work where possible.
+- Make expensive actions asynchronous and quota-controlled.
+- Protect health/readiness endpoints from becoming an information leak or expensive DB probe.
+- Use generic public errors; detailed diagnostics stay in restricted logs.
+- Keep graceful degradation: if analytics, community directory or nonessential dashboard functions fail, do not take down active gameplay or core authentication.
+- Fail closed for new official admissions when reservation, sanction or identity authority cannot be verified; do not convert to player-hosted/P2P fallback.
+
+OWASP's DoS guidance recommends inventorying resource exhaustion and single points of failure, applying cheap validation first, rate limits, timeouts, resource caps and graceful degradation. Rate limiting must be tuned from real traffic baselines rather than copied blindly.
+
+### 26.6 Firewall and service exposure policy
+
+Proposed baseline:
+- PostgreSQL listens only on private network interfaces; security group allows only backend/API and approved backup/maintenance paths.
+- Backend API exposes HTTPS through the selected edge; direct origin ingress is denied.
+- Official DS exposes only the exact game transport ports required by the selected UE/relay topology, plus explicitly required Steam query/game-server ports if used.
+- DS management/heartbeat/control traffic uses outbound authenticated HTTPS where possible; no public SSH, RCON or arbitrary management port for community administration.
+- SSH/administrative access is private, key-based, MFA-protected and audited; no shared administrator account.
+- Metrics, traces, database admin tools and provider consoles are not public.
+- Egress is restricted where operationally feasible; service processes should not have unrestricted access to cloud metadata, arbitrary internal networks or arbitrary external destinations.
+- Separate production, staging and development credentials, networks, databases and cloud projects/accounts where feasible.
+- Community server owner credentials are scoped to one community server; no cloud provider API key is distributed to game servers.
+
+Exact port lists cannot be finalized until UE transport, Steam Game Server API, EOS session topology and hosting provider are selected and tested.
+
+### 26.7 Secret and key management
+
+Classify secrets:
+- High impact: database superuser/owner credentials, cloud account credentials, deployment credentials, global signing keys, Steam Publisher Web API key.
+- Service secrets: HMAC service authentication keys, heartbeat tokens, per-server private keys, session binding pepper, CSRF secret, rate-limit peppers.
+- Public identifiers: Steam AppID, EOS Product/Sandbox/Deployment IDs and public certificates where designed to be public. These are not substitutes for secrets.
+
+Requirements:
+- Store production secrets in a dedicated secret manager or provider-native secret store; do not store them in Git, client binaries, game config files, container images, logs, issue trackers or screenshots.
+- Use workload identity/OIDC for CI-to-cloud authentication where supported instead of long-lived cloud keys.
+- Scope secrets to one service, environment and purpose; no shared master credential across backend, DS and community servers.
+- Prefer asymmetric per-server credentials so one server compromise does not expose a fleet-wide shared secret.
+- Keep private keys non-exportable where supported; otherwise encrypt at rest and restrict operator access.
+- Rotate credentials with overlap windows and explicit revocation; record key ID, creation, owner, scope, rotation and revocation metadata, never the secret itself.
+- Maintain an emergency rotation runbook for Steam Publisher key, database credentials, service HMAC keys, session/CSRF secrets, provider API keys and DS credentials.
+- Rotation of session binding/CSRF secrets must account for active sessions and fail-safe invalidation behavior.
+- Never put production secrets in pull_request workflows or fork-originated code execution.
+- Review access quarterly and after role changes/incidents.
+
+### 26.8 PostgreSQL hardening
+
+Production target:
+- Private networking and TLS with certificate verification; current config supports SSL and rejects unauthorized certificates when enabled, but deployment must set and verify it.
+- Dedicated least-privilege runtime role, separate migration role and separate backup role.
+- Runtime role should not be superuser, database owner or able to create roles/extensions unless strictly required.
+- Restrict database privileges per schema/table and use parameterized queries (current code uses parameterized SQL in inspected paths).
+- Require strong unique credentials and rotate them; prefer managed identity/certificate authentication if provider supports it.
+- Encrypt storage and backups; protect encryption keys separately from backup objects.
+- Enable provider/database audit logging for privileged operations and connection failures, with redaction and retention controls.
+- Monitor connection count, slow queries, locks, replication/WAL lag, storage growth, backup age, restore failures and privilege changes.
+- Keep PostgreSQL patched on a supported major release; test major upgrades in staging.
+- Use connection pool limits and query timeouts; do not let an API flood exhaust DB connections.
+- Separate read-only analytics/reporting access from write-capable application roles.
+- Restrict production data access to named operators with MFA, approval and audit trail.
+
+### 26.9 Backup, restore, RPO and RTO
+
+Observed backup implementation is a useful logical-dump foundation and CI restore smoke test, not production disaster recovery.
+
+Proposed production strategy:
+- Encrypted off-host backups in a separate account/failure domain from the primary database.
+- Immutable/object-lock or version-protected retention where the selected provider supports it.
+- Continuous WAL archiving/PITR if the approved RPO requires recovery closer than the scheduled logical dump interval.
+- Periodic base backup plus verified continuous WAL chain; monitor archive lag and missing segments.
+- Backup cluster-global roles, grants, extension requirements, schema migration history and operational configuration separately.
+- Keep encryption key recovery procedures independent of the primary account.
+- Test restoration into an isolated environment, run migrations/application consistency checks, validate account/identity/session/admission relations, and record duration.
+- Conduct a documented failover/cutover drill before launch and on a defined cadence.
+- A backup is not considered recoverable until a restore has succeeded and application-level checks have passed.
+
+RPO and RTO are product/business decisions, not values to invent:
+- RPO = maximum acceptable data loss measured in time.
+- RTO = maximum acceptable time to restore service.
+- Set different targets for account/identity/commerce data, match telemetry, community directory snapshots and ephemeral server heartbeats.
+- If a target is not met by the chosen backup method, change the method or explicitly accept the risk.
+
+PostgreSQL documents SQL dumps, file-system backups and continuous archiving/PITR as distinct methods. A logical `pg_dump` alone cannot replay WAL and provide PITR.
+
+### 26.10 Availability and failure isolation
+
+Required behavior:
+- Active match simulation remains on the DS even if PSZ web panel, analytics, community directory or nonessential API features fail.
+- New official match admission fails closed if identity, sanction, reservation or server allocation authority is unavailable.
+- An active match must not switch to P2P/listen-server when backend or relay fails.
+- A community server continues its own simulation during PSZ panel/control-plane outage; management actions queue or fail safely.
+- Database outage triggers bounded API failure, not infinite retry or unbounded queue growth.
+- Provider allocator outage prevents new match allocation; it does not corrupt existing match records or reassign an active match to an untrusted endpoint.
+- A failed region should be removed from new matchmaking; existing matches follow a documented drain/continue/terminate policy.
+- DNS, certificate expiry, edge proxy, secrets manager, email/support, Steam/EOS and cloud control plane are separate dependencies with their own outage behavior.
+- Avoid a single global Redis/cache/queue dependency unless its failure mode is explicitly handled; no cache is authorization authority for a security-critical decision.
+
+### 26.11 CI/CD and supply-chain controls
+
+Observed CI uses read-only repository contents permission and no production deploy step, but actions are referenced by major tags.
+
+Proposed controls:
+- Pin every third-party and GitHub Action to a verified full commit SHA; use Dependabot/Renovate or a controlled update process to maintain versions.
+- Set minimal per-job permissions; only grant write/deploy permissions to the exact job that needs them.
+- Use protected environments, required reviewers and deployment branch restrictions for production.
+- Use OIDC short-lived cloud credentials instead of static cloud secrets where possible.
+- Never run untrusted pull-request code with production secrets or privileged self-hosted runners.
+- Build immutable artifacts once; deploy/promote the same digest rather than rebuilding for production.
+- Generate SBOM and artifact provenance; scan dependencies, container images and infrastructure configuration.
+- Require signed release provenance and review for changes to workflows, Dockerfiles, migrations and deployment policies.
+- Separate code review from production deployment approval.
+- Protect default branch and release tags; require reviewed changes and prevent force-push.
+- CI success is not a production security assessment; add staging smoke, load, restore and deployment rollback tests.
+
+GitHub's own documentation supports requiring actions to be pinned to full-length commit SHAs because tags/branches are mutable references.
+
+### 26.12 Monitoring, alerting and incident response
+
+Create alerting for:
+- API availability/error rate, latency, 429/5xx rates and unusual auth failures.
+- Traffic/packet/bandwidth spikes, dropped packets, connection churn and provider mitigation events.
+- CPU, memory, disk, file descriptors, socket/conntrack exhaustion and process restarts.
+- PostgreSQL connection saturation, query latency, lock waits, replication/WAL lag and storage exhaustion.
+- Backup age, backup upload failures, checksum failures, WAL archive gaps and restore drill failures.
+- Unexpected privilege changes, new production credentials, secret access, key rotation failures and CI workflow modifications.
+- DS heartbeat loss, unexpected build/protocol, server identity collision and admission anomalies.
+- Certificate/DNS expiry, edge origin exposure and firewall drift.
+
+Incident playbook:
+1. Detect and classify severity; identify affected assets and trust boundary.
+2. Preserve relevant logs/evidence with restricted access and accurate timestamps.
+3. Contain: block abusive traffic at edge, revoke compromised credentials, isolate affected server/host, disable unsafe control-plane actions.
+4. Maintain safe service: continue unaffected active matches where authority and integrity remain sound; stop new admissions if security decisions cannot be verified.
+5. Eradicate root cause: patch, rotate secrets, rebuild from trusted artifact, remove persistence and verify provider access.
+6. Recover from known-good infrastructure/backup; validate database integrity and account/security state.
+7. Communicate with affected users/partners/regulators where required by law and policy.
+8. Conduct post-incident review, update threat model, tests and runbooks.
+
+Use NIST SP 800-61 Rev. 3 as the incident-response lifecycle reference; it supersedes Rev. 2 and integrates response into wider cybersecurity risk management.
+
+### 26.13 Required pre-launch tests
+
+- Direct-origin bypass blocked when edge proxy is enabled.
+- Spoofed X-Forwarded-For cannot alter rate-limit identity.
+- Proxy chain over 16 hops and malformed addresses fail closed.
+- HTTP body/header/slow-client/concurrency limits resist resource exhaustion.
+- Rate limits hold across multiple backend instances and tolerate legitimate bursts.
+- Database port unreachable from public Internet and community server networks.
+- Runtime DB role cannot create roles, alter ownership or read unrelated schemas.
+- Secret scanning prevents credentials from entering Git history, CI logs and artifacts.
+- Rotate and revoke each secret type without silently accepting revoked credentials.
+- DDoS provider protects the exact UE UDP topology; origin cannot be attacked directly.
+- UDP packet loss, latency, reordering and burst load do not break legitimate movement/gameplay or cause unsafe admission.
+- Backup encryption, off-host upload, immutability, checksum verification and restore all work.
+- PITR restores to a selected timestamp and passes application integrity checks.
+- Database compromise, cloud credential leak, DS compromise and community server compromise have separate containment procedures.
+- Active matches continue or terminate according to explicit policy during API/database/edge/allocator outages; no P2P fallback.
+- Incident tabletop exercise and actual technical recovery drill are recorded before launch.
+
+### 26.14 Decisions still open
+
+Do not mark these as selected:
+- Cloud/hosting provider and regions.
+- L3/L4 UDP DDoS provider and actual supported game transport.
+- API edge/WAF provider and private-origin method.
+- Managed PostgreSQL vs self-managed PostgreSQL.
+- Secret manager/KMS and key ownership.
+- Numeric RPO/RTO, backup frequency and retention.
+- PITR/WAL archiving and standby/failover architecture.
+- Firewall ports and network topology.
+- Monitoring/on-call provider and incident escalation.
+- Production CI/CD runner and artifact registry.
+- Whether community servers need any PSZ-operated management agent after Steam-native functionality is exhausted.
+
+### 26.15 Implementation sequence
+
+1. Freeze the production trust-boundary diagram and list all exposed ports/services.
+2. Select providers only after verifying actual UDP game traffic and price/contract requirements.
+3. Deploy API behind edge with private origin ingress; verify trusted proxy chain.
+4. Put PostgreSQL on private network with least-privilege roles and TLS.
+5. Move secrets to managed secret storage and implement rotation/revocation.
+6. Add infrastructure-wide rate limits, concurrency budgets and alerting.
+7. Establish encrypted off-host backups, WAL/PITR if needed, RPO/RTO and restore drills.
+8. Harden CI action pinning, environment approvals, OIDC and artifact provenance.
+9. Complete staging load/DDoS/failure-injection and incident exercises.
+10. Only then approve production launch.
+
+**Current status:** source audit and design only. No production DDoS provider, firewall, secret manager, managed DB, off-host backup, WAL archive, monitoring/on-call system, production deployment or recovery objective has been configured or verified.
+
+### Official references reviewed
+
+- OWASP Denial of Service Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html
+- OWASP Bot Management and Anti-Automation Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Bot_Management_and_Anti-Automation_Cheat_Sheet.html
+- Cloudflare Spectrum DDoS protection (TCP/UDP, origin protection): https://developers.cloudflare.com/spectrum/about/ddos-for-spectrum/
+- Cloudflare Spectrum product/plan limitations: https://developers.cloudflare.com/spectrum/
+- Cloudflare Magic Transit DDoS protection: https://developers.cloudflare.com/magic-transit/ddos/
+- PostgreSQL current Backup and Restore documentation: https://www.postgresql.org/docs/current/backup.html
+- PostgreSQL 16 Continuous Archiving and PITR: https://www.postgresql.org/docs/16/continuous-archiving.html
+- GitHub Actions security hardening: https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+- GitHub repository policy for requiring full-length action SHAs: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository
+- NIST SP 800-61 Rev. 3: https://csrc.nist.gov/pubs/sp/800/61/r3/final
+
+Section status: research/design only; no production infrastructure changes or attack simulation performed.
