@@ -62,6 +62,15 @@ test(
         tokenHash,
         accountId: "psz-account-1",
         sessionBindingHash: sessionHash,
+        provider: "eos",
+        providerSubject: "eos-subject-should-not-link",
+      }), { status: "challenge_invalid" });
+
+      assert.deepEqual(await store.completeLink({
+        challengeId,
+        tokenHash,
+        accountId: "psz-account-1",
+        sessionBindingHash: sessionHash,
         provider: "steam",
         providerSubject: "76561198000000001",
       }), { status: "linked" });
@@ -96,6 +105,7 @@ test(
         tokenHash: conflictTokenHash,
         accountId: "psz-account-2",
         sessionBindingHash: sessionHash,
+        provider: "steam",
         expiresAt: new Date(Date.now() + 60_000),
       });
 
