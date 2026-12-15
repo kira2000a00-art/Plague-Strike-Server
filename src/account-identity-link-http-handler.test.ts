@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import {
+  AccountLinkProofError,
   createAccountIdentityLinkingService,
   type AccountIdentityLinkStore,
 } from "./account-identity-linking.js";
@@ -342,4 +343,40 @@ test("unlink endpoints require authenticated session, CSRF for cookies, and map 
     "rate:start", "start:steam:" + session.accountId,
     "rate:finish", "finish:steam:" + session.accountId,
   ]);
+});
+
+
+test("HTTP handler distinguishes invalid provider proof from provider outage", async () => {
+  const handler = createAccountIdentityLinkHttpHandler({
+    service: {
+      async start() { throw new Error("not used"); },
+      async finish() { throw new AccountLinkProofError("invalid"); },
+      async startUnlink() { throw new Error("not used"); },
+      async finishUnlink() { throw new AccountLinkProofError("unavailable"); },
+    },
+    authenticate: async () => session,
+    verifyCsrf: async () => true,
+    rateLimit: { async consume() { return true; } },
+    allowedOrigins: ["https://game.example"],
+    enabledProviders: ["steam"],
+  });
+  const challengeId = "123e4567-e89b-42d3-a456-426614174000";
+  const body = {
+    provider: "steam",
+    challengeToken: "a".repeat(43),
+    platformProof: "fresh-provider-proof",
+  };
+  const link = await handler(post(
+    `/v1/account-links/challenges/${challengeId}/complete`,
+    body,
+  ));
+  assert.equal(link.status, 401);
+  assert.deepEqual(await link.json(), { error: "PLATFORM_PROOF_INVALID" });
+
+  const unlink = await handler(post(
+    `/v1/account-links/unlink-challenges/${challengeId}/complete`,
+    body,
+  ));
+  assert.equal(unlink.status, 503);
+  assert.deepEqual(await unlink.json(), { error: "PLATFORM_PROVIDER_UNAVAILABLE" });
 });
