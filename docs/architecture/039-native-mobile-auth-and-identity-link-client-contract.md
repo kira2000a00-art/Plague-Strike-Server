@@ -171,7 +171,7 @@ Response:
 
 The response intentionally omits provider subject identifiers (SteamID, Apple subject, Google subject). The account ID is always derived from the authenticated PSZ session. Responses are marked `Cache-Control: no-store`.
 
-Unlinking uses a separate short-lived, one-use, provider-bound challenge and fresh proof from the provider being removed. The server serializes link/unlink mutations per PSZ account, refuses removal of the last linked sign-in identity, and writes an `unlinked` audit event in the same PostgreSQL transaction as the deletion.
+Unlinking uses a separate short-lived, one-use, provider-bound challenge and fresh proof from the provider being removed. The server serializes link/unlink mutations per PSZ account and writes an `unlinked` audit event in the same PostgreSQL transaction as the deletion. The last-identity guard counts only currently configured sign-in providers (Steam, Apple and Google); a legacy EOS identity row is not treated as a usable login or recovery method.
 
 ### Start an unlink challenge
 
