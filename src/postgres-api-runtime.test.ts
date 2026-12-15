@@ -69,6 +69,33 @@ test("runtime rejects missing production secrets and non-HTTPS origins", async (
   await assert.rejects(() => createPostgresApiRuntime({ ...config(), publicOrigin: "http://api.example" }));
 });
 
+test("orchestrator routes stay disabled without the separate key pair", async () => {
+  const {
+    serverOrchestratorServiceKeyId: ignoredKeyId,
+    serverOrchestratorServiceSecret: ignoredSecret,
+    ...withoutOrchestrator
+  } = config();
+  void ignoredKeyId;
+  void ignoredSecret;
+  const runtime = await createPostgresApiRuntime(withoutOrchestrator);
+  const response = await runtime.application(new Request("https://api.example/internal/servers/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      providerServerId: "provider-server-disabled",
+      region: "europe",
+      buildId: "psz-0.1.0",
+      gamePort: 7777,
+      maxPlayers: 16,
+    }),
+  }));
+  assert.equal(response.status, 404);
+  await assert.rejects(() => createPostgresApiRuntime({
+    ...withoutOrchestrator,
+    serverOrchestratorServiceKeyId: "orchestrator-v1",
+  }));
+});
+
 test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
   const runtime = await createPostgresApiRuntime(config());
   const response = await runtime.application(new Request("https://api.example/internal/reservations", {
