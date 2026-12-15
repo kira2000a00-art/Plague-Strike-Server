@@ -41,7 +41,11 @@ function setup(options: { permissions?: string[] } = {}) {
       calls.push({ method: "provision", args: [command] });
       return { serverInstanceId: serverId, heartbeatToken: "pszsrv_" + "A".repeat(43), admissionCredential: "pszproc_" + "B".repeat(43), processGeneration: 1, status: "provisioning" as const };
     },
-    async rotateAdmissionCredential(id: string) {\n      calls.push({ method: "rotateAdmissionCredential", args: [id] });\n      return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 };\n    },\n    async markStale(options: unknown) {
+    async rotateAdmissionCredential(id: string) {
+      calls.push({ method: "rotateAdmissionCredential", args: [id] });
+      return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 };
+    },
+    async markStale(options: unknown) {
       calls.push({ method: "markStale", args: [options] });
       return 3;
     },
@@ -102,7 +106,9 @@ test("orchestrator registers a provider-created server and receives its heartbea
   const result = await response.json() as Record<string, unknown>;
   assert.equal(result.serverInstanceId, serverId);
   assert.equal(result.status, "provisioning");
-  assert.match(String(result.heartbeatToken), /^pszsrv_[A-Za-z0-9_-]{43}$/);\n  assert.match(String(result.admissionCredential), /^pszproc_[A-Za-z0-9_-]{43}$/);\n  assert.equal(result.processGeneration, 1);
+  assert.match(String(result.heartbeatToken), /^pszsrv_[A-Za-z0-9_-]{43}$/);
+  assert.match(String(result.admissionCredential), /^pszproc_[A-Za-z0-9_-]{43}$/);
+  assert.equal(result.processGeneration, 1);
   assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
 });
 
@@ -111,7 +117,10 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
   assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
-  const rotated = await handler(handlerRequest("/internal/servers/" + serverId + "/rotate-admission-credential"));\n  assert.equal(rotated.status, 200);\n  assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: "pszproc_" + "C".repeat(43) });\n  const drain = await handler(handlerRequest("/internal/servers/" + serverId + "/drain"));
+  const rotated = await handler(handlerRequest("/internal/servers/" + serverId + "/rotate-admission-credential"));
+  assert.equal(rotated.status, 200);
+  assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: "pszproc_" + "C".repeat(43) });
+  const drain = await handler(handlerRequest("/internal/servers/" + serverId + "/drain"));
   assert.equal(drain.status, 200);
   assert.deepEqual(await drain.json(), { status: "draining", serverInstanceId: serverId });
   const terminate = await handler(request("/internal/servers/" + serverId + "/terminate", {}));
@@ -157,7 +166,8 @@ test("orchestrator exposes worker liveness only through the authenticated mainte
     registry: {
       async provision() { throw new Error("not used"); },
       async markStale() { return 0; },
-      async markDraining() { return "draining" as const; },\n      async rotateAdmissionCredential(id: string) { return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 }; },
+      async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential(id: string) { return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 }; },
       async markTerminated() { return "still_in_use" as const; },
     },
     operations: {
@@ -246,7 +256,8 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
     registry: {
       async provision() { throw new Error("database detail"); },
       async markStale() { throw new Error("database detail"); },
-      async markDraining() { return "invalid_state"; },\n      async rotateAdmissionCredential() { return "terminated"; },
+      async markDraining() { return "invalid_state"; },
+      async rotateAdmissionCredential() { return "terminated"; },
       async markTerminated() { return "still_in_use"; },
     },
     operations: {
