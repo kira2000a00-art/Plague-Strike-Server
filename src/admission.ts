@@ -24,6 +24,7 @@ export interface AdmissionGrantClaims {
   exp: number;
   match_id: string;
   server_instance_id: string;
+  server_process_generation: number;
   reservation_id: string;
   identity_provider: AdmissionIdentityProvider;
   identity_subject: string;
@@ -41,6 +42,7 @@ export interface AuthenticatedPlayerIdentity {
 export interface AdmissionContext {
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
   identity: AuthenticatedPlayerIdentity;
 }
 
@@ -61,6 +63,7 @@ export type ConsumeGrantResult =
   | { status: "consumed" }
   | { status: "already_consumed" }
   | { status: "reservation_mismatch" }
+  | { status: "stale_process" }
   | { status: "reservation_expired" }
   | { status: "unavailable" };
 
@@ -69,6 +72,7 @@ export interface ConsumeGrantCommand {
   accountId: string;
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
   reservationId: string;
   grantExpiresAtSeconds: number;
   nowSeconds: number;
@@ -104,6 +108,7 @@ export type AdmissionDecision =
       | "identity_mismatch"
       | "wrong_match"
       | "wrong_server"
+      | "stale_server_process"
       | "reservation_already_used"
       | "reservation_mismatch"
       | "reservation_expired"
@@ -139,6 +144,7 @@ export function parseAdmissionGrantClaims(value: unknown): AdmissionGrantClaims 
     !isUnixSeconds(value.exp) ||
     !isBoundedString(value.match_id) ||
     !isBoundedString(value.server_instance_id) ||
+    !Number.isSafeInteger(value.server_process_generation) || (value.server_process_generation as number) < 1 ||
     !isBoundedString(value.reservation_id) ||
     typeof provider !== "string" || !PROVIDERS.has(provider as AdmissionIdentityProvider) ||
     !isBoundedString(value.identity_subject) ||
@@ -156,6 +162,7 @@ export function parseAdmissionGrantClaims(value: unknown): AdmissionGrantClaims 
     exp: value.exp,
     match_id: value.match_id,
     server_instance_id: value.server_instance_id,
+    server_process_generation: value.server_process_generation as number,
     reservation_id: value.reservation_id,
     identity_provider: provider as AdmissionIdentityProvider,
     identity_subject: value.identity_subject,
@@ -227,6 +234,9 @@ export function createAdmissionService(dependencies: {
       if (claims.server_instance_id !== context.serverInstanceId) {
         return { admitted: false, reason: "wrong_server" };
       }
+      if (claims.server_process_generation !== context.serverProcessGeneration) {
+        return { admitted: false, reason: "stale_server_process" };
+      }
 
       let consumed: ConsumeGrantResult;
       try {
@@ -235,6 +245,7 @@ export function createAdmissionService(dependencies: {
           accountId: claims.sub,
           matchId: claims.match_id,
           serverInstanceId: claims.server_instance_id,
+          serverProcessGeneration: claims.server_process_generation,
           reservationId: claims.reservation_id,
           grantExpiresAtSeconds: claims.exp,
           nowSeconds,
@@ -250,6 +261,8 @@ export function createAdmissionService(dependencies: {
           return { admitted: false, reason: "reservation_already_used" };
         case "reservation_mismatch":
           return { admitted: false, reason: "reservation_mismatch" };
+        case "stale_process":
+          return { admitted: false, reason: "stale_server_process" };
         case "reservation_expired":
           return { admitted: false, reason: "reservation_expired" };
         case "unavailable":
