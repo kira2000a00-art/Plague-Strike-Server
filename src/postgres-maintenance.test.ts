@@ -24,6 +24,8 @@ test("maintenance previews and removes only records past documented retention", 
   const freshChallengeId = randomUUID();
   const staleUnlinkChallengeId = randomUUID();
   const freshUnlinkChallengeId = randomUUID();
+  const staleMobileChallengeId = randomUUID();
+  const freshMobileChallengeId = randomUUID();
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const staleSessionCreated = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
   const staleSessionExpires = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
@@ -102,6 +104,13 @@ test("maintenance previews and removes only records past documented retention", 
     );
 
     await pool.query(
+      "INSERT INTO mobile_auth_challenges (challenge_id, provider, nonce, created_at, expires_at) " +
+      "VALUES ($1, 'apple', $2, $3, $4), ($5, 'google', $6, $7, $8)",
+      [staleMobileChallengeId, "A".repeat(43), old, new Date(Date.now() - 80 * 24 * 60 * 60 * 1000),
+        freshMobileChallengeId, "B".repeat(43), recent, new Date(Date.now() + 60 * 60 * 1000)],
+    );
+
+    await pool.query(
       "INSERT INTO account_sessions (id, account_id, token_hash, created_at, expires_at, absolute_expires_at) " +
       "VALUES ($1, $2, $3, $4, $5, $6), ($7, $2, $8, $9, $10, $11)",
       [staleSessionId, accountId, staleSessionHash, staleSessionCreated, staleSessionExpires, staleSessionAbsoluteExpires,
@@ -114,6 +123,7 @@ test("maintenance previews and removes only records past documented retention", 
 
     const plan = await inspectMaintenance(pool);
     assert.ok(plan.find(item => item.key === "service_request_nonces")?.eligibleRows);
+    assert.equal(plan.find(item => item.key === "mobile_auth_challenges")?.eligibleRows, "1");
     const serverPlan = await inspectDedicatedServerMaintenance(pool, 30, 300);
     assert.equal(serverPlan.eligibleServers, "2");
     assert.equal((await pool.query("SELECT 1 FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2", [accountId, staleNonce])).rowCount, 1);
@@ -142,6 +152,8 @@ test("maintenance previews and removes only records past documented retention", 
     assert.equal((await pool.query("SELECT 1 FROM account_identity_link_challenges WHERE challenge_id = $1", [freshChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_unlink_challenges WHERE challenge_id = $1", [staleUnlinkChallengeId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_unlink_challenges WHERE challenge_id = $1", [freshUnlinkChallengeId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [staleMobileChallengeId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [freshMobileChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [staleSessionId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_session_tokens WHERE token_hash = $1", [staleSessionHash])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [freshSessionId])).rowCount, 1);
@@ -152,6 +164,7 @@ test("maintenance previews and removes only records past documented retention", 
     await pool.query("DELETE FROM account_link_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM account_identity_link_challenges WHERE challenge_id IN ($1, $2)", [staleChallengeId, freshChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM account_identity_unlink_challenges WHERE challenge_id IN ($1, $2)", [staleUnlinkChallengeId, freshUnlinkChallengeId]).catch(() => undefined);
+    await pool.query("DELETE FROM mobile_auth_challenges WHERE challenge_id IN ($1, $2)", [staleMobileChallengeId, freshMobileChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM account_sessions WHERE id IN ($1, $2)", [staleSessionId, freshSessionId]).catch(() => undefined);
     await pool.query("DELETE FROM accounts WHERE account_id = $1", [accountId]).catch(() => undefined);
     await pool.end();
