@@ -118,7 +118,14 @@ test("Apple and Google are supported by the account-linking provider contract wi
     const started = await service.start({ accountId, sessionBindingHash, provider });
     assert.equal(started.provider, provider);
     assert.equal(started.steamTicketIdentity, null);
-    assert.match(started.providerNonce ?? "", /^[A-Za-z0-9_-]{43}$/);
+    if (provider === "apple") {
+      // AuthenticationServices hashes the nonce supplied by the app.
+      assert.equal(started.providerNonce, started.challengeToken);
+    } else {
+      // Google Credential Manager places the supplied nonce in the token verbatim.
+      assert.equal(started.providerNonce,
+        createHash("sha256").update(started.challengeToken, "utf8").digest("base64url"));
+    }
     const completed = await service.finish({
       accountId,
       sessionBindingHash,
@@ -129,6 +136,7 @@ test("Apple and Google are supported by the account-linking provider contract wi
     });
     assert.deepEqual(completed, { status: "linked" });
     assert.equal(linkedProvider, provider);
-    assert.equal(verifiedNonce, started.providerNonce);
+    assert.equal(verifiedNonce,
+      createHash("sha256").update(started.challengeToken, "utf8").digest("base64url"));
   }
 });
