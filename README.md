@@ -107,6 +107,14 @@ npm run typecheck
 npm test
 ```
 
+## Provider worker deployment template
+
+- `ops/systemd/psz-provider-worker.service` and `ops/systemd/provider-worker.env.example`: hardened Linux systemd service template and non-secret configuration example for the separate provider-operation worker.
+- `docs/architecture/035-provider-worker-linux-systemd-deployment.md`: release prerequisites, installation layout, secret handling, service operations, rollback and explicit deployment limitations.
+- `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
+
+The systemd files are templates only. No host, provider adapter, provider credentials or production database has been configured. Do not enable the service until those prerequisites are supplied and reviewed.
+
 ## Important integration limitation
 
 Valve's public `GetServerList` reference documents the endpoint and request parameters (`key`, `filter`, `limit`), but does not define a complete response JSON schema. Therefore the current Steam adapter returns `unknown`; it intentionally does not guess upstream field names.
