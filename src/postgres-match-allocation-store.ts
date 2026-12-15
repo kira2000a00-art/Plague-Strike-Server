@@ -164,7 +164,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "FOR UPDATE OF server SKIP LOCKED LIMIT 1",
         [region, buildId, this.serverHeartbeatMaxAgeSeconds, accountIds.length],
       );
-      const serverInstanceId = candidate.rows[0]?.server_instance_id;\n      const serverProcessGeneration = Number(candidate.rows[0]?.process_generation);
+      const serverInstanceId = candidate.rows[0]?.server_instance_id;
+      const serverProcessGeneration = Number(candidate.rows[0]?.process_generation);
       if (!serverInstanceId) {
         await client.query("ROLLBACK");
         transactionOpen = false;
