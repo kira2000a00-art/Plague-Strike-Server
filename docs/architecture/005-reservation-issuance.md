@@ -2,38 +2,38 @@
 
 ## Scope
 
-This module adds the internal backend operation that turns an authenticated player identity and a trusted match allocation into a one-time admission reservation plus an ES256-signed admission grant.
+The backend now composes the reservation issuer into a private HTTP route at `POST /internal/reservations`. The route is not a player-facing endpoint and is not exposed through browser CORS.
 
-## Trust boundary
+## Runtime flow
 
-`createReservationIssuer().issue(identity, allocation)` is an internal service API, not a public client endpoint. The `identity` must be produced by a successful Steam/EOS/platform authentication adapter. The `allocation` must be produced by the trusted matchmaking allocator. Never accept `matchId`, `serverInstanceId`, or `allocationRequestId` directly from an unauthenticated game client.
+1. The matchmaker sends a JSON body containing only `provider` and `platformProof`.
+2. The caller signs the exact HTTP method, request target, timestamp, nonce, and raw body digest with the configured HMAC service key.
+3. The API validates the service key, timestamp, signature, permission, and one-time nonce before parsing or verifying the player proof.
+4. The Steam Publisher Web API verifies the ticket using the configured AppID and the existing login ticket identity.
+5. PostgreSQL resolves the verified SteamID to an already-linked canonical PSZ account. This route does not create accounts or link identities.
+6. PostgreSQL loads the account's active match allocation and requires the assigned server to be in an eligible state with a fresh heartbeat.
+7. The issuer creates an ES256 Admission Grant bound to account, Steam subject, match, server instance, reservation, issuer, audience, and protocol version.
+8. PostgreSQL persists the reservation and an AES-256-GCM encrypted copy of the grant. The plaintext grant is returned only to the authenticated matchmaker service.
 
-The TypeScript types document this boundary but do not authenticate callers. The future HTTP/RPC layer must enforce service-to-service authorization before invoking this function.
+## Security properties
 
-## Flow
+- Client-supplied account, match, server, and allocation IDs are not accepted as authority.
+- The service HMAC nonce is claimed atomically in PostgreSQL to reject replay across API instances.
+- The service principal is configured server-side with only `reservation:issue`.
+- The private signing key and separate 32-byte token-encryption key are injected through deployment configuration.
+- The reservation lifetime is configurable from 1 to 300 seconds; the default deployment parser value is 90 seconds.
+- A repeated allocation request with an identical issuance fingerprint can recover the same reservation and original grant while it remains reserved and unexpired. Different identity/allocation data conflicts.
+- Only the Steam verifier is wired into this runtime. EOS requests fail closed until an EOS verifier is implemented and explicitly configured.
 
-1. Validate canonical account identity and allocation identifiers.
-2. Generate independent reservation and grant IDs.
-3. Build claims binding account, provider subject, match, server instance, reservation, issuer, audience, protocol version, and a maximum 300-second lifetime (configured lower in deployment).
-4. Sign using the injected admission signer. Private key custody remains outside the repository.
-5. Persist the reservation using a unique allocation request ID.
-6. Return the signed token only after persistence succeeds.
+## Required migrations
 
-If signing fails, no reservation is written. If persistence fails or the allocation request ID already exists, no token is returned. A repeated allocation request is reported as a conflict; this initial implementation does not replay the original token. A later idempotency design may securely store encrypted issuance results or reissue a grant against the same active reservation.
+Apply migrations 001–015 in order before starting the runtime. The API process does not run migrations automatically. Migration 014 provides the Dedicated Server registry used by the heartbeat eligibility check; migration 015 adds encrypted idempotent issuance persistence.
 
-## Persistence
+## Remaining work
 
-Migration `002_reservation_allocation_request.sql` adds a nullable unique allocation request ID. It is nullable for compatibility with existing reservations created before this feature. New reservations created through `PostgresAdmissionStore.createReservation` always supply it. The unique index prevents the allocator from creating multiple reservations for one request.
+- A real matchmaking orchestrator must create allocations only after capacity reservation and server selection. The current store is a persistence adapter, not a matchmaking algorithm.
+- Dedicated Server heartbeat provisioning, secret rotation, and production network policy must be deployed and exercised.
+- A separate authenticated Dedicated Server redemption endpoint/service must be composed and integration-tested. The existing admission verifier/store primitives alone do not mean the game server redemption flow is live.
+- UE Dedicated Server integration, live Steam credentials, production key management, and production database deployment have not been tested.
 
-Apply migrations in order: `001_admission_store.sql`, then `002_reservation_allocation_request.sql`.
-
-## Not implemented
-
-- Steam/EOS authentication adapters.
-- Matchmaking algorithm or queue management.
-- Public HTTP endpoints and service-to-service authorization.
-- Reservation cancellation, capacity enforcement, and server health/capacity validation.
-- Token replay response recovery for an allocation request retry.
-- Production key management, database deployment, monitoring, and UE Dedicated Server integration.
-
-This is an internal issuance primitive, not a production matchmaking service.
+This is an integrated private issuance route, not a complete production matchmaking or Dedicated Server admission deployment.
