@@ -9,6 +9,8 @@ export interface AuthenticatedAccountLinkSession {
   accountId: string;
   /** High-entropy server-side session identifier; never read from request JSON. */
   sessionBindingSecret: string;
+  /** Set only by the authenticator after choosing exactly one credential transport. */
+  transport: "cookie" | "bearer";
 }
 
 export interface AccountLinkRateLimit {
@@ -155,7 +157,7 @@ export function createAccountIdentityLinkHttpHandler(
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
 
     const origin = request.headers.get("origin");
-    if (origin === null || !allowedOrigins.has(origin)) {
+    if (origin !== null && !allowedOrigins.has(origin)) {
       return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
     }
 
@@ -170,14 +172,18 @@ export function createAccountIdentityLinkHttpHandler(
     if (!ACCOUNT_PATTERN.test(session.accountId) ||
         typeof session.sessionBindingSecret !== "string" ||
         session.sessionBindingSecret.length < SESSION_SECRET_MIN ||
-        session.sessionBindingSecret.length > 512) {
+        session.sessionBindingSecret.length > 512 ||
+        (session.transport !== "cookie" && session.transport !== "bearer")) {
       return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
     }
 
-    let csrfValid = false;
-    try { csrfValid = await dependencies.verifyCsrf(request, session); }
-    catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
-    if (!csrfValid) return json({ error: "CSRF_REJECTED" }, 403);
+    if (session.transport === "cookie") {
+      if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
+      let csrfValid = false;
+      try { csrfValid = await dependencies.verifyCsrf(request, session); }
+      catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
+      if (!csrfValid) return json({ error: "CSRF_REJECTED" }, 403);
+    }
 
     const action = startRoute ? "start" : "finish";
     let allowed: boolean;
