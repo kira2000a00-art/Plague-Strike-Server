@@ -100,7 +100,15 @@ export function createDirectoryHandler(store: ServerDirectoryStore) {
     const url = new URL(request.url);
 
     if (url.pathname === "/v1/servers/status") {
-      const snapshot = await store.getSnapshot();
+      let snapshot: PSServerDirectoryResponse | null;
+      try {
+        snapshot = await store.getSnapshot();
+      } catch {
+        return json({
+          error: "DIRECTORY_STORAGE_UNAVAILABLE",
+          message: "The server directory is temporarily unavailable.",
+        }, 503);
+      }
       const status: PSDirectoryStatus = {
         available: snapshot !== null,
         lastSuccessfulUpdate: snapshot?.generatedAt ?? null,
@@ -124,7 +132,15 @@ export function createDirectoryHandler(store: ServerDirectoryStore) {
       }, 400);
     }
 
-    const snapshot = await store.getSnapshot();
+    let snapshot: PSServerDirectoryResponse | null;
+    try {
+      snapshot = await store.getSnapshot();
+    } catch {
+      return json({
+        error: "DIRECTORY_STORAGE_UNAVAILABLE",
+        message: "The server directory is temporarily unavailable.",
+      }, 503);
+    }
     if (snapshot === null) {
       return json({
         error: "DIRECTORY_UNAVAILABLE",
