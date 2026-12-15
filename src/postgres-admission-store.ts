@@ -10,22 +10,52 @@ import type { AdmissionStore, ConsumeGrantCommand, ConsumeGrantResult } from "./
 export class PostgresAdmissionStore implements AdmissionStore, ReservationCreationStore {
   constructor(private readonly pool: Pool) {}
 
-  async createReservation(command: CreateReservationCommand): Promise<CreateReservationResult> {
-    try {
-      await this.pool.query(
-        "INSERT INTO admission_reservations " +
-        "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
-        "VALUES ($1, $2, $3, $4, $5, to_timestamp($6))",
-        [command.reservationId, command.allocationRequestId, command.accountId,
-          command.matchId, command.serverInstanceId, command.expiresAtSeconds],
-      );
-      return { status: "created" };
-    } catch (error) {
-      if (isUniqueViolationForConstraint(error, "admission_reservations_allocation_request_id_uidx")) {
-        return { status: "allocation_request_conflict" };
-      }
-      throw error;
+  async createOrGetReservation(
+    command: CreateReservationCommand,
+    issuanceFingerprint: string,
+    protectedGrantToken: string,
+  ): Promise<CreateReservationResult> {
+    if (!/^[0-9a-f]{64}$/.test(issuanceFingerprint) ||
+        typeof protectedGrantToken !== "string" || protectedGrantToken.length < 1 ||
+        protectedGrantToken.length > 16_384) {
+      throw new TypeError("Invalid idempotent reservation issuance data.");
     }
+    const inserted = await this.pool.query<{ reservation_id: string }>(
+      "INSERT INTO admission_reservations " +
+      "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, expires_at, " +
+      "issuance_fingerprint, protected_grant_token) " +
+      "VALUES ($1, $2, $3, $4, $5, to_timestamp($6), $7, $8) " +
+      "ON CONFLICT (allocation_request_id) WHERE allocation_request_id IS NOT NULL DO NOTHING " +
+      "RETURNING reservation_id",
+      [command.reservationId, command.allocationRequestId, command.accountId,
+        command.matchId, command.serverInstanceId, command.expiresAtSeconds,
+        issuanceFingerprint, protectedGrantToken],
+    );
+    if (inserted.rowCount === 1) return { status: "created" };
+
+    const existing = await this.pool.query<{
+      reservation_id: string;
+      issuance_fingerprint: string | null;
+      protected_grant_token: string | null;
+      expires_at: Date;
+      status: string;
+    }>(
+      "SELECT reservation_id, issuance_fingerprint, protected_grant_token, expires_at, status " +
+      "FROM admission_reservations WHERE allocation_request_id = $1",
+      [command.allocationRequestId],
+    );
+    const row = existing.rows[0];
+    if (!row || row.issuance_fingerprint !== issuanceFingerprint ||
+        !row.protected_grant_token || row.status !== "reserved" ||
+        new Date(row.expires_at).getTime() <= Date.now()) {
+      return { status: "allocation_request_conflict" };
+    }
+    return {
+      status: "reused",
+      reservationId: row.reservation_id,
+      protectedGrantToken: row.protected_grant_token,
+      expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
+    };
   }
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
@@ -120,10 +150,15 @@ export interface CreateReservationCommand {
 
 export type CreateReservationResult =
   | { status: "created" }
+  | { status: "reused"; reservationId: string; protectedGrantToken: string; expiresAtSeconds: number }
   | { status: "allocation_request_conflict" };
 
 export interface ReservationCreationStore {
-  createReservation(command: CreateReservationCommand): Promise<CreateReservationResult>;
+  createOrGetReservation(
+    command: CreateReservationCommand,
+    issuanceFingerprint: string,
+    protectedGrantToken: string,
+  ): Promise<CreateReservationResult>;
 }
 
 function isUniqueViolationForConstraint(error: unknown, constraint: string): boolean {
