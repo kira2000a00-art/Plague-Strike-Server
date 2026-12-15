@@ -95,6 +95,21 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       attempts: 1,
       last_error_code: "provider_timeout",
     });
+    assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+      status: "termination_failed",
+      operationId: deadLetterOperationId,
+    });
+    assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "requeued");
+    assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+      status: "termination_queued",
+      operationId: deadLetterOperationId,
+    });
+    const operatorRetry = (await operations.claim({ workerId: workerB, limit: 1 }))
+      .find(item => item.operationId === deadLetterOperationId);
+    assert.ok(operatorRetry);
+    assert.equal(operatorRetry.attempt, 1);
+    assert.equal(await operations.complete(deadLetterOperationId, operatorRetry.leaseToken), true);
+    assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "not_dead_letter");
   } finally {
     if (serverIds.length) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
