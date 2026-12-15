@@ -1,28 +1,33 @@
 # 021 — PostgreSQL-backed API runtime composition
 
-`createPostgresApiRuntime` is the concrete composition root. It wires:
+`createPostgresApiRuntime` is the asynchronous composition root. It imports the configured ES256 signing key before returning the runtime and wires:
+
 - PostgreSQL session store and session service;
-- Steam Web API ticket verifier;
-- canonical Steam account creation/login;
+- Steam Web API ticket verifier and canonical Steam account login;
 - PostgreSQL rate limiters for Steam login, session lifecycle and account linking;
-- session authenticator shared by session and account-link routes;
-- session-bound CSRF issue/verification;
+- session authenticator and session-bound CSRF protection;
 - Steam-only account-linking provider;
+- private matchmaker reservation issuance route;
+- HMAC service-request authentication and PostgreSQL nonce replay store;
+- Steam proof verification and read-only canonical platform identity lookup;
+- active match allocation lookup with Dedicated Server status and heartbeat freshness checks;
+- ES256 Admission Grant signing and AES-256-GCM encrypted token persistence;
 - unified Fetch API router and Node.js HTTP listener.
 
 ## Required configuration
 
-Supply a live PostgreSQL `Pool`, exact public HTTPS origin, exact allowed HTTPS browser origins, Steam Publisher API key, Steam AppID, session-binding pepper, CSRF secret, three independent rate-limit peppers, and a trusted client-key resolver.
+Supply a live PostgreSQL `Pool`, exact public HTTPS origin, exact allowed HTTPS browser origins, Steam Publisher API key and AppID, existing session/rate-limit secrets, a trusted client-key resolver, an unencrypted PKCS#8 P-256 private key for ES256 Admission Grants, a separate Base64-encoded 32-byte token-encryption key, grant issuer/audience/key ID/lifetime, matchmaker HMAC key ID and secret, and server heartbeat freshness threshold.
 
-The Node adapter overwrites `x-psz-runtime-client-key` using the trusted resolver. The PostgreSQL limiters consume only that internal header.
+The matchmaker service key is configured with only the `reservation:issue` permission. The API overwrites `x-psz-runtime-client-key` using the trusted resolver; PostgreSQL rate limiters consume only that internal header.
 
 ## Operational requirements
 
-- Apply migrations 001–013 before starting this runtime. This factory does not run migrations automatically.
+- Apply migrations 001–015 before starting this runtime. The factory does not run migrations automatically.
+- The private route is `POST /internal/reservations`; it rejects browser Origin headers and requires a valid service HMAC signature and nonce.
+- Only Steam is configured for reservation issuance. EOS requests fail closed.
 - Caller owns the PostgreSQL Pool and must implement graceful shutdown.
-- Caller must bind/listen the returned Node server and provide TLS termination.
-- Configure the trusted proxy chain before using forwarded client addresses. Do not trust arbitrary forwarding headers.
-- Store all secrets in a secret manager; do not commit them or expose the Steam Publisher API key to clients.
-- EOS account linking remains disabled until a challenge-bound EOS Connect verifier is implemented.
-- The liveness endpoint does not test PostgreSQL readiness. Deployment orchestration must separately gate traffic on database connectivity and migration state.
-- This runtime is composable and CI-tested; it is not a hosted/deployed production service and no live Steam API credentials have been exercised by CI.
+- Caller must bind/listen the returned Node server and provide TLS termination/private network controls.
+- Configure the trusted proxy chain before using forwarded client addresses.
+- Store all secrets in a secret manager; never commit them or expose the Steam Publisher API key or admission signing key to clients.
+- The runtime has not been deployed. CI uses test keys and test doubles; no live Steam API credentials, production database, or UE Dedicated Server have been exercised.
+- A production matchmaking allocator and the Dedicated Server grant-redemption route remain separate integration tasks.
