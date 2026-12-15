@@ -79,7 +79,9 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     databaseSsl,
     ...(databaseSslCa ? { databaseSslCa } : {}),
     port,
-    host: env.HOST?.trim() || "0.0.0.0",
+    // Loopback is the safe default for a local TLS-terminating reverse proxy.
+    // Container deployments must explicitly set HOST=0.0.0.0 when required.
+    host: env.HOST?.trim() || "127.0.0.1",
     publicOrigin: exactHttpsOrigin(required(env, "PUBLIC_ORIGIN"), "PUBLIC_ORIGIN"),
     allowedOrigins,
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
