@@ -45,8 +45,8 @@ async function main(): Promise<void> {
 
   try {
     await pool.query("SELECT 1");
-    process.once("SIGINT", () => onSignal("SIGINT"));
-    process.once("SIGTERM", () => onSignal("SIGTERM"));
+    process.once("SIGINT", onSigint);
+    process.once("SIGTERM", onSigterm);
     const store = new PostgresProviderOperationStore(pool);
     await runProviderOperationWorker({
       store,
@@ -55,8 +55,8 @@ async function main(): Promise<void> {
       signal: abort.signal,
     });
   } finally {
-    process.removeAllListeners("SIGINT");
-    process.removeAllListeners("SIGTERM");
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
     await pool.end();
   }
 }
