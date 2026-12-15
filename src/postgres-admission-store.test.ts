@@ -48,6 +48,16 @@ test(
         "utf8",
       );
       await pool.query(serverMigration);
+      const processCredentialMigration = await readFile(
+        new URL("../migrations/022_server_process_credentials.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processCredentialMigration);
+      const processGenerationMigration = await readFile(
+        new URL("../migrations/023_bind_admission_to_server_process_generation.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processGenerationMigration);
       const idempotencyMigration = await readFile(
         new URL("../migrations/015_idempotent_reservation_issuance.sql", import.meta.url),
         "utf8",
@@ -110,6 +120,7 @@ test(
           accountId: "psz-account-allocation",
           matchId: "match-allocation",
           serverInstanceId: reservationServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         const fingerprint = "a".repeat(64);
@@ -145,6 +156,7 @@ test(
           accountId: "psz-account-expiry-bound",
           matchId: "match-expiry-bound",
           serverInstanceId: clearTokenServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -167,6 +179,7 @@ test(
           accountId: "psz-account-offline-server",
           matchId: "match-offline-server",
           serverInstanceId: offlineServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 60,
         };
         await seedAllocation(offlineCommand.allocationRequestId, offlineCommand.accountId,
@@ -182,6 +195,7 @@ test(
           accountId: "psz-account-stale-server",
           matchId: "match-stale-server",
           serverInstanceId: staleServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 60,
         };
         await seedAllocation(staleCommand.allocationRequestId, staleCommand.accountId,
@@ -199,6 +213,7 @@ test(
           accountId: "psz-account-concurrent",
           matchId: "match-concurrent",
           serverInstanceId: concurrentServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -229,6 +244,7 @@ test(
           accountId: "psz-account-clear",
           matchId: "match-clear",
           serverInstanceId: clearTokenServerId,
+          serverProcessGeneration: 0,
           expiresAtSeconds: now + 120,
         };
         await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
@@ -257,6 +273,7 @@ test(
         accountId: "psz-account-1",
         matchId: "match-1",
         serverInstanceId: "PS-10001",
+        serverProcessGeneration: 0,
         reservationId: "reservation-1",
         grantExpiresAtSeconds: now + 60,
         nowSeconds: now,
