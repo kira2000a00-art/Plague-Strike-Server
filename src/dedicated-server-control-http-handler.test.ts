@@ -143,6 +143,37 @@ test("orchestrator can inspect provider operation backlog and lease health", asy
   assert.deepEqual(calls, [{ method: "getSummary", args: [] }]);
 });
 
+test("orchestrator exposes worker liveness only through the authenticated maintenance route", async () => {
+  const base = setup();
+  const summary = {
+    activeWorkers: 2,
+    staleWorkers: 1,
+    stoppedWorkers: 3,
+    oldestHeartbeatAgeSeconds: 75,
+    heartbeatMaxAgeSeconds: 30,
+  };
+  const handler = createDedicatedServerControlHttpHandler({
+    authenticator: base.authenticator,
+    registry: {
+      async provision() { throw new Error("not used"); },
+      async markStale() { return 0; },
+      async markDraining() { return "draining" as const; },
+      async markTerminated() { return "still_in_use" as const; },
+    },
+    operations: {
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+      async retryDeadLetter() { return "not_found" as const; },
+    },
+    workers: { async getSummary() { return summary; } },
+    staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
+  });
+
+  const response = await handler(base.request("/internal/provider-workers/summary", {}));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: "ok", ...summary });
+});
+
 test("orchestrator can explicitly retry a dead-lettered provider operation", async () => {
   const { handler, request, calls } = setup();
   const operationId = "20000000-0000-4000-8000-000000000002";
