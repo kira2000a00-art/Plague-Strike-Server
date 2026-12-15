@@ -188,6 +188,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
       env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
       "SERVER_HEARTBEAT_MAX_AGE_SECONDS", 5, 3600,
     ),
+    dedicatedServerServiceKeys,
     poolMax,
   };
 }
