@@ -93,3 +93,26 @@ test("private HTTP adapter maps gateway rejection and conflict to generic respon
   });
   assert.equal((await conflict(request())).status, 409);
 });
+
+test("private HTTP adapter enforces the body limit while streaming, without buffering the full request", async () => {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(12 * 1024));
+      controller.enqueue(new Uint8Array(8 * 1024));
+      controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  const handler = createReservationIssueHttpHandler({
+    gateway: { async issue() { throw new Error("must not run"); } } as never,
+  });
+  const request = new Request("https://api.example/internal/reservations", {
+    method: "POST",
+    headers: authHeaders,
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
+  assert.equal((await handler(request)).status, 400);
+  assert.equal(cancelled, true);
+});
