@@ -42,6 +42,7 @@ export interface AuthenticatedPlayerIdentity {
 export interface AdmissionContext {
   matchId: string;
   serverInstanceId: string;
+  serverProcessGeneration: number;
   identity: AuthenticatedPlayerIdentity;
 }
 
@@ -62,6 +63,7 @@ export type ConsumeGrantResult =
   | { status: "consumed" }
   | { status: "already_consumed" }
   | { status: "reservation_mismatch" }
+  | { status: "stale_process" }
   | { status: "reservation_expired" }
   | { status: "unavailable" };
 
@@ -106,6 +108,7 @@ export type AdmissionDecision =
       | "identity_mismatch"
       | "wrong_match"
       | "wrong_server"
+      | "stale_server_process"
       | "reservation_already_used"
       | "reservation_mismatch"
       | "reservation_expired"
@@ -231,6 +234,9 @@ export function createAdmissionService(dependencies: {
       if (claims.server_instance_id !== context.serverInstanceId) {
         return { admitted: false, reason: "wrong_server" };
       }
+      if (claims.server_process_generation !== context.serverProcessGeneration) {
+        return { admitted: false, reason: "stale_server_process" };
+      }
 
       let consumed: ConsumeGrantResult;
       try {
@@ -255,6 +261,8 @@ export function createAdmissionService(dependencies: {
           return { admitted: false, reason: "reservation_already_used" };
         case "reservation_mismatch":
           return { admitted: false, reason: "reservation_mismatch" };
+        case "stale_process":
+          return { admitted: false, reason: "stale_server_process" };
         case "reservation_expired":
           return { admitted: false, reason: "reservation_expired" };
         case "unavailable":
