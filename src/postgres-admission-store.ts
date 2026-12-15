@@ -35,20 +35,26 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
     const existing = await this.pool.query<{
       reservation_id: string;
+      account_id: string;
+      match_id: string;
+      server_instance_id: string;
       issuance_fingerprint: string | null;
       protected_grant_token: string | null;
       expires_at: Date;
       status: string;
       is_active: boolean;
     }>(
-      "SELECT reservation_id, issuance_fingerprint, protected_grant_token, expires_at, status, " +
+      "SELECT reservation_id, account_id, match_id, server_instance_id, " +
+      "issuance_fingerprint, protected_grant_token, expires_at, status, " +
       "(expires_at > clock_timestamp()) AS is_active " +
       "FROM admission_reservations WHERE allocation_request_id = $1",
       [command.allocationRequestId],
     );
     const row = existing.rows[0];
-    if (!row || row.issuance_fingerprint !== issuanceFingerprint ||
-        !row.protected_grant_token || row.status !== "reserved" || !row.is_active) {
+    if (!row || row.account_id !== command.accountId || row.match_id !== command.matchId ||
+        row.server_instance_id !== command.serverInstanceId ||
+        row.issuance_fingerprint !== issuanceFingerprint || !row.protected_grant_token ||
+        row.status !== "reserved" || !row.is_active) {
       return { status: "allocation_request_conflict" };
     }
     return {
@@ -69,7 +75,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
       const reservationUpdate = await client.query<{ reservation_id: string }>(
         "UPDATE admission_reservations " +
-        "SET status = 'consumed', consumed_at = clock_timestamp() " +
+        "SET status = 'consumed', consumed_at = clock_timestamp(), protected_grant_token = NULL " +
         "WHERE reservation_id = $1 AND account_id = $2 AND match_id = $3 " +
         "AND server_instance_id = $4 AND status = 'reserved' " +
         "AND expires_at > clock_timestamp() RETURNING reservation_id",
