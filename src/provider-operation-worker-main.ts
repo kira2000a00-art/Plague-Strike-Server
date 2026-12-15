@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
@@ -86,10 +87,12 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(() => {
-  process.stderr.write(JSON.stringify({
-    event: "provider_worker_startup_failed",
-    errorCode: "startup_failed",
-  }) + "\\n");
-  process.exitCode = 1;
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch(() => {
+    process.stderr.write(JSON.stringify({
+      event: "provider_worker_startup_failed",
+      errorCode: "startup_failed",
+    }) + "\\n");
+    process.exitCode = 1;
+  });
+}
