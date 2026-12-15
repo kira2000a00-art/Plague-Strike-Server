@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { TrustedMatchAllocation } from "./reservation-issuer.js";
 import type { ActiveMatchAllocationStore } from "./trusted-reservation-command.js";
 
@@ -28,23 +28,40 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         !command.serverInstanceId || !Number.isSafeInteger(command.expiresAtSeconds)) {
       throw new TypeError("A valid trusted allocation is required.");
     }
+
+    const client: PoolClient = await this.pool.connect();
+    let transactionOpen = false;
     try {
-      await this.pool.query(
+      await client.query("BEGIN");
+      transactionOpen = true;
+      // Serialize replacement for one account across all API instances.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [command.accountId],
+      );
+      await client.query(
         "UPDATE match_allocations SET status = 'expired' " +
         "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
         [command.accountId],
       );
-      await this.pool.query(
+      await client.query(
         "INSERT INTO match_allocations " +
         "(allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
         "VALUES ($1, $2, $3, $4, to_timestamp($5))",
         [command.allocationRequestId, command.accountId, command.matchId,
           command.serverInstanceId, command.expiresAtSeconds],
       );
+      await client.query("COMMIT");
+      transactionOpen = false;
       return { status: "created" };
     } catch (error) {
+      if (transactionOpen) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      }
       if (isUniqueViolation(error)) return { status: "allocation_conflict" };
       throw error;
+    } finally {
+      client.release();
     }
   }
 
