@@ -95,6 +95,19 @@ test("provider worker does not persist raw provider error messages", async () =>
   assert.equal(JSON.stringify(failure).includes("secret-token"), false);
 });
 
+test("provider worker leaves acknowledgement failures for lease-based recovery", async () => {
+  const mock = storeMock({
+    complete: async () => { throw new Error("database unavailable"); },
+  });
+  const result = await processProviderOperationBatch({
+    store: mock.store,
+    provider: { async terminateServer() {} },
+    workerId: "40000000-0000-4000-8000-000000000004",
+  });
+  assert.equal(result.leaseLost, 1);
+  assert.deepEqual(mock.calls.map(call => call.method), ["claim", "complete"]);
+});
+
 test("provider worker records dead letters and lost leases without claiming completion", async () => {
   const dead = storeMock({ fail: async () => "dead_letter" });
   const deadResult = await processProviderOperationBatch({
