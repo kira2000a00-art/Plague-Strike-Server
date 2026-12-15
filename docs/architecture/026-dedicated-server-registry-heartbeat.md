@@ -13,7 +13,7 @@ The registry is a control-plane record, not a hosting provider, fleet manager, f
 - The backend generates two independent random 256-bit credentials: a heartbeat bearer and an admission workload credential for process generation 1.
 - Each raw credential is returned once. PostgreSQL stores only their SHA-256 digests.
 - The heartbeat credential is exclusively for heartbeat reporting. The admission credential is a separate process-scoped workload identity and must never be reused as the heartbeat credential.
-- The credential belongs in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response.
+- The credentials belong in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response. The admission credential authenticates only its enrolled process generation; the API stores its digest and exposes the current generation to the admission transaction.
 - The optional private orchestrator API exposes POST /internal/servers/register after the hosting provider has created an instance. It records the provider-owned instance; it does not create cloud infrastructure.
 - The route is disabled unless the isolated SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET pair is configured. That principal receives only server lifecycle permissions, separate from matchmaker and Dedicated Server credentials.
 
@@ -21,7 +21,7 @@ The registry is a control-plane record, not a hosting provider, fleet manager, f
 
 The runtime registers `POST /internal/servers/heartbeat`. It requires `Authorization: Bearer pszsrv_<random-token>`, accepts only JSON containing `sequence`, `status`, and `currentPlayers`, rejects browser Origin headers, and relies on the API's HTTPS-only router. The raw bearer token is SHA-256 hashed by the registry and compared with the stored digest. Responses do not reveal whether another server instance exists.
 
-The heartbeat bearer is a high-entropy per-instance credential; store it only in the Dedicated Server secret environment. The separate admission credential is scoped to a monotonically increasing process generation. Trusted orchestrators can rotate it through `POST /internal/servers/{serverInstanceId}/rotate-admission-credential`; the generation increment and digest replacement are atomic. The previous raw admission credential no longer matches the active digest. Heartbeat credentials are not changed by this operation.
+The heartbeat bearer is a high-entropy per-instance credential; store it only in the Dedicated Server secret environment. The separate admission credential is scoped to a monotonically increasing process generation. Trusted orchestrators can rotate it through `POST /internal/servers/{serverInstanceId}/rotate-admission-credential`; the generation increment and digest replacement are atomic. The previous raw admission credential no longer matches the active digest. Heartbeat credentials are not changed by this operation. Match allocations and admission reservations persist the generation, and grant redemption locks the server row and compares the generation again before consumption.
 
 ## Heartbeat contract
 
@@ -56,7 +56,7 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Database and operations
 
-- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql and migrations/022_server_process_credentials.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql and migrations/023_bind_admission_to_server_process_generation.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
