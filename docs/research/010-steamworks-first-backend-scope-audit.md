@@ -1737,3 +1737,132 @@ Until these tests are run, mark UE integration and live Steam behavior **not tes
 **Reject:** duplicate Steam master-server discovery, a custom Steam server-listing protocol, publisher-key exposure to community owners, and generic remote shell/RCON execution.
 
 This is a capability boundary based on the official Steamworks interfaces reviewed above. It is not a claim that every Valve partner permission, Steam Web API method, AppID configuration or UE 5.8 integration has been tested or approved for Plague-Strike Zombie.
+
+
+## 15. Unreal Engine 5.8 + Steamworks Dedicated Server integration audit
+
+**Date:** 2026-12-15  
+**Status:** official-documentation audit and implementation boundary only. No UE project build, Steam SDK integration, AppID test, Linux server binary, Steam listing test, or live authentication test has been performed.
+
+### A. What is confirmed specifically for UE 5.8
+
+- Epic's UE 5.8 API reference lists `OnlineSubsystemSteam` as an engine plugin, located at `/Engine/Plugins/Online/OnlineSubsystemSteam/`, with module build rules and Steam-specific classes/interfaces. This is direct UE 5.8 evidence that the Steam Online Subsystem plugin is part of that engine version's documented API surface.
+- The 5.8 API reference lists Steam identity, session, auth, encrypted application ticket, ping, achievements, friends, presence, purchase, cloud, voice and server-login-related types. It does not, by itself, prove that every interface works in the exact Linux Dedicated Server + Windows/Android/iOS topology required by PSZ.
+- Epic's detailed Online Subsystem Steam setup page currently surfaced in this research is versioned 5.9, not 5.8. Its configuration examples and detailed behavior are useful implementation leads, but must not be silently represented as verified 5.8 behavior. Re-check the corresponding 5.8 plugin source and test it when the UE project/PC exists.
+- Epic's 5.8 UBT target reference confirms the `Server` target type exists and describes it as a game build without client code. Epic's dedicated-server walkthrough currently surfaced is 5.9 and requires a source engine build for its Lyra workflow. Treat exact 5.8 build steps and Linux packaging as a future pinned-version build gate.
+
+### B. Engine functionality to reuse rather than rewrite
+
+| UE/Steam layer | What it already supplies | PSZ consequence |
+|---|---|---|
+| Unreal Dedicated Server target | Separate server build target; server-authoritative client/server replication model | Build PSZ's authoritative gameplay as a UE Server target. Do not write a custom game networking stack. |
+| UE replication / NetDriver abstraction | Unreal owns actor replication and the network driver interface | Keep gameplay replication in Unreal. Select/configure a compatible transport per platform; do not duplicate UE replication with custom socket gameplay messages. |
+| Online Subsystem Steam (OSS Steam) | Steam platform subsystem and Steam-facing interfaces; 5.8 API reference confirms plugin/module presence | Use as the first Steam PC integration candidate. Wrap it behind PSZ interfaces so mobile does not depend on Steam OSS. |
+| OSS Steam sessions / server discovery | Epic's detailed Steam guide describes Sessions, Lobbies and dedicated-server configuration; server and lobby are distinct concepts | Evaluate Steam native discovery/query for community servers. Do not treat a lobby as the authoritative match server or a compute allocator. |
+| SteamAuth packet handler | Epic's Steam guide describes SteamAuth authentication for joining players and access to Steam-auth functionality | Prototype it for Steam client-to-dedicated-server authentication. Do not assume it replaces PSZ match-roster authorization, global sanctions or canonical cross-platform identity. |
+| Steam Game Server API | Valve provides server initialization, persistent/anonymous login, server identity, metadata, heartbeat/listing and player authentication interfaces | Prefer UE's supported Steam OSS integration where it covers the needed flow. Use raw Steamworks calls only for a demonstrated missing interface, not by default. |
+| Steam Sockets | UE plugin/net driver using Steam networking layer; documented platform scope is Windows/macOS/Linux | Optional PC transport candidate only. It is not the common transport for Android/iOS. |
+
+### C. Important boundary: Steam OSS versus raw Steam Game Server API
+
+The two are related but not interchangeable implementation choices:
+
+1. **OSS Steam path:** Unreal's platform abstraction exposes Steam functionality through UE interfaces. Epic documents a Steam net driver, session/lobby setup, dedicated-server configuration and SteamAuth packet-handler path. This is the preferred first prototype because it integrates with UE's existing online interfaces.
+2. **Raw Steamworks path:** Valve's `ISteamGameServer` API exposes lower-level server operations such as `InitGameServer`, `LogOn` / `LogOnAnonymous`, `SetDedicatedServer`, server metadata, callbacks and authentication. Use this only if source inspection/build tests show the UE 5.8 OSS implementation does not expose a required operation or has a verified limitation.
+3. **Do not initialize both independently without a documented ownership model.** If OSS Steam already owns Steam Game Server initialization/callback pumping for a process, a second raw initialization could conflict or duplicate lifecycle/callback handling. Confirm the exact 5.8 implementation before adding any direct SDK calls.
+4. Steam player authentication is not the same as PSZ match admission. A Steam-authenticated player can still be rejected by PSZ if not on the server's match roster, globally sanctioned, using an invalid build/protocol, or failing PSZ-specific admission checks.
+5. Steam server registration is not compute hosting. Neither OSS Steam nor raw Steam Game Server API starts a cloud VM/container, allocates a match process, supervises crashes or bills compute.
+
+### D. What PSZ must implement in C++
+
+**Likely required PSZ C++ work (after UE 5.8 source/build verification):**
+
+- A small `PSZOnlineSubsystemFacade` or equivalent game-layer interface that hides provider-specific calls from gameplay code. It should expose only required operations: initialize platform identity, obtain provider identity/ticket, query/join a server, and report auth result.
+- Dedicated-server startup/shutdown orchestration for PSZ-owned state: initialize the selected UE online provider in the correct process, publish PSZ server metadata, handle login/disconnect callbacks, and shut down cleanly. Prefer UE OSS lifecycle where it already owns Steam.
+- A Steam-to-PSZ identity mapping boundary. SteamID is a provider subject, not the canonical PSZ account ID. For cross-platform progression, resolve Steam identity to the existing canonical PSZ account on a trusted backend.
+- PSZ admission/roster authorization for official matches: validate the reservation/grant, match ID, server ID, account identity, protocol/build compatibility, expiry, replay state and global sanctions. SteamAuth alone does not encode all PSZ rules.
+- Steam server metadata mapping: define stable product/build/version, game directory/description, region, map/mode tags, current/max players and query rules. Keep the source of truth in server runtime config and publish only safe public metadata.
+- Platform-specific transport selection and connection policy. Keep gameplay RPCs and replication independent from whether the client uses the standard UE NetDriver or an approved Steam-specific path.
+- Structured logs/metrics for Steam initialization, login, auth callbacks, listing state, query failures, join failures and shutdown. Never log raw auth tickets, game-server login tokens or publisher keys.
+
+**Likely configuration/editor/build work rather than custom gameplay C++:**
+
+- Enable the built-in Online Subsystem Steam and/or Steam Sockets plugins only for the intended target platforms.
+- Add the correct plugin modules to the relevant `.Build.cs` only where source code directly depends on their types.
+- Configure platform-specific `.ini` NetDriver definitions, Steam AppID/dev test settings, product/game-directory/description values and server target macros after confirming UE 5.8 exact names/behavior.
+- Create PSZ Game, Client and Server targets and package/cook the server separately.
+- Configure Steamworks partner-side AppID, dedicated-server tool/metadata and required redistributables. These are partner/build-pipeline tasks, not gameplay code.
+- Set server default map, server build configuration, packaging exclusions and platform-specific settings in project configuration.
+- Blueprint should not own security-critical identity, admission, Steam ticket verification or server authority. Those remain C++/backend responsibilities.
+
+### E. Platform decision for Plague-Strike Zombie
+
+| Platform/process | Steam OSS | Steam Sockets | PSZ transport requirement |
+|---|---|---|---|
+| Windows Steam client | Primary candidate for Steam identity/platform services | Candidate, subject to test | Must connect to the same authoritative UE Dedicated Server as mobile clients |
+| Linux UE Dedicated Server | Candidate for Game Server registration/auth; exact UE 5.8 Linux behavior untested | Candidate only if selected and validated on Linux | Server process must support the chosen common gameplay transport and independent server authority |
+| Android client | Do not make Steam OSS a required dependency | Not supported by documented Steam Sockets platform list | Use a non-Steam UE transport/provider path compatible with the server |
+| iOS client | Do not make Steam OSS a required dependency | Not supported by documented Steam Sockets platform list | Use a non-Steam UE transport/provider path compatible with the server |
+
+**Transport conclusion:** do not set SteamSockets as the universal `GameNetDriver` for all targets. Epic explicitly documents that Steam Sockets builds support Windows/macOS/Linux and are stripped on devices outside those platforms, where Unreal falls back to its standard network protocol. PSZ needs a verified common transport path for Windows, Android and iOS. Standard UE IP/UDP is the baseline candidate to prototype; any SDR/EOS/provider relay path is a separate decision requiring approval, exact SDK support and end-to-end tests.
+
+**Identity conclusion:** Steam can remain the PC identity provider, but mobile identity must be supplied by a separately approved provider/flow. A PSZ canonical account mapping remains necessary only if shared cross-platform progression/account linking is still a launch requirement. Steam OpenID or Steam client tickets must not be assumed to work as mobile game authentication.
+
+### F. Steam dedicated-server startup/auth flow to prototype
+
+1. Build a Linux UE 5.8 Server target from the pinned engine source and package/cook server content.
+2. Start the headless server with a known AppID/test environment and a controlled server configuration.
+3. Initialize Steam Game Server functionality through the selected UE 5.8 OSS path. Confirm whether OSS owns initialization and callback pumping; do not add a second raw `SteamGameServer_Init` call unless source inspection proves it is required.
+4. Select persistent game-server login token versus anonymous login based on the server distribution and listing requirements. Keep persistent login tokens on the server only; never place them in a client build, public config, repository or logs.
+5. Mark the process as dedicated before login, set product/version and public metadata, and verify server login/secure/listed state through callbacks and Steam browser/query APIs.
+6. Connect a Windows Steam client; verify authentication callbacks and normal UE gameplay replication. Confirm that disconnect/revocation callbacks close the PSZ player session correctly.
+7. On official match join, independently validate PSZ admission grant/roster and global sanction state. Steam authentication is necessary for Steam identity, not sufficient for PSZ match authorization.
+8. Shut down cleanly, log off if required by the chosen API lifecycle, release query handles/callback registrations and verify the server disappears or is marked offline as expected.
+9. Repeat with a mobile client using the selected non-Steam transport and mobile identity flow. A successful Steam PC test does not prove mobile compatibility.
+
+### G. Required verification matrix before declaring the integration implemented
+
+- Exact UE 5.8 source inspection: plugin availability, Steamworks SDK version, server-specific code paths, compile guards, callback ownership and Linux library staging.
+- Windows Development/Shipping client build with Steam enabled; launch via Steam and controlled development AppID.
+- Linux Development/Shipping Dedicated Server build; startup without Steam desktop client; required Dedicated Server Redistributables packaged.
+- Steam Game Server login: persistent token and anonymous modes; secure state; reconnect after Steam outage; token rotation/revocation.
+- SteamAuth: valid ticket, invalid ticket, expired ticket, cancelled ticket, Steam outage, duplicate login and disconnect handling.
+- Server browser: registration, filtering, metadata/rules, player count, ping, offline removal and query callback cancellation/release.
+- Direct join and match join: Steam identity valid but PSZ roster invalid must be rejected; valid identity and valid admission must be accepted.
+- Windows ↔ Linux Dedicated Server connection over the chosen transport.
+- Android ↔ Linux Dedicated Server and iOS ↔ Linux Dedicated Server using the same authoritative simulation and approved non-Steam transport.
+- Transport fallback and failure tests: Steam client absent, Steam service unavailable, UDP blocked, relay unavailable, invalid platform config, server restart.
+- Confirm no player-hosted/listen-server fallback is exposed for official competitive matches.
+- Confirm no Steam API key, publisher Web API key, persistent server token or auth ticket appears in client files, logs or crash telemetry.
+
+### H. Scope recommendation
+
+**Use first:** UE 5.8 built-in OnlineSubsystemSteam for the Steam PC integration prototype; UE Dedicated Server target and replication for authoritative gameplay; standard UE transport as the cross-platform baseline candidate.
+
+**Do not write yet:** a second raw Steam server lifecycle layer, a custom Steam master-server browser, a duplicate Steam auth system, SteamSockets universal transport, or a custom UE replication/socket stack.
+
+**Write in PSZ C++ when the project exists:** a narrow provider facade, PSZ admission/roster checks, identity mapping, server metadata adapter and structured lifecycle/error handling. The exact source modules and classes must be chosen after inspecting the pinned UE 5.8 source, not guessed from 5.9 documentation.
+
+**Defer:** Steam Datagram Relay for non-Steam mobile until Valve eligibility/approval and the required SDK/API path are confirmed; EOS transport/session integration until a concrete cross-platform gap is demonstrated.
+
+### I. Source confidence and explicit limitations
+
+- **Confirmed in UE 5.8 API documentation:** `OnlineSubsystemSteam` plugin/module exists; its documented API includes Steam-specific identity/session/auth/server-login related types. UE 5.8 UBT documentation includes a Server target type.
+- **Confirmed in Epic's current Steam OSS guide, but the surfaced guide is UE 5.9:** configuration pattern for OSS Steam, Steam NetDriver, Sessions/Lobbies, dedicated-server product macros and SteamAuth packet handler. Treat as a lead, not a pinned-5.8 guarantee.
+- **Confirmed in Epic's current Steam Sockets guide:** Steam Sockets platform scope and non-Windows/macOS/Linux fallback behavior.
+- **Confirmed in Valve documentation:** raw Game Server API initialization, login modes, dedicated-server flag, server auth callbacks and metadata APIs; Valve also requires dedicated-server redistributables for server environments without a Steam client.
+- **Not confirmed:** successful UE 5.8 Linux Dedicated Server + Steam OSS integration for PSZ; exact Steam SDK revision bundled/expected by the installed UE 5.8 distribution; mobile-to-server transport; SDR eligibility; any live AppID/partner settings.
+- **Not performed:** no UE project exists in the repository, no PC is currently available for the user, no engine source was compiled, no SDK was installed, no Steam account/app configuration was changed, and no runtime tests were run.
+
+### Official references reviewed
+
+- Epic — UE 5.8 OnlineSubsystemSteam API: https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/OnlineSubsystemSteam?application_version=5.8
+- Epic — UE 5.8 Unreal Build Tool Target Reference: https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-build-tool-target-reference?lang=en-US
+- Epic — Online Subsystem Steam guide (the currently surfaced detailed page is UE 5.9; do not treat it as UE 5.8 proof): https://dev.epicgames.com/documentation/en-us/unreal-engine/online-subsystem-steam-interface-in-unreal-engine
+- Epic — Steam Sockets guide: https://dev.epicgames.com/documentation/unreal-engine/using-steam-sockets-in-unreal-engine
+- Epic — Dedicated Server setup guide (the currently surfaced walkthrough is UE 5.9): https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine?lang=en-US
+- Epic — Linux Development Requirements (version table lists UE 5.7–5.8 toolchain): https://dev.epicgames.com/documentation/unreal-engine/linux-development-requirements-for-unreal-engine?lang=en-US
+- Valve — ISteamGameServer API: https://partner.steamgames.com/doc/api/ISteamGameServer
+- Valve — Steamworks API Overview / Dedicated Server Redistributables: https://partner.steamgames.com/doc/sdk/api
+
+**Section status:** research-only. No UE 5.8 compatibility claim beyond the exact documented API surface; all integration gates remain untested.
