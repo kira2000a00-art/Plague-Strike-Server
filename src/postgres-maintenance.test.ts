@@ -23,6 +23,9 @@ test("maintenance previews and removes only records past documented retention", 
   const staleChallengeId = randomUUID();
   const freshChallengeId = randomUUID();
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  const staleSessionCreated = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
+  const staleSessionExpires = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  const staleSessionAbsoluteExpires = new Date(Date.now() - 89 * 24 * 60 * 60 * 1000);
   const recent = new Date(Date.now() - 60 * 60 * 1000);
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
@@ -63,12 +66,12 @@ test("maintenance previews and removes only records past documented retention", 
     await pool.query(
       "INSERT INTO account_sessions (id, account_id, token_hash, created_at, expires_at, absolute_expires_at) " +
       "VALUES ($1, $2, $3, $4, $5, $6), ($7, $2, $8, $9, $10, $11)",
-      [staleSessionId, accountId, staleSessionHash, old, old, old,
+      [staleSessionId, accountId, staleSessionHash, staleSessionCreated, staleSessionExpires, staleSessionAbsoluteExpires,
         freshSessionId, freshSessionHash, recent, new Date(Date.now() + 60 * 60 * 1000), new Date(Date.now() + 24 * 60 * 60 * 1000)],
     );
     await pool.query(
       "INSERT INTO account_session_tokens (token_hash, session_id, issued_at) VALUES ($1, $2, $3), ($4, $5, $6)",
-      [staleSessionHash, staleSessionId, old, freshSessionHash, freshSessionId, recent],
+      [staleSessionHash, staleSessionId, staleSessionCreated, freshSessionHash, freshSessionId, recent],
     );
 
     const plan = await inspectMaintenance(pool);
