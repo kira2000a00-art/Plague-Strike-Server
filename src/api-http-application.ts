@@ -9,6 +9,7 @@ export interface ApiHttpApplicationDependencies {
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
   allowedOrigins: readonly string[];
+  readinessCheck?: () => Promise<void>;
 }
 
 function json(body: unknown, status: number): Response {
@@ -49,6 +50,17 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
   return async function handleApiRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
+
+    if (url.pathname === "/health/ready") {
+      if (request.method !== "GET") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+      if (!dependencies.readinessCheck) return json({ status: "not_ready" }, 503);
+      try {
+        await dependencies.readinessCheck();
+        return json({ status: "ready" }, 200);
+      } catch {
+        return json({ status: "not_ready" }, 503);
+      }
+    }
 
     if (url.pathname === "/health/live") {
       if (request.method !== "GET") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
