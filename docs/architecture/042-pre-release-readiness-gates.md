@@ -28,7 +28,7 @@ The current server CI validates TypeScript, production build, unit/integration t
 
 The `privacy-policy` repository publishes the pre-release Privacy Policy, Support and Terms of Service pages in six languages. The separate `delete-account` repository publishes the matching Account Deletion page in six languages. Both repositories share the same cross-page browser test suite.
 
-- The Account Deletion page currently opens a prefilled support email. It is not an automated deletion workflow and does not itself revoke sessions or erase account data.
+- The Account Deletion page currently opens a prefilled support email. It is not an automated deletion workflow and does not itself revoke sessions or erase account data. This may be an external request path for Google Play if it meets Google's web-resource requirements, but it is not a sufficient iOS deletion flow: Apple's current guidance does not allow ordinary apps to require email support to complete deletion. See 043 for the verified platform distinction.
 - EULA and Game Rules are working drafts in `privacy-policy/_drafts/`. GitHub Pages must not publish that directory; public pages must not link to these drafts until they are reviewed and explicitly approved.
 - The legal drafts still require confirmation of the legally responsible operator, required business/contact details, governing law, local consumer provisions, platform/store terms, final enforcement process and effective dates.
 
