@@ -24,7 +24,7 @@ RELEASE_ID="$1"
 }
 
 RELEASE_DIR="$RELEASES/$RELEASE_ID"
-[[ -d "$RELEASE_DIR" ]] || {
+[[ -d "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || {
   echo "Release directory does not exist: $RELEASE_DIR" >&2
   exit 1
 }
@@ -38,6 +38,15 @@ RELEASE_DIR="$RELEASES/$RELEASE_ID"
 }
 
 install -d -o root -g root -m 0755 "$ROOT" "$RELEASES"
+RELEASE_REAL="$(realpath -e "$RELEASE_DIR")"
+[[ "$RELEASE_REAL" == "$RELEASES/$RELEASE_ID" ]] || {
+  echo "Release path resolves outside the expected releases directory." >&2
+  exit 1
+}
+if [[ -L "$CURRENT" && "$(readlink -f "$CURRENT")" == "$RELEASE_REAL" ]]; then
+  echo "Release is already active; refusing to modify it in place." >&2
+  exit 1
+fi
 exec 9>"$LOCK"
 flock -n 9 || {
   echo "Another provider-worker release switch is already running." >&2
