@@ -17,7 +17,7 @@ export type PlatformProofResult =
  */
 export interface PlatformIdentityVerifier {
   readonly provider: SupportedPlatformProvider;
-  verifyProof(proof: string): Promise<PlatformProofResult>;
+  verifyProof(proof: string, context?: { ticketIdentity?: string }): Promise<PlatformProofResult>;
 }
 
 export interface PlayerAccountIdentityStore {
