@@ -17,8 +17,6 @@ export interface MigrationStatus {
   appliedAt?: Date;
 }
 
-const LOCK_KEY = "0x50535a4d49475241";
-
 function checksum(sql: string): string {
   return createHash("sha256").update(sql, "utf8").digest("hex");
 }
