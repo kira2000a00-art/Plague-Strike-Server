@@ -11,10 +11,10 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
   async createChallenge(challenge: AccountLinkChallenge): Promise<void> {
     await this.pool.query(
       "INSERT INTO account_identity_link_challenges " +
-      "(challenge_id, token_hash, account_id, session_binding_hash, expires_at) " +
-      "VALUES ($1, $2, $3, $4, $5)",
+      "(challenge_id, token_hash, account_id, session_binding_hash, provider, expires_at) " +
+      "VALUES ($1, $2, $3, $4, $5, $6)",
       [challenge.challengeId, challenge.tokenHash, challenge.accountId,
-        challenge.sessionBindingHash, challenge.expiresAt],
+        challenge.sessionBindingHash, challenge.provider, challenge.expiresAt],
     );
   }
 
@@ -36,9 +36,9 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       const challenge = await client.query<{ challenge_id: string }>(
         "SELECT challenge_id FROM account_identity_link_challenges " +
         "WHERE challenge_id = $1 AND token_hash = $2 AND account_id = $3 " +
-        "AND session_binding_hash = $4 AND consumed_at IS NULL " +
+        "AND session_binding_hash = $4 AND provider = $5 AND consumed_at IS NULL " +
         "AND expires_at > clock_timestamp() FOR UPDATE",
-        [input.challengeId, input.tokenHash, input.accountId, input.sessionBindingHash],
+        [input.challengeId, input.tokenHash, input.accountId, input.sessionBindingHash, input.provider],
       );
 
       if (challenge.rowCount !== 1) {
