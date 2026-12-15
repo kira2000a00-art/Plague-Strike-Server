@@ -23,7 +23,7 @@ function createHarness(options: {
   transport?: "cookie" | "bearer";
 } = {}) {
   const events: Array<Record<string, unknown>> = [];
-  let challengeProvider: "steam" | "eos" | null = null;
+  let challengeProvider: "steam" | "eos" | "apple" | "google" | null = null;
   const store: AccountIdentityLinkStore = {
     async createChallenge(challenge) {
       challengeProvider = challenge.provider;
