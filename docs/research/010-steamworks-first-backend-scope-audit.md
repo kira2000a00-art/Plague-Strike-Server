@@ -5006,3 +5006,213 @@ Production gate: no critical/high unmitigated RPC authorization, parser, replay,
 - OWASP Denial of Service Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html
 
 Section status: research/design only. No UE 5.8 gameplay RPC, packet handler, serializer, movement validator, combat validator, RPC limiter, Iris configuration or cross-platform network test has been implemented or executed.
+
+
+---
+
+## 29. Cross-Platform Client Integrity, Tampering and Anti-Cheat Platform Boundary Audit
+
+### 29.1 Scope and security objective
+
+This section audits defensive controls for a user-controlled game client across Windows PC, Android and iOS. Threats include modified executable or package files, altered game assets/configuration, runtime memory modification, injected or hooked code, debugger/instrumentation interference, counterfeit clients, replayed integrity evidence and abuse of accessibility/overlay/streaming software.
+
+The objective is not to make a client impossible to modify. A client runs on hardware and an operating system the player controls; local checks can be bypassed by a sufficiently capable attacker. The objective is layered risk reduction while keeping gameplay authority on the Linux Dedicated Server and preserving legitimate players' access.
+
+Security invariant: no client integrity verdict, anti-cheat result, signed package, file hash, platform attestation or local detection is proof that a gameplay action is valid. Server-side movement, weapon, hit, inventory, objective and match-state validation from sections 22 and 28 remains mandatory.
+
+### 29.2 Current repository evidence and implementation status
+
+The current repository tree contains the Node.js/PostgreSQL backend and its CI workflow. It contains no Unreal project, Windows client, Android/iOS package, Linux Dedicated Server binary, anti-cheat SDK integration, asset manifest generator, platform attestation verifier or client telemetry pipeline.
+
+The backend source previously inspected contains Steam authentication and service-request authentication modules. These establish identity/session and backend-service trust boundaries; they do not measure client memory, loaded modules, executable integrity or packaged assets.
+
+Consequently:
+- No PC anti-cheat provider is integrated or selected.
+- No Android Play Integrity verifier or Apple App Attest verifier exists.
+- No client executable/package signing, asset manifest, runtime integrity monitor or update verification has been implemented in this repository.
+- No DLL/shared-library injection detection, memory-tamper detection, debugger/overlay compatibility test or rooted/jailbroken-device policy has been implemented.
+- No UE 5.8 client or server build exists here; platform behavior cannot be claimed as tested.
+
+### 29.3 Windows PC threat model and controls
+
+Threats to consider:
+- Replaced or patched executable/DLL files, modified pak/container assets, altered configuration and unauthorized plugins.
+- Runtime memory edits to local variables, function hooks, injected modules, debugger-assisted control-flow changes and external process manipulation.
+- Forged or replayed client-integrity reports, local clock manipulation and attempts to suppress telemetry.
+- Legitimate software that can resemble instrumentation: GPU overlays, capture/streaming tools, accessibility tools, input remappers, performance monitors, RGB utilities, audio tools, debuggers used by developers and security software.
+
+Recommended layers:
+1. Sign all distributable executables and relevant installer/update artifacts with a managed code-signing identity. Protect signing keys outside source control and build workers; use short-lived/managed signing where feasible. Verify signatures and publisher identity in the updater/launcher before execution. A valid signature establishes publisher/artifact provenance, not that the running process is unmodified.
+2. Generate a release manifest from the trusted build pipeline. Bind release ID, platform, architecture, executable and content package hashes, signing identity, minimum supported protocol, content schema and manifest version. Sign the manifest separately. The client may verify it locally, but the server must never accept a client-supplied hash as proof of its own integrity.
+3. Use Steam distribution/build identity where applicable and validate the expected product/build through the platform's supported authentication and distribution mechanisms. Treat Steam authentication as account/session proof, not as a generic memory-integrity attestation.
+4. Evaluate a supported PC anti-cheat product as a defense-in-depth layer. Require documented compatibility with Windows versions, architecture, distribution, server topology, privacy requirements, deployment model and the chosen UE 5.8 toolchain before selection. Keep its result separate from gameplay validation and PSZ sanctions policy.
+5. Keep secrets, authoritative economy state, weapon parameters, damage, match outcomes and trust decisions out of the client. Obfuscation and anti-debugging may increase reverse-engineering cost but do not create a trust boundary.
+6. Use staged update delivery, signed manifests, atomic installation, rollback-safe content activation and server-side minimum-build/protocol enforcement. Reject stale or revoked release IDs at admission where required; never rely only on a client UI warning.
+7. Treat runtime module/memory signals as risk indicators with provenance and confidence, not as standalone proof. Correlate with server-observed impossible actions and repeatable evidence.
+
+Windows code signing note: Microsoft's Smart App Control guidance says trusted publisher certificates and signing help Windows assess publisher/content trust. This does not attest the runtime memory image or prove that a signed process has not been instrumented. The project's release pipeline must protect the signing key and verify final artifacts after packaging.
+
+### 29.4 DLL injection, memory modification and instrumentation policy
+
+The security design should recognize the threat classes without treating every tool that interacts with a process as malicious.
+
+- Memory modification and function hooking can alter local presentation, input, prediction or local checks. The server must independently validate every consequential gameplay action.
+- DLL injection or other code loading can alter execution after a package was correctly signed. Package signature verification alone does not detect every runtime change.
+- Debugger and instrumentation signals can be useful for risk scoring, but aggressive process termination or automatic bans can affect legitimate developers, accessibility users, streamers, capture software and security tools.
+- Do not publish a brittle allow/deny list of process names as a security boundary. Names can change and benign software can share broad technical characteristics with malicious tooling.
+- If a provider requires kernel-level components, evaluate driver signing, privilege, data collection, uninstall behavior, OS compatibility, crash impact, vendor incident history and support burden before adoption. No kernel driver requirement is approved by this audit.
+- Do not collect full process lists, memory dumps, file contents or unrelated application data by default. Any narrowly scoped telemetry requires documented purpose, minimization, retention, access controls and player-facing disclosure.
+
+No bypass or evasion procedure is specified. These are defensive requirements and review criteria only.
+
+### 29.5 Android controls and limitations
+
+Google Play Integrity can provide backend-verifiable signals about app recognition, signing certificate, version, Play entitlement and device integrity. The backend must verify the token with Google's supported server-side flow, bind the request to a fresh server challenge/request hash, enforce replay protection and validate expected package/certificate/version values.
+
+Recommended PSZ policy:
+- Treat `PLAY_RECOGNIZED`, device-integrity labels and licensing verdicts as separate signals; do not collapse them into a single universal "clean device" boolean.
+- Treat `UNRECOGNIZED_VERSION`, missing/unevaluated verdicts and weak device signals as risk states requiring policy handling, not automatic proof of cheating.
+- Decide separately whether a user may play official ranked matches, unranked matches, training or offline modes. Avoid making a single integrity outage or unsupported device permanently lock an account.
+- Use app signing and Play App Signing correctly; bind expected certificate digest and package name in backend policy. Keep release keys protected and document key-rotation/recovery.
+- Verify that integrity requests are fresh, action-bound and rate-limited. Do not accept a static client-generated "integrity passed" flag.
+- Avoid relying on undocumented root/hook detection as the primary control. Device diversity and OS variants create compatibility and false-positive risks.
+
+Play Integrity is an optional platform-specific signal, not a universal anti-cheat for PC/iOS and not a replacement for server-side gameplay checks.
+
+### 29.6 iOS controls and limitations
+
+Apple App Attest allows an app instance to create an attested key and send an attestation to the developer's server. The server validates the attestation chain and application identity, stores the public key, and verifies later signed assertions. Apple documents one-time challenges and monotonic counters as replay protections.
+
+Recommended PSZ policy:
+- Implement server-generated one-time challenges; bind assertions to the request/action context and verify signatures and increasing counters server-side.
+- Associate attested keys with a PSZ account and device record without treating a device key as the user's account identity.
+- Support multiple devices per account, key rotation, revoked/lost devices and account recovery.
+- Keep development and production attestation environments separate.
+- Check `DCAppAttestService.isSupported`; Apple explicitly says not all devices support App Attest. Provide a documented fallback/risk policy rather than treating unsupported status as cheating.
+- Treat App Attest as evidence about a legitimate app instance and signed request, not as proof that every gameplay value is honest or that no runtime manipulation is possible.
+- Minimize device binding and retention; disclose purposes and provide account/device management and appeal paths.
+
+App Attest does not create a cross-platform solution and must not be assumed available on every Apple device or distribution context.
+
+### 29.7 Content integrity, asset manifests and update pipeline
+
+The trusted build pipeline should produce a signed release manifest after packaging, not accept a manifest generated by the client. The manifest should identify:
+- PSZ release ID and platform/architecture;
+- UE engine/toolchain identity (pinned UE 5.8), source commit and build pipeline identity;
+- executable and required content package digests;
+- signing certificate/key identity and signature algorithm;
+- gameplay protocol and content schema compatibility;
+- manifest version, creation time and revocation/minimum-version metadata.
+
+Client-side verification can detect accidental corruption and many unauthorized package modifications before launch or update. It is not a sufficient anti-cheat boundary: a compromised process can potentially alter what it reports or what it uses after verification.
+
+Server-side policy should:
+- accept only supported release/protocol combinations for official matchmaking;
+- bind match admission to the authenticated account/session and server-issued admission grant;
+- reject revoked or incompatible builds where the policy requires;
+- never accept client-reported asset hashes as proof of runtime integrity;
+- maintain a controlled emergency revocation path for compromised releases;
+- separate cosmetic/content compatibility from gameplay protocol compatibility where safe.
+
+Updates should be downloaded over authenticated transport, verified against a trusted signed manifest, staged, then activated atomically. Failed verification must leave the last known-good installation intact. Avoid self-updating arbitrary executable code from an unauthenticated source.
+
+### 29.8 Shared cross-platform trust architecture
+
+The recommended architecture is layered and provider-neutral:
+
+| Layer | Windows PC | Android | iOS | Authority |
+|---|---|---|---|---|
+| Distribution identity | Steam build/distribution + signed artifacts | Play distribution/app signing | App Store signing | Platform + release pipeline |
+| App/package integrity | Signed release manifest and local verification | Play Integrity app verdict | App Attest app identity | Platform/backend verification |
+| Runtime anti-cheat | Candidate provider, subject to compatibility review | Platform signals + server behavior | App Attest assertions + server behavior | Risk signal only |
+| Gameplay truth | Server validation | Server validation | Server validation | Linux Dedicated Server |
+| Account identity | PSZ canonical account linked to provider | Same canonical account via approved login flow | Same canonical account via approved login flow | PSZ backend |
+| Sanctions | PSZ policy and appeal workflow | Same policy | Same policy | PSZ backend; server enforcement |
+
+A provider-specific integrity verdict must be bound to a fresh backend challenge, authenticated account/session, platform, app/build identity and relevant action. The backend must prevent replay, cross-account reuse and cross-platform substitution. Do not make client integrity tokens reusable as long-lived admission credentials.
+
+### 29.9 Anti-cheat provider decision gate
+
+Current Epic EOS Anti-Cheat documentation explicitly lists Android, iOS and Linux ARM64 client interface as unsupported. It also documents requirements including EOS SDK 1.15+, a 64-bit OS and a Windows bootstrapper version requirement. Therefore EOS Anti-Cheat cannot be the single anti-cheat solution for the planned Windows + Android + iOS client matrix and Linux Dedicated Server environment.
+
+This does not invalidate the previously selected plan to evaluate EOS for identity/session services. EOS Connect/Sessions and EOS Anti-Cheat are separate capabilities.
+
+For PSZ:
+- Do not select EOS Anti-Cheat as the universal solution.
+- It may be evaluated as a Windows PC-only defense-in-depth candidate, subject to current provider terms, technical integration, distribution requirements, privacy and actual UE 5.8 testing.
+- Do not assume Steam VAC is automatically active because the game uses Steamworks. Valve's documentation requires the relevant Steamworks anti-cheat configuration/authentication integration and describes developer reporting responsibilities. VAC/Game Bans also carry platform-visible and account-level consequences; they require a separate policy decision and should not be enabled casually.
+- Keep PSZ's global sanction system authoritative for cross-platform enforcement, with provider bans considered only through an explicit policy/integration review. A platform-specific ban must not silently replace PSZ's evidence, appeal and scope requirements.
+- Compare any future vendor on coverage, client privilege, kernel driver, Linux server support, mobile limitations, privacy, accessibility compatibility, false-positive handling, appeals, cost, operational support and ability to disable/rollback safely.
+
+### 29.10 Accessibility, overlays, streaming and false-positive safeguards
+
+The game should not automatically ban or permanently block a player solely because an overlay, capture tool, accessibility utility, input device driver, debugger, emulator, rooted/jailbroken signal or missing attestation verdict is observed.
+
+Required safeguards:
+- Maintain a compatibility test matrix for common GPU overlays, screen capture/streaming, voice chat, accessibility, controller/input remapping and performance tools.
+- Distinguish technical incompatibility, integrity uncertainty, policy violation and confirmed gameplay cheating.
+- Use graduated responses: allow, log a minimized risk event, require re-authentication/attestation, restrict only high-risk competitive queues, disconnect with a clear retry path, or refer evidence for human review.
+- Never convert a single low-confidence client signal into an irreversible global ban.
+- Provide reason codes, evidence review, expiry/reversal, appeal and audit trail consistent with section 23.
+- Provide an outage/fallback policy for platform attestation service downtime and unsupported devices.
+- Avoid collecting unrelated process or personal data; retain only signals needed for a documented security purpose.
+
+### 29.11 Proposed acceptance and security test matrix
+
+Before release, test at minimum:
+
+1. Modified executable, replaced dynamic library, altered asset package and corrupted update manifest are detected by the appropriate local verification path.
+2. A client cannot gain gameplay authority by patching local health, ammo, movement, recoil, hit result, damage or inventory values.
+3. Replayed, expired, wrong-account, wrong-platform, wrong-build and wrong-action attestation payloads are rejected by backend verification.
+4. Missing/unsupported/temporarily unavailable platform attestation follows the documented fallback policy and does not silently become a permanent account sanction.
+5. Multiple devices, reinstall, app update, key rotation, lost device and account recovery work without allowing device-key reassignment or assertion replay.
+6. Windows signed release artifacts are verified after packaging; signing-key compromise and release revocation procedures are rehearsed.
+7. Legitimate overlays, capture, streaming, accessibility, input and security tools do not trigger unjustified bans or block ordinary play.
+8. Client telemetry is minimized, access-controlled, retained only for the approved period and visible to authorized reviewers only.
+9. Server-side gameplay validators remain effective when client integrity checks are disabled, spoofed or unavailable.
+10. Provider outage, false positive, vendor removal and emergency rollback do not strand players or corrupt account/sanction state.
+
+Testing must include clean retail devices, supported OS versions, low-end Android devices, non-supported App Attest devices, different distribution/update paths, network loss/retry, and privacy/consent review.
+
+### 29.12 Implementation sequence and decision status
+
+Recommended sequence:
+1. Preserve server-authoritative gameplay and backend admission as the primary trust boundary.
+2. Add a reproducible signed release manifest to the trusted build pipeline; protect signing keys and define release revocation.
+3. Prototype Android Play Integrity and iOS App Attest as separate backend-verified, challenge-bound signals with explicit unsupported/outage behavior.
+4. Establish the Windows PC compatibility and provider evaluation matrix; select no provider until coverage, privileges, costs, privacy and false-positive behavior are verified.
+5. Add privacy-minimized risk evidence and human-review/appeal integration; do not create automatic global bans from a single client signal.
+6. Run the acceptance matrix on real packaged clients and Linux Dedicated Server before production enforcement.
+
+Decision status:
+- Server-authoritative gameplay: existing architectural requirement from sections 22 and 28; not yet implemented in UE source.
+- Signed release manifest and artifact verification: proposed; not implemented.
+- Android Play Integrity: candidate; not integrated or tested.
+- Apple App Attest: candidate; not integrated or tested.
+- EOS Anti-Cheat: not a universal option for PSZ's target matrix; PC-only evaluation remains open.
+- Steam VAC/Game Bans: separate optional integration and policy gate; not enabled or tested.
+- Windows third-party anti-cheat provider: not selected.
+- DLL/memory/runtime integrity monitoring: not implemented.
+- Client integrity telemetry, retention and appeals: not implemented.
+- UE 5.8 Windows/Android/iOS packaged builds and Linux Dedicated Server compatibility: not tested.
+
+### 29.13 Official references
+
+- Epic Games, Anti-Cheat Interfaces: https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/anti-cheat-interfaces/anti-cheat-interfaces
+  - Current platform limitation explicitly excludes Android, iOS and Linux ARM64 Anti-Cheat Client Interface; requirements and architecture must be rechecked before any integration.
+- Epic Games, Anti-Cheat Integration Checklist: https://dev.epicgames.com/docs/epic-online-services/trust-and-safety/anti-cheat-interfaces/anti-cheat-integration-check-list
+- Valve, Anti-Cheat and Game Bans: https://partner.steamgames.com/doc/features/anticheat
+  - Steamworks integration and policy requirements; not evidence that VAC is enabled for PSZ.
+- Valve, VAC Integration: https://partner.steamgames.com/doc/features/anticheat/vac_integration
+- Microsoft, Sign your app for Smart App Control compliance: https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control
+  - Publisher/artifact signing guidance; does not establish runtime process integrity.
+- Google, Play Integrity API overview: https://developer.android.com/google/play/integrity/overview
+- Google, Play Integrity verdicts: https://developer.android.com/google/play/integrity/verdicts
+- Google, Play Integrity setup and default verdicts: https://developer.android.com/google/play/integrity/setup
+- Apple, Validating apps that connect to your server: https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server
+- Apple, Establishing your app's integrity: https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity
+- OWASP, MASVS Resilience: https://mas.owasp.org/MASVS/11-MASVS-RESILIENCE/
+- OWASP, MASVS-RESILIENCE-2 Anti-Tampering: https://mas.owasp.org/MASVS/controls/MASVS-RESILIENCE-2/
+- OWASP, MASVS overview and control groups: https://mas.owasp.org/MASVS/
+
+Section status: research/design only. This section records platform capabilities, constraints and proposed controls. No client anti-cheat, integrity verifier, signed manifest, platform attestation, runtime detector, telemetry pipeline or sanction automation has been implemented or tested. All platform-specific behavior and provider terms must be revalidated against the actual release SDKs and UE 5.8 packaged builds before implementation.
