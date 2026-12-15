@@ -40,7 +40,7 @@ A providerServerId uniqueness conflict or database failure fails closed; no fake
 
 POST /internal/servers/sweep-stale
 
-The body must be exactly {}. The registry marks at most 1,000 instances offline when the last heartbeat is older than SERVER_HEARTBEAT_MAX_AGE_SECONDS. Provisioning instances without a heartbeat are measured from created_at. The operation uses database time and FOR UPDATE SKIP LOCKED; it preserves rows and allocation/reservation history.
+The body must be exactly {}. The registry marks at most 1,000 instances offline. Live instances use SERVER_HEARTBEAT_MAX_AGE_SECONDS (default 30 seconds); provisioning instances without a heartbeat use SERVER_PROVISIONING_TIMEOUT_SECONDS (default 300 seconds) and are measured from created_at. The separate startup threshold avoids marking a legitimate slow provider boot offline after only one heartbeat interval. The operation uses database time and FOR UPDATE SKIP LOCKED; it preserves rows and allocation/reservation history.
 
 ### Drain an instance
 
@@ -91,7 +91,7 @@ The API does not start a background timer. The orchestrator can invoke the signe
 - npm run maintenance -- --dry-run
 - npm run maintenance -- --apply
 
-The CLI reports stale instance counts and marks stale provisioning/starting/ready/allocated/in_match/draining records offline. No cron, cloud scheduler, or orchestration worker is configured in this repository.
+The CLI reports stale instance counts and marks stale provisioning/starting/ready/allocated/in_match/draining/unhealthy records offline using the separate startup and heartbeat thresholds. No cron, cloud scheduler, or orchestration worker is configured in this repository.
 
 ## Deployment requirements not yet completed
 
