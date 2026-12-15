@@ -1978,3 +1978,176 @@ A successful EOS or Steam login does not by itself establish a gameplay network 
 - Epic — Networking Overview (currently surfaced detailed guide is UE 5.9; use as general concept reference, not pinned 5.8 proof): https://dev.epicgames.com/documentation/en-us/unreal-engine/networking-overview-for-unreal-engine
 
 **Section status:** research/design only. No transport has been selected as production-ready. The standard IP/UDP path is the recommended first prototype candidate, pending packaged cross-platform and Linux server tests.
+
+
+---
+
+## 17. EOS Connect + EOS Sessions + PSZ Matchmaker + Dedicated Server flow
+
+### A. Finding from Epic's official UE 5.8 sample
+
+EpicGames' `EOS-Getting-Started` repository currently states that it targets Unreal Engine 5.8 and includes a dedicated-server tutorial (Tutorial 5). It explicitly separates:
+- EOS Lobbies + EOS P2P for a listen-server topology (`P2PMODE=1)); and
+- EOS Sessions for a Dedicated Server topology (`P2PMODE=0), the repository's default.
+
+The dedicated-server sample implements the following server lifecycle:
+1. Dedicated server creates an EOS session with `bIsDedicated=true` and `bUseLobbiesIfAvailable=false`.
+2. Server registers each connected player with `RegisterPlayer`.
+3. Server can update session attributes, e.g. a phase field.
+4. Server starts the EOS session when its example player capacity is reached.
+5. Server unregisters players, ends the session when empty, and destroys it during shutdown.
+
+The client sample searches EOS sessions, selects a search result, calls `JoinSession`, and then browses to a connection string. This confirms a UE 5.8 implementation pattern for a dedicated-server session lifecycle; it does not establish a PSZ matchmaking or server-allocation system.
+
+**Important sample limitation:** the tutorial deliberately overrides the resolved connection string with `127.0.0.1:7777` for local testing. Its source comment says a real game should use the actual server IP/port and ensure UDP reachability. Do not copy the localhost override into PSZ. The sample also auto-joins the first search result for teaching purposes; PSZ must never use that as its competitive matchmaking policy.
+
+### B. Correct responsibility boundary
+
+**EOS Connect**
+- Authenticates a player to EOS Game Services through a configured external identity provider.
+- Returns a Product User ID (PUID) for EOS services.
+- Supports provider types including Steam, Google and Apple, subject to Developer Portal configuration and the platform's ability to obtain the required external authentication credential.
+- Can link another external provider to an already logged-in PUID through `EOS_Connect_LinkAccount`, using a continuance token from a prior Connect login flow.
+- Does not create or own the canonical PSZ account, PSZ sanctions, match roster or PSZ purchase ledger.
+
+**EOS Sessions**
+- Represents a dedicated server's online session, its advertised attributes, capacity and participating EOS users.
+- Supports create, search, join, register/unregister, start/end/update and destroy operations.
+- Can be used as the cross-store session handshake and server-session discovery layer.
+- Does not allocate cloud compute, start a Linux server process, choose the PSZ match, enforce PSZ roster policy or replace the PSZ admission grant.
+
+**PSZ Backend / Matchmaker**
+- Owns canonical PSZ accounts and maps verified external identities/PUIDs to those accounts.
+- Owns queue, party, region/mode selection, match ID, team assignment and authoritative roster.
+- Selects or requests an available Dedicated Server allocation and tracks its readiness.
+- Issues short-lived, one-time admission grants bound to PSZ account, match, server, reservation and protocol/build context.
+- Applies global sanctions before reservation and again at admission.
+- Is the authority for whether the player may join the particular PSZ match.
+
+**Hosting provider / allocator**
+- Creates or assigns the Linux Dedicated Server compute process and network endpoint.
+- Reports process readiness and capacity through a trusted server-side channel.
+- Does not decide player identity, PSZ roster membership or global sanctions.
+
+### C. Recommended PSZ end-to-end sequence (design proposal)
+
+1. **Client platform authentication:** Steam PC obtains a Steam-authenticated identity; mobile obtains an identity credential supported by the selected mobile sign-in design. Do not accept a client-supplied SteamID/PUID string as proof.
+2. **EOS Connect (if enabled for that platform):** client logs in with a configured external provider and receives a PUID. For EOS Game Services, Epic documents that an Epic Games account is not inherently required; external provider credentials can be used. Avoid enabling EAS-only login as a hidden requirement if the product decision remains Steam-first/no mandatory Epic account.
+3. **PSZ identity exchange:** backend independently verifies provider proof (Steam ticket or supported EOS Connect token/PUID proof), resolves the canonical PSZ account and establishes/refreshes the PSZ session. The current backend has Steam verification but no EOS Connect verifier; this is a real implementation gap.
+4. **Matchmaking:** backend validates account status/sanctions, queue/party eligibility and game version, then creates a match and authoritative roster.
+5. **Server allocation:** allocator selects/starts a Linux Dedicated Server. Server authenticates to PSZ backend with a server-scoped credential; backend records server ID, match ID, capacity, build/protocol and endpoint. The server is not marked joinable until readiness checks pass.
+6. **EOS server session:** dedicated server logs into EOS using the configured server/client policy and creates a dedicated EOS Session with non-secret attributes such as PSZ match opaque ID, mode, region, map, build/protocol, capacity and phase. Never publish server secrets, reservation tokens, internal host credentials or private player data as EOS attributes.
+7. **Session registration with PSZ:** server reports the created EOS session identifier and readiness to PSZ backend over authenticated server-to-server HTTPS. Backend binds EOS session ID to the allocated PSZ server and match. The session ID is a locator, not an authorization credential.
+8. **Reservation issuance:** backend issues each roster member a short-lived, one-time grant bound to canonical account + match + server + reservation + protocol/build. The current backend's admission grant design is a foundation, but the issuance gateway/route is not yet wired into the public API.
+9. **Client receives assignment:** backend returns only the assigned server/session locator, approved endpoint/connection data and the client's own admission grant. It does not expose arbitrary server browsing or allow the client to choose an untrusted host.
+10. **EOS session join (if used):** client joins the exact assigned dedicated-server session, not the first public result. Session membership is a discovery/coordination step, not the PSZ authorization decision.
+11. **Gameplay connection and admission:** client establishes the UE gameplay connection to the allocated Linux server. Server independently validates the authenticated provider identity, resolves it to the PSZ account, verifies the one-time grant and checks match/server/roster/build/sanction state before spawning or granting gameplay. Do not place bearer grants or long-lived secrets in URL options, logs or public connection strings.
+12. **Session and match lifecycle:** server updates session attributes when appropriate, registers/unregisters participants, starts/ends/destroys the EOS session as the match lifecycle requires, and reports match/server health to PSZ backend. PSZ backend remains the record of match result and sanctions.
+13. **Cleanup:** on match completion/failure, allocator/provider releases or recycles compute according to policy; backend revokes outstanding reservations, closes the match and reconciles server/session state.
+
+### D. Session discovery policy
+
+Two possible approaches require prototype validation:
+
+- **Backend-directed exact session selection (preferred):** PSZ backend already knows the EOS session ID for the assigned match and returns it to the client. The UE/EOS integration must prove it can resolve/join the exact session without an unrestricted public search. The session ID is not treated as a secret.
+- **Narrow EOS session search:** clients search using a unique opaque PSZ match attribute plus build/region filters, then join only the exact session returned by PSZ assignment. Even if the EOS session is discoverable, the Dedicated Server still rejects anyone without a valid PSZ admission grant.
+
+Do not use broad public EOS session search as PSZ matchmaking. Do not automatically join the first search result. Do not rely on EOS session visibility or slot count as an anti-cheat/admission control.
+
+### E. Cross-platform identity and the Steam-first product requirement
+
+EOS documentation states that EOS Game Services use Connect and do not inherently require players to have an Epic Games account. Supported external providers include Steam, Google and Apple, with provider configuration and external credential acquisition requirements.
+
+However, this does **not** automatically make a Steam identity available to a mobile build or automatically merge separate provider identities into one PSZ account.
+
+Important distinctions:
+- Steam PC login, Google mobile login and Apple mobile login are different provider credentials.
+- EOS Connect returns a PUID. To use one EOS PUID across external identities, the additional provider must be linked to the existing PUID through the Connect account-linking flow; a first login may otherwise create a separate PUID.
+- PSZ can independently map verified Steam/Google/Apple identities to one canonical PSZ account through its own secure account-link workflow. This keeps PSZ account ownership independent of EOS.
+- If PSZ progression/inventory remains in PSZ backend, separate EOS PUIDs may be technically tolerable for some EOS features, but EOS services keyed by PUID will not automatically share player data across those unlinked PUIDs.
+- The product goal of using one Steam account as the only login on PC and mobile remains **unproven**. Steamworks PC authentication, Steam OpenID browser authentication and EOS Connect Steam external-auth credentials are different mechanisms. Do not assume that Steam PC tickets can be acquired on Android/iOS or that browser Steam OpenID can be passed directly to EOS Connect.
+- Do not silently introduce mandatory Epic Account Services (EAS) login. Epic documents that a game using both EAS and EOS Game Services must use an Epic account or proxy account for the Game Services login path. If the no-mandatory-Epic-account requirement remains, prototype EOS Connect-only external-provider authentication and separately validate each platform.
+
+**Decision gate:** before finalizing the identity architecture, prove a real Steam PC login and mobile login path on Android/iOS, prove how a user links those identities to the same PSZ account, and determine whether a shared EOS PUID is actually required for the EOS services PSZ chooses. Do not commit to Steam-only mobile login until the mobile credential acquisition and storefront/platform rules are verified.
+
+### F. Failure and availability policy
+
+- **EOS unavailable before match creation:** do not advertise a new EOS session or mark the allocated server joinable; backend may hold/retry allocation or fail the match cleanly.
+- **EOS unavailable during an active match:** do not automatically terminate an otherwise healthy server-authoritative match solely because session discovery/control services are down. Existing gameplay transport and simulation should continue under a defined policy; new joins/invites may be disabled.
+- **PSZ backend unavailable before admission:** fail closed for new joins; no unverified player is admitted.
+- **PSZ backend unavailable during an active match:** server continues current authoritative simulation; it does not convert to listen-server/P2P. Match result/reporting may be queued locally with bounded durable retry and idempotency, subject to implementation.
+- **Allocator/provider unavailable:** no server is reported ready; queue/matchmaking retries or cancels according to timeout policy.
+- **Session create/register/start failure:** server reports not-ready/failure to backend; do not silently advertise a half-initialized match.
+- **Client disconnect/reconnect:** reconnect requires a still-valid roster/reservation policy and server-side revalidation; never assume EOS session membership alone authorizes a reconnect.
+- **No P2P/listen-server fallback** for official competitive matches under any outage condition.
+
+### G. Current PSZ backend gap assessment
+
+Based on the earlier source audit, the repository currently has:
+- Steam ticket verification and canonical PSZ account mapping.
+- Short-lived server/match-bound admission grant design and one-time consume logic.
+- Dedicated Server Registry domain model and migration, but no complete public provisioning/heartbeat/allocator route path.
+- No EOS Connect verifier, no PUID-to-PSZ identity resolver, and no EOS account-link workflow.
+- No EOS session create/register/destroy integration in a UE Dedicated Server process.
+- No public reservation-issuance endpoint wired to the current router.
+- No matchmaker/queue/party/region selector or hosting-provider allocator adapter.
+- No UE Dedicated Server agent/process or packaged UE project in this repository.
+
+Therefore, this section is an architecture and implementation-gap audit, not a claim that EOS Sessions, matchmaking or server allocation already works in PSZ.
+
+### H. Implementation boundaries (future work; no code written here)
+
+**UE C++ modules likely required after the UE 5.8 project exists:**
+- Platform identity adapters (Steam PC and separately validated mobile provider adapters).
+- EOS Connect adapter and PUID lifecycle/linking support only if EOS features require it.
+- EOS Dedicated Server session lifecycle manager: create/update/register/start/end/destroy; asynchronous delegates, retry and teardown handling.
+- PSZ connection/admission component that sends the admission proof through a secure, non-URL channel and blocks pawn/gameplay until server validation completes.
+- Server readiness/health reporter using a server-scoped backend credential.
+- Client assignment/join coordinator that accepts only backend-issued match assignments and handles network/travel errors.
+- Structured logs/metrics with token, ticket, PUID and private endpoint redaction.
+
+**Backend work required:**
+- EOS Connect token/PUID verification path (or a trusted server-side verification design).
+- Canonical account mapping for provider subjects and PUIDs, with safe linking/unlinking and account recovery.
+- Matchmaker/queue/party/region/mode selection and authoritative roster.
+- Allocator/provider adapter and trusted server registration/readiness/heartbeat.
+- Reservation issue endpoint, rate limits, grant revocation and one-time admission integration.
+- EOS session ID ↔ PSZ server/match binding, expiry and reconciliation.
+- Sanctions checks before reservation and at admission.
+- Match result and server lifecycle reconciliation.
+
+### I. Prototype gates
+
+1. Build the Epic UE 5.8 EOS OSS sample and its `P2PMODE=0` dedicated-server path as a reference baseline; record exact engine revision, plugin versions and platform binaries.
+2. Replace the sample's localhost-only join override with a real Linux Dedicated Server endpoint and verify EOS session search/join plus actual UDP gameplay connection.
+3. Confirm session attributes, capacity, join-in-progress behavior, register/unregister, start/end/destroy and server restart cleanup.
+4. Add a minimal PSZ mock allocator/backend: server receives a match assignment, creates its EOS session, reports session ID/ready state, and client receives the exact assignment.
+5. Test an unassigned client, wrong match, wrong server, expired/replayed grant, already-consumed grant, full server, wrong build/protocol, sanctioned account and forged PUID/account claims. Every invalid case must be rejected before pawn spawn.
+6. Test Steam PC + Android + iOS clients in the same Linux DS match. Verify each platform's actual provider credential path and whether they share or intentionally do not share an EOS PUID.
+7. Test EOS outage, backend outage, provider outage, server crash, duplicate callbacks, delayed session indexing, concurrent join bursts, reconnect and stale session cleanup.
+8. Only then decide whether EOS Sessions is the chosen cross-store handshake or whether PSZ backend direct assignment plus another provider-neutral mechanism is simpler.
+
+**Acceptance evidence:** packaged UE 5.8 builds, Linux server build, end-to-end logs with secrets redacted, proof of exact session-to-server binding, admission security tests, identity-linking tests, outage behavior and operational/cost evidence.
+
+### J. Source confidence and limitations
+
+- **Confirmed in Epic's official UE 5.8 EOS OSS sample:** repository explicitly targets UE 5.8; dedicated-server Tutorial 5 uses EOS Sessions; server session is created as dedicated, players are registered/unregistered, session is started/ended/destroyed; client searches/joins a session. The sample distinguishes this from P2P Lobby/listen-server mode.
+- **Confirmed in sample source:** local test deliberately overrides the resolved connect string with `127.0.0.1:7777`; this is not a production endpoint/allocation implementation.
+- **Confirmed in EOS official documentation:** EOS Game Services use Connect and can authenticate supported external providers without inherently requiring an Epic Games account; provider list includes Steam, Google and Apple; Connect supports linking another external identity to an existing PUID.
+- **Confirmed in EOS Sessions documentation:** session lifecycle, join/search, session details, host address, open slots and custom attributes are part of the service.
+- **Not confirmed:** UE 5.8 sample works unmodified for PSZ's Linux hosting/provider, real public endpoint, cross-platform Steam/Android/iOS identity path, or selected transport; PSZ's exact EAS/EOS Connect account policy; mobile Steam credential availability; production allocator/heartbeat integration.
+- **Not performed:** no EOS product/artifact configured, no Steam/Google/Apple provider configured, no UE build, no Linux server run, no mobile device test, no live EOS session, no real matchmaking or allocation test.
+
+### Official references reviewed
+
+- Epic — UE 5.8 EOS OSS sample README (dedicated-server Tutorial 5 / P2PMODE): https://github.com/EpicGames/EOS-Getting-Started/blob/main/OnlineSubsystemEOS/README.md
+- Epic — UE 5.8 sample dedicated server session implementation: https://github.com/EpicGames/EOS-Getting-Started/blob/main/OnlineSubsystemEOS/Source/EOS_OSS_Tutorial/EOSGameSession.cpp
+- Epic — UE 5.8 sample client session search/join implementation: https://github.com/EpicGames/EOS-Getting-Started/blob/main/OnlineSubsystemEOS/Source/EOS_OSS_Tutorial/EOSPlayerController.cpp
+- Epic — EOS Overview / Game Services vs Epic Account Services: https://dev.epicgames.com/docs/epic-online-services/eos-overview
+- Epic — Identity Provider Management: https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/identity-provider-management
+- Epic — EOS Connect LinkAccount: https://dev.epicgames.com/docs/api-ref/functions/eos-connect-link-account
+- Epic — EOS Sessions Introduction: https://dev.epicgames.com/docs/epic-online-services/multiplayer/lobbies-and-sessions/sessions-interface/sessions-intro
+- Epic — Get Information About a Session: https://dev.epicgames.com/docs/epic-online-services/multiplayer/lobbies-and-sessions/sessions-interface/get-information-about-a-session
+- Epic — EOS Connect API Reference: https://dev.epicgames.com/docs/api-ref/interfaces/connect
+
+**Section status:** research/design only. EOS Sessions is a viable UE 5.8 dedicated-server integration candidate confirmed by Epic's sample, but not selected as PSZ production matchmaking. PSZ Matchmaker, allocator, EOS identity verification, server-session binding and secure admission remain to be implemented and tested.
