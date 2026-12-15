@@ -36,12 +36,16 @@ Only the monotonically increasing sequence, observed lifecycle state (`starting`
 - `400 INVALID_HEARTBEAT`: malformed payload.
 - `503 HEARTBEAT_UNAVAILABLE`: registry/database unavailable.
 
-The registry transaction locks the server row, checks the credential digest and monotonic sequence, enforces the provisioned player capacity, preserves allocator-owned `allocated`/`in_match`/`draining` states against ordinary `ready` heartbeats, and requires an `offline` server to report `starting` before it can return to `ready`. and updates heartbeat time using the database clock.
+The registry transaction locks the server row, checks the credential digest and monotonic sequence, enforces the provisioned player capacity, preserves allocator-owned `allocated`/`in_match`/`draining` states against ordinary `ready` heartbeats, and requires an `offline` server to report `starting` before it can return to `ready`. The update also records heartbeat time using the database clock.
+
+## Related control-plane operations
+
+The heartbeat route is separate from the optional HMAC-authenticated orchestrator API described in docs/architecture/032-dedicated-server-orchestrator-control-plane.md. That API registers provider-created instances, marks servers draining, permits guarded termination, and triggers the stale sweep. It is disabled until its separate orchestrator key pair is configured.
 
 ## Remaining operations
 
-- No public or private HTTP provisioning route is provided; provisioning remains a trusted control-plane operation.
+- Registration is exposed only through the separate private orchestrator route; it does not provision cloud infrastructure.
 - No automated heartbeat-token rotation/revocation endpoint is provided.
-- The stale-server sweep is not scheduled by this runtime.
+- The stale-server sweep can be invoked by the orchestrator or maintenance CLI but is not scheduled by the API process.
 - No Unreal Dedicated Server code calls this endpoint yet.
 - Production TLS termination, network policy, metrics, alerting, and secret delivery remain deployment tasks.
