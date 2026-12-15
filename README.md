@@ -111,6 +111,7 @@ npm test
 
 - `ops/systemd/psz-provider-worker.service` and `ops/systemd/provider-worker.env.example`: hardened Linux systemd service template and non-secret configuration example for the separate provider-operation worker.
 - `docs/architecture/035-provider-worker-linux-systemd-deployment.md`: release prerequisites, installation layout, secret handling, service operations, rollback and explicit deployment limitations.
+- `scripts/switch-provider-worker-release.sh`: guarded immutable-release activation, serialized atomic symlink switch, service activation check and best-effort rollback; see architecture document 035.
 - `scripts/verify-provider-worker-deployment.mjs` and `npm run verify:deployment`: static checks for the systemd unit and placeholder-only environment example; also executed by GitHub Actions.
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.
 
