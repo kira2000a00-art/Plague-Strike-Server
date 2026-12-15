@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 export interface MaintenancePlanItem {
   key: string;
@@ -61,6 +62,51 @@ const TASKS = [
     predicate: "GREATEST(expires_at, absolute_expires_at, COALESCE(revoked_at, expires_at)) < clock_timestamp() - INTERVAL '30 days'",
   },
 ] as const;
+
+
+export interface DedicatedServerMaintenancePlan {
+  staleAfterSeconds: number;
+  eligibleServers: string;
+}
+export interface DedicatedServerMaintenanceResult {
+  markedOffline: number;
+}
+
+function validateHeartbeatAge(staleAfterSeconds: number): void {
+  if (!Number.isSafeInteger(staleAfterSeconds) || staleAfterSeconds < 5 || staleAfterSeconds > 3600) {
+    throw new TypeError("staleAfterSeconds must be from 5 to 3600.");
+  }
+}
+
+/** Preview servers that will be marked offline by the next bounded stale sweep. */
+export async function inspectDedicatedServerMaintenance(
+  pool: Pool,
+  staleAfterSeconds = 30,
+): Promise<DedicatedServerMaintenancePlan> {
+  validateHeartbeatAge(staleAfterSeconds);
+  const result = await pool.query<{ count: string }>(
+    "SELECT COUNT(*)::text AS count FROM server_instances " +
+    "WHERE status IN ('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'draining') " +
+    "AND COALESCE(last_heartbeat_at, created_at) < clock_timestamp() - ($1 * INTERVAL '1 second')",
+    [staleAfterSeconds],
+  );
+  return { staleAfterSeconds, eligibleServers: result.rows[0]?.count ?? "0" };
+}
+
+/** Mark stale instances offline without deleting their provider or audit records. */
+export async function runDedicatedServerMaintenance(
+  pool: Pool,
+  options: { staleAfterSeconds?: number; limit?: number } = {},
+): Promise<DedicatedServerMaintenanceResult> {
+  const staleAfterSeconds = options.staleAfterSeconds ?? 30;
+  validateHeartbeatAge(staleAfterSeconds);
+  const registry = new PostgresDedicatedServerRegistry(pool);
+  const markedOffline = await registry.markStale({
+    staleAfterSeconds,
+    limit: options.limit ?? 1000,
+  });
+  return { markedOffline };
+}
 
 const DEFAULT_BATCH_SIZE = 1_000;
 const MAX_BATCH_SIZE = 10_000;
