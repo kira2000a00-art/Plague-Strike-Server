@@ -358,13 +358,16 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     }
   }
 
-  async findActiveAllocation(accountId: string): Promise<TrustedMatchAllocation | null> {
+  async findActiveAllocation(
+    accountId: string,
+  ): Promise<TrustedMatchAllocation & { buildId: string } | null> {
     const result = await this.pool.query<{
       allocation_request_id: string;
       match_id: string;
       server_instance_id: string;
+      build_id: string;
     }>(
-      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id " +
+      "SELECT allocation.allocation_request_id, allocation.match_id, allocation.server_instance_id, server.build_id " +
       "FROM match_allocations AS allocation " +
       "INNER JOIN server_instances AS server " +
       "ON server.server_instance_id::text = allocation.server_instance_id " +
@@ -376,11 +379,14 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       [accountId, this.serverHeartbeatMaxAgeSeconds],
     );
     const row = result.rows[0];
-    if (!row) return null;
+    if (!row || typeof row.build_id !== "string" || !/^[A-Za-z0-9._+-]{1,128}$/.test(row.build_id)) {
+      return null;
+    }
     return {
       allocationRequestId: row.allocation_request_id,
       matchId: row.match_id,
       serverInstanceId: row.server_instance_id,
+      buildId: row.build_id,
     };
   }
 }
