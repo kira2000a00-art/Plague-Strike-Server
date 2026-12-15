@@ -87,7 +87,7 @@ export function createDedicatedServerAdmissionHttpHandler(dependencies: {
     const nonce = request.headers.get("x-psz-process-nonce");
     if (!serverInstanceId || !SERVER_ID_PATTERN.test(serverInstanceId) ||
         !processCredential || !PROCESS_CREDENTIAL_PATTERN.test(processCredential) ||
-        !timestampText || !/^\\d{1,12}$/.test(timestampText) ||
+        !timestampText || !/^\d{1,12}$/.test(timestampText) ||
         !nonce || !NONCE_PATTERN.test(nonce)) {
       return json({ error: "PROCESS_AUTH_REQUIRED" }, 401);
     }
@@ -98,7 +98,7 @@ export function createDedicatedServerAdmissionHttpHandler(dependencies: {
 
     const declaredLength = request.headers.get("content-length");
     if (declaredLength !== null &&
-        (!/^\\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
+        (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
     const body = await readBoundedBody(request);
