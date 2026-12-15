@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresAdmissionStore } from "./postgres-admission-store.js";
+import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
 import type { ConsumeGrantCommand } from "./admission.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -32,7 +33,33 @@ test(
         "utf8",
       );
       await pool.query(reservationMigration);
+      const nonceMigration = await readFile(
+        new URL("../migrations/003_service_request_nonces.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(nonceMigration);
       const store = new PostgresAdmissionStore(pool);
+
+      await t.test("service request nonce claims are atomic and become reusable only after expiry", async () => {
+        const nonceStore = new PostgresServiceRequestNonceStore(pool);
+        const expiry = Math.floor(Date.now() / 1000) + 120;
+        const attempts = await Promise.all([
+          nonceStore.claim("matchmaking-service", "integration-nonce-0000000001", expiry),
+          nonceStore.claim("matchmaking-service", "integration-nonce-0000000001", expiry),
+        ]);
+        assert.equal(attempts.filter(Boolean).length, 1);
+        assert.equal(attempts.filter((value) => !value).length, 1);
+
+        await pool.query(
+          "UPDATE service_request_nonces SET expires_at = clock_timestamp() - interval '1 second' " +
+          "WHERE principal_id = $1 AND nonce = $2",
+          ["matchmaking-service", "integration-nonce-0000000001"],
+        );
+        assert.equal(
+          await nonceStore.claim("matchmaking-service", "integration-nonce-0000000001", expiry),
+          true,
+        );
+      });
       const now = Math.floor(Date.now() / 1000);
 
       await t.test("reservation creation is protected by a unique allocation request ID", async () => {
