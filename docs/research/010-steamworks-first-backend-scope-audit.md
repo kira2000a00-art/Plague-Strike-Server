@@ -2368,3 +2368,247 @@ No hosting provider has been selected. No server has been deployed or billed. No
 - Agones — scheduling and autoscaling: https://agones.dev/site/docs/advanced/scheduling-and-autoscaling/
 
 **Section status:** research/design only. Edgegap Edge Cloud is the leading early prototype candidate based on its public usage-based pricing and match-bound deployment model; AWS GameLift Servers is the managed alternative to benchmark. Neither is selected, integrated or tested. Agones is deferred due to infrastructure and operational overhead.
+
+
+---
+
+## 19. UE 5.8 Linux Dedicated Server build, container, UDP and lifecycle design audit
+
+### A. Scope and evidence boundary
+
+Target topology:
+- One Linux x86_64 Unreal Dedicated Server process per official match as the initial design target; actual packing/concurrency policy must be benchmarked.
+- Windows, Android and iOS are clients. They do not host official matches.
+- The server is headless and authoritative; no client rendering/UI or player-hosted/listen-server fallback.
+- The server binary is packaged independently from the PSZ backend and hosting-provider control plane.
+
+Version discipline:
+- UE 5.8 remains the project target.
+- Epic's UE 5.8 Build Tool Target Reference confirms a Server target type that excludes client code.
+- Epic's Linux Development Requirements page documents the 5.7–5.8 toolchain row as clang 20.1.8 and cross-compile toolchain v26 clang-20.1.8-based; it lists Ubuntu 22.04 / Rocky Linux 8 as recommended development environments for that row.
+- Epic's dedicated-server how-to surfaced in this research is version 5.9, not 5.8. Its generic concepts are useful, but its click path/build recipe is not a verified UE 5.8 procedure.
+- Epic describes its UE container support as Beta. A packaged Linux server can still be placed in a Linux container, but the project must not assume every UE container workflow is a fully supported production feature.
+
+### B. Build target and packaging design
+
+Required project target:
+- Add a dedicated PlagueStrikeZombieServer.Target.cs deriving from TargetRules and setting Type = TargetType.Server.
+- Keep the module name PlagueStrikeZombie.
+- Keep server-only code out of client builds through target/platform guards and module dependencies.
+- Build a Linux x86_64 Server target with the exact UE 5.8 toolchain. Do not build a Game target and merely pass -server as a substitute for a true Server target.
+- Cook only maps/assets needed by the server. Server must not package client-only UI, high-resolution textures, cosmetics presentation assets or unnecessary audio/rendering dependencies.
+- Preserve matching build ID/protocol version and cooked content compatibility between clients and server. A client/server mismatch must fail admission rather than attempt unsafe compatibility.
+
+Proposed packaging stages:
+1. Compile UE 5.8 Linux Server target.
+2. Cook server-required maps/assets.
+3. Stage/package/archive the LinuxServer output.
+4. Generate a manifest with immutable build ID, source revision, engine version, target platform, protocol version, content manifest/hash and build timestamp.
+5. Build a runtime container image from the packaged output.
+6. Scan and test the image; publish it to a private registry.
+7. Provider deployment references an immutable image digest, never a mutable latest tag.
+
+The final RunUAT BuildCookRun flags and target invocation must be generated from and verified against the installed UE 5.8 source/build environment. Do not paste a UE 5.9 recipe into a 5.8 release pipeline without testing.
+
+### C. Linux toolchain and CI strategy
+
+For UE 5.8 Linux x86_64:
+- Use Epic's documented v26 clang 20.1.8-based cross-compile toolchain when cross-compiling from Windows.
+- Epic's current requirements page states Linux cross-compilation is supported from Windows; macOS development uses native compilation.
+- Native Linux build is an alternative for CI, using the matching engine toolchain/sysroot.
+- Pin exact engine revision, toolchain version, SDK, base image digest and build scripts. Avoid unpinned system package upgrades in reproducible release builds.
+- CI must produce a separate server artifact, run static/package checks, verify required maps/config files, inspect dynamic dependencies, and launch a smoke-test server.
+- A successful package step is not proof of runtime compatibility with the selected container base image or hosting provider.
+
+### D. Container image design
+
+The container is a runtime package, not the Unreal Editor/build environment.
+
+Requirements:
+- Linux x86_64 image with the exact shared libraries required by the packaged server.
+- Compatible glibc/sysroot and TLS certificate bundle for outbound authenticated HTTPS.
+- Non-root runtime user; no root process.
+- No Unreal Editor, compiler, source checkout, Git credentials, Steam Publisher Web API key, EOS client secret or backend master secret in the runtime image.
+- Read-only root filesystem where practical; writable locations limited to explicit temporary/cache/log paths.
+- Resource limits and process/file-descriptor limits set and measured.
+- Logs to stdout/stderr or a bounded structured logging sink; avoid unbounded container-local log files.
+- Container image is versioned by immutable digest and signed/verified in the release pipeline where supported.
+
+Epic's UE 5.8 container overview distinguishes development images from runtime images and notes official container support is Beta. Unreal Containers' dedicated-server guide documents a minimal Linux runtime image pattern and explains that a headless Dedicated Server does not require GPU acceleration. Its examples are useful implementation references, but the sample's old engine/base-image versions must not be copied literally into PSZ.
+
+Do not lock the production base to an old Debian image solely because it appears in an example. Select a maintained base that satisfies UE 5.8 binary dependencies and test it with the exact packaged server.
+
+### E. UDP port and endpoint contract
+
+- Unreal's common default game port is UDP 7777; the exact PSZ port must be configurable per deployment.
+- Provider allocates an externally reachable endpoint and port. PSZ backend stores the exact public endpoint and protocol for the deployment.
+- Container/server binds the provider-assigned port, passed as validated launch configuration (for example, a numeric -port argument where supported by the target).
+- Only required game UDP ingress is opened. Backend management/readiness uses outbound HTTPS; it must not expose an inbound admin/RCON/shell port.
+- If EOS/SDR/another relay is later selected, its required sockets/ports and transport behavior are a separate integration contract; do not assume the direct UDP port design automatically satisfies relay topology.
+- Never hardcode 127.0.0.1 or a developer machine endpoint into a production deployment.
+- EXPOSE 7777/udp in a Dockerfile is documentation metadata; it does not itself open a provider firewall, allocate a public port or guarantee reachability.
+- Provider port mapping/host networking behavior must be tested. Unreal Containers recommends Linux host networking for UDP latency in relevant environments; Docker host networking shares the host network namespace and ignores port publishing flags. This is not universally available or necessarily appropriate for every managed hosting provider.
+- Each concurrent server process needs an unambiguous port/endpoint allocation. If host networking is used, avoid collisions on the same host.
+
+### F. Startup configuration and secret handling
+
+At deployment time, server receives only the minimal scoped configuration required to boot:
+- PSZ server-instance ID and match assignment reference.
+- Immutable build/protocol identifiers.
+- Map/mode and capacity, validated against backend allocation.
+- Bind port and provider endpoint metadata.
+- Short-lived, server-scoped bootstrap credential or equivalent workload identity.
+- Non-secret feature flags/config version.
+
+Secrets:
+- Never bake secrets into the image, command line, source control, crash dump metadata or normal logs.
+- Prefer provider secret injection or workload identity; if a bootstrap token is necessary, scope it to one server instance, one purpose and a short expiry, and exchange it for a rotatable server credential.
+- Store only a verifier/hash where feasible; support revoke/rotate and prevent reuse across server instances.
+- Do not give the server Steam Publisher Web API keys, user Steam tickets, EOS client secrets or broad backend service credentials.
+- Reject unknown configuration keys and out-of-range port/capacity/map values.
+
+### G. Readiness and health model
+
+Do not equate container-running with game-ready.
+
+Separate states:
+1. PROCESS_STARTED: OS process exists.
+2. ENGINE_INITIALIZED: Unreal runtime and required modules initialized.
+3. MAP_LOADED: assigned map and game mode loaded successfully.
+4. NETWORK_BOUND: game UDP socket bound to assigned port.
+5. BACKEND_AUTHENTICATED: server proved its instance identity to PSZ backend.
+6. MATCH_CONFIG_VALIDATED: match/build/protocol/capacity/config match backend allocation.
+7. GAME_READY: server can safely accept reserved players.
+8. DRAINING: no new player admission; existing match is being completed/closed.
+9. STOPPED: process exited after final result/telemetry acknowledgement.
+
+Readiness rules:
+- Provider deployment state is infrastructure evidence only.
+- A server-side C++ readiness reporter emits an authenticated outbound HTTPS status to PSZ backend after all readiness checks pass.
+- Backend verifies instance credential, boot ID, deployment ID, match assignment, build/protocol, map/mode, port, capacity and expected lifecycle transition.
+- Backend marks deployment joinable only after provider reachability checks and application-level readiness both succeed.
+- Heartbeats carry monotonic sequence/boot ID and bounded telemetry; duplicates/replays are rejected or deduplicated.
+- A missed heartbeat changes health state to suspect, then unhealthy after a configured threshold; one missed heartbeat must not instantly destroy an active match.
+- Readiness timeout triggers bounded retry or match cancellation/reallocation; it must never hand clients an unready endpoint.
+
+A generic TCP health probe is not sufficient proof for an Unreal UDP game server. Use a provider health check where available plus an authenticated application-level readiness/heartbeat protocol.
+
+### H. Graceful shutdown and crash handling
+
+Normal end-of-match shutdown:
+1. Backend/match coordinator sends a signed, server-scoped drain request or the server independently reaches a validated match-end condition.
+2. Server enters DRAINING and stops accepting new reservations/connections.
+3. Server completes authoritative match-end processing and freezes the final result.
+4. Server persists/reports the final result and required audit events to PSZ backend.
+5. Server confirms no active players or unresolved result writes remain.
+6. Server reports STOP_READY with final sequence/result ID.
+7. Orchestrator/provider terminates the container/process.
+8. Backend reconciles provider termination and marks the instance TERMINATED.
+
+Forced termination:
+- Docker's documented stop behavior sends SIGTERM, then SIGKILL after the grace period; the default Linux timeout is 10 seconds unless configured otherwise.
+- PSZ must not assume Unreal automatically performs all match cleanup, result persistence or backend reporting on SIGTERM.
+- Implement a platform-specific signal bridge that does minimal work in the OS signal context (set a safe shutdown flag/event only); perform Unreal object/gameplay teardown and network/backend operations on an appropriate engine thread.
+- Configure provider/container termination grace period based on measured worst-case shutdown and result-persistence time, not the Docker default.
+- If the process crashes or receives SIGKILL, treat the match result as potentially incomplete; reconcile server logs/telemetry and match state. Never fabricate a win/loss or silently mark a clean result.
+- Persist critical result data before acknowledging shutdown; avoid depending on container writable filesystem after process exit.
+
+No production-ready SIGTERM handler or Unreal shutdown hook has been implemented or tested in the repository. The exact UE 5.8 lifecycle hook and thread-safe signal integration require a source-level prototype.
+
+### I. Network and security boundary
+
+- Game traffic: client ↔ authoritative Dedicated Server over the selected gameplay transport.
+- Control plane: server → PSZ backend over authenticated outbound HTTPS.
+- Provider control plane: PSZ backend → provider API using provider credentials held server-side only.
+- Do not expose a management listener on the game server's public interface.
+- Do not trust source IP as server identity; authenticate workload identity and bind it to the registered deployment.
+- Validate all boot configuration against backend allocation; clients cannot choose their match/server/capacity/endpoint.
+- Redact auth tokens, provider metadata, player tickets, account identifiers and sensitive IP data from logs.
+- Apply per-instance request quotas and replay protection to heartbeat/readiness endpoints.
+- Enforce OS/container resource limits and avoid privileged mode, host PID namespace, Docker socket mounts and broad filesystem mounts.
+- DDoS mitigation, UDP filtering, packet rate limits and provider network protections require provider-specific validation.
+
+### J. Proposed PSZ C++ and backend components
+
+Future UE server-side components (names are conceptual, not existing classes):
+- UPSZServerBootstrapSubsystem: parses validated launch configuration and starts instance registration.
+- UPSZServerIdentityComponent: holds the short-lived server workload identity and handles renewal/revocation.
+- UPSZServerReadinessSubsystem: tracks engine/map/network/match readiness gates.
+- UPSZServerHeartbeatSubsystem: emits monotonic authenticated heartbeats.
+- UPSZServerDrainSubsystem: stops admission and coordinates safe match shutdown.
+- UPSZServerResultReporter: retries idempotent final-result delivery and acknowledges persistence.
+- UPSZServerBuildManifest: exposes immutable build/protocol/content identity.
+
+Future backend/provider responsibilities:
+- deployment request/status/terminate adapter;
+- server bootstrap challenge/credential exchange;
+- readiness and heartbeat validation;
+- deployment state machine and reconciliation worker;
+- match binding and reservation issue gate;
+- result idempotency and crash recovery;
+- provider spend caps, per-match cost attribution, usage telemetry and kill switch.
+
+No class, route or provider adapter above is currently implemented.
+
+### K. Required prototype and acceptance tests
+
+Build/packaging:
+- UE 5.8 Server target compiles for Linux x86_64 with pinned v26 toolchain.
+- Packaged artifact starts on a clean supported Linux runtime image as non-root.
+- All server maps load; client-only modules/assets are absent where expected.
+- Build manifest and protocol mismatch are rejected.
+
+Networking:
+- Windows client connects to public Linux server over UDP.
+- Android and iOS clients connect over real carrier/Wi-Fi networks; test NAT, IPv4/IPv6 and packet loss.
+- Provider-assigned port and public endpoint are correct; no localhost fallback.
+- Measure latency, packet loss, jitter, server tick stability and bandwidth at target player count.
+- Verify no dependence on host networking if chosen provider does not support it.
+
+Lifecycle:
+- Cold start to GAME_READY latency measured over repeated launches.
+- Invalid/expired bootstrap credential rejected.
+- Duplicate/replayed heartbeat and readiness events handled idempotently.
+- Wrong match/build/protocol/capacity binding rejected.
+- Readiness timeout does not expose endpoint to clients.
+- Normal drain persists result and exits before termination deadline.
+- SIGTERM triggers safe shutdown; SIGKILL/crash is classified as abnormal.
+- Backend outage during active match does not corrupt the match or silently create a false result.
+- Provider termination confirmed; orphaned compute is reconciled and alerted.
+- Resource exhaustion, malformed launch config, missing map, bind failure and backend auth failure produce explicit terminal states.
+
+Security:
+- No provider API keys or broad backend secrets in image/environment/logs.
+- Server cannot impersonate another server instance.
+- Client cannot set match/server identity or bypass admission.
+- Only assigned UDP port is public; no shell/RCON/admin listener.
+- Container runs non-root with least privilege and resource limits.
+
+### L. Current implementation status and next gate
+
+Current backend repository:
+- Dedicated Server Registry domain/migration exists from earlier audit, but there is no complete provider deployment integration or UE server runtime.
+- No UE project source or Linux Server target is present in this backend repository.
+- No Dockerfile/image, Linux server artifact, readiness/heartbeat C++ subsystem, SIGTERM bridge, result reporter or provider adapter is present.
+- No real UDP client/server test, container launch, cold-start benchmark, shutdown test or provider deployment has been performed.
+
+Next gate:
+1. Once the UE 5.8 project source and development PC are available, create and compile the real PlagueStrikeZombieServer.Target.cs.
+2. Produce a minimal Linux x86_64 server build and run it locally/containerized.
+3. Prove one Windows client connection, then Android and iOS device connections.
+4. Add authenticated readiness/heartbeat and safe drain/result persistence.
+5. Only then package/publish the immutable image and integrate one hosting provider.
+
+Section status: research/design only. UE 5.8 remains the target. Linux x86_64 Dedicated Server + container is the proposed deployment shape, not a verified PSZ build. No provider, runtime base image, port mapping or shutdown mechanism has been selected/tested.
+
+### Official and technical references reviewed
+
+- Epic — UE 5.8 Build Tool Target Reference: https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-build-tool-target-reference?application_version=5.8
+- Epic — Linux Development Requirements (UE 5.7–5.8 toolchain row): https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine
+- Epic — UE 5.8 Containers Overview: https://dev.epicgames.com/documentation/unreal-engine/overview-of-containers-in-unreal-engine?application_version=5.8
+- Epic — Dedicated Server setup guide surfaced for UE 5.9 (generic reference only; not treated as UE 5.8 verification): https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine?application_version=5.9
+- Epic — UE 5.8 command-line arguments reference: https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-command-line-arguments-reference?application_version=5.8
+- Unreal Containers — Dedicated Servers in Linux containers: https://unrealcontainers.com/docs/use-cases/dedicated-servers
+- Docker — Host network driver: https://docs.docker.com/engine/network/drivers/host/
+- Docker — docker container stop and signal/grace period: https://docs.docker.com/reference/cli/docker/container/stop/
+- Microsoft PlayFab — Linux Unreal Dedicated Server setup (legacy reference; not used as a UE 5.8 compatibility guarantee): https://learn.microsoft.com/en-us/gaming/playfab/multiplayer/servers/server-sdks/unreal-gsdk/setting-up-a-linux-dedicated-server-on-playfab
