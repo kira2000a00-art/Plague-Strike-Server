@@ -15,8 +15,13 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/file-backed-handler.ts`: composition of the file-backed store with the public HTTP handler.
 - `src/file-backed-handler.test.ts`: end-to-end in-process test from persisted snapshot to HTTP response.
 - `src/http-handler.ts`: framework-neutral read-only HTTP API for server list and status; storage read failures return a generic HTTP 503 without leaking internal errors.
+- `src/admission.ts`: provider-neutral dedicated-server admission orchestration and replay-store contract.
+- `src/jose-admission.ts`: ES256 JWT admission-grant signing and verification adapter using a configured private/public key pair.
 - `src/directory.ts`: validation of normalized records and browser filtering/sorting.
 - `src/directory.test.ts`: unit tests for record validation and directory filters.
+- `src/jose-admission.test.ts`: cryptographic sign/verify, wrong-key, protected-type, audience, and issuer/lifetime tests using ephemeral test keys.
+- `docs/architecture/002-admission-backend-contract.md`: admission trust boundaries and atomic store contract.
+- `docs/architecture/003-jose-admission-grants.md`: JOSE profile, key format, algorithm, and remaining security work.
 - `.github/workflows/ci.yml`: automated TypeScript and unit-test checks.
 
 ## Security rules
