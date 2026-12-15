@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import type {
-  AccountIdentityLinkingService,
-  AccountLinkProvider,
+import {
+  AccountLinkProofError,
+  type AccountIdentityLinkingService,
+  type AccountLinkProvider,
 } from "./account-identity-linking.js";
 
 export interface AuthenticatedAccountLinkSession {
@@ -128,6 +129,11 @@ function validProvider(value: unknown, enabled: ReadonlySet<AccountLinkProvider>
 }
 
 function errorResponse(error: unknown): Response {
+  if (error instanceof AccountLinkProofError) {
+    return error.reason === "invalid"
+      ? json({ error: "PLATFORM_PROOF_INVALID" }, 401)
+      : json({ error: "PLATFORM_PROVIDER_UNAVAILABLE" }, 503);
+  }
   if (error instanceof RangeError) return json({ error: "BODY_TOO_LARGE" }, 413);
   if (error instanceof TypeError) {
     return json({ error: "INVALID_REQUEST", message: error.message }, 400);
