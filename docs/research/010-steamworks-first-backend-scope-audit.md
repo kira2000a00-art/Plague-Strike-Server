@@ -556,3 +556,108 @@ These are **not automatically defects** in an early-stage repository. They are u
 5. Only then mark individual modules as keep, simplify, replace or remove. Until then, this audit authorizes no production-code deletion.
 
 **Audit evidence:** source inspection of the files named above on `main`; architecture notes 001, 008–010, 013 and 026; official Valve and Epic documentation listed in this report. This is static source/documentation review. No runtime integration, live API call, UE build or production deployment was performed.
+
+
+## Canonical player identity and cross-platform account lifecycle audit (2026-12-15)
+
+This section is based on direct inspection of `src/postgres-api-runtime.ts`, the account/linking services and stores, the API router, migrations 005–013 and their tests, plus current Valve/Epic documentation.
+
+### What is actually wired today
+
+1. `PostgresApiRuntime` creates a Steam Web API ticket verifier using the configured AppID and Publisher API key. It composes the Steam login route, canonical account store and PSZ session issuer.
+2. Steam login verifies the ticket, then `PostgresSteamAccountStore.findOrCreateSteamAccount` atomically creates a canonical `accounts` row and a `('steam', SteamID) -> account_id` identity row, or resolves the existing account for that SteamID.
+3. Account linking uses a short-lived, single-use challenge bound to the authenticated PSZ account, session binding, selected provider and a hash of a high-entropy challenge token. Completion verifies a provider proof before inserting the provider identity and audit event transactionally.
+4. The runtime currently passes only `{ steam: steamVerifier }` to the linking service and enables only `["steam"]` in the HTTP handler. The provider type and database schema allow `eos`, but EOS proof verification is **not configured or enabled**.
+5. The API router exposes Steam login, PSZ sessions and account-link routes. The inspected runtime does not compose an EOS Connect verifier, Google/Apple mobile verifier, EOS PUID resolver or mobile login callback.
+6. The canonical player resolver used by trusted match admission performs a read-only lookup in `account_platform_identities`. It does not auto-create an account from an arbitrary provider subject. This is a desirable separation: authentication/proof first, account lifecycle policy second.
+
+### Current database identity rules
+
+- `accounts.account_id` is the internal canonical PSZ account key.
+- `account_platform_identities` has primary key `(provider, provider_subject)`: one external identity can belong to only one PSZ account.
+- It also has unique constraint `(account_id, provider)`: one PSZ account can link at most one identity for each provider type.
+- Supported provider labels in the schema are currently `steam` and `eos`.
+- Canonical account foreign keys protect platform identity and session rows from referencing nonexistent PSZ accounts.
+- Linking challenges are bound to an authenticated account/session, expire, are single-use and are audited on successful linking.
+
+The current schema therefore models **one Steam identity plus one EOS identity per PSZ account**, not an arbitrary list of accounts per provider. That is a reasonable conservative rule for launch, but it needs explicit UX for account switching, unlinking, recovery and lost platform accounts. There is currently no unlink/recovery workflow in the inspected runtime.
+
+### Critical implementation gap: the two Steam flows are not yet one lifecycle
+
+The public Steam login path auto-creates a PSZ account when a verified SteamID is first seen. The account-link path instead requires the user to already have an authenticated PSZ account and then adds a Steam/EOS identity to it.
+
+This is not inherently contradictory, but the product must define how a player who already has progress on one platform adds a second platform:
+- If the player starts on PC and later uses mobile, the mobile login must resolve to the existing canonical PSZ account, not create a second account.
+- If the player starts on mobile and later logs into Steam, the verified Steam identity must be linked to the already-existing account through an authenticated linking/merge flow.
+- If the Steam identity is already linked to a different PSZ account, the operation must fail closed and present a support/recovery path. Never silently merge accounts based only on matching display names, email addresses or client-supplied IDs.
+- If two existing accounts both contain progress, a merge must be a separate audited business operation with explicit conflict rules for progression, purchases, bans and inventory. No such merge operation is present in the inspected code.
+
+### EOS Connect and the canonical PSZ account: recommended separation of responsibilities
+
+Epic's current EOS documentation confirms:
+- EOS Game Services use the Connect Interface and do not require players to own/sign in with an Epic Games account.
+- Connect supports external identity providers including Steam, Google and Apple.
+- A successful Connect login returns a product-scoped EOS Product User ID (PUID); EOS uses that identity for its Game Services.
+- The player can link supported external provider accounts so the same EOS product identity can be used across platforms.
+
+Valve's current documentation confirms:
+- A Steam client can request a Web API session ticket with `GetAuthTicketForWebApi`, wait for its callback and submit it to a trusted backend for `AuthenticateUserTicket`.
+- This Web API ticket flow is distinct from the Steam auth-session ticket used with `BeginAuthSession` / `ISteamGameServer::BeginAuthSession`. Do not interchange them.
+
+**Recommended PSZ data ownership (proposed, not implemented):**
+- Keep `accounts.account_id` as the PSZ-owned canonical player key for PSZ sanctions, account lifecycle, progression ownership, inventory ownership and cross-provider recovery policy. This avoids making the entire game database structurally dependent on one external provider's identifier.
+- Treat SteamID and EOS PUID as verified external identity subjects mapped to that canonical account. A single account should be resolved only after a provider proof has been verified.
+- If EOS Connect is adopted, store the verified PUID as an `eos` provider subject and use it as the stable cross-platform login key. Keep the SteamID link as the platform identity and store any additional provider identity only if it is needed for recovery, support or platform-specific features.
+- Do not treat a PUID supplied by the client as proof. The client must complete the EOS Connect login; PSZ backend or dedicated server must verify a credential using the documented supported EOS server-side verification path before accepting the subject. That verifier does not exist in this repository today and its exact implementation must be selected from the EOS SDK/API documentation before coding.
+- Do not duplicate EOS Sessions, Steam friends/lobbies or platform achievements in PSZ unless a demonstrated product requirement remains uncovered.
+- Keep game profile/progression data keyed by the PSZ canonical account, not by raw SteamID, Google ID, Apple ID or a client-generated device identifier.
+
+This model makes PSZ's canonical account the source of truth for game-owned data while EOS Connect may provide a convenient cross-platform authentication and social/session layer. It does **not** require an Epic Games account for players. It also means PSZ remains responsible for the secure mapping and account recovery policy.
+
+### Login and linking flows to prototype
+
+**Windows / Steam**
+1. Steamworks SDK authenticates the local Steam user.
+2. Obtain the credential type required by the selected boundary. For backend Web API verification, use `GetAuthTicketForWebApi` and wait for its callback; for game-server auth, use the correct session-ticket path. Never reuse one ticket type for the other.
+3. If EOS Connect is used, complete Steam external-provider login and receive the PUID. Test whether UE 5.8's Steam credential handoff to EOS Connect works for the exact plugin versions.
+4. Resolve the verified SteamID and/or PUID to one PSZ canonical account. First-time provisioning must be deterministic and race-safe.
+
+**Android / iOS**
+1. Use EOS Connect with a supported native provider token (Google on Android; Apple on iOS, subject to store policy and implementation requirements) or another verified login path.
+2. Receive the EOS PUID from the successful Connect flow; do not accept a client-asserted PUID.
+3. Resolve it to the same PSZ canonical account used by the PC player after the player has linked identities.
+4. If the player chooses to sign in with an already-linked Steam account via a browser flow, validate the OpenID response server-side and separately decide how that verified Steam identity is connected to EOS Connect. Steam OpenID is not a Steam session ticket and is not itself an EOS Steam credential.
+
+**Linking a second platform**
+1. Require an authenticated existing PSZ session.
+2. Create a short-lived provider-specific challenge bound to the PSZ account and current session (the current code already does this for Steam).
+3. Complete the selected platform login and submit its verifiable proof.
+4. Verify proof server-side and resolve the provider subject from the verified response.
+5. In one database transaction, enforce uniqueness, consume the challenge and write an audit event.
+6. On identity conflict, do not auto-merge; direct the user to a deliberate account recovery flow.
+
+### Specific current code gaps and required changes (not yet implemented)
+
+| Gap | Current source evidence | Required next work |
+|---|---|---|
+| EOS Connect verifier absent | Runtime configures only Steam verifier and enables only Steam link provider | Define supported EOS credential type and secure server-side verification; add integration tests and enable only after live sandbox validation |
+| No mobile authentication endpoint | Router exposes `/v1/auth/steam`; no Google/Apple/EOS Connect route | Decide whether mobile login is verified directly by EOS Connect client SDK + server validation or via a PSZ backend exchange; document exact trust boundary |
+| No PUID mapping in runtime | Canonical identity store supports provider subject strings, but no EOS PUID is produced/verified | Add mapping only after a real EOS Connect flow proves the PUID and linking semantics |
+| First-login policy not unified | Steam login auto-provisions; account-linking attaches a provider to an existing account | Specify first platform creates account; later platforms must link to it; define account-switch/recovery UX |
+| No unlink/recovery/merge operations | Inspected HTTP routes and linking service only implement start/complete | Design safe unlink safeguards, reauthentication, cooldowns, support recovery and audited merge rules before offering account management UI |
+| No account deletion cascade policy in this runtime | Canonical rows have restrictive foreign keys and identity audit records | Align deletion/export/retention behavior with the project's account-deletion policy before production |
+| No ownership/entitlement policy for cross-store progression | Identity mapping does not check whether the player owns each platform's build | Define per-store entitlement rules separately; shared identity does not transfer Steam/Google Play/App Store purchases |
+
+### Decision gate
+
+Do not replace the existing canonical PSZ account table with EOS PUID at this stage. Keep the current canonical PSZ account model and prototype EOS Connect as an external identity provider first. This is the lower-coupling path and preserves PSZ control over sanctions, recovery and progression ownership. Reconsider only if a later architecture review proves that EOS-hosted player data and identity lifecycle fully meet the game's requirements without creating unacceptable provider lock-in.
+
+### Official references reviewed
+
+- Valve — User Authentication and Ownership: https://partner.steamgames.com/doc/features/auth
+- Valve — ISteamUser / `GetAuthTicketForWebApi`: https://partner.steamgames.com/doc/api/ISteamUser
+- Epic — Identity Provider Management: https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/identity-provider-management
+- Epic — EOS Overview / Game Services and Connect: https://dev.epicgames.com/docs/epic-online-services/eos-overview
+- Epic — EOS Epic Account Services vs EOS Game Services / PUID: https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/eos-epic-account-services/epic-account-services-intro
+
+**Verification status:** direct source and migration review plus official documentation review. No EOS verifier, Steam/EOS linking, Android/iOS login, live EOS deployment or UE 5.8 integration has been implemented or tested.
