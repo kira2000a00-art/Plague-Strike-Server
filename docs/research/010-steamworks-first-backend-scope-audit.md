@@ -1583,3 +1583,157 @@ At the time of this audit, the repository still has no community server claim AP
 **Recommended target:** a small outbound-only community agent with per-server asymmetric identity, HTTPS polling, typed allowlisted work, immutable desired-config revisions, idempotent acknowledgements and a fail-safe failure model. Keep gameplay fully operational if the management plane is down. Keep official PSZ orchestration and community self-service control planes isolated.
 
 **Verification performed:** source audit context from sections 11–12; reviewed NIST SP 800-207, OWASP API Security Top 10 (2023), and Kubernetes controller/operator pattern documentation. No agent, UE 5.8 build, live community server, TLS/mTLS deployment, key rotation, command delivery or provider operation was implemented or tested.
+
+## 14. Steamworks native community-server capabilities — reuse boundary and remaining PSZ responsibilities (2026-12-15)
+
+**Status:** documentation/source research only. No Steamworks SDK integration, Web API request, AppID configuration, publisher key, dedicated server or live community listing was created or tested.
+
+### A. Executive finding
+
+Valve's Steamworks documentation explicitly describes Steam Game Servers as suitable for dedicated servers hosted either by the developer or by the community. Steam provides a native game-server API, a unified server browser, server-query interfaces and a Web API for managing persistent Steam Game Server accounts.
+
+**Decision:** PSZ should use Steamworks for Steam-native server identity, listing/discovery, query metadata and Steam login-token lifecycle where the final Steam deployment requires them. PSZ should not rebuild those mechanisms without a demonstrated gap.
+
+Steamworks does **not**, in the reviewed interfaces, provide the complete PSZ community administration product: PSZ ownership claims, canonical PSZ owner/staff roles, per-server permissions, PSZ moderation history, PSZ-specific config revision approval/rollback, a cross-platform web panel, or a generic safe remote process/configuration control plane. These remain PSZ responsibilities if they are product requirements.
+
+Primary references:
+- https://partner.steamgames.com/doc/features/multiplayer/game_servers
+- https://partner.steamgames.com/doc/api/ISteamGameServer
+- https://partner.steamgames.com/doc/api/ISteamMatchmakingServers
+- https://partner.steamgames.com/doc/webapi/IGameServersService
+- https://partner.steamgames.com/doc/sdk/api
+
+### B. Capability-by-capability audit
+
+| Capability | Steamworks support found | PSZ decision |
+|---|---|---|
+| Community-hosted dedicated servers | Steam Game Servers documentation explicitly supports community hosting | Use Steam distribution/authentication path where applicable; PSZ still defines its community policy |
+| Server registration/listing | Game server API logs server into Steam's master/server-browser ecosystem | Do not build a second Steam master-server directory |
+| Server browser data | ISteamMatchmakingServers exposes server-list queries and per-server details | Use Steam results for Steam client discovery; PSZ web directory may consume/snapshot permitted data only if its terms and technical path are confirmed |
+| Server query metadata | ISteamGameServer exposes server name, map, tags, game data, region, player limits, password flag and rules key/value data | Publish standard discoverability metadata from the UE dedicated server |
+| Player/server query | Server browser APIs support server details and separate ping/player/rules queries | Use native query where available; don't duplicate basic public query fields in a custom agent |
+| Favorites | Steam client APIs expose favorite server count/get/add/remove | Use Steam favorites for Steam-client user preference; PSZ cross-platform favorites would be a separate product feature |
+| Persistent game-server account | IGameServersService supports create/list/memo/reset token/delete and public account/token queries | Use only through trusted publisher-side backend workflows if needed; never expose publisher Web API key to server owners or game clients |
+| Server process start/stop/restart | No generic host process supervisor or arbitrary community-host lifecycle API identified in these reviewed interfaces | Not provided by the documented interfaces; provider/host supervisor would be separate |
+| Server config editor/version history | No generic PSZ config schema, revision store, approval workflow or rollback interface identified | PSZ feature only if required; use a narrow game-specific config layer |
+| Community ownership and staff roles | No PSZ community owner claim or custom role/permission model identified | PSZ responsibility |
+| Server-local bans/moderation workflow | Steam authentication and server APIs are not a replacement for PSZ's server-local sanction records, evidence, audit and appeal workflow | PSZ responsibility if these features are offered |
+| Cross-platform web admin panel | Steam server browser/account APIs do not themselves constitute a PSZ-branded web admin panel | PSZ web panel remains separate |
+| Generic command execution | No safe generic remote shell/RCON/command execution facility identified | Do not implement arbitrary remote commands |
+
+### C. Native Steam server identity and login tokens
+
+The reviewed IGameServersService exposes these publisher-authenticated methods:
+
+- GetAccountList: lists game-server accounts and their login tokens.
+- CreateAccount: creates a persistent game-server account for an AppID.
+- SetMemo: updates an administrative memo associated with an account.
+- ResetLoginToken: generates a new login token for a specified game-server account.
+- DeleteAccount: deletes a game-server account.
+- GetAccountPublicInfo and QueryLoginToken: retrieve public account information or query a token's status.
+- GetServerSteamIDsByIP and GetServerIPsBySteamID: map server IPs and Steam server IDs.
+
+ISteamGameServer LogOn(token) logs a server into a persistent game-server account; LogOnAnonymous() is also available. The server API exposes connection callbacks and server status such as logged-on/secure state.
+
+**Security boundary:** these are Steam game-server account credentials and publisher Web API operations. They are not the proposed PSZ CSA asymmetric key, not a PSZ community ownership claim and not a safe substitute for PSZ server-scoped authorization. Publisher Web API keys must remain server-side in a trusted backend secret store. A community owner must not receive a publisher key merely to register their own server.
+
+A Steam server SteamID can be useful as one external identifier in a PSZ community-server record. It must not become the sole PSZ ownership proof: possession of an IP address, public listing, SteamID string or copied server metadata does not prove that a particular PSZ account controls the running process.
+
+### D. Native discovery and metadata
+
+Valve's Game Servers overview says the Steam client and Steam Overlay can show the unified server browser and that ISteamMatchmakingServers provides access to the same server-browser data.
+
+The ISteamGameServer API includes setters for:
+- server name and map name;
+- game description, product and version;
+- game tags and game data for filtering;
+- region;
+- current/max player counts and bot player count;
+- password-protected state;
+- rules key/value pairs;
+- heartbeat interval and restart-request status.
+
+ISteamMatchmakingServers exposes asynchronous server-list queries and per-server details, and provides separate query operations such as ping, player details and server rules. Callers must handle callbacks and release/cancel query handles correctly.
+
+**PSZ implementation implication:** the UE dedicated server should publish accurate metadata through the Steam Game Server API. PSZ's own browser should prefer Steam's server discovery/query mechanism for Steam-listed community servers, rather than introduce a duplicate master-server registration system. If a PSZ web directory or mobile client needs additional fields, keep those fields in a PSZ-owned overlay keyed by a verified server identity; do not claim that Steam's browser API supplies arbitrary PSZ metadata.
+
+**Important limitation:** Steam's browser listing is not a PSZ ownership registry. A listed server is discoverable; that does not prove that the listing has been claimed by a PSZ owner, that its owner has verified authority over the running process, or that its displayed configuration is approved by PSZ.
+
+### E. What Steamworks does not remove from the PSZ design
+
+Keep these PSZ functions, subject to product approval:
+
+1. PSZ server identity: stable PS-xxxxx community server ID and mapping to Steam Game Server SteamID/AppID.
+2. Ownership claim: one-time challenge bound to the running server process and the authenticated PSZ account; Steam public listing/IP alone is insufficient.
+3. Staff roles: owner, manager, moderator, map/event operator and read-only permissions scoped to one PSZ community server.
+4. Local moderation: server-specific bans/kicks/mutes, audit trail, report/evidence retention and appeals workflow. Community sanctions must not silently become global PSZ sanctions.
+5. PSZ-specific configuration: typed allowlist, revision history, compatibility validation and rollback only for fields the UE server explicitly supports.
+6. Cross-platform web panel: PSZ login/session, CSRF protection, authorization checks and responsive administration UI.
+7. Optional agent/provider integration: only for capabilities Steam does not provide and only after a prototype proves a need.
+
+### F. Revised architecture — remove duplicate work
+
+**Steam-native layer (reuse):**
+- Steam Game Server identity/login and server listing.
+- Steam master/server-browser registration and discovery.
+- Standard server query metadata, rules, ping/player information.
+- Steam favorites inside the Steam client.
+- Steam game-server account token lifecycle through trusted publisher backend operations, if required by the chosen server distribution model.
+
+**PSZ application layer (build only if required):**
+- community_server_id and PSZ ownership/claim state.
+- PSZ account ownership and staff membership/permissions.
+- Server-local moderation and audit.
+- PSZ-specific config revisions and safe apply/rollback.
+- PSZ web panel and cross-platform directory enrichment.
+- Narrow, outbound-only CSA only where Steam/provider capabilities demonstrably cannot satisfy a required operation.
+
+**Hosting/provider layer (separate):**
+- VM/container allocation, compute billing, process supervision, start/stop/restart, autoscaling, host patching and game build rollout.
+- Steam's server browser and game-server account APIs do not supply those compute operations.
+
+### G. Revised recommendation on the Community Server Agent
+
+Section 13 proposed an optional CSA. This audit narrows that proposal:
+
+- Do not build an agent for server discovery, listing, name/map/tags/player count, ping, player details or server rules when Steamworks query APIs cover the required Steam experience.
+- Do not use an agent merely to duplicate Steam login-token account management; keep publisher-side account operations in the trusted backend.
+- Do not create a persistent agent heartbeat solely to show Steam-listed server presence if Steam listing/query freshness is sufficient for the UI. A PSZ agent heartbeat may still be justified for PSZ-only health, config-application acknowledgements or verified ownership proof, but only after a concrete requirement and prototype.
+- Do not build remote start/stop/restart in CSA unless a separate provider or tightly scoped local supervisor integration is selected.
+- If no required PSZ-only control-plane feature survives the prototype, remove the CSA from the initial launch scope entirely. Keep the design as a deferred extension, not a launch dependency.
+
+### H. Steam account and token handling requirements
+
+- Keep Steam Publisher Web API keys exclusively in backend secret storage; never ship them in UE clients, server packages, browser JavaScript, public config or community panel HTML.
+- Keep individual game-server login tokens on the server that needs them; do not place them in logs, URLs, analytics, crash reports or support tickets.
+- Treat ResetLoginToken as a credential rotation operation with an explicit owner/operator runbook and recovery path. Do not rotate tokens automatically on transient Steam outages.
+- Separate Steam Game Server account lifecycle from PSZ community ownership lifecycle. Deleting/revoking a PSZ claim must not unexpectedly delete a Steam account unless an explicit, separately authorized lifecycle action requires it.
+- Store only the Steam server identifiers and the minimum verification metadata PSZ needs; do not persist plaintext Steam login tokens in PSZ tables.
+- Test Steam server login failure, token rotation, Steam outage, duplicate server identity, account deletion and server re-enrollment before production use.
+
+### I. UE 5.8 integration and verification gates
+
+The documentation confirms the Steamworks API surface, not that the current Plague-Strike Zombie UE 5.8 project has a working integration. Required future tests:
+
+1. Build a Linux UE 5.8 Dedicated Server and initialize the Steam Game Server API in the server process.
+2. Verify the selected login mode (persistent token versus anonymous) and the exact AppID/product/version configuration in a Steam test environment.
+3. Verify registration/listing and removal/offline behavior in the Steam server browser.
+4. Verify name, map, tags, game data, region, player count, password flag and rules are correctly reflected by query clients.
+5. Verify ISteamMatchmakingServers list, ping, player and rules callbacks, cancellation and handle release.
+6. Verify token rotation and server recovery without exposing credentials.
+7. Verify Windows Steam client discovery and direct join; separately verify Android/iOS clients can use the selected non-Steam transport and PSZ directory path. Steam browser APIs do not by themselves prove a mobile discovery or cross-platform join design.
+8. Confirm any use of Steam Web API methods is permitted for the partner account, uses the correct key type/permissions and follows Valve's current API policy.
+
+Until these tests are run, mark UE integration and live Steam behavior **not tested**.
+
+### J. Final scope decision
+
+**Keep:** Steam Game Server API integration, Steam-native server browser/query, correct server metadata publication, and secure publisher-side game-server token operations where required.
+
+**Build separately:** PSZ ownership/claim, roles, server-local moderation/audit, optional PSZ-specific config management, and a web panel.
+
+**Defer:** CSA heartbeat/work queue/config delivery until the UE prototype demonstrates a Steamworks gap.
+
+**Reject:** duplicate Steam master-server discovery, a custom Steam server-listing protocol, publisher-key exposure to community owners, and generic remote shell/RCON execution.
+
+This is a capability boundary based on the official Steamworks interfaces reviewed above. It is not a claim that every Valve partner permission, Steam Web API method, AppID configuration or UE 5.8 integration has been tested or approved for Plague-Strike Zombie.
