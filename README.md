@@ -21,12 +21,17 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/reservation-issue-gateway.ts`: framework-neutral gateway that requires authenticated service permission before resolving a trusted player session/allocation and issuing a reservation.
 - `src/reservation-issue-gateway.test.ts`: verifies authentication happens before identity resolution and issuance, and failures fail closed.
 - `src/trusted-reservation-command.ts`: strict request parser and resolver that derives identity only from a provider-verified Steam/EOS proof, maps it to a canonical PSZ account, and reads allocation from trusted backend state.
+- `src/postgres-player-account-identity-store.ts`: read-only PostgreSQL lookup from a verified Steam/EOS subject to an existing canonical PSZ account.
+- `src/postgres-player-account-identity-store.test.ts`: PostgreSQL integration coverage for linked and unlinked identities.
+- `migrations/005_account_platform_identities.sql`: unique provider-subject-to-account mapping constraints.
+- `docs/architecture/010-canonical-platform-account-mapping.md`: canonical account-linking rules and the separate account-link workflow boundary.
 - `src/steam-ticket-verifier.ts`: concrete server-side Steam Publisher Web API ticket verifier using a fixed Valve endpoint, configured AppID, ticket identity, bounded timeout, and server-only key.
 - `src/steam-ticket-verifier.test.ts`: verifies request construction, provider response handling, invalid ticket rejection, and fail-closed network behavior.
 - `docs/architecture/009-steam-ticket-verification.md`: Valve Steam ticket verification details and EOS identity distinction.
 - `src/trusted-reservation-command.test.ts`: verifies provider separation, verified-subject use, strict body schema, and fail-closed behavior.
 - `src/postgres-match-allocation-store.ts`: PostgreSQL adapter for trusted matchmaking allocation writes and active-allocation lookup.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
+- `migrations/005_account_platform_identities.sql`: canonical account links for verified Steam/EOS provider subjects.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
 - `docs/architecture/008-trusted-player-and-match-resolution.md`: Steam/EOS proof-verifier contract, account mapping, allocation lookup, and remaining integrations.
 - `docs/architecture/007-authenticated-reservation-issue-gateway.md`: gateway integration contract and remaining deployment boundaries.
