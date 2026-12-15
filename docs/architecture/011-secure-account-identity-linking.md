@@ -50,7 +50,7 @@ create accounts, merge accounts, or transfer an identity.
 
 ## Deployment and limitations
 
-- Migration order is 001 through 007.
+- Migration order is 001 through 008.
 - `src/account-identity-link-http-handler.ts` provides a framework-neutral
   HTTP adapter. The hosting application must inject its real session
   authenticator, CSRF verifier, exact HTTPS origin allowlist, and shared atomic
