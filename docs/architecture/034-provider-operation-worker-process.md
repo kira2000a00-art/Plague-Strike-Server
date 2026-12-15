@@ -94,6 +94,6 @@ The API's authenticated POST /internal/provider-operations/summary endpoint rema
 
 ## Verification and limitations
 
-CI verifies TypeScript, production build, unit tests and PostgreSQL 16 outbox integration. Tests cover graceful shutdown waiting for the active batch, database failure backoff, environment validation, lease/timeout bounds and adapter signal delivery.
+CI verifies TypeScript, production build, unit tests and PostgreSQL 16 integration. The process-level integration test launches the compiled worker against the disposable CI database and a temporary fake adapter module. It deliberately terminates the worker after the fake provider records its side effect but before database acknowledgement, expires the lease, restarts the worker, and verifies that the same operation ID is reconciled without repeating the fake side effect. It then sends SIGTERM and verifies clean process exit. The fake adapter and state files exist only in the test's temporary directory; they are not production provider code. Unit tests also cover graceful shutdown waiting for an active batch, database failure backoff, environment validation, lease/timeout bounds and adapter signal delivery.
 
 No concrete provider adapter, provider credentials, supervisor, container image, deployment, production database or production monitoring has been selected/configured. Therefore this process is implemented as an executable worker host, but it cannot perform real cloud termination until a trusted provider adapter is supplied and deployed.
