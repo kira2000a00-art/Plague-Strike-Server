@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import test from "node:test";
+import { PostgresAdmissionStore } from "./postgres-admission-store.js";
+import type { ConsumeGrantCommand } from "./admission.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test(
+  "PostgreSQL admission store enforces atomic one-time admission across concurrent clients",
+  { skip: !databaseUrl },
+  async (t) => {
+    const schema = "psz_admission_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 10,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      const migration = await readFile(
+        new URL("../migrations/001_admission_store.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(migration);
+      const store = new PostgresAdmissionStore(pool);
+      const now = Math.floor(Date.now() / 1000);
+      const base: ConsumeGrantCommand = {
+        grantId: "jti-concurrent-001",
+        accountId: "psz-account-1",
+        matchId: "match-1",
+        serverInstanceId: "PS-10001",
+        reservationId: "reservation-1",
+        grantExpiresAtSeconds: now + 60,
+        nowSeconds: now,
+      };
+
+      await pool.query(
+        "INSERT INTO admission_reservations " +
+        "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+        "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+        [base.reservationId, base.accountId, base.matchId, base.serverInstanceId, now + 120],
+      );
+
+      await t.test("two simultaneous attempts yield exactly one admission", async () => {
+        const outcomes = await Promise.all([store.consumeGrant(base), store.consumeGrant(base)]);
+        assert.equal(outcomes.filter((x) => x.status === "consumed").length, 1);
+        assert.equal(outcomes.filter((x) => x.status === "already_consumed").length, 1);
+        const rows = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [base.reservationId],
+        );
+        assert.equal(rows.rows[0]?.status, "consumed");
+        const grants = await pool.query(
+          "SELECT count(*)::int AS count FROM consumed_admission_grants WHERE jti = $1",
+          [base.grantId],
+        );
+        assert.equal(grants.rows[0]?.count, 1);
+      });
+
+      await t.test("a jti replay against a different reservation rolls back that reservation", async () => {
+        const second = { ...base, reservationId: "reservation-2" };
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          [second.reservationId, second.accountId, second.matchId, second.serverInstanceId, now + 120],
+        );
+        assert.deepEqual(await store.consumeGrant(second), { status: "already_consumed" });
+        const row = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [second.reservationId],
+        );
+        assert.equal(row.rows[0]?.status, "reserved");
+      });
+
+      await t.test("identity mismatch does not consume a reservation", async () => {
+        const command = {
+          ...base,
+          grantId: "jti-mismatch",
+          reservationId: "reservation-3",
+          accountId: "wrong-account",
+        };
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          ["reservation-3", base.accountId, base.matchId, base.serverInstanceId, now + 120],
+        );
+        assert.deepEqual(await store.consumeGrant(command), { status: "reservation_mismatch" });
+        const row = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          ["reservation-3"],
+        );
+        assert.equal(row.rows[0]?.status, "reserved");
+      });
+
+      await t.test("expired reservation is rejected", async () => {
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          ["reservation-expired", base.accountId, base.matchId, base.serverInstanceId, now - 10],
+        );
+        assert.deepEqual(await store.consumeGrant({
+          ...base,
+          grantId: "jti-expired",
+          reservationId: "reservation-expired",
+        }), { status: "reservation_expired" });
+      });
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
