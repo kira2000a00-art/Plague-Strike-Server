@@ -43,7 +43,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `PostgresAccountIdentityLinkStore.cleanupExpiredChallenges()`: bounded cleanup of challenges after expiry and retention.
 - `src/postgres-account-link-rate-limiter.test.ts`: PostgreSQL integration coverage for concurrent requests, account/client scopes, and cleanup.
 - `src/postgres-account-identity-link-store.ts`: atomic PostgreSQL storage for Steam/EOS/Apple/Google identity records, link/unlink serialization, configured-login last-identity protection, challenge consumption and audit-event persistence. The public API does not currently enable EOS linking.
-- `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, unlink replay protection, last-identity guard and audit atomicity.
+- `src/postgres-account-identity-link-store.test.ts`: PostgreSQL integration coverage for session binding, one-time use, conflicts, unlink replay protection, concurrent unlink serialization, last-identity guard and audit atomicity.
 - `src/account-identity-linking.test.ts`: challenge/session binding, challenge-specific Steam ticket identity, and fail-closed proof tests.
 - `migrations/006_account_identity_linking.sql`: one-time challenge storage and append-only successful-link audit table.
 - `migrations/007_account_link_provider_binding.sql`: persists the selected provider on each challenge and invalidates pre-migration pending challenges.
