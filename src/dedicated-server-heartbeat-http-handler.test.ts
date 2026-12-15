@@ -55,6 +55,7 @@ test("heartbeat endpoint rejects missing credentials, browser origins and invali
     origin: "https://game.example",
   }))).status, 403);
   assert.equal((await handler(request(JSON.stringify({ ...heartbeat, maxPlayers: 999 })))).status, 400);
+  assert.equal((await handler(request(JSON.stringify({ sequence: 8, status: "ready", currentPlayers: 4 })))).status, 400);
   assert.equal((await handler(request(JSON.stringify({ ...heartbeat, status: "allocated" })))).status, 400);
   assert.equal((await handler(request("{"))).status, 400);
 });
