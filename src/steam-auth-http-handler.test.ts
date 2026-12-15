@@ -21,10 +21,12 @@ function harness(options: {origin?: string | null; rate?: boolean; status?: "aut
   return { handler, calls };
 }
 function req(options: {origin?: string | null; path?: string; method?: string; body?: string; headers?: Record<string,string>} = {}) {
+  const method = options.method ?? "POST";
   const headers = new Headers({ "content-type": "application/json", ...(options.headers ?? {}) });
   if (options.origin !== null) headers.set("origin", options.origin ?? "https://game.example");
   return new Request("https://api.example" + (options.path ?? "/v1/auth/steam"), {
-    method: options.method ?? "POST", headers, body: options.body ?? JSON.stringify({ platformProof: "aabb" }),
+    method, headers,
+    body: method === "GET" || method === "HEAD" ? undefined : (options.body ?? JSON.stringify({ platformProof: "aabb" })),
   });
 }
 
