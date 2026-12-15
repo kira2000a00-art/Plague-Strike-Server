@@ -223,22 +223,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     serviceKeys[config.serverOrchestratorServiceKeyId] = {
       secret: config.serverOrchestratorServiceSecret,
       principalId: "server-orchestrator",
-      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate"],
+      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
     };
   }
-  for (const serverKey of config.dedicatedServerServiceKeys) {
-    if (Object.hasOwn(serviceKeys, serverKey.keyId)) {
-      throw new TypeError("Dedicated Server service key IDs must be unique.");
-    }
-    serviceKeys[serverKey.keyId] = {
-      secret: serverKey.secret,
-      principalId: serverKey.serverInstanceId,
-      permissions: ["admission:redeem"],
-    };
-  }
+  const serviceNonceStore = new PostgresServiceRequestNonceStore(config.pool);
   const serviceAuthenticator = createServiceRequestAuthenticator({
     keys: serviceKeys,
-    nonceStore: new PostgresServiceRequestNonceStore(config.pool),
+    nonceStore: serviceNonceStore,
   });
   const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
     ? createDedicatedServerControlHttpHandler({
@@ -288,7 +279,8 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     audience: config.admissionGrantAudience,
   });
   const dedicatedServerAdmissionHandler = createDedicatedServerAdmissionHttpHandler({
-    authenticator: serviceAuthenticator,
+    registry: dedicatedServerRegistry,
+    nonceStore: serviceNonceStore,
     verifier: grantVerifier,
     store: admissionStore,
     policy: {
