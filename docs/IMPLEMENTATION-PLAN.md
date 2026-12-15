@@ -46,6 +46,10 @@ The game server is authoritative for gameplay. The backend is authoritative for 
 
 ### Stage 1 — Make player admission issuance safe and recoverable
 
+**Baseline audit (main at `7b599c92abca09b79a16c007689f5a72630f1de0`):** the persistence/idempotency sub-slice is already present. Migration 015 stores the issuance fingerprint and encrypted grant; `PostgresAdmissionStore.createOrGetReservation` converges concurrent retries by allocation request ID; `createReservationIssuer` recovers the original reservation, token and expiry. The issuer tests cover response-loss retry and signer failure, and PostgreSQL tests cover concurrent insert convergence and encrypted-token clearing. Do not duplicate this work.
+
+The remaining Stage 1 gap was the player-facing session-authenticated route. It is being implemented separately in [Draft PR #6](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/6); its CI result is not yet confirmed. Stage 1 remains incomplete until that route and its full test suite pass.
+
 Implement the player-facing grant issuance path using the existing PSZ session as the source of the canonical account ID.
 
 Required work:
@@ -130,6 +134,6 @@ No production secrets, provider accounts, cloud resources, billing or deployment
 
 ## Immediate next implementation slice
 
-Start with **Stage 1 persistence and idempotency**, not matchmaking or hosting. The existing reservation uniqueness constraint prevents duplicate allocation-request IDs, but the current issuance path does not provide response recovery after a successful database commit followed by a lost HTTP response. Implementing the durable issuance-attempt state and its concurrency/failure tests is the smallest foundational code slice before exposing a player-facing issuance route.
+Complete and verify the **Stage 1 player-facing session-authenticated issuance route**. Persistence/idempotency and encrypted response recovery already exist on `main`; the remaining route must use the authenticated PSZ session as canonical account authority, read the verified linked Steam identity and active allocation, enforce build/protocol compatibility, apply CSRF/Bearer rules and shared rate limits, and reuse the existing idempotent issuer.
 
 Keep PR #5 separate from production runtime changes. Do not merge the research branch automatically.
