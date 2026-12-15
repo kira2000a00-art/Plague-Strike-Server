@@ -40,6 +40,7 @@ async function main(): Promise<void> {
       matchmakerServiceKeyId: config.matchmakerServiceKeyId,
       matchmakerServiceSecret: config.matchmakerServiceSecret,
       serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
+      dedicatedServerServiceKeys: config.dedicatedServerServiceKeys,
       getTrustedClientKey: createTrustedProxyClientKeyResolver(config.trustedProxyIps),
     });
 
