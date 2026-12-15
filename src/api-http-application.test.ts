@@ -66,3 +66,45 @@ test("readiness endpoint checks PostgreSQL separately from liveness", async () =
   assert.equal((await app(new Request("https://api.example/health/ready"))).status, 503);
   assert.equal((await app(new Request("https://api.example/health/live"))).status, 200);
 });
+
+test("CORS preflight permits only configured origins, methods and headers", async () => {
+  const { app } = makeApp();
+  const response = await app(new Request("https://api.example/v1/session/rotate", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://game.example",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "authorization, content-type, x-psz-csrf",
+    },
+  }));
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-origin"), "https://game.example");
+  assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+  assert.match(response.headers.get("access-control-allow-headers") ?? "", /X-PSZ-CSRF/i);
+  assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
+    method: "OPTIONS",
+    headers: { origin: "https://game.example", "access-control-request-method": "DELETE" },
+  }))).status, 403);
+  assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
+    method: "OPTIONS",
+    headers: { origin: "https://game.example", "access-control-request-method": "POST", "access-control-request-headers": "x-evil-header" },
+  }))).status, 403);
+  assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
+    method: "OPTIONS",
+    headers: { origin: "https://evil.example", "access-control-request-method": "POST" },
+  }))).status, 403);
+});
+
+test("adds credentialed CORS headers only for exact allowlisted origins", async () => {
+  const { app } = makeApp();
+  const allowed = await app(new Request("https://api.example/v1/auth/steam", {
+    method: "POST", headers: { origin: "https://game.example" },
+  }));
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "https://game.example");
+  assert.equal(allowed.headers.get("access-control-allow-credentials"), "true");
+  assert.equal((await app(new Request("https://api.example/v1/auth/steam", {
+    method: "POST", headers: { origin: "https://attacker.example" },
+  }))).status, 403);
+  const serverToServer = await app(new Request("https://api.example/health/live"));
+  assert.equal(serverToServer.headers.get("access-control-allow-origin"), null);
+});
