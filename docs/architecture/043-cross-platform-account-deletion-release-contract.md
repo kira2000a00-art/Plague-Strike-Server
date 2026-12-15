@@ -89,7 +89,7 @@ Do not simply delete the account row while leaving platform identity links or ac
 
 The following are not implemented and must remain marked as outstanding until verified:
 
-1. Final data inventory and retention matrix approved for all account-related tables and external processors.
+1. Final data inventory and retention matrix approved for all account-related tables and external processors; the Privacy Policy accurately discloses any stored provider refresh tokens, their purpose, protection, retention and deletion.
 2. Authenticated backend deletion-request endpoint and durable deletion workflow.
 3. Fresh-authentication / confirmation contract and replay protection.
 4. Apple authorization-code exchange and encrypted refresh-token storage during login, followed by token revocation during account deletion.
