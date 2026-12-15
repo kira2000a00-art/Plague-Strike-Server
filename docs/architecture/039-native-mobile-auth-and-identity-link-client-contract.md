@@ -1,6 +1,6 @@
 # Native Mobile Authentication and Identity-Link Client Contract
 
-Status: backend API contract and provider-specific protocol verified in CI; Unreal Engine client implementation and device testing are not yet performed.
+Status: backend API contract and provider-specific protocol verified in CI; a transfer-ready UE 5.8 C++ reference package exists but is not compiled by Unreal Build Tool; native SDK integration and device testing are not yet performed.
 
 ## Purpose
 
