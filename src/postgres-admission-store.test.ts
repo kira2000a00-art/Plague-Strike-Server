@@ -273,7 +273,7 @@ test(
         grantId: "jti-concurrent-001",
         accountId: "psz-account-1",
         matchId: "match-1",
-        serverInstanceId: "PS-10001",
+        serverInstanceId: reservationServerId,
         serverProcessGeneration: 0,
         reservationId: "reservation-1",
         grantExpiresAtSeconds: now + 60,
