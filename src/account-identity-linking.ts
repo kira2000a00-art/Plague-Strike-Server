@@ -1,8 +1,17 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { PlatformIdentityVerifier, SupportedPlatformProvider } from "./trusted-reservation-command.js";
-export type { SupportedPlatformProvider };
+export type AccountLinkProvider = "steam" | "eos" | "apple" | "google";
+export type SupportedPlatformProvider = AccountLinkProvider;
 
-const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+export interface AccountLinkProofVerifier {
+  readonly provider: AccountLinkProvider;
+  verifyProof(proof: string, context?: { ticketIdentity?: string }): Promise<
+    | { status: "verified"; providerSubject: string }
+    | { status: "invalid" }
+    | { status: "unavailable" }
+  >;
+}
+
+function isAccountLinkProvider(value: unknown): value is AccountLinkProvider {\n  return value === "steam" || value === "eos" || value === "apple" || value === "google";\n}\n\nconst ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 const SESSION_BINDING_PATTERN = /^[a-f0-9]{64}$/;
 const PROOF_MAX_LENGTH = 12 * 1024;
 
@@ -11,7 +20,7 @@ export interface AccountLinkChallenge {
   tokenHash: Buffer;
   accountId: string;
   sessionBindingHash: string;
-  provider: SupportedPlatformProvider;
+  provider: AccountLinkProvider;
   expiresAt: Date;
 }
 
@@ -27,7 +36,7 @@ export interface AccountIdentityLinkStore {
     tokenHash: Buffer;
     accountId: string;
     sessionBindingHash: string;
-    provider: SupportedPlatformProvider;
+    provider: AccountLinkProvider;
     providerSubject: string;
   }): Promise<CompleteAccountLinkResult>;
 }
@@ -37,7 +46,7 @@ export interface StartAccountLinkInput {
   accountId: string;
   /** SHA-256 hex digest of a server-authenticated session identifier. */
   sessionBindingHash: string;
-  provider: SupportedPlatformProvider;
+  provider: AccountLinkProvider;
 }
 
 export interface FinishAccountLinkInput {
@@ -45,13 +54,13 @@ export interface FinishAccountLinkInput {
   sessionBindingHash: string;
   challengeId: string;
   challengeToken: string;
-  provider: SupportedPlatformProvider;
+  provider: AccountLinkProvider;
   platformProof: string;
 }
 
 export function createAccountIdentityLinkingService(dependencies: {
   store: AccountIdentityLinkStore;
-  platformVerifiers: Partial<Record<SupportedPlatformProvider, PlatformIdentityVerifier>>;
+  platformVerifiers: Partial<Record<AccountLinkProvider, AccountLinkProofVerifier>>;
   now?: () => Date;
   challengeLifetimeSeconds?: number;
   tokenBytes?: number;
@@ -70,7 +79,7 @@ export function createAccountIdentityLinkingService(dependencies: {
     async start(input: StartAccountLinkInput) {
       if (!ACCOUNT_PATTERN.test(input.accountId) ||
           !SESSION_BINDING_PATTERN.test(input.sessionBindingHash) ||
-          (input.provider !== "steam" && input.provider !== "eos")) {
+          !isAccountLinkProvider(input.provider)) {
         throw new TypeError("Invalid authenticated account-link context.");
       }
 
@@ -111,7 +120,7 @@ export function createAccountIdentityLinkingService(dependencies: {
           typeof input.platformProof !== "string" ||
           input.platformProof.length === 0 || input.platformProof.length > PROOF_MAX_LENGTH ||
           input.platformProof.trim() !== input.platformProof ||
-          (input.provider !== "steam" && input.provider !== "eos")) {
+          !isAccountLinkProvider(input.provider)) {
         throw new TypeError("Invalid account-link completion request.");
       }
 
