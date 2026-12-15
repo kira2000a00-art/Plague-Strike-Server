@@ -20,7 +20,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     provider: AccountLinkProvider,
   ): Promise<LinkedPlatformIdentity | null> {
     if (typeof accountId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(accountId) ||
-        (provider !== "steam" && provider !== "eos")) {
+        (provider !== "steam" && provider !== "eos" && provider !== "apple" && provider !== "google")) {
       throw new TypeError("Invalid account identity lookup.");
     }
     const result = await this.pool.query<{ provider_subject: string }>(
