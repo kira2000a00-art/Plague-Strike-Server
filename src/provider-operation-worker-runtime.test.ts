@@ -111,7 +111,7 @@ test("worker reports degraded health on cycle failure and recovers after a succe
     workerRegistry: {
       async start() {},
       async heartbeat(_workerId, health, errorCode) {
-        healthStates.push({ health, ...(errorCode ? { errorCode } : {}) });
+        healthStates.push({ health: health ?? "healthy", ...(errorCode ? { errorCode } : {}) });
         if (health === "healthy" && healthStates.some(state => state.health === "degraded")) {
           controller.abort();
         }
