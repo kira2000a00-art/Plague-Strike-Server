@@ -4,7 +4,7 @@
 
 This milestone adds the durable registry for official matchmaking dedicated-server instances. It is separate from the existing community server browser in src/directory.ts, which represents independently operated public servers.
 
-The registry is a control-plane record, not a hosting provider, fleet manager, allocator or game transport. It does not start processes, discover public endpoints, reserve capacity for a match, issue player join tickets, or integrate Unreal Engine.
+The registry is a control-plane record, not a hosting provider, fleet manager, full matchmaking allocator or game transport. It does not start processes, discover public endpoints, reserve capacity for a match, issue player join tickets, or integrate Unreal Engine.
 
 ## Provisioning trust boundary
 
@@ -13,7 +13,8 @@ The registry is a control-plane record, not a hosting provider, fleet manager, a
 - The backend generates a random 256-bit heartbeat bearer credential.
 - The raw credential is returned once. PostgreSQL stores only its SHA-256 digest.
 - The credential belongs in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response.
-- Provisioning still has no HTTP route; only trusted orchestration code can call the registry method. The runtime now exposes a heartbeat-only route for already provisioned instances.
+- The optional private orchestrator API exposes POST /internal/servers/register after the hosting provider has created an instance. It records the provider-owned instance; it does not create cloud infrastructure.
+- The route is disabled unless the isolated SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET pair is configured. That principal receives only server lifecycle permissions, separate from matchmaker and Dedicated Server credentials.
 
 ## Heartbeat HTTP route
 
@@ -34,15 +35,22 @@ The registry preserves allocator-owned allocated, in_match and draining states w
 
 ## Stale-server handling
 
-A bounded sweep marks starting, ready, allocated and in_match instances as offline when their last heartbeat is older than the caller-supplied threshold. It uses database time and FOR UPDATE SKIP LOCKED; it does not delete rows or release match allocations. Recovery/reconciliation is a separate allocator responsibility.
+A bounded sweep marks provisioning, starting, ready, allocated, in_match and draining instances as offline when the last heartbeat is older than the configured threshold; provisioning instances with no heartbeat are evaluated from created_at. It uses database time and FOR UPDATE SKIP LOCKED; it does not delete rows or release match allocations. Recovery/reconciliation is a separate allocator responsibility.
 
-The sweep is not scheduled automatically. The production worker schedule and threshold must be selected with measured heartbeat interval, tolerated packet loss and hosting-provider behavior.
+The private orchestrator can trigger POST /internal/servers/sweep-stale; alternatively npm run maintenance -- --dry-run previews stale instances and --apply runs the bounded sweep. The CLI can be invoked by an external scheduler, but no scheduler is configured by this repository. Select the interval and threshold using measured heartbeat interval, tolerated packet loss and hosting-provider behavior.
 
 ## Lifecycle vocabulary
 
 provisioning → starting → ready → allocated → in_match → draining → terminated
 
 Exceptional states include unhealthy and offline. The PostgreSQL match-allocation store now performs an atomic ready → allocated transition for a specific, already-selected server. It serializes writes on the account and server rows, requires a fresh heartbeat, prevents a second match from using an allocated server, and conservatively counts connected players plus live allocation records against max_players. This is a safe persistence primitive, not a complete server-selection allocator or match lifecycle.
+
+## Drain and termination
+
+- POST /internal/servers/{serverInstanceId}/drain changes a non-terminated instance to draining. The allocator only selects ready instances, so no new match is assigned. Existing active allocations remain resolvable so players already assigned to the server can complete admission.
+- POST /internal/servers/{serverInstanceId}/terminate is accepted only from draining or offline, and only when the registry reports zero connected players and no unexpired match allocations or reserved admissions. Expired allocations/reservations are transitioned to their expired state in the same transaction.
+- Successful termination changes the registry status to terminated and replaces the stored heartbeat-token digest, invalidating the old bearer token. Repeated drain/terminate requests are idempotent.
+- These routes update the control-plane registry only. The orchestrator must separately stop/delete the provider VM after the API confirms termination. No provider API is currently integrated.
 
 ## Database and operations
 
