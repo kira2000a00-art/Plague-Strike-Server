@@ -136,9 +136,15 @@ test(
       );
       assert.equal(linked.rows[0]?.account_id, "psz-account-1");
 
-      assert.deepEqual(await store.listLinkedIdentities("psz-account-1"), [
-        { provider: "steam", linkedAt: (await store.listLinkedIdentities("psz-account-1"))[0]?.linkedAt },
-      ]);
+      const listedIdentities = await store.listLinkedIdentities("psz-account-1");
+      assert.equal(listedIdentities.length, 1);
+      assert.deepEqual(Object.keys(listedIdentities[0] ?? {}).sort(), ["linkedAt", "provider"]);
+      assert.equal(listedIdentities[0]?.provider, "steam");
+      assert.ok(Number.isFinite(Date.parse(listedIdentities[0]?.linkedAt ?? "")));
+      assert.equal(
+        new Date(listedIdentities[0]?.linkedAt ?? "").toISOString(),
+        listedIdentities[0]?.linkedAt,
+      );
       assert.deepEqual(
         await store.findLinkedIdentity("psz-account-1", "steam"),
         { provider: "steam", providerSubject: "76561198000000001" },
@@ -226,6 +232,49 @@ test(
         await store.findLinkedIdentity("psz-account-1", "steam"),
         { provider: "steam", providerSubject: "76561198000000001" },
       );
+
+      // Two independently valid unlink challenges for the same provider must
+      // serialize: exactly one can remove the identity and write an audit event.
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('google', 'google-subject-for-concurrent-unlink', 'psz-account-1')",
+      );
+      const concurrentUnlinkIds = [randomUUID(), randomUUID()];
+      const concurrentUnlinkTokens = ["concurrent-unlink-a", "concurrent-unlink-b"].map(value =>
+        createHash("sha256").update(value).digest(),
+      );
+      for (let index = 0; index < concurrentUnlinkIds.length; index++) {
+        await store.createUnlinkChallenge({
+          challengeId: concurrentUnlinkIds[index]!,
+          tokenHash: concurrentUnlinkTokens[index]!,
+          accountId: "psz-account-1",
+          sessionBindingHash: sessionHash,
+          provider: "google",
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+      }
+      const concurrentUnlinkResults = await Promise.all(concurrentUnlinkIds.map((id, index) =>
+        store.completeUnlink({
+          challengeId: id,
+          tokenHash: concurrentUnlinkTokens[index]!,
+          accountId: "psz-account-1",
+          sessionBindingHash: sessionHash,
+          provider: "google",
+          providerSubject: "google-subject-for-concurrent-unlink",
+          usableLoginProviders: ["steam", "apple", "google"],
+        })
+      ));
+      assert.deepEqual(
+        concurrentUnlinkResults.map(result => result.status).sort(),
+        ["identity_missing", "unlinked"],
+      );
+      assert.equal(await store.findLinkedIdentity("psz-account-1", "google"), null);
+      const concurrentUnlinkAudit = await pool.query(
+        "SELECT count(*)::int AS count FROM account_identity_audit_events " +
+        "WHERE provider_subject = $1 AND action = 'unlinked'",
+        ["google-subject-for-concurrent-unlink"],
+      );
+      assert.equal(concurrentUnlinkAudit.rows[0]?.count, 1);
 
       const conflictChallengeId = randomUUID();
       const conflictTokenHash = createHash("sha256").update("c".repeat(32)).digest();
