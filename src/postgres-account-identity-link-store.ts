@@ -1,0 +1,94 @@
+import type { Pool } from "pg";
+import type {
+  AccountIdentityLinkStore,
+  AccountLinkChallenge,
+  CompleteAccountLinkResult,
+} from "./account-identity-linking.js";
+
+export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStore {
+  constructor(private readonly pool: Pool) {}
+
+  async createChallenge(challenge: AccountLinkChallenge): Promise<void> {
+    await this.pool.query(
+      "INSERT INTO account_identity_link_challenges " +
+      "(challenge_id, token_hash, account_id, session_binding_hash, expires_at) " +
+      "VALUES ($1, $2, $3, $4, $5)",
+      [challenge.challengeId, challenge.tokenHash, challenge.accountId,
+        challenge.sessionBindingHash, challenge.expiresAt],
+    );
+  }
+
+  async completeLink(input: {
+    challengeId: string;
+    tokenHash: Buffer;
+    accountId: string;
+    sessionBindingHash: string;
+    provider: "steam" | "eos";
+    providerSubject: string;
+  }): Promise<CompleteAccountLinkResult> {
+    const client = await this.pool.connect();
+    let transactionOpen = false;
+
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      const challenge = await client.query<{ challenge_id: string }>(
+        "SELECT challenge_id FROM account_identity_link_challenges " +
+        "WHERE challenge_id = $1 AND token_hash = $2 AND account_id = $3 " +
+        "AND session_binding_hash = $4 AND consumed_at IS NULL " +
+        "AND expires_at > clock_timestamp() FOR UPDATE",
+        [input.challengeId, input.tokenHash, input.accountId, input.sessionBindingHash],
+      );
+
+      if (challenge.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "challenge_invalid" };
+      }
+
+      try {
+        await client.query(
+          "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+          "VALUES ($1, $2, $3)",
+          [input.provider, input.providerSubject, input.accountId],
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+          return { status: "identity_conflict" };
+        }
+        throw error;
+      }
+
+      await client.query(
+        "UPDATE account_identity_link_challenges SET consumed_at = clock_timestamp() " +
+        "WHERE challenge_id = $1",
+        [input.challengeId],
+      );
+      await client.query(
+        "INSERT INTO account_identity_audit_events " +
+        "(account_id, provider, provider_subject, action, challenge_id) " +
+        "VALUES ($1, $2, $3, 'linked', $4)",
+        [input.accountId, input.provider, input.providerSubject, input.challengeId],
+      );
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return { status: "linked" };
+    } catch (error) {
+      if (transactionOpen) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    "code" in error && (error as { code?: unknown }).code === "23505";
+}
