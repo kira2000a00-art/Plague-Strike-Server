@@ -11,13 +11,24 @@ The common game layer speaks only the PSZ HTTP contract and provider-neutral res
 | Layer | Responsibility | Platform-specific |
 |---|---|---|
 | `FPSZAuthApiClient` | HTTPS challenge, completion, account-link HTTP calls | No |
-| `IPSZNativeIdentityProvider` | Obtain Apple/Google ID token or other native proof | Yes |
+| `IPSZNativeIdentityProvider` | Obtain Apple/Google ID token | Yes |
+| `IPSZSteamTicketProvider` | Obtain Steam Web API session ticket through Steamworks | PC only |
+
 | `IPSZCredentialVault` | Store/load/revoke PSZ session token securely | Yes |
 | Game UI / gameplay | Display signed-in state and call auth flow | No |
 
 The common client uses Unreal's HTTP runtime module (`FHttpModule`, `IHttpRequest`) and JSON serialization. Epic's UE 5.8 API documents these exact HTTP interfaces: https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP?application_version=5.8 and https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/HTTP/IHttpRequest?application_version=5.8.
 
 ## Backend endpoint contract
+
+### PC Steam login
+
+1. PC Steamworks adapter obtains a ticket through `ISteamUser::GetAuthTicketForWebApi` and waits for the ticket callback.
+2. `POST /v1/auth/steam` with exactly `{ "platformProof": "<ticket>" }`.
+3. On HTTP 200, parse the same PSZ session fields and persist the token through the secure vault.
+4. The backend verifies the ticket with Valve; never accept a client-supplied SteamID as proof.
+
+For Steam account linking, pass the `steamTicketIdentity` returned by the PSZ link challenge unchanged to `GetAuthTicketForWebApi`, then submit that ticket as `platformProof` to the link-completion endpoint.
 
 ### Mobile first login
 
@@ -71,7 +82,7 @@ The example Build.cs lists `Core`, `CoreUObject`, `Engine`, `HTTP`, `Json`, and 
 
 - Concrete iOS AuthenticationServices adapter and Keychain vault.
 - Concrete Android Credential Manager adapter and Keystore-backed vault.
-- PC Steamworks login adapter and Steam Web API ticket callback integration.
+- Concrete PC Steamworks login adapter and Steam Web API ticket callback integration.
 - Common `UGameInstanceSubsystem` orchestration and game UI.
 - Logout/revocation endpoint wiring and session refresh strategy.
 - UE 5.8 compilation, packaging, Android/iOS signing, and physical-device tests.
