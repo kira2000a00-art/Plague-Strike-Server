@@ -103,7 +103,7 @@ test("provider provisioning recovers a lost create response and completes regist
     assert.equal(operationRow.rows[0]?.status, "registration_pending");
 
     const registrationWorker = randomUUID();
-    const claimed = await registrations.claim({ workerId: registrationWorker, limit: 1, leaseSeconds: 30 });
+    const claimed = await registrations.claim({ workerId: registrationWorker, limit: 1, leaseSeconds: 30, registrationRequestId });
     const registration = claimed.find(item => item.registrationRequestId === registrationRequestId);
     assert.ok(registration);
     const provisioned = await registry.provision({
