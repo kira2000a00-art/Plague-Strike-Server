@@ -11,6 +11,7 @@ export interface ApiHttpApplicationDependencies {
   reservationIssue?(request: Request): Promise<Response>;
   playerAdmissionIssue?(request: Request): Promise<Response>;
   matchAllocation?(request: Request): Promise<Response>;
+  matchmakingTickets?(request: Request): Promise<Response>;
   dedicatedServerHeartbeat?(request: Request): Promise<Response>;
   dedicatedServerControl?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
@@ -142,6 +143,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     if (url.pathname.startsWith("/internal/servers/") || url.pathname.startsWith("/internal/provider-operations/") || url.pathname.startsWith("/internal/provider-workers/")) {
       if (!dependencies.dedicatedServerControl) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.dedicatedServerControl(request));
+    }
+
+    if (url.pathname === "/v1/matchmaking/tickets" || url.pathname.startsWith("/v1/matchmaking/tickets/")) {
+      if (!dependencies.matchmakingTickets) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.matchmakingTickets(request));
     }
 
     if (url.pathname === "/internal/matches/allocate") {

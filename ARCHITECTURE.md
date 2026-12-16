@@ -14,6 +14,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
+- Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`.
 - Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
 - Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
@@ -38,9 +39,15 @@ Dedicated Server process endpoints:
 - `POST /internal/servers/heartbeat`
 - Private admission grant redemption route, composed by `createDedicatedServerAdmissionHttpHandler`.
 
-The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts.
+Player matchmaking ticket routes (session-authenticated):
 
-## Persistent PostgreSQL tables (Dedicated Server subsystem)
+- `POST /v1/matchmaking/tickets` — enqueue one account into a region/build/playlist queue.
+- `GET /v1/matchmaking/tickets/current` — inspect the authenticated account's current ticket.
+- `POST /v1/matchmaking/tickets/current/cancel` — cancel a ticket only while it is waiting.
+
+The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts. The matchmaking ticket contract is specified in `docs/architecture/045-matchmaking-ticket-intake.md`.
+
+## Persistent PostgreSQL tables
 
 | Table | Purpose | Migration |
 |---|---|---|
@@ -52,6 +59,7 @@ The public player admission issuance route is `POST /v1/admission/grant`. See `d
 | `server_registration_outbox` | Encrypted orchestrator registration requests, leases and retry state | 025 |
 | `provider_provisioning_operations` | Durable provider create intents, immutable resource spec, recovery phase and registration handoff | 026 |
 | `server_process_bootstrap_operations` | Non-secret process credential delivery receipts, start receipts, generation and readiness phase | 027 |
+| `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028 |
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
@@ -103,4 +111,5 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 - Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
 - Provider provisioning intent persistence, leased worker orchestration, resource lookup/create/inspect adapter contract, fake provider, and registration-outbox handoff are implemented in this branch. Migration 026 adds the durable intent table. No concrete provider SDK or provider account is included; the worker requires a trusted adapter module to be supplied explicitly.
 - A concrete provider secret-manager adapter, paid resources, production deployment and Unreal Engine Dedicated Server launch/join remain unimplemented and require separate approval. The process bootstrap orchestration is provider-neutral and tested only with a fake adapter.
+- Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. It only persists/cancels/reads queue tickets; no ticket grouping worker, party system, skill/latency matching policy, provider allocation trigger or player travel is implemented yet.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.

@@ -7,8 +7,9 @@
 - Node.js 22 + TypeScript backend; PostgreSQL is the persistent store.
 - Steam ticket login, canonical PSZ accounts, opaque sessions, session rotation/revocation primitives, CSRF and shared rate limits are implemented and composed into the API runtime.
 - Steam account linking is implemented and composed; EOS linking is not enabled in the runtime.
-- Admission-grant signing, reservation storage/redemption primitives, match-allocation storage and Dedicated Server registry modules exist, but are not all composed into public/private HTTP routes or a running orchestration service.
-- 14 SQL migrations exist.
+- Player admission issuance is composed at `POST /v1/admission/grant`; Dedicated Server grant redemption is composed at its private route; match allocation is available through the private HMAC-authenticated `POST /internal/matches/allocate` endpoint.
+- Durable provider registration, provisioning reconciliation and Dedicated Server process bootstrap workers are implemented with provider-neutral contracts and fake-adapter tests; no real provider is integrated.
+- 27 SQL migrations exist on `main` at the current baseline.
 - CI checks TypeScript, builds, runs tests against PostgreSQL 19, and verifies database backup/restore.
 - There is no production deployment, hosting-provider integration, live Dedicated Server, UE build, or end-to-end match test established by this repository.
 
@@ -52,4 +53,4 @@
 
 ## Immediate next task
 
-Start Step 1 by implementing the session-authenticated player admission issuance path and its tests, while keeping it unavailable to public traffic until Dedicated Server workload authentication and one-time redemption are connected. First inspect the current session, admission, allocation and HTTP application contracts; do not change unrelated modules.
+Implement the session-authenticated matchmaking ticket intake as a narrow vertical slice: enqueue, inspect and cancel one account's ticket; enforce cookie Origin/CSRF and native Bearer session rules; derive account identity only from the authenticated session; apply a shared account/client rate limit; persist idempotently in PostgreSQL; test concurrency and replay. Keep queue formation, party policy, skill/latency matching, server allocation orchestration and UE travel as separate follow-up work until their product rules are defined.
