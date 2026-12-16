@@ -123,7 +123,7 @@ export class PostgresMatchmakingMatchStore {
       );
       if (expired.rows.length > 0) {
         await client.query(
-          "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+          "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
           "WHERE match_id = ANY($1::text[]) AND status = 'matched'",
           [expired.rows.map(row => row.match_id)],
         );
@@ -234,7 +234,7 @@ export class PostgresMatchmakingMatchStore {
         [input.matchId, input.leaseToken, input.errorCode],
       );
       await client.query(
-        "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+        "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
         "WHERE match_id = $1 AND status = 'matched'",
         [input.matchId],
       );
