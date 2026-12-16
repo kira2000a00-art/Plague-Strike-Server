@@ -8,6 +8,7 @@ Type=simple
 User=psz-worker
 Group=psz-worker
 WorkingDirectory=/opt/plague-strike/current
+Environment=NODE_ENV=production
 EnvironmentFile=/etc/plague-strike/provider-provisioning-worker.env
 LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/DATABASE_URL
 LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
