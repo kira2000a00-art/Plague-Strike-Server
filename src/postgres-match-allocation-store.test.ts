@@ -107,6 +107,54 @@ test(
         });
       });
 
+      await t.test("recovers createAllocation after the COMMIT acknowledgement is lost", async () => {
+        const command = {
+          allocationRequestId: "allocation-commit-ack-loss",
+          accountId: "psz-account-commit-ack-loss",
+          matchId: "match-commit-ack-loss",
+          serverInstanceId: serverIds[1]!,
+          serverProcessGeneration: 1,
+          expiresAtSeconds: now + 120,
+        };
+        let loseAcknowledgement = true;
+        const faultPool = {
+          connect: async () => {
+            const client = await pool.connect();
+            return {
+              query: async (queryText: string, values?: (string | number)[]) => {
+                const result = await client.query(queryText, values);
+                if (queryText.trim().toUpperCase() === "COMMIT" && loseAcknowledgement) {
+                  loseAcknowledgement = false;
+                  throw new Error("simulated lost allocation COMMIT acknowledgement");
+                }
+                return result;
+              },
+              release: (error?: Error) => client.release(error),
+            };
+          },
+        } as unknown as Pool;
+        const faultStore = new PostgresMatchAllocationStore(faultPool, 30);
+
+        await assert.rejects(
+          faultStore.createAllocation(command),
+          /simulated lost allocation COMMIT acknowledgement/,
+        );
+        assert.deepEqual(await store.createAllocation(command), { status: "created" });
+        assert.deepEqual(await store.createAllocation({
+          ...command,
+          accountId: "psz-account-different-payload",
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.createAllocation({
+          ...command,
+          expiresAtSeconds: command.expiresAtSeconds + 1,
+        }), { status: "allocation_conflict" });
+        const count = await pool.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM match_allocations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(count.rows[0]?.count, "1");
+      });
+
       await t.test("rejects duplicate allocation requests and parallel active allocations", async () => {
         assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-request-1",
