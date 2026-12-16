@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
 import type { ReservationTokenProtector } from "./reservation-token-protector.js";
@@ -286,7 +286,7 @@ export class PostgresServerRegistrationStore {
     );
     // The encrypted outbox is the initial generation-1 payload. Never deliver
     // it if the registry now expects a different credential digest.
-    if (!row.admission_credential_hash || hashToken(admissionCredential) !== row.admission_credential_hash) {
+    if (!row.admission_credential_hash || createHash("sha256").update(admissionCredential, "utf8").digest("hex") !== row.admission_credential_hash) {
       return null;
     }
     return {
