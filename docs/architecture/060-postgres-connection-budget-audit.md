@@ -98,3 +98,16 @@ The existing PostgreSQL integration test in `postgres-expired-match-lease-recove
 The test is an integration scenario against PostgreSQL in CI, not a proof for every possible interleaving or network failure. The per-match advisory lock and shared lock order remain the mechanism under test.
 
 Additional isolated fault-injection tests now cover match lifecycle rollback failure and successful rollback release behavior.
+
+
+## Further transaction rollback fault-injection coverage
+
+Added isolated fake-client tests for:
+- admission grant consumption;
+- account identity linking;
+- provider provisioning manual dead-letter retry;
+- expired-match recovery cursor claim.
+
+Each area tests a failed rollback (the original operation error remains observable and `release(error)` is used) and a successful rollback (the client is released normally). These tests exercise the transaction error-handling paths deterministically; they do not simulate a real PostgreSQL socket failure.
+
+The tests are intentionally scoped to early transactional query failures. They do not yet cover every explicit early-return rollback branch in admission and identity unlink/link, nor every recovery transaction branch. CI is required before treating these additions as verified.
