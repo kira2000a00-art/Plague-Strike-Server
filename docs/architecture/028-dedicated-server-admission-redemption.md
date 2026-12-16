@@ -56,7 +56,11 @@ The PostgreSQL admission transaction:
 4. inserts the globally unique grant ID into `consumed_admission_grants`;
 5. commits before returning admission success.
 
-Credential rotation takes the same server-row lock and increments the generation in one transaction. Therefore, if redemption obtains the lock first, that redemption commits before rotation; if rotation commits first, the old process generation is rejected. A stale process cannot redeem a grant after replacement. Concurrent attempts still produce at most one successful consumption.
+Credential rotation takes the same server-row lock and increments the generation in one transaction. Rotation is permitted only while the server is `provisioning` or `offline`, reports zero connected players, and has no unexpired allocations or reservations. It is rejected for `starting`, `ready`, `allocated`, `in_match`, `draining` and `unhealthy` instances. This prevents credential rotation from fencing a process that may still be serving players or matches.
+
+The orchestrator generates a candidate `pszproc_` credential and retains it until the operation is conclusively complete. The signed rotation request includes the expected current generation and candidate credential. If the response is lost, the orchestrator retries with a fresh service-request nonce but the same expected generation and candidate. When the database already contains that exact candidate at `expected generation + 1`, the API returns the same result without incrementing again. A different candidate or stale expected generation returns a conflict. PostgreSQL stores only the SHA-256 digest; the orchestrator must keep the candidate in its protected secret-delivery workflow and must not log it.
+
+If redemption obtains the row lock first, that redemption commits before rotation; if rotation commits first, the old process generation is rejected. A stale process cannot redeem a grant after replacement. Concurrent attempts still produce at most one successful consumption.
 
 The admission reservation also records the process generation captured by the trusted match allocation. A grant cannot be moved to a replacement process merely by requesting a fresh token from the same allocation.
 
@@ -83,6 +87,9 @@ The automated tests cover:
 - process credential digest-only storage;
 - heartbeat rejection after process-generation rotation;
 - rotation increments generation and invalidates the previous credential;
+- rotation is rejected for active/busy servers and servers with live allocations or reservations;
+- retrying a lost rotation response with the same candidate and expected generation returns the same credential/generation;
+- a conflicting candidate or stale expected generation is rejected;
 - process-authenticated redemption and nonce replay handling;
 - stale grant generation rejection;
 - grant generation in ES256 signing/verification;
@@ -95,6 +102,6 @@ CI against disposable PostgreSQL 16 does not prove production secret delivery, T
 ## Remaining work
 
 - Integrate the process credential into the Unreal Dedicated Server's private admission client and secure secret injection.
-- Add provider/orchestrator secret delivery and controlled process restart on rotation.
+- Integrate the orchestrator-generated candidate credential with provider secret delivery and controlled process restart; the current backend route does not itself deliver secrets to a provider or UE process.
 - Verify the lifecycle with a real server process, including restart, stale process and concurrent join tests.
 - Configure production TLS/private networking, monitoring, audit retention and secret rotation/revocation.
