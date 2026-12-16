@@ -115,6 +115,31 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
       assert.equal((await matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 })).length, 0);
+
+      await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const secondClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(secondClaim.length, 1);
+      assert.equal(await matches.failAllocation({
+        matchId: secondClaim[0]!.matchId,
+        leaseToken: secondClaim[0]!.leaseToken,
+        retryable: false,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "allocation_conflict",
+      }), "failed");
+      const failedMatch = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_matches WHERE match_id = $1",
+        [secondClaim[0]!.matchId],
+      );
+      assert.equal(failedMatch.rows[0]?.status, "failed");
+      const releasedTickets = await pool.query<{ status: string; match_id: string | null }>(
+        "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE 'match-account-%' AND status = 'expired'",
+      );
+      assert.equal(releasedTickets.rows.length, 10);
+      assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
