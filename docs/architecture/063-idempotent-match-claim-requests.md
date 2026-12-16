@@ -2,10 +2,12 @@
 
 Each logical matchmaking-worker batch receives a UUID claimRequestId. The worker reuses that ID for one retry when the claim transaction's outcome is uncertain.
 
-The matchmaking_match_claim_requests table records the request ID and owning worker in the same transaction that claims matches. Each claimed match stores the request ID alongside its lease. A retry by the same worker returns only leases from that request that are still active; it does not claim new matches or increment attempts. Reusing the request ID from another worker is rejected. A request whose leases have expired or been reclaimed returns an empty result; the caller must use a new request ID for a new logical batch.
+The matchmaking_match_claim_requests table records the request ID and owning worker in the same transaction that claims one or more matches. Each claimed match stores the request ID alongside its lease. A retry by the same worker returns only leases from that request that are still active; it does not claim new matches or increment attempts. Reusing the request ID from another worker is rejected. A request whose leases have expired or been reclaimed returns an empty result; the caller must use a new request ID for a new logical batch.
+
+Empty polling cycles do not create durable request rows: they claim no leases and consume no attempt budget. A retry of an empty request may therefore observe matches that became available after the first empty result. Idempotency records are persisted only for batches that actually acquire leases.
 
 The PostgreSQL integration test simulates a lost application-level COMMIT acknowledgement after the database commit. It verifies recovery of the same lease token, unchanged attempt count, rejection of cross-worker reuse, and no resurrection after expiry/reclaim. This is not a raw TCP disconnect test or a database crash test.
 
-Request rows are retained as durable idempotency records. A bounded retention/cleanup policy is intentionally not introduced here because deleting a request record would permit a delayed retry to be interpreted as a new claim.
+Non-empty request rows are retained as durable idempotency records. A bounded retention/cleanup policy is intentionally not introduced here because deleting a request record would permit a delayed retry to be interpreted as a new claim.
 
 Migration 042 follows the existing migration sequence on the stacked PR #59 base.
