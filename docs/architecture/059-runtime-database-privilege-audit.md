@@ -49,7 +49,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 | matchmaking_tickets | R, I, U | Ticket API |
 | matchmaking_matches | R, U | Match lifecycle and server-state checks |
 | matchmaking_match_players | R | Roster validation |
-| matchmaking_match_results | I | Authoritative match completion result |
+| matchmaking_match_results | R, I | Authoritative match completion result and idempotent completion check |
 | provider_operations | R, I, U | Server termination queue and audited manual retry |
 | provider_operation_admin_audit | I | Termination retry audit |
 | provider_worker_instances | R | Worker liveness summary |
