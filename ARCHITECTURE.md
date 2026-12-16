@@ -15,6 +15,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
 - Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`.
+- Mutation Wars 5v5 match formation and atomic allocation worker: `src/postgres-matchmaking-match-store.ts`, `src/matchmaking-worker.ts`, `src/matchmaking-worker-main.ts`; contract: `docs/architecture/046-mutation-wars-match-formation-and-allocation.md`.
 - Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
 - Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
@@ -60,6 +61,8 @@ The public player admission issuance route is `POST /v1/admission/grant`. See `d
 | `provider_provisioning_operations` | Durable provider create intents, immutable resource spec, recovery phase and registration handoff | 026 |
 | `server_process_bootstrap_operations` | Non-secret process credential delivery receipts, start receipts, generation and readiness phase | 027 |
 | `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028 |
+| `matchmaking_matches` | Formed Mutation Wars 5v5 match state, allocation lease/retries and assigned server | 029 |
+| `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
@@ -69,6 +72,7 @@ The registration outbox stores AES-256-GCM ciphertext for the heartbeat and proc
 - `npm run worker:server-registration` — retries backend registration using the stable request UUID and encrypted, caller-retained credentials.
 - `npm run worker:provider-provisioning` — reconciles provider resources using an explicitly supplied trusted adapter module; no provider SDK is bundled.
 - `npm run worker:server-process-bootstrap` — delivers encrypted-at-rest registration credentials through a trusted adapter, requests process start and waits for a fresh authenticated ready heartbeat.
+- `npm run worker:matchmaking` — forms complete Mutation Wars 5v5 matches from compatible queue tickets and retries atomic allocation through the existing backend allocator.
 - `npm run maintenance -- --dry-run` / `--apply` — stale registry maintenance.
 - `npm run migrate -- plan` / `up` — explicit database migration workflow. Services and workers do not auto-migrate.
 
@@ -111,5 +115,5 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 - Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
 - Provider provisioning intent persistence, leased worker orchestration, resource lookup/create/inspect adapter contract, fake provider, and registration-outbox handoff are implemented in this branch. Migration 026 adds the durable intent table. No concrete provider SDK or provider account is included; the worker requires a trusted adapter module to be supplied explicitly.
 - A concrete provider secret-manager adapter, paid resources, production deployment and Unreal Engine Dedicated Server launch/join remain unimplemented and require separate approval. The process bootstrap orchestration is provider-neutral and tested only with a fake adapter.
-- Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. It only persists/cancels/reads queue tickets; no ticket grouping worker, party system, skill/latency matching policy, provider allocation trigger or player travel is implemented yet.
+- Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. The trusted worker forms only Mutation Wars 5v5 matches from ten distinct, unexpired tickets with identical region/build; team slots are cryptographically shuffled and split 5+5. The worker hands the immutable roster to the existing atomic allocator with durable retries. No other playlist, parties, MMR/skill, latency scoring, region fallback, match completion/results, reconnect lifecycle or UE travel is implemented.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.
