@@ -22,6 +22,7 @@ function harness(allocation: { status: "allocated"; serverInstanceId: string } |
   { status: "allocated", serverInstanceId: "33333333-3333-4333-8333-333333333333" }) {
   const calls: string[] = [];
   const store = {
+    expireWaitingTickets: async () => { calls.push("expire"); return 0; },
     formReadyMatches: async () => { calls.push("form"); return 1; },
     claimPendingMatches: async () => { calls.push("claim"); return [match]; },
     completeAllocation: async () => { calls.push("complete"); return true; },
@@ -51,7 +52,7 @@ test("forms and allocates a full match through the existing atomic allocator", a
   const h = harness();
   const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
   assert.deepEqual(result, { formed: 1, claimed: 1, allocated: 1, retryScheduled: 0, failed: 0, leaseLost: 0 });
-  assert.deepEqual(h.calls, ["form", "claim", "allocate", "complete"]);
+  assert.deepEqual(h.calls, ["expire", "form", "claim", "allocate", "complete"]);
 });
 
 test("no ready server capacity is retried instead of discarding a formed match", async () => {
