@@ -285,8 +285,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           prior.server_instance_id === command.serverInstanceId &&
           Number(prior.server_process_generation) === command.serverProcessGeneration &&
           Number(prior.current_server_process_generation) === command.serverProcessGeneration &&
-          prior.server_status !== "ready" && prior.server_status !== "offline" &&
-          prior.server_status !== "unhealthy" && prior.server_status !== "terminated" &&
+          ["allocated", "in_match", "draining"].includes(prior.server_status) &&
           prior.heartbeat_fresh === true &&
           prior.status === "allocated" && prior.active === true &&
           prior.expires_at_seconds === String(command.expiresAtSeconds);
