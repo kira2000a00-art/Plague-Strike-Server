@@ -156,8 +156,16 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 
 No production database, role, password, deployment, or live permission change was performed by this audit.
 
-## CI privilege-validation gap
+## CI privilege validation
 
-The current CI PostgreSQL service is initialized with `POSTGRES_USER=psz_test`, and the test process receives that same account in `DATABASE_URL`. The official PostgreSQL container initialization creates that configured bootstrap account as a superuser. Consequently, the current PostgreSQL integration suite validates SQL behavior and migrations, but it does not validate runtime least privilege: DML and DDL that should be denied to a worker role can still succeed under the test account.
+CI retains the existing superuser-backed test database for the broad integration suite. A separate disposable PostgreSQL 19 database is created for privilege validation:
 
-A follow-up CI change must keep a separate bootstrap/admin connection for disposable-database setup, create temporary login roles for each runtime identity, apply the checked-in role grants, and run privilege probes using actual connections authenticated as those logins. Do not replace the existing migration/integration test connection wholesale with one restricted role; the test suite spans several runtime domains and migration setup.
+1. The bootstrap account creates a temporary `psz_migrator` login with a random CI-only password.
+2. All migrations are applied through the non-superuser migration connection.
+3. CI applies `ops/postgres/runtime-roles.sql`.
+4. `scripts/verify-postgres-runtime-roles.mjs` connects independently as seven temporary runtime login roles and checks table grants, role membership, sequence access, schema/database DDL denial, ownership denial, and selected positive operations including identity-backed audit inserts.
+5. CI then runs the existing PostgreSQL 19 backup/restore verification.
+
+The full workflow passed on commit `aa57ee1695281f5f12e64e2dcbd946b2e8e74e0e` (run #1254): systemd validation, type-check, production build, 361 tests, non-superuser migrations, runtime role-boundary probes, and disposable PostgreSQL 19 backup/restore.
+
+**Remaining limitation:** this first CI role test validates effective privileges and selected smoke operations; it does not yet execute every production store's complete lifecycle suite under each restricted login. That is the next verification task before treating the role matrix as deployment-ready. Do not use the CI result as proof of production deployment or production database permissions.
