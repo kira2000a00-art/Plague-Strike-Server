@@ -156,8 +156,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     let open = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       // Match lifecycle writes use this advisory lock, then server row, then match row.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["match:" + matchId]);
 
