@@ -41,6 +41,7 @@ export class PostgresMatchmakingMatchStore {
     try {
       open = true;
       await client.query("BEGIN");
+      // No global formation lock: concurrent workers take disjoint row batches via SKIP LOCKED.
       const groups = await client.query<{ region: MatchmakingRegion; build_id: string }>(
         "SELECT region, build_id FROM matchmaking_tickets " +
         "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND expires_at > clock_timestamp() " +
