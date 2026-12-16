@@ -269,6 +269,13 @@ async function main() {
         fail(role.login + " inherits unexpected roles: " + unexpectedMemberships.join(", "));
       }
 
+      const accountIdColumnSelect = await pool.query(
+        "SELECT has_column_privilege(current_user, 'public.accounts', 'account_id', 'SELECT') AS allowed",
+      );
+      if (accountIdColumnSelect.rows[0].allowed !== (role.login === "psz_ci_api")) {
+        fail(role.login + " has unexpected SELECT privilege on accounts.account_id.");
+      }
+
       for (const table of tables) {
         const expected = new Set(role.allow[table] ?? []);
         for (const privilege of privileges) {
