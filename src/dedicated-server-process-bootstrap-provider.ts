@@ -50,6 +50,8 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
   private readonly credentials = new Map<string, DeliveredCredentials>();
   private readonly starts = new Map<string, string>();
   private readonly states = new Map<string, "starting" | "ready" | "failed" | "stopped">();
+  loseDeliveryResponseOnce = false;
+  loseStartResponseOnce = false;
 
   async deliverProcessCredentials(input: {
     idempotencyKey: string;
@@ -85,6 +87,10 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
       admissionCredential: input.admissionCredential,
       receiptId,
     });
+    if (this.loseDeliveryResponseOnce) {
+      this.loseDeliveryResponseOnce = false;
+      throw new ProcessBootstrapProviderError("bootstrap_delivery_response_lost");
+    }
     return { receiptId, processGeneration: input.processGeneration };
   }
 
@@ -110,6 +116,10 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
     const receiptId = `fake-start-receipt:${input.operationId}:${input.processGeneration}`;
     this.starts.set(key, receiptId);
     this.states.set(key, "starting");
+    if (this.loseStartResponseOnce) {
+      this.loseStartResponseOnce = false;
+      throw new ProcessBootstrapProviderError("bootstrap_start_response_lost");
+    }
     return { receiptId, processGeneration: input.processGeneration };
   }
 
