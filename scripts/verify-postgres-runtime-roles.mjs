@@ -237,13 +237,14 @@ async function main() {
   const migrator = new Pool({ connectionString: migratorUrl.toString(), max: 1, connectionTimeoutMillis: 5000 });
   try {
     const identity = await migrator.query(
-      "SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole, " +
+      "SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolinherit, r.rolcanlogin, " +
       "has_schema_privilege(current_user, 'public', 'CREATE') AS can_create " +
       "FROM pg_roles r WHERE r.rolname = current_user",
     );
     const m = identity.rows[0];
-    if (!m || m.current_user !== "psz_migrator" || m.rolsuper || m.rolcreatedb || m.rolcreaterole || !m.can_create) {
-      fail("Migration role must own the migrated schema objects, have public CREATE, and have no superuser/CREATEDB/CREATEROLE attributes.");
+    if (!m || m.current_user !== "psz_migrator" || m.rolsuper || m.rolcreatedb || m.rolcreaterole ||
+        m.rolreplication || m.rolbypassrls || !m.rolinherit || !m.rolcanlogin || !m.can_create) {
+      fail("Migration role must be LOGIN/INHERIT, own migrated objects, have public CREATE, and have no elevated role attributes.");
     }
     for (const group of groups) {
       const membership = await migrator.query(
@@ -254,9 +255,22 @@ async function main() {
     }
     await migrator.query("CREATE TABLE public.psz_migrator_ddl_probe (id integer PRIMARY KEY)");
     await migrator.query("DROP TABLE public.psz_migrator_ddl_probe");
+    await migrator.query("CREATE TABLE public.psz_migrator_default_privilege_probe (id integer PRIMARY KEY)");
+    await migrator.query("CREATE SEQUENCE public.psz_migrator_default_sequence_probe");
+    await migrator.query(
+      "CREATE FUNCTION public.psz_migrator_default_function() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+    );
+    const functionResult = await migrator.query("SELECT public.psz_migrator_default_function() AS value");
+    if (functionResult.rows[0]?.value !== 1) fail("Migration role could not execute its own function.");
   } finally {
     await migrator.end();
   }
+  tables.push("psz_migrator_default_privilege_probe");
+  const probeOwner = await admin.query(
+    "SELECT pg_get_userbyid(relowner) AS owner FROM pg_class " +
+    "WHERE oid = 'public.psz_migrator_default_privilege_probe'::regclass",
+  );
+  if (probeOwner.rows[0]?.owner !== "psz_migrator") fail("New migration objects must be owned by psz_migrator.");
 
   for (const role of roles) {
     const url = new URL(adminUrl);
@@ -318,6 +332,13 @@ async function main() {
         if (expected.has("SELECT")) {
           await pool.query(`SELECT 1 FROM public."${table}" LIMIT 0`);
         }
+      }
+
+      const functionPrivilege = await pool.query(
+        "SELECT has_function_privilege(current_user, 'public.psz_migrator_default_function()', 'EXECUTE') AS allowed",
+      );
+      if (functionPrivilege.rows[0].allowed) {
+        fail(role.login + " unexpectedly has EXECUTE on a new migration-owned function.");
       }
 
       const sequences = await pool.query(
@@ -893,6 +914,10 @@ async function main() {
       await pool.end();
     }
   }
+
+  await admin.query("DROP FUNCTION public.psz_migrator_default_function()");
+  await admin.query("DROP SEQUENCE public.psz_migrator_default_sequence_probe");
+  await admin.query("DROP TABLE public.psz_migrator_default_privilege_probe");
 }
 
 main()
