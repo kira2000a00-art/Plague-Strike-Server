@@ -138,7 +138,15 @@ sudo systemctl status psz-api.service
 sudo journalctl -u psz-api.service --since "1 hour ago"
 ```
 
-The existing `scripts/switch-provider-worker-release.sh` controls only the provider worker's active symlink and service. It must not be used to switch the API release. API release activation and rollback require a separately reviewed API release-switch procedure; this document intentionally does not add an untested production switching script.
+The existing `scripts/switch-provider-worker-release.sh` controls only the provider worker's active symlink and service. It must not be used to switch the API release. Use the separate `scripts/switch-api-release.sh` for API release activation and rollback. The script serializes deployments with `flock`, validates an immutable release directory, atomically replaces only the API active symlink, restarts `psz-api.service`, and waits up to 30 seconds for `/health/ready` on loopback. If readiness fails, it restores the previous managed release and verifies readiness again. It does not apply migrations, build releases, change credentials, or provision infrastructure.
+
+Run it only after the new release has been built, tested, installed under `/opt/plague-strike-api/releases/<release-id>`, and required migrations have been applied through the separate controlled migration procedure:
+
+```sh
+sudo scripts/switch-api-release.sh <release-id>
+```
+
+The health probe assumes the documented local listener `127.0.0.1:8080`. If the host or port is changed from the example, update and review the script and its deployment checks together. The switch script is a deployment helper; its behavior still requires validation on the selected target Linux distribution before production use.
 
 Monitor process restarts, API error rates, database connectivity, request latency and the reverse-proxy TLS boundary. A systemd `active` state proves only that the process is running; it does not prove successful player login, admission, matchmaking, provider provisioning or game-server connectivity.
 
