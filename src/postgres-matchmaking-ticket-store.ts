@@ -204,6 +204,7 @@ export class PostgresMatchmakingTicketStore {
     if (!ACCOUNT.test(accountId)) throw new TypeError("Invalid account ID.");
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -242,10 +243,16 @@ export class PostgresMatchmakingTicketStore {
       open = false;
       return cancelled.rowCount === 1 ? "cancelled" : "not_found";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
