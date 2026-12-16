@@ -85,7 +85,10 @@ async function processOne(input: {
         return completed ? "completed" : "lease_lost";
       }
       if (result.status === "dead_letter") {
-        throw new ProviderProvisioningError("registration_dead_letter", false);
+        const requeued = await registrations.retryDeadLetter(operation.registrationRequestId);
+        if (requeued !== "requeued") {
+          throw new ProviderProvisioningError("registration_dead_letter", false);
+        }
       }
       const deferred = await provisioning.defer({
         operationId: operation.operationId,
