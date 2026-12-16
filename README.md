@@ -73,6 +73,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/postgres-api-runtime.ts`: composes optional orchestrator lifecycle control alongside private reservation issuance and Dedicated Server redemption with HMAC service authentication, Steam ticket verification, optional Apple/Google account-link verifiers, canonical account lookup, live allocation lookup, ES256 signing/verification, encrypted token persistence, and replay-safe PostgreSQL nonce storage.
 - `migrations/004_match_allocations.sql`: authoritative allocation state with unique request IDs and one active allocation per account.
 - `migrations/028_matchmaking_tickets.sql`: durable matchmaking queue tickets, per-account active-ticket uniqueness, queue/expiry indexes and matchmaking rate-limit action.
+- `docs/architecture/045-matchmaking-ticket-intake.md`: exact session/CSRF/Bearer contract, response semantics, idempotency, expiry, cancellation and future matcher boundaries.
 - `migrations/005_account_platform_identities.sql`: original canonical account-to-provider identity table; migration 018 later extends this shared table for Apple/Google account-login identities.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
 - `docs/architecture/008-trusted-player-and-match-resolution.md`: original trusted identity/admission contract with current Steam-only runtime status; later allocation and lifecycle implementation is documented in 029–032.
