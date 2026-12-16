@@ -22,7 +22,15 @@ export type MatchAllocationFailureResult = "retry_scheduled" | "failed" | "lease
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class PostgresMatchmakingMatchStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly serverHeartbeatMaxAgeSeconds = 30,
+  ) {
+    if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
+        serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 300) {
+      throw new TypeError("Server heartbeat age must be between 5 and 300 seconds.");
+    }
+  }
 
   /** Form only complete Mutation Wars 5v5 matches; no other playlist is implicitly enabled. */
   async formReadyMatches(limit = 10): Promise<number> {
@@ -350,9 +358,15 @@ export class PostgresMatchmakingMatchStore {
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + matchId],
       );
-      const server = await client.query<{ process_generation: string; status: string }>(
-        "SELECT process_generation, status FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
-        [serverInstanceId],
+      const server = await client.query<{
+        process_generation: string;
+        status: string;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT process_generation, status, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const match = await client.query<{
         status: string;
@@ -368,7 +382,7 @@ export class PostgresMatchmakingMatchStore {
       );
       const serverRow = server.rows[0];
       const matchRow = match.rows[0];
-      if (!serverRow || !matchRow ||
+      if (!serverRow || !matchRow || serverRow.heartbeat_fresh !== true ||
           !["allocated", "in_match", "draining"].includes(serverRow.status)) {
         await client.query("COMMIT");
         transactionOpen = false;
