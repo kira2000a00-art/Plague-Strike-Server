@@ -16,7 +16,7 @@ const registration = {
   admissionCredential: "pszproc_" + "A".repeat(43),
 };
 
-function setup(options: { permissions?: string[] } = {}) {
+function setup(options: { permissions?: string[]; registrationConflict?: boolean } = {}) {
   const nonces = new Set<string>();
   const signer = createServiceRequestSigner({ keyId: "orchestrator-v1", secret });
   const authenticator = createServiceRequestAuthenticator({
@@ -42,6 +42,7 @@ function setup(options: { permissions?: string[] } = {}) {
   const registry = {
     async provision(command: unknown) {
       calls.push({ method: "provision", args: [command] });
+      if (options.registrationConflict) return "registration_conflict" as const;
       const input = command as typeof registration;
       const replay = calls.filter(call => call.method === "provision").length > 1;
       return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: replay ? "replayed" as const : "created" as const };
@@ -121,6 +122,13 @@ test("orchestrator registers a provider-created server and receives its heartbea
   assert.equal(calls.filter(call => call.method === "provision").length, 2);
   assert.deepEqual(calls[0], { method: "provision", args: [registration] });
   assert.deepEqual(calls[1], { method: "provision", args: [registration] });
+});
+
+test("orchestrator receives an explicit conflict when a registration key is reused with different data", async () => {
+  const { handler, request } = setup({ registrationConflict: true });
+  const response = await handler(request("/internal/servers/register", registration));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "REGISTRATION_CONFLICT" });
 });
 
 test("orchestrator sweep and lifecycle transitions require exact permissions and validated command bodies", async () => {
