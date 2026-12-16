@@ -21,13 +21,14 @@ function retryDelay(attempt: number): number {
 }
 
 export async function processServerRegistrationBatch(input: {
-  store: Pick<PostgresServerRegistrationStore, "claim" | "complete" | "fail">;
+  store: Pick<PostgresServerRegistrationStore, "claim" | "complete" | "fail" | "release">;
   api: ServerRegistrationApi;
   workerId: string;
   limit?: number;
   leaseSeconds?: number;
   maxAttempts?: number;
   operationTimeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ claimed: number; completed: number; retryScheduled: number; deadLettered: number; leaseLost: number }> {
   const timeoutMs = input.operationTimeoutMs ?? 30_000;
   const leaseSeconds = input.leaseSeconds ?? 90;
@@ -38,7 +39,8 @@ export async function processServerRegistrationBatch(input: {
   const items = await input.store.claim({ workerId: input.workerId, limit: input.limit, leaseSeconds });
   const result = { claimed: items.length, completed: 0, retryScheduled: 0, deadLettered: 0, leaseLost: 0 };
   await Promise.all(items.map(async item => {
-    const signal = AbortSignal.timeout(timeoutMs);
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
     try {
       const serverInstanceId = await input.api.registerServer({
         registrationRequestId: item.registrationRequestId,
@@ -53,13 +55,19 @@ export async function processServerRegistrationBatch(input: {
       if (await input.store.complete(item.registrationRequestId, item.leaseToken, serverInstanceId)) result.completed += 1;
       else result.leaseLost += 1;
     } catch (error) {
+      if (input.signal?.aborted) {
+        const released = await input.store.release(item.registrationRequestId, item.leaseToken).catch(() => false);
+        if (released) result.retryScheduled += 1;
+        else result.leaseLost += 1;
+        return;
+      }
       const failure = error instanceof ServerRegistrationError
         ? error
-        : new ServerRegistrationError(signal.aborted ? "registration_timeout" : "registration_transport_error", true);
+        : new ServerRegistrationError(timeoutSignal.aborted ? "registration_timeout" : "registration_transport_error", true);
       const outcome = await input.store.fail({
         registrationRequestId: item.registrationRequestId,
         leaseToken: item.leaseToken,
-        errorCode: signal.aborted ? "registration_timeout" : failure.code,
+        errorCode: timeoutSignal.aborted ? "registration_timeout" : failure.code,
         retryable: failure.retryable,
         retryDelaySeconds: retryDelay(item.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
