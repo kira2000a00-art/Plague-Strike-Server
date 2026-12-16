@@ -136,7 +136,7 @@ export class PostgresMatchmakingMatchStore {
         " SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
         " AND available_at <= clock_timestamp() AND allocation_expires_at > clock_timestamp() " +
         " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
-        " ORDER BY available_at, created_at FOR UPDATE SKIP LOCKED LIMIT $1" +
+        " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
         ") UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
         " locked_until = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
         " attempts = target.attempts + 1, updated_at = clock_timestamp() " +
