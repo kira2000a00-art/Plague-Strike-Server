@@ -160,7 +160,7 @@ jobs:
           SELECT format(
             'CREATE ROLE psz_migrator LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
             :'role_password'
-          ) \\gexec
+          ) \gexec
           GRANT CONNECT ON DATABASE psz_privilege_test TO psz_migrator;
           GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
           SQL
