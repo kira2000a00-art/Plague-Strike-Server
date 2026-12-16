@@ -180,7 +180,7 @@ test(
         assert.equal(rejectedRows.rows[0]?.count, 0);
       });
 
-      await t.test("reservation issuance is recoverable when COMMIT succeeds but its acknowledgement is lost", async () => {
+      await t.test("reservation issuance recovers after COMMIT succeeds but the application wrapper loses the result", async () => {
         await pool.query(
           "UPDATE server_instances SET status = 'allocated', last_heartbeat_at = clock_timestamp() WHERE server_instance_id = $1",
           [reservationServerId],
@@ -209,7 +209,7 @@ test(
                     const result = await target.query(args[0] as never, args[1] as never);
                     if (args[0] === "COMMIT" && loseCommitAcknowledgement) {
                       loseCommitAcknowledgement = false;
-                      throw new Error("simulated lost COMMIT acknowledgement after server commit");
+                      throw new Error("simulated application-level result loss after server commit");
                     }
                     return result;
                   };
