@@ -89,8 +89,9 @@ export class PostgresProviderProvisioningStore {
     };
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number }): Promise<ClaimedProvisioningOperation[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string }): Promise<ClaimedProvisioningOperation[]> {
     if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
+    if (options.operationId !== undefined && !UUID.test(options.operationId)) throw new TypeError("operationId must be a UUID.");
     const limit = options.limit ?? 5;
     const leaseSeconds = options.leaseSeconds ?? 120;
     validateClaimBounds(limit, leaseSeconds);
@@ -106,6 +107,7 @@ export class PostgresProviderProvisioningStore {
       " WHERE status IN ('pending', 'resource_created', 'registration_pending') " +
       " AND available_at <= clock_timestamp() " +
       " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
+      " AND ($4::uuid IS NULL OR operation_id = $4::uuid) " +
       " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_provisioning_operations AS operation SET attempts = operation.attempts + 1, " +
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
@@ -114,7 +116,7 @@ export class PostgresProviderProvisioningStore {
       " RETURNING operation.operation_id, operation.idempotency_key, operation.immutable_spec, operation.status, " +
       " operation.provider_server_id, operation.provider_metadata, operation.registration_request_id, " +
       " operation.server_instance_id, operation.attempts, operation.locked_by",
-      [limit, leaseSeconds, options.workerId],
+      [limit, leaseSeconds, options.workerId, options.operationId ?? null],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,
