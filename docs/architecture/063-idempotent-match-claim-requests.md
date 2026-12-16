@@ -26,3 +26,6 @@ Empty claim requests are not persisted. If a retry of an empty poll runs after n
 
 
 Operational invariant: do not invoke `claimPendingMatches` concurrently for the same worker ID outside the serialized worker runtime. The per-worker transaction advisory lock serializes database mutations, while the runtime's sequential batch loop guarantees that an older request ID is never retried after a newer request has superseded it.
+
+
+The worker's configured PostgreSQL pool minimum is two connections: one session remains pinned by the worker advisory lock, and at least one additional connection is required for claim and allocation transactions.
