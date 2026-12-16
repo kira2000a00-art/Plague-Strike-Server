@@ -60,8 +60,8 @@ export class PostgresMatchLifecycleStore {
     let transactionOpen = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Resolve the server identity without taking a row lock, then acquire the
       // per-match advisory lock, server row, and match row in that order.
