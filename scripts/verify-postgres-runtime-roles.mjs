@@ -131,14 +131,14 @@ const roles = [
     login: "psz_ci_maintenance",
     group: "psz_runtime_maintenance",
     allow: {
-      service_request_nonces: ["SELECT", "UPDATE", "DELETE"],
-      steam_auth_rate_limit_buckets: ["SELECT", "UPDATE", "DELETE"],
-      session_rate_limit_buckets: ["SELECT", "UPDATE", "DELETE"],
-      account_link_rate_limit_buckets: ["SELECT", "UPDATE", "DELETE"],
-      account_identity_link_challenges: ["SELECT", "UPDATE", "DELETE"],
-      account_identity_unlink_challenges: ["SELECT", "UPDATE", "DELETE"],
-      mobile_auth_challenges: ["SELECT", "UPDATE", "DELETE"],
-      account_sessions: ["SELECT", "UPDATE", "DELETE"],
+      service_request_nonces: ["SELECT", "DELETE"],
+      steam_auth_rate_limit_buckets: ["SELECT", "DELETE"],
+      session_rate_limit_buckets: ["SELECT", "DELETE"],
+      account_link_rate_limit_buckets: ["SELECT", "DELETE"],
+      account_identity_link_challenges: ["SELECT", "DELETE"],
+      account_identity_unlink_challenges: ["SELECT", "DELETE"],
+      mobile_auth_challenges: ["SELECT", "DELETE"],
+      account_sessions: ["SELECT", "DELETE"],
       server_instances: ["SELECT", "UPDATE"],
       matchmaking_matches: ["SELECT", "UPDATE"],
       matchmaking_match_players: ["SELECT"],
@@ -945,7 +945,18 @@ async function main() {
 
       if (role.login === "psz_ci_maintenance") {
         await inspectMaintenance(pool);
-        await runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 });
+        const parallelMaintenancePool = createRolePool("psz_ci_maintenance");
+        try {
+          const [primaryCleanup, concurrentCleanup] = await Promise.all([
+            runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 }),
+            runMaintenance(parallelMaintenancePool, { batchSize: 1, maxBatchesPerTask: 1 }),
+          ]);
+          if (primaryCleanup.length !== 8 || concurrentCleanup.length !== 8) {
+            fail("Concurrent maintenance cleanup did not complete all bounded tasks.");
+          }
+        } finally {
+          await parallelMaintenancePool.end();
+        }
         await inspectDedicatedServerMaintenance(pool, 3600, 3600);
         await runDedicatedServerMaintenance(pool, {
           staleAfterSeconds: 3600,
