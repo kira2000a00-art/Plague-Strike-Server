@@ -220,6 +220,9 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     assert.equal(row.rows[0]?.status, "dead_letter");
     assert.equal(row.rows[0]?.last_error_code, "provider_lookup_indeterminate");
   } finally {
+    if (capacityTicketIds.length > 0) {
+      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [capacityTicketIds]).catch(() => undefined);
+    }
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
     }
@@ -237,6 +240,7 @@ test("lease expiry during provider create preserves uncertainty and next worker 
   const provider = new FakeDedicatedServerProvisioningProvider();
   const idempotencyKey = randomUUID();
   let operationId: string | undefined;
+  const capacityTicketIds: string[] = [];
   let enteredCreate!: () => void;
   let releaseCreate!: () => void;
   const createEntered = new Promise<void>(resolve => { enteredCreate = resolve; });
@@ -284,10 +288,9 @@ test("lease expiry during provider create preserves uncertainty and next worker 
       "UPDATE provider_provisioning_operations SET status = 'dead_letter' WHERE operation_id = $1",
       [operationId],
     );
-    const ticketIds: string[] = [];
     for (let index = 0; index < 10; index += 1) {
       const ticketId = randomUUID();
-      ticketIds.push(ticketId);
+      capacityTicketIds.push(ticketId);
       await pool.query(
         "INSERT INTO matchmaking_tickets (ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
         "VALUES ($1::uuid, $2, $3, $4, 'mutation-wars', $5, clock_timestamp() + INTERVAL '1 hour')",
@@ -301,7 +304,7 @@ test("lease expiry during provider create preserves uncertainty and next worker 
     const capacity = await planner.planOne();
     assert.equal(capacity.status, "fleet_limit_reached",
       "resource_may_exist must keep an ambiguous dead-letter VPS counted against capacity");
-    await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]);
+    await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [capacityTicketIds]);
     await pool.query(
       "UPDATE provider_provisioning_operations SET status = 'pending', available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
