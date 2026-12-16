@@ -7,7 +7,7 @@ import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-matc
 
 function positiveInteger(name, fallback, min, max) {
   const raw = process.env[name]?.trim() || String(fallback);
-  if (!/^\\d+$/.test(raw)) throw new Error(name + " must be an integer.");
+  if (!/^\d+$/.test(raw)) throw new Error(name + " must be an integer.");
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(name + " must be between " + min + " and " + max + ".");
@@ -27,7 +27,7 @@ function loadBenchmarkConfig() {
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
     throw new Error("PSZ_BENCHMARK_DATABASE_URL must use PostgreSQL.");
   }
-  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\\/+/, ""));
+  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
   if (!/(benchmark|bench|test)/i.test(databaseName)) {
     throw new Error("Refusing to run: database name must contain benchmark, bench, or test.");
   }
@@ -42,7 +42,7 @@ function loadBenchmarkConfig() {
 async function loadMigrations() {
   const directory = new URL("../migrations/", import.meta.url);
   const names = (await readdir(directory))
-    .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name))
+    .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name))
     .sort();
   return Promise.all(names.map(async name => ({
     version: name.slice(0, name.indexOf("_")),
@@ -129,7 +129,7 @@ async function main() {
     const rosterCount = roster.rows[0]?.count ?? 0;
     process.stdout.write(JSON.stringify({
       benchmark: "postgres-matchmaking-formation",
-      database: new URL(config.databaseUrl).pathname.replace(/^\\/+/, ""),
+      database: new URL(config.databaseUrl).pathname.replace(/^\/+/, ""),
       playersSeeded: config.players,
       workers: config.workers,
       batchSize: config.batchSize,
@@ -143,7 +143,7 @@ async function main() {
       playersPerSecond: Number((rosterCount / elapsedSeconds).toFixed(2)),
       workerMatchCounts: workerResults,
       note: "Database matchmaking formation benchmark only; not an HTTP, authentication, Dedicated Server, or 100k CCU end-to-end test.",
-    }, null, 2) + "\\n");
+    }, null, 2) + "\n");
   } finally {
     if (seeded) {
       const matchIds = await pool.query(
@@ -162,6 +162,6 @@ async function main() {
 }
 
 main().catch(error => {
-  process.stderr.write("Matchmaking benchmark failed: " + (error instanceof Error ? error.message : String(error)) + "\\n");
+  process.stderr.write("Matchmaking benchmark failed: " + (error instanceof Error ? error.message : String(error)) + "\n");
   process.exitCode = 1;
 });
