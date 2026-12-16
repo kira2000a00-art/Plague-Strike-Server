@@ -200,7 +200,7 @@ export class PostgresServerRegistrationStore {
   async release(registrationRequestId: string, leaseToken: string): Promise<boolean> {
     if (!UUID.test(registrationRequestId) || !UUID.test(leaseToken)) throw new TypeError("Invalid server registration lease.");
     const result = await this.pool.query(
-      "UPDATE server_registration_outbox SET status = 'pending', available_at = clock_timestamp(), " +
+      "UPDATE server_registration_outbox SET status = 'pending', attempts = GREATEST(attempts - 1, 0), available_at = clock_timestamp(), " +
       "worker_id = NULL, locked_by = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
       "WHERE registration_request_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
       "AND locked_until > clock_timestamp()",
