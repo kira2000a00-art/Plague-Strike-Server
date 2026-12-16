@@ -325,3 +325,46 @@ test(
     }
   },
 );
+
+test("account identity linking discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated identity challenge query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_link_challenges")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in identity-link test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "fault-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "fault-subject",
+  }), error => error === operationError);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("account identity linking normally releases its client after rollback", async () => {
+  const operationError = new Error("simulated identity challenge query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_link_challenges")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in identity-link test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "fault-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "fault-subject",
+  }), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
