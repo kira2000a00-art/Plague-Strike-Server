@@ -165,20 +165,25 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const serverId = randomUUID();
       await pool.query(
         "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
-        "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
+        "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'allocated', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
       );
       await seedAllocations(claimed, serverId);
       let loseCompletionAcknowledgement = true;
       const completionFaultPool = {
-        query: async (queryText: string, values?: (string | number | boolean)[]) => {
-          const result = await pool.query(queryText, values);
-          if (queryText.startsWith("UPDATE matchmaking_matches AS target SET status = 'allocated'") &&
-              result.rowCount === 1 && loseCompletionAcknowledgement) {
-            loseCompletionAcknowledgement = false;
-            throw new Error("simulated lost match completion acknowledgement");
-          }
-          return result;
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && loseCompletionAcknowledgement) {
+                loseCompletionAcknowledgement = false;
+                throw new Error("simulated lost match completion acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
         },
       } as unknown as Pool;
       const completionFaultStore = new PostgresMatchmakingMatchStore(completionFaultPool);
@@ -195,7 +200,14 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
       await pool.query(
-        "UPDATE server_instances SET process_generation = 2 WHERE server_instance_id = $1::uuid",
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - interval '60 seconds' " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
+      await pool.query(
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp(), process_generation = 2 " +
+        "WHERE server_instance_id = $1::uuid",
         [serverId],
       );
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
@@ -222,7 +234,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const serverId2 = randomUUID();
       await pool.query(
         "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
-        "VALUES ($1, 'test-provider-server-2', 'europe', 'psz-0.1.0', 7778, 10, 'ready', 1, clock_timestamp(), $2, 1)",
+        "VALUES ($1, 'test-provider-server-2', 'europe', 'psz-0.1.0', 7778, 10, 'allocated', 1, clock_timestamp(), $2, 1)",
         [serverId2, "b".repeat(64)],
       );
       await seedAllocations(emptyRetryClaim[0]!, serverId2);
