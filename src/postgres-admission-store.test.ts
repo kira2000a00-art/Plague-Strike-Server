@@ -225,7 +225,7 @@ test(
         const uncertainStore = new PostgresAdmissionStore(wrappedPool);
         await assert.rejects(
           uncertainStore.createOrGetReservation(command, fingerprint, grantToken),
-          /simulated lost COMMIT acknowledgement/,
+          /simulated application-level result loss after server commit/,
         );
 
         const persisted = await pool.query(
