@@ -4,9 +4,13 @@ import { strict as assert } from "node:assert";
 const unitPath = new URL("../ops/systemd/psz-provider-worker.service", import.meta.url);
 const envPath = new URL("../ops/systemd/provider-worker.env.example", import.meta.url);
 const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.url);
+const apiUnitPath = new URL("../ops/systemd/psz-api.service", import.meta.url);
+const apiEnvPath = new URL("../ops/systemd/api.env.example", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
+const apiUnit = await readFile(apiUnitPath, "utf8");
+const apiEnv = await readFile(apiEnvPath, "utf8");
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
@@ -64,4 +68,64 @@ for (const [expression, message] of [
 
 forbidLine(releaseSwitch, /npm (?:install|ci|update)/, "release switch must not mutate dependencies on the production host");
 
-console.log("Provider worker deployment and release-switch checks passed.");
+// The public API has a separate release root and service identity from the provider worker.
+for (const [expression, message] of [
+  [/^Type=simple$/m, "API service must use Type=simple"],
+  [/^User=psz-api$/m, "API must run as the dedicated psz-api user"],
+  [/^Group=psz-api$/m, "API must use the dedicated psz-api group"],
+  [/^WorkingDirectory=\/opt\/plague-strike-api\/current$/m, "unexpected API release directory"],
+  [/^EnvironmentFile=\/etc\/plague-strike\/api\.env$/m, "unexpected API environment file path"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike-api\/current\/dist\/server\.js$/m, "API must run the compiled server entry point"],
+  [/^Restart=on-failure$/m, "API must restart after process failure"],
+  [/^TimeoutStopSec=45s$/m, "API graceful-stop ceiling must remain explicit"],
+  [/^KillSignal=SIGTERM$/m, "API must receive SIGTERM for graceful shutdown"],
+  [/^UMask=0077$/m, "API service umask must restrict new files"],
+  [/^NoNewPrivileges=true$/m, "API privilege escalation must be disabled"],
+  [/^ProtectSystem=strict$/m, "API host filesystem must be read-only"],
+  [/^ProtectHome=true$/m, "API home directories must be protected"],
+  [/^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6$/m, "unexpected API address-family policy"],
+]) requireLine(apiUnit, expression, message);
+
+for (const [expression, message] of [
+  [/^PrivateTmp=true$/m, "API private temporary directory must remain enabled"],
+  [/^PrivateDevices=true$/m, "API private device namespace must remain enabled"],
+  [/^ProtectKernelTunables=true$/m, "API kernel tunables protection must remain enabled"],
+  [/^ProtectKernelModules=true$/m, "API kernel modules protection must remain enabled"],
+  [/^ProtectControlGroups=true$/m, "API control groups protection must remain enabled"],
+  [/^RestrictSUIDSGID=true$/m, "API SUID/SGID restriction must remain enabled"],
+  [/^LockPersonality=true$/m, "API personality locking must remain enabled"],
+]) requireLine(apiUnit, expression, message);
+
+for (const [expression, message] of [
+  [/^HOST=127\.0\.0\.1$/m, "API example must bind to loopback by default"],
+  [/^PORT=8080$/m, "API example must use the documented local listener port"],
+  [/^DATABASE_SSL=true$/m, "API example must explicitly enable PostgreSQL TLS"],
+  [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
+  [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
+  [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
+]) requireLine(apiEnv, expression, message);
+
+for (const name of [
+  "DATABASE_URL",
+  "STEAM_PUBLISHER_API_KEY",
+  "SESSION_BINDING_PEPPER",
+  "CSRF_SECRET",
+  "STEAM_RATE_LIMIT_PEPPER",
+  "SESSION_RATE_LIMIT_PEPPER",
+  "ACCOUNT_LINK_RATE_LIMIT_PEPPER",
+  "ADMISSION_GRANT_PRIVATE_KEY_PEM",
+  "ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64",
+  "MATCHMAKER_SERVICE_SECRET",
+]) {
+  requireLine(apiUnit, new RegExp("^LoadCredential=" + name + ":/etc/plague-strike/credentials/" + name + "$", "m"),
+    "API unit must load " + name + " through systemd credentials");
+  forbidLine(apiEnv, new RegExp("^" + name + "=", "m"),
+    "API environment example must not place " + name + " in process environment");
+}
+
+forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable PostgreSQL TLS");
+forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
+  "API example must not contain populated provider or database credentials");
+forbidLine(apiUnit, /^ExecStart=.*(?:tsx|src\/)/m, "API production unit must run compiled JavaScript, not TypeScript source");
+
+console.log("API and provider worker deployment-template checks passed.");

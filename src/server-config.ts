@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { parseTrustedProxyAddresses } from "./trusted-proxy-client-key.js";
 
 export interface DedicatedServerServiceKey {
@@ -41,9 +43,39 @@ export interface ServerEnvironment {
   poolMax: number;
 }
 
+function optionalValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const direct = env[name];
+  const filePath = env[`${name}_FILE`]?.trim();
+  const credentialsDirectory = env.CREDENTIALS_DIRECTORY?.trim();
+  let credentialValue: string | undefined;
+
+  if (credentialsDirectory) {
+    if (!isAbsolute(credentialsDirectory)) {
+      throw new Error("CREDENTIALS_DIRECTORY must be an absolute path.");
+    }
+    const credentialPath = join(credentialsDirectory, name);
+    if (existsSync(credentialPath)) {
+      try { credentialValue = readFileSync(credentialPath, "utf8"); }
+      catch { throw new Error(`${name} systemd credential could not be read.`); }
+    }
+  }
+
+  const suppliedSources = Number(direct !== undefined) + Number(Boolean(filePath)) +
+    Number(credentialValue !== undefined);
+  if (suppliedSources > 1) {
+    throw new Error(`${name} must be supplied by exactly one source.`);
+  }
+  if (filePath) {
+    if (!isAbsolute(filePath)) throw new Error(`${name}_FILE must be an absolute path.`);
+    try { return readFileSync(filePath, "utf8"); }
+    catch { throw new Error(`${name}_FILE could not be read.`); }
+  }
+  return credentialValue ?? direct;
+}
+
 function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name]?.trim();
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  const value = optionalValue(env, name)?.trim();
+  if (!value) throw new Error(`Missing required environment variable or credential: ${name}`);
   return value;
 }
 
@@ -98,7 +130,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     throw new Error("DATABASE_SSL must be explicitly true or false.");
   }
   const databaseSsl = sslValue === "true";
-  const databaseSslCa = env.DATABASE_SSL_CA?.trim() || undefined;
+  const databaseSslCa = optionalValue(env, "DATABASE_SSL_CA")?.trim() || undefined;
   if (databaseSslCa && !databaseSsl) throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
 
   const allowedOriginsRaw = required(env, "ALLOWED_ORIGINS");
@@ -108,8 +140,8 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
 
   const trustedProxyIps = parseTrustedProxyAddresses(env.TRUSTED_PROXY_IPS);
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
-  const appleIdTokenAudience = env.APPLE_ID_TOKEN_AUDIENCE?.trim() || undefined;
-  const googleIdTokenAudience = env.GOOGLE_ID_TOKEN_AUDIENCE?.trim() || undefined;
+  const appleIdTokenAudience = optionalValue(env, "APPLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
+  const googleIdTokenAudience = optionalValue(env, "GOOGLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
   for (const [name, value] of [
     ["APPLE_ID_TOKEN_AUDIENCE", appleIdTokenAudience],
     ["GOOGLE_ID_TOKEN_AUDIENCE", googleIdTokenAudience],
@@ -133,8 +165,8 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(matchmakerServiceKeyId)) {
     throw new Error("MATCHMAKER_SERVICE_KEY_ID has an invalid format.");
   }
-  const orchestratorKeyIdRaw = env.SERVER_ORCHESTRATOR_SERVICE_KEY_ID?.trim();
-  const orchestratorSecretRaw = env.SERVER_ORCHESTRATOR_SERVICE_SECRET?.trim();
+  const orchestratorKeyIdRaw = optionalValue(env, "SERVER_ORCHESTRATOR_SERVICE_KEY_ID")?.trim();
+  const orchestratorSecretRaw = optionalValue(env, "SERVER_ORCHESTRATOR_SERVICE_SECRET")?.trim();
   if (Boolean(orchestratorKeyIdRaw) !== Boolean(orchestratorSecretRaw)) {
     throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET must be configured together.");
   }
@@ -148,7 +180,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 UTF-8 bytes.");
   }
   let dedicatedServerServiceKeys: DedicatedServerServiceKey[] = [];
-  const dedicatedKeysRaw = env.DEDICATED_SERVER_SERVICE_KEYS_JSON?.trim();
+  const dedicatedKeysRaw = optionalValue(env, "DEDICATED_SERVER_SERVICE_KEYS_JSON")?.trim();
   if (dedicatedKeysRaw) {
     let parsed: unknown;
     try { parsed = JSON.parse(dedicatedKeysRaw); }
