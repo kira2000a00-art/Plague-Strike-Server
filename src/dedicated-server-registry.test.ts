@@ -13,6 +13,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
   const providerServerId = `registry-test-${randomUUID()}`;
   const registry = new PostgresDedicatedServerRegistry(pool);
   let serverInstanceId: string | undefined;
+  let concurrentServerInstanceId: string | undefined;
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
@@ -47,6 +48,27 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       await registry.provision({ ...registrationCommand, admissionCredential: "pszproc_" + "T".repeat(43) }),
       "registration_conflict",
     );
+    const concurrentCommand = {
+      ...registrationCommand,
+      registrationRequestId: randomUUID(),
+      providerServerId: providerServerId + "-concurrent",
+      heartbeatToken: "pszsrv_" + "U".repeat(43),
+      admissionCredential: "pszproc_" + "V".repeat(43),
+    };
+    const concurrentResults = await Promise.all([
+      registry.provision(concurrentCommand),
+      registry.provision(concurrentCommand),
+    ]);
+    if (concurrentResults.some(result => typeof result === "string")) {
+      throw new Error("Concurrent exact registration requests must both resolve.");
+    }
+    assert.equal(concurrentResults[0].serverInstanceId, concurrentResults[1].serverInstanceId);
+    assert.deepEqual(
+      concurrentResults.map(result => result.registration).sort(),
+      ["created", "replayed"],
+    );
+    concurrentServerInstanceId = concurrentResults[0].serverInstanceId;
+
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
     assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
@@ -277,6 +299,9 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     if (serverInstanceId) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
+    }
+    if (concurrentServerInstanceId) {
+      await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [concurrentServerInstanceId]).catch(() => undefined);
     }
     await pool.end();
   }
