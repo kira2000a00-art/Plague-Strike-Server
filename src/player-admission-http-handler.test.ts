@@ -11,6 +11,7 @@ const allocation = {
   allocationRequestId: "allocation-request-1",
   matchId: "match-1",
   serverInstanceId: "10000000-0000-4000-8000-000000000001",
+  serverProcessGeneration: 1,
   buildId: "psz-build-42",
 };
 
