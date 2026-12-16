@@ -110,6 +110,8 @@ export class PostgresProviderProvisioningStore {
       " AND ($4::uuid IS NULL OR operation_id = $4::uuid) " +
       " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_provisioning_operations AS operation SET attempts = operation.attempts + 1, " +
+      " failure_attempts = operation.failure_attempts + CASE WHEN operation.locked_until IS NOT NULL " +
+      " AND operation.locked_until <= clock_timestamp() THEN 1 ELSE 0 END, " +
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
       " locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), updated_at = clock_timestamp() " +
       " FROM candidates WHERE operation.operation_id = candidates.operation_id " +
