@@ -82,12 +82,14 @@ export class PostgresMatchmakingMatchStore {
             // Match the lock order used by enqueue() and cancel() to avoid
             // deadlocks when queue intake races with match formation.
             const accountIds = candidates.rows.map(row => row.account_id).sort();
-            for (const accountId of accountIds) {
-              await client.query(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                ["matchmaking-account:" + accountId],
-              );
-            }
+            await client.query(
+              "WITH ordered_accounts AS MATERIALIZED (" +
+              " SELECT account_id FROM unnest($1::text[]) AS candidate(account_id) ORDER BY account_id" +
+              ") SELECT pg_advisory_xact_lock(" +
+              "hashtextextended('matchmaking-account:' || account_id, 0)) " +
+              "FROM ordered_accounts ORDER BY account_id",
+              [accountIds],
+            );
 
             // Revalidate after acquiring account locks: a candidate may have
             // been cancelled or expired while this transaction waited.
@@ -120,14 +122,29 @@ export class PostgresMatchmakingMatchStore {
               const swapIndex = randomInt(index + 1);
               [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex]!, shuffled[index]!];
             }
-            for (let index = 0; index < shuffled.length; index += 1) {
-              const ticket = shuffled[index]!;
-              await client.query(
-                "INSERT INTO matchmaking_match_players (match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
-                "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
-                [matchId, ticket.ticket_id, ticket.account_id, randomUUID(), index < 5 ? 0 : 1, index < 5 ? index : index - 5],
-              );
-            }
+            const roster = shuffled.map((ticket, index) => ({
+              ticketId: ticket.ticket_id,
+              accountId: ticket.account_id,
+              allocationRequestId: randomUUID(),
+              team: index < 5 ? 0 : 1,
+              teamSlot: index < 5 ? index : index - 5,
+            }));
+            await client.query(
+              "INSERT INTO matchmaking_match_players " +
+              "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+              "SELECT $1::uuid, roster.ticket_id, roster.account_id, roster.allocation_request_id, " +
+              "roster.team, roster.team_slot FROM unnest(" +
+              "$2::uuid[], $3::text[], $4::text[], $5::smallint[], $6::smallint[]) " +
+              "AS roster(ticket_id, account_id, allocation_request_id, team, team_slot)",
+              [
+                matchId,
+                roster.map(player => player.ticketId),
+                roster.map(player => player.accountId),
+                roster.map(player => player.allocationRequestId),
+                roster.map(player => player.team),
+                roster.map(player => player.teamSlot),
+              ],
+            );
             const ticketIds = tickets.rows.map(row => row.ticket_id);
             const changed = await client.query(
               "UPDATE matchmaking_tickets SET status = 'matched', match_id = $1, updated_at = clock_timestamp() " +
