@@ -148,6 +148,27 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Verify non-superuser migrations and PostgreSQL runtime role boundaries
+        env:
+          PGPASSWORD: psz_test_password
+        run: |
+          set -euo pipefail
+          createdb --host 127.0.0.1 --port 5432 --username psz_test psz_privilege_test
+          admin_url='postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_privilege_test'
+          role_password="$(openssl rand -hex 32)"
+          psql "$admin_url" --no-psqlrc --set=ON_ERROR_STOP=1 --set=role_password="$role_password" <<'SQL'
+          SELECT format(
+            'CREATE ROLE psz_migrator LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
+            :'role_password'
+          ) \\gexec
+          GRANT CONNECT ON DATABASE psz_privilege_test TO psz_migrator;
+          GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
+          SQL
+          migrator_url="postgres://psz_migrator:${role_password}@127.0.0.1:5432/psz_privilege_test"
+          DATABASE_URL="$migrator_url" DATABASE_SSL=false npm run migrate -- up
+          psql "$admin_url" --no-psqlrc --set=ON_ERROR_STOP=1 --file=ops/postgres/runtime-roles.sql
+          PSZ_PRIVILEGE_TEST_ADMIN_URL="$admin_url" PSZ_CI_ROLE_PASSWORD="$role_password" npm run verify:postgres-roles
+
       - name: Back up and restore the disposable PostgreSQL 19 CI database
         env:
           PGPASSWORD: psz_test_password
