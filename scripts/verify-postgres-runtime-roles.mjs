@@ -4,6 +4,7 @@ import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
 import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-match-store.js";
+import { PostgresMatchAllocationStore } from "../dist/postgres-match-allocation-store.js";
 import { PostgresServiceRequestNonceStore } from "../dist/postgres-service-request-nonce-store.js";
 import { PostgresMobileAuthChallengeStore } from "../dist/postgres-mobile-auth-challenge-store.js";
 import { PostgresSessionRateLimiter } from "../dist/postgres-session-rate-limiter.js";
@@ -486,6 +487,29 @@ async function main() {
         providerTerminationOperationId = termination.operationId;
       }
 
+      if (role.login === "psz_ci_api") {
+        const registry = new PostgresDedicatedServerRegistry(pool);
+        const matchServer = await registry.provision({
+          registrationRequestId: createUuid(),
+          providerServerId: "ci-match-server-" + createUuid(),
+          region: "europe",
+          buildId: "ci-role-probe",
+          gamePort: 27018,
+          maxPlayers: 10,
+          heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
+          admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+        });
+        if (matchServer === "registration_conflict") fail("API role could not provision a matchmaking capacity server.");
+        const heartbeat = await registry.heartbeat(
+          matchServer.heartbeatToken,
+          matchServer.admissionCredential,
+          { processGeneration: 1, sequence: 0, status: "ready", currentPlayers: 0 },
+        );
+        if (heartbeat.status !== "accepted" || heartbeat.serverStatus !== "ready") {
+          fail("API role could not make a matchmaking capacity server ready.");
+        }
+      }
+
       if (role.login === "psz_ci_matchmaking") {
         const matchStore = new PostgresMatchmakingMatchStore(pool);
         const formed = await matchStore.formReadyMatches(1);
@@ -498,16 +522,19 @@ async function main() {
         if (claimedMatches.length !== 1 || claimedMatches[0].players.length !== 10) {
           fail("Matchmaking worker could not claim the complete ten-player match.");
         }
-        const allocationFailure = await matchStore.failAllocation({
-          matchId: claimedMatches[0].matchId,
-          leaseToken: claimedMatches[0].leaseToken,
-          retryable: true,
-          maxAttempts: 5,
-          retryDelaySeconds: 60,
-          errorCode: "ci_probe_retry",
+        const match = claimedMatches[0];
+        const allocationStore = new PostgresMatchAllocationStore(pool, 30);
+        const allocation = await allocationStore.allocateMatch({
+          matchId: match.matchId,
+          region: match.region,
+          buildId: match.buildId,
+          accountIds: match.players.map(player => player.accountId),
+          allocationRequestIds: match.players.map(player => player.allocationRequestId),
+          expiresAtSeconds: match.allocationExpiresAtSeconds,
         });
-        if (allocationFailure !== "retry_scheduled") {
-          fail("Matchmaking worker could not safely schedule an allocation retry.");
+        if (allocation.status !== "allocated") fail("Matchmaking worker could not atomically allocate the full match to a ready server.");
+        if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
+          fail("Matchmaking worker could not complete the allocation with its live lease.");
         }
 
         const store = new PostgresProviderProvisioningStore(pool);
