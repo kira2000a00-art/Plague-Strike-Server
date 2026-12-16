@@ -20,6 +20,14 @@ For a consistent expired match, one transaction:
 
 The transaction is idempotent under retries and concurrent maintenance invocations. A candidate completed by the server before recovery obtains the advisory lock is skipped after the state recheck.
 
+## Bounded candidate scanning
+
+Migration 032 adds a monotonic identity-backed `recovery_scan_id` to each match and a singleton persistent cursor. A short claim transaction takes a dedicated global advisory lock, reads and advances the cursor, and commits a bounded keyset page before the per-match recovery transactions begin. This serializes page claims across API/maintenance processes without holding a global lock while individual matches are reconciled.
+
+The scan orders by the immutable increasing identity, not by mutable expiry timestamps. An inconsistent row is counted and left unchanged, but it no longer pins every later invocation to the same first page. When the scan reaches the end, the cursor wraps to the beginning so matches that became expired after an earlier page was passed are eventually reconsidered. If a process crashes after claiming a page, those candidates are revisited on a later wrap; the cursor is a progress hint, not a destructive claim or a state transition. Per-match advisory locks and state/expiry rechecks remain the authority for recovery.
+
+This bounds each invocation's candidate work and prevents persistent early inconsistent rows from starving later rows. It does not guarantee immediate recovery of a row inserted/expired behind the current cursor; it is revisited after the scan wraps.
+
 ## Operations
 
 The existing maintenance command now includes expired match allocations and leases in both modes:
