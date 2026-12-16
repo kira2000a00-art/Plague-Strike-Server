@@ -278,3 +278,25 @@ test("match lifecycle normally releases its client after a successful rollback",
   assert.equal(releaseCalls, 1);
   assert.equal(releasedWith, undefined);
 });
+
+test("match lifecycle store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in lifecycle BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresMatchLifecycleStore({ connect: async () => client } as unknown as Pool, 30);
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), processGeneration: 1, sequence: 1, event: "started" },
+  ), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
