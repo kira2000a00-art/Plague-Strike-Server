@@ -1,0 +1,37 @@
+[Unit]
+Description=Plague-Strike Zombie API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-api
+Group=psz-api
+WorkingDirectory=/opt/plague-strike-api/current
+EnvironmentFile=/etc/plague-strike/api.env
+ExecStart=/usr/bin/node /opt/plague-strike-api/current/dist/server.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=8192
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-api
+
+[Install]
+WantedBy=multi-user.target
