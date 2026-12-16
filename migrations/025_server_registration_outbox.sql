@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS server_registration_outbox (
   worker_id UUID,
   locked_by UUID,
   locked_until TIMESTAMPTZ,
-  server_instance_id UUID,
+  server_instance_id UUID REFERENCES server_instances(server_instance_id) ON DELETE RESTRICT,
   last_error_code TEXT CHECK (last_error_code IS NULL OR last_error_code ~ '^[a-z0-9_]{1,64}$'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
