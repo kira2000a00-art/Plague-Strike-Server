@@ -95,7 +95,7 @@ npm run build
 npm prune --omit=dev
 ```
 
-Prepare a new immutable release directory containing the complete runtime package: `dist/`, `package.json`, `package-lock.json`, production `node_modules/`, and the runtime files required by the application (including `migrations/` for controlled migration inspection). Do not overwrite an existing release ID.
+Prepare a new immutable release directory containing the complete runtime package: `dist/`, `package.json`, `package-lock.json`, production `node_modules/`, and the runtime files required by the application (including `migrations/` for controlled migration inspection). The release-switch script requires these paths and rejects any symlink anywhere in the release tree: this keeps runtime code and dependencies inside the managed release so the root-owned, read-only permissions cover the complete deployed tree. The current package has no workspace dependency layout requiring symlinks; if that changes, review the policy and deployment checks together rather than silently allowing external targets. Do not overwrite an existing release ID.
 
 Create a dedicated system account and directories:
 
@@ -138,7 +138,7 @@ sudo systemctl status psz-api.service
 sudo journalctl -u psz-api.service --since "1 hour ago"
 ```
 
-The existing `scripts/switch-provider-worker-release.sh` controls only the provider worker's active symlink and service. It must not be used to switch the API release. Use the separate `scripts/switch-api-release.sh` for API release activation and rollback. The script serializes deployments with `flock`, validates an immutable release directory, atomically replaces only the API active symlink, restarts `psz-api.service`, and waits up to 30 seconds for `/health/ready` on loopback. If readiness fails, it restores the previous managed release and verifies readiness again. It does not apply migrations, build releases, change credentials, or provision infrastructure.
+The existing `scripts/switch-provider-worker-release.sh` controls only the provider worker's active symlink and service. It must not be used to switch the API release. Use the separate `scripts/switch-api-release.sh` for API release activation and rollback. The script serializes deployments with `flock`, validates the release ID and required bundle paths (`dist/server.js`, `package.json`, `package-lock.json`, `node_modules/pg`, and `migrations/`), rejects symlinks in the release tree, makes the tree root-owned/read-only, atomically replaces only the API active symlink, restarts `psz-api.service`, and waits up to 30 seconds for `/health/ready` on loopback. If readiness fails, it restores the previous managed release and verifies readiness again. It does not apply migrations, build releases, change credentials, or provision infrastructure.
 
 Run it only after the new release has been built, tested, installed under `/opt/plague-strike-api/releases/<release-id>`, and required migrations have been applied through the separate controlled migration procedure:
 
