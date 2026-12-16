@@ -228,6 +228,44 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
 });
 
 
+test("invalid runtime provider lookup outcomes fail closed without creating a resource", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+    provider.findServerByProvisioningOperationId = async () => ({ status: "unexpected_runtime_value" } as never);
+
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, maxAttempts: 1,
+    });
+    assert.equal(result.failed, 1);
+    assert.equal(provider.resourceCount, 0, "an unknown lookup outcome must never authorize provider create");
+    const row = await pool.query<{ status: string; last_error_code: string; resource_may_exist: boolean }>(
+      "SELECT status, last_error_code, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(row.rows[0]?.status, "dead_letter");
+    assert.equal(row.rows[0]?.last_error_code, "provider_lookup_invalid");
+    assert.equal(row.rows[0]?.resource_may_exist, true,
+      "uncertainty remains conservatively recorded even when the adapter contract is invalid");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
 test("registration dead-letter retry is fenced by the owning provisioning lease", {
   skip: !databaseUrl,
 }, async () => {
