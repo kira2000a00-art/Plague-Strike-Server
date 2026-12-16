@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
-import { Pool } from "pg";
+import { Pool, type QueryResult } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
@@ -252,17 +252,17 @@ test("manual provisioning dead-letter retries are audited, bounded, and preserve
 
     for (let retry = 1; retry <= 3; retry += 1) {
       assert.equal(await provisioning.retryDeadLetter(operationId, actor), "requeued");
-      const operationStateResult = await pool.query<{
+      const operationStateResult: QueryResult<{
         status: string; attempts: number; failure_attempts: number; manual_retry_count: number;
         idempotency_key: string; resource_may_exist?: boolean;
-      }>(
+      }> = await pool.query<{ status: string; attempts: number; failure_attempts: number; manual_retry_count: number; idempotency_key: string; resource_may_exist?: boolean }>(
         "SELECT status, attempts, failure_attempts, manual_retry_count, idempotency_key, " +
         (hasResourceOutcomeFlag.rows[0]?.exists ? "resource_may_exist " : "NULL::boolean AS resource_may_exist ") +
         "FROM provider_provisioning_operations WHERE operation_id = $1",
         [operationId],
       );
       assert.equal(operationStateResult.rows[0]?.status, "pending");
-      assert.equal(state.rows[0]?.attempts, 42, "total worker claims must remain monotonic");
+      assert.equal(operationStateResult.rows[0]?.attempts, 42, "total worker claims must remain monotonic");
       assert.equal(state.rows[0]?.failure_attempts, 0, "a manual recovery starts a fresh automatic retry window");
       assert.equal(state.rows[0]?.manual_retry_count, retry);
       assert.equal(state.rows[0]?.idempotency_key, idempotencyKey);
