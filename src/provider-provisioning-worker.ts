@@ -18,8 +18,9 @@ async function processOne(input: {
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProvisioningProvider;
   signal: AbortSignal;
+  shutdownSignal?: AbortSignal;
   maxAttempts?: number;
-}): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "failed" | "lease_lost"> {
+}): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "released" | "failed" | "lease_lost"> {
   const { operation, provisioning, registrations, provider, signal } = input;
   try {
     if (operation.phase === "pending") {
@@ -101,6 +102,10 @@ async function processOne(input: {
 
     throw new ProviderProvisioningError("unsupported_provisioning_phase", false);
   } catch (error) {
+    if (input.shutdownSignal?.aborted) {
+      const released = await provisioning.release(operation.operationId, operation.leaseToken).catch(() => false);
+      return released ? "released" : "lease_lost";
+    }
     const failure = safeError(error);
     const outcome = await provisioning.fail({
       operationId: operation.operationId,
@@ -122,6 +127,7 @@ export interface ProviderProvisioningBatchResult {
   deferred: number;
   failed: number;
   leaseLost: number;
+  released: number;
 }
 
 /** Runs only against the injected adapter; this module has no cloud SDK or network provider implementation. */
@@ -151,7 +157,7 @@ export async function processProviderProvisioningBatch(input: {
   });
   const result: ProviderProvisioningBatchResult = {
     claimed: operations.length, resourcesSaved: 0, registrationsQueued: 0,
-    completed: 0, deferred: 0, failed: 0, leaseLost: 0,
+    completed: 0, deferred: 0, failed: 0, leaseLost: 0, released: 0,
   };
   await Promise.all(operations.map(async operation => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -160,12 +166,13 @@ export async function processProviderProvisioningBatch(input: {
       : timeoutSignal;
     const outcome = await processOne({
       operation, provisioning: input.provisioning, registrations: input.registrations,
-      provider: input.provider, signal, maxAttempts: input.maxAttempts,
+      provider: input.provider, signal, shutdownSignal: input.signal, maxAttempts: input.maxAttempts,
     });
     if (outcome === "resource_saved") result.resourcesSaved += 1;
     else if (outcome === "registration_queued") result.registrationsQueued += 1;
     else if (outcome === "completed") result.completed += 1;
     else if (outcome === "deferred") result.deferred += 1;
+    else if (outcome === "released") result.released += 1;
     else if (outcome === "failed") result.failed += 1;
     else result.leaseLost += 1;
   }));
