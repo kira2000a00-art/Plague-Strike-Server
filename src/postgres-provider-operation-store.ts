@@ -153,7 +153,7 @@ export class PostgresProviderOperationStore {
   ): Promise<"requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provider operation ID.");
     if (typeof actorPrincipalId !== "string" || actorPrincipalId.length < 1 ||
-        actorPrincipalId.length > 128 || /[\\u0000-\\u001f\\u007f]/.test(actorPrincipalId)) {
+        actorPrincipalId.length > 128 || /[\u0000-\u001f\u007f]/.test(actorPrincipalId)) {
       throw new TypeError("Invalid operator principal ID.");
     }
 
