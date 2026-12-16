@@ -78,4 +78,4 @@ Before launch, decide and document:
 - Whether WAL archiving/PITR and cluster-global object backups are required.
 - Who receives backup-failure alerts and who performs periodic restore drills.
 
-The CI job performs a disposable PostgreSQL 16 dump-and-restore smoke test. It validates the repository backup script and archive restoration path, but it does not replace an operational production recovery drill.
+The CI job performs a disposable PostgreSQL 19 dump-and-restore smoke test. It validates the repository backup script and archive restoration path, but it does not replace an operational production recovery drill.
