@@ -213,9 +213,9 @@ const auxiliaryWorkers = [
     ],
   },
   {
-    unit: "psz-server-process-bootstrap-worker.service",
+    unit: "psz-bootstrap-worker.service",
     env: "server-process-bootstrap-worker.env.example",
-    user: "psz-server-process-bootstrap-worker",
+    user: "psz-bootstrap-worker",
     entry: "server-process-bootstrap-worker-main.js",
     credentials: [
       "DATABASE_URL:/etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL",
