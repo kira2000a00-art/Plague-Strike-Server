@@ -160,6 +160,9 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(retry.length, 1);
       assert.equal(retry[0]?.attempt, 2);
       assert.notEqual(retry[0]?.leaseToken, claimed.leaseToken);
+      // The old lease token still resolves to its original durable outcome
+      // after a later worker has reclaimed the match.
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
       assert.equal(await matches.completeAllocation(claimed.matchId, claimed.leaseToken, randomUUID()), false);
 
       const serverId = randomUUID();
