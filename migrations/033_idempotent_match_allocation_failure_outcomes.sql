@@ -11,3 +11,8 @@ CREATE TABLE IF NOT EXISTS matchmaking_match_allocation_failures (
 
 CREATE INDEX IF NOT EXISTS matchmaking_match_allocation_failures_created_idx
   ON matchmaking_match_allocation_failures (created_at);
+
+-- Supports the completion fence against the exact live server process generation.
+CREATE INDEX IF NOT EXISTS match_allocations_active_match_server_generation_idx
+  ON match_allocations (match_id, server_instance_id, server_process_generation)
+  WHERE status = 'allocated';
