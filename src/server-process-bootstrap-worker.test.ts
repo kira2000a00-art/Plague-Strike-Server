@@ -105,6 +105,11 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     bootstrapOperationId = row.rows[0]?.operation_id;
     assert.ok(bootstrapOperationId);
 
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Q".repeat(43),
+    }), "busy", "initial process credentials cannot rotate before bootstrap is ready");
+
     const wrongGeneration = await registrations.getBootstrapMaterial({
       registrationRequestId: requestId,
       serverInstanceId,
@@ -172,6 +177,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     assert.equal(Number(finalRow.rows[0]?.process_generation), 1);
     assert.ok(finalRow.rows[0]?.secret_delivery_receipt);
     assert.ok(finalRow.rows[0]?.start_receipt);
+
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline', current_players = 0 WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    const rotated = await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Z".repeat(43),
+    });
+    assert.equal(typeof rotated, "object", "rotation is permitted after initial bootstrap completes");
+    if (typeof rotated === "string") throw new Error("Expected a post-bootstrap credential rotation.");
+    assert.equal(rotated.processGeneration, 2);
+    assert.equal(await registrations.getBootstrapMaterial({
+      registrationRequestId: requestId,
+      serverInstanceId,
+      processGeneration: 2,
+    }), null, "the generation-1 encrypted bootstrap payload must never be delivered as generation 2");
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, expectedCredentials.admissionCredential), null);
 
     const bootstrapJson = await pool.query<{ row_json: string }>(
       "SELECT to_jsonb(operation)::text AS row_json FROM server_process_bootstrap_operations AS operation WHERE operation_id = $1::uuid",
