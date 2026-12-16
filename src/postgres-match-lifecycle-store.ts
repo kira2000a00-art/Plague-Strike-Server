@@ -132,7 +132,7 @@ export class PostgresMatchLifecycleStore {
 
       const currentSequence = Number(match.lifecycle_sequence);
       if (command.sequence === currentSequence && match.last_lifecycle_event === command.event) {
-        const expectedStatus = command.event === "started" ? "in_progress" : "in_progress";
+        const expectedStatus = "in_progress";
         const active = await client.query<{ allocation_count: number; lease_expires_at: Date | null }>(
           "SELECT COUNT(*)::int AS allocation_count, MIN(expires_at) AS lease_expires_at " +
           "FROM match_allocations WHERE match_id = $1 AND server_instance_id = $2 " +
@@ -190,10 +190,12 @@ export class PostgresMatchLifecycleStore {
       }
 
       const extended = await client.query<{ lease_expires_at: Date }>(
-        "UPDATE match_allocations SET expires_at = clock_timestamp() + interval '120 seconds' " +
-        "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
-        "AND status = 'allocated' AND expires_at > clock_timestamp() " +
-        "RETURNING expires_at AS lease_expires_at",
+        "WITH lease AS (SELECT clock_timestamp() + interval '120 seconds' AS expires_at) " +
+        "UPDATE match_allocations AS allocation SET expires_at = lease.expires_at FROM lease " +
+        "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+        "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
+        "AND allocation.expires_at > clock_timestamp() " +
+        "RETURNING allocation.expires_at AS lease_expires_at",
         [command.matchId, serverInstanceId, command.processGeneration],
       );
       if (extended.rowCount !== 10) throw new Error("The complete match allocation lease could not be extended.");

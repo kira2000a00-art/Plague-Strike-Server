@@ -10,7 +10,7 @@ The Dedicated Server sends its registered heartbeat bearer token and current pro
 - `Authorization: Bearer pszsrv_...`
 - `X-PSZ-Process-Credential: pszproc_...`
 
-The backend hashes both values and resolves them against the same non-terminated server instance. The process generation in the signed-by-credential request body must match the currently enrolled generation. A stale process cannot start or renew a match after credential rotation.
+The backend hashes both values and resolves them against the same non-terminated server instance. The submitted process generation must match the currently enrolled generation. A stale process cannot start or renew a match after credential rotation.
 
 The request is accepted only from a server with a fresh heartbeat and an allocator-owned state (`allocated`, `in_match`, or `draining`). The match ID is checked against the server assigned by the trusted allocator; it is never used to select a server.
 
