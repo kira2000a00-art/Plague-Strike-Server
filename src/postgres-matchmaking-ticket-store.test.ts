@@ -43,6 +43,43 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       const retry = await store.enqueue(command);
       assert.deepEqual(retry, { status: "existing", ticket: created.ticket });
 
+      // Simulate loss of the application acknowledgement after the ticket
+      // INSERT and PostgreSQL COMMIT have completed. The same request ID must
+      // resolve to the existing ticket on retry, never create a duplicate.
+      const enqueueAckLossCommand = {
+        ...command, accountId: "psz-account-enqueue-ack-loss", requestId: "enqueue-ack-loss",
+      };
+      let loseEnqueueCommitAcknowledgement = true;
+      const enqueueAckLossPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: string[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && loseEnqueueCommitAcknowledgement) {
+                loseEnqueueCommitAcknowledgement = false;
+                throw new Error("simulated lost enqueue COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const enqueueAckLossStore = new PostgresMatchmakingTicketStore(enqueueAckLossPool, 60);
+      await assert.rejects(
+        enqueueAckLossStore.enqueue(enqueueAckLossCommand),
+        /simulated lost enqueue COMMIT acknowledgement/,
+      );
+      const enqueueAckRetry = await store.enqueue(enqueueAckLossCommand);
+      assert.equal(enqueueAckRetry.status, "existing");
+      if (enqueueAckRetry.status !== "existing") throw new Error("Expected existing ticket after lost acknowledgement.");
+      const enqueueAckCount = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM matchmaking_tickets WHERE account_id = $1 AND request_id = $2",
+        [enqueueAckLossCommand.accountId, enqueueAckLossCommand.requestId],
+      );
+      assert.equal(enqueueAckCount.rows[0]?.count, "1");
+
       assert.deepEqual(await store.enqueue({ ...command, playlist: "biohazard" }), {
         status: "request_conflict",
       });
