@@ -50,7 +50,7 @@ Implemented lifecycle in migration 026 (`provider_provisioning_operations`):
 - dead_letter: bounded retries exhausted or a permanent conflict requires operator review;
 - cancelled: intent cancelled before a resource exists.
 
-Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock expiry. The phase (`pending`, `resource_created`, `registration_pending`) is preserved separately from lease ownership so a reclaimed operation resumes at the correct boundary. Acknowledge/fail operations require the current lease token and unexpired lease. Expired work is reclaimable. The operation UUID never changes across retries or operator requeue. A unique caller-supplied idempotency UUID prevents duplicate intents; reusing it with a different immutable specification returns conflict.
+Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock expiry. Total claims and actual failure attempts are counted separately so normal polling while the registration outbox is pending does not exhaust the retry budget. The phase (`pending`, `resource_created`, `registration_pending`) is preserved separately from lease ownership so a reclaimed operation resumes at the correct boundary. Acknowledge/fail operations require the current lease token and unexpired lease. Expired work is reclaimable. The operation UUID never changes across retries or operator requeue. A unique caller-supplied idempotency UUID prevents duplicate intents; reusing it with a different immutable specification returns conflict.
 
 ## Crash recovery matrix
 
