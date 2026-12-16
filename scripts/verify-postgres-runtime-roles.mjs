@@ -692,6 +692,14 @@ async function main() {
             fail("Match lifecycle server credentials were not captured.");
           }
           const lifecycle = new PostgresMatchLifecycleStore(apiPool, 30);
+          const staleProcessStart = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration: processGeneration + 1, sequence: 1, event: "started" },
+          );
+          if (staleProcessStart.status !== "stale_process") {
+            fail("Match lifecycle accepted a command from a stale server process generation.");
+          }
           const started = await lifecycle.recordLifecycleEvent(
             lifecycleHeartbeatToken,
             lifecycleProcessCredential,
@@ -700,6 +708,14 @@ async function main() {
           if (started.status !== "accepted" || started.event !== "started" || started.idempotent) {
             fail("API role could not start the allocated match lifecycle.");
           }
+          const startRetry = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 1, event: "started" },
+          );
+          if (startRetry.status !== "accepted" || startRetry.event !== "started" || !startRetry.idempotent) {
+            fail("Match lifecycle did not recognize an idempotent start retry.");
+          }
           const renewed = await lifecycle.recordLifecycleEvent(
             lifecycleHeartbeatToken,
             lifecycleProcessCredential,
@@ -707,6 +723,14 @@ async function main() {
           );
           if (renewed.status !== "accepted" || renewed.event !== "renewed" || renewed.idempotent) {
             fail("API role could not renew all ten match allocations.");
+          }
+          const oldSequenceReplay = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 1, event: "started" },
+          );
+          if (oldSequenceReplay.status !== "replayed") {
+            fail("Match lifecycle accepted an older sequence after a newer event.");
           }
           const completed = await lifecycle.recordLifecycleEvent(
             lifecycleHeartbeatToken,
