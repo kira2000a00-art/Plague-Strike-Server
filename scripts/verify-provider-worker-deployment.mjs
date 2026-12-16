@@ -168,9 +168,9 @@ for (const [expression, message] of [
   [/^Type=simple$/m, "provisioning worker must use Type=simple"],
   [/^User=psz-provisioning-worker$/m, "provisioning worker must use its dedicated user"],
   [/^Group=psz-provisioning-worker$/m, "provisioning worker must use its dedicated group"],
-  [/^WorkingDirectory=\\/opt\\/plague-strike\\/current$/m, "unexpected provisioning release directory"],
-  [/^EnvironmentFile=\\/etc\\/plague-strike\\/provisioning-worker\\.env$/m, "unexpected provisioning environment file"],
-  [/^ExecStart=\\/usr\\/bin\\/node \\/opt\\/plague-strike\\/current\\/dist\\/provider-provisioning-worker-main\\.js$/m, "unexpected provisioning worker entry point"],
+  [/^WorkingDirectory=\/opt\/plague-strike\/current$/m, "unexpected provisioning release directory"],
+  [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\\.env$/m, "unexpected provisioning environment file"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-provisioning-worker-main\\.js$/m, "unexpected provisioning worker entry point"],
   [/^Restart=on-failure$/m, "provisioning worker must restart after failure"],
   [/^TimeoutStopSec=360s$/m, "provisioning worker shutdown ceiling must remain explicit"],
   [/^KillSignal=SIGTERM$/m, "provisioning worker must receive SIGTERM"],
@@ -179,16 +179,16 @@ for (const [expression, message] of [
   [/^ProtectSystem=strict$/m, "provisioning worker host filesystem must be read-only"],
   [/^ProtectHome=true$/m, "provisioning worker home directories must be protected"],
   [/^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6$/m, "unexpected provisioning address-family policy"],
-  [/^LoadCredential=DATABASE_URL:\\/etc\\/plague-strike\\/credentials\\/provisioning-worker\\/DATABASE_URL$/m, "database URL must be a systemd credential"],
-  [/^LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:\\/etc\\/plague-strike\\/credentials\\/provisioning-worker\\/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64$/m, "registration encryption key must be a systemd credential"],
+  [/^LoadCredential=DATABASE_URL:\/etc\/plague-strike\/credentials\/provisioning-worker\/DATABASE_URL$/m, "database URL must be a systemd credential"],
+  [/^LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:\/etc\/plague-strike\/credentials\/provisioning-worker\/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64$/m, "registration encryption key must be a systemd credential"],
 ]) requireLine(provisioningUnit, expression, message);
 
 for (const [expression, message] of [
   [/^DATABASE_SSL=true$/m, "provisioning example must explicitly enable PostgreSQL TLS"],
-  [/^PROVIDER_WORKER_ADAPTER_MODULE=\\/opt\\/plague-strike\\/providers\\/provisioning-adapter\\.mjs$/m, "provisioning adapter path must be absolute and documented"],
+  [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provisioning-adapter\\.mjs$/m, "provisioning adapter path must be absolute and documented"],
 ]) requireLine(provisioningEnv, expression, message);
 forbidLine(provisioningEnv, /^DATABASE_URL=/m, "database URL must not be placed in provisioning environment file");
 forbidLine(provisioningEnv, /^SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64=/m, "registration encryption key must not be placed in provisioning environment file");
-forbidLine(provisioningUnit, /^ExecStart=.*(?:tsx|src\\/)/m, "provisioning production unit must run compiled JavaScript");
+forbidLine(provisioningUnit, /^ExecStart=.*(?:tsx|src\/)/m, "provisioning production unit must run compiled JavaScript");
 
 console.log("API, provider operation, and provisioning worker deployment-template checks passed.");
