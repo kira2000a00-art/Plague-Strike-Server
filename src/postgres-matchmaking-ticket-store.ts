@@ -112,10 +112,10 @@ export class PostgresMatchmakingTicketStore {
         match_id: string; status: "allocation_pending" | "allocated";
       }>(
         "SELECT match.match_id, match.status FROM matchmaking_match_players AS player " +
-        "INNER JOIN matchmaking_matches AS match ON match.match_id = player.match_id " +
-        "WHERE player.account_id = $1 AND match.status IN ('allocation_pending', 'allocated') " +
-        "AND match.allocation_expires_at > clock_timestamp() " +
-        "ORDER BY match.created_at DESC LIMIT 1",
+        "INNER JOIN matchmaking_matches AS m ON m.match_id = player.match_id " +
+        "WHERE player.account_id = $1 AND m.status IN ('allocation_pending', 'allocated') " +
+        "AND m.allocation_expires_at > clock_timestamp() " +
+        "ORDER BY m.created_at DESC LIMIT 1",
         [command.accountId],
       );
       if (assignedMatch.rows[0]) {
