@@ -130,16 +130,11 @@ export class PostgresMatchmakingMatchStore {
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match-request:" + input.claimRequestId],
       );
-      const requestInsert = await client.query(
-        "INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) " +
-        "VALUES ($1::uuid, $2::uuid) ON CONFLICT (claim_request_id) DO NOTHING",
-        [input.claimRequestId, input.workerId],
+      const priorRequest = await client.query<{ worker_id: string }>(
+        "SELECT worker_id FROM matchmaking_match_claim_requests WHERE claim_request_id = $1::uuid",
+        [input.claimRequestId],
       );
-      if (requestInsert.rowCount !== 1) {
-        const priorRequest = await client.query<{ worker_id: string }>(
-          "SELECT worker_id FROM matchmaking_match_claim_requests WHERE claim_request_id = $1::uuid",
-          [input.claimRequestId],
-        );
+      if (priorRequest.rows.length > 0) {
         if (priorRequest.rows[0]?.worker_id !== input.workerId) {
           throw new Error("Match claim request ID is already owned by another worker.");
         }
@@ -173,21 +168,34 @@ export class PostgresMatchmakingMatchStore {
           [expired.rows.map(row => row.match_id)],
         );
       }
+      const candidates = await client.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
+        "AND available_at <= clock_timestamp() AND allocation_expires_at > clock_timestamp() " +
+        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
+        "ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED",
+        [input.limit],
+      );
+      if (candidates.rows.length === 0) {
+        // Empty polling cycles have no lease side effects. Do not persist a
+        // permanent idempotency row for every idle worker poll.
+        await client.query("COMMIT");
+        open = false;
+        return [];
+      }
+      await client.query(
+        "INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) VALUES ($1::uuid, $2::uuid)",
+        [input.claimRequestId, input.workerId],
+      );
       const claimed = await client.query<{
         match_id: string; region: MatchmakingRegion; build_id: string;
         allocation_expires_at: Date; attempts: number; lease_token: string;
       }>(
-        "WITH candidates AS (" +
-        " SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
-        " AND available_at <= clock_timestamp() AND allocation_expires_at > clock_timestamp() " +
-        " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
-        " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
-        ") UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
-        " locked_until = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
-        " claim_request_id = $4::uuid, attempts = target.attempts + 1, updated_at = clock_timestamp() " +
-        "FROM candidates WHERE target.match_id = candidates.match_id " +
+        "UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
+        "locked_until = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
+        "claim_request_id = $4::uuid, attempts = target.attempts + 1, updated_at = clock_timestamp() " +
+        "WHERE target.match_id = ANY($1::uuid[]) " +
         "RETURNING target.match_id, target.region, target.build_id, target.allocation_expires_at, target.attempts, target.lease_token",
-        [input.limit, input.workerId, input.leaseSeconds, input.claimRequestId],
+        [candidates.rows.map(row => row.match_id), input.workerId, input.leaseSeconds, input.claimRequestId],
       );
       const matches = await this.loadClaimedMatches(client, claimed.rows);
       await client.query("COMMIT");
