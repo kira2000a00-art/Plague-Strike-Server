@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { processMatchmakingBatch } from "./matchmaking-worker.js";
 import type { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import type { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
+import type { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
 
 export interface MatchmakingWorkerConfig {
   workerId: string;
@@ -27,6 +28,7 @@ async function wait(ms: number, signal: AbortSignal): Promise<void> {
 export async function runMatchmakingWorker(input: {
   store: PostgresMatchmakingMatchStore;
   allocator: PostgresMatchAllocationStore;
+  capacityPlanner?: PostgresCapacityPlanner;
   config: MatchmakingWorkerConfig;
   signal: AbortSignal;
   log?: (entry: Record<string, string | number>) => void;
@@ -42,10 +44,15 @@ export async function runMatchmakingWorker(input: {
           store: input.store, allocator: input.allocator, workerId: input.config.workerId,
           batchSize: input.config.batchSize, leaseSeconds: input.config.leaseSeconds,
           maxAttempts: input.config.maxAttempts,
+          ...(input.capacityPlanner ? { capacityPlanner: input.capacityPlanner } : {}),
         });
         failures = 0;
+        const { capacityPlan, ...batchMetrics } = batch;
         if (batch.formed + batch.claimed > 0) {
-          log({ event: "matchmaking_worker_batch", workerId: input.config.workerId, ...batch });
+          log({ event: "matchmaking_worker_batch", workerId: input.config.workerId, ...batchMetrics });
+        }
+        if (capacityPlan) {
+          log({ event: "matchmaking_capacity_plan", workerId: input.config.workerId, ...capacityPlan });
         }
         await wait(input.config.pollIntervalMs, input.signal);
       } catch {

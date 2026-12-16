@@ -5,6 +5,8 @@ import { Pool } from "pg";
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { runMatchmakingWorker } from "./matchmaking-worker-runtime.js";
+import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
+import type { ProvisioningSpec } from "./postgres-provider-provisioning-store.js";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -39,9 +41,30 @@ async function main(): Promise<void> {
   process.once("SIGTERM", onSignal);
   try {
     await pool.query("SELECT 1");
+    const capacityEnabled = (process.env.CAPACITY_PLANNER_ENABLED?.trim() || "false").toLowerCase();
+    if (capacityEnabled !== "true" && capacityEnabled !== "false") {
+      throw new Error("CAPACITY_PLANNER_ENABLED must be true or false.");
+    }
+    const heartbeatMaxAgeSeconds = integer("MATCHMAKING_HEARTBEAT_MAX_AGE_SECONDS", 30, 5, 3600);
+    const capacityPlanner = capacityEnabled === "true" ? new PostgresCapacityPlanner(pool, {
+      region: required("CAPACITY_PLANNER_REGION") as ProvisioningSpec["region"],
+      buildId: required("CAPACITY_PLANNER_BUILD_ID"),
+      spec: {
+        region: required("CAPACITY_PLANNER_REGION") as ProvisioningSpec["region"],
+        buildId: required("CAPACITY_PLANNER_BUILD_ID"),
+        gamePort: integer("CAPACITY_PLANNER_GAME_PORT", 27015, 1, 65535),
+        maxPlayers: integer("CAPACITY_PLANNER_MAX_PLAYERS", 10, 10, 256),
+        machineType: required("CAPACITY_PLANNER_MACHINE_TYPE"),
+        imageId: required("CAPACITY_PLANNER_IMAGE_ID"),
+      },
+      maxServersGlobal: integer("CAPACITY_PLANNER_MAX_SERVERS_GLOBAL", 1, 1, 1000),
+      maxServersPerRegion: integer("CAPACITY_PLANNER_MAX_SERVERS_PER_REGION", 1, 1, 1000),
+      heartbeatMaxAgeSeconds,
+    }) : undefined;
     await runMatchmakingWorker({
       store: new PostgresMatchmakingMatchStore(pool),
-      allocator: new PostgresMatchAllocationStore(pool, integer("MATCHMAKING_HEARTBEAT_MAX_AGE_SECONDS", 30, 5, 3600)),
+      allocator: new PostgresMatchAllocationStore(pool, heartbeatMaxAgeSeconds),
+      ...(capacityPlanner ? { capacityPlanner } : {}),
       config: {
         workerId: randomUUID(),
         pollIntervalMs: integer("MATCHMAKING_POLL_INTERVAL_MS", 1000, 250, 60_000),
