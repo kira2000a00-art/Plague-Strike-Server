@@ -14,6 +14,7 @@ function makeApp() {
     steamAuth: async () => { calls.push("steam"); return new Response("steam"); },
     sessions: async () => { calls.push("sessions"); return new Response("sessions"); },
     accountLinks: async () => { calls.push("account-links"); return new Response("account-links"); },
+    matchmakingTickets: async () => { calls.push("matchmaking"); return new Response("matchmaking"); },
   });
   return { app, calls };
 }
@@ -23,7 +24,8 @@ test("routes authentication, sessions and account linking through one applicatio
   assert.equal(await (await app(new Request("https://api.example/v1/session/rotate", { method: "POST" }))).text(), "sessions");
   assert.equal(await (await app(new Request("https://api.example/v1/account-links", { method: "GET" }))).text(), "account-links");
   assert.equal(await (await app(new Request("https://api.example/v1/account-links/challenges", { method: "POST" }))).text(), "account-links");
-  assert.deepEqual(calls, ["steam", "sessions", "account-links", "account-links"]);
+  assert.equal(await (await app(new Request("https://api.example/v1/matchmaking/tickets", { method: "POST" }))).text(), "matchmaking");
+  assert.deepEqual(calls, ["steam", "sessions", "account-links", "account-links", "matchmaking"]);
 });
 test("issues CSRF token only to an authenticated same-origin browser session", async () => {
   const { app } = makeApp();
