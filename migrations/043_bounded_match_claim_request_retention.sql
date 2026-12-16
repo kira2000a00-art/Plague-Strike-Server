@@ -1,6 +1,6 @@
--- Keep claim-request replay protection bounded to the latest accepted batch per worker.
--- When a newer non-empty batch supersedes an older request, historical match
--- references are cleared instead of preventing deletion of the old request row.
+-- Keep claim-request replay protection bounded; the application retains the two
+-- newest request IDs per worker as a current key plus one stale-retry tombstone.
+-- When older requests are pruned, historical match references are cleared.
 DO $$
 DECLARE
   existing_constraint TEXT;
