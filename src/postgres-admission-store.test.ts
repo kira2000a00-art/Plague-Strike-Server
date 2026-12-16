@@ -153,6 +153,31 @@ test(
           [command.allocationRequestId],
         );
         assert.equal(rows.rows[0]?.count, 1);
+
+        const newDrainingAllocation = {
+          reservationId: "reservation-draining-new",
+          allocationRequestId: "allocator-request-draining-new",
+          accountId: "psz-account-draining-new",
+          matchId: "match-draining-new",
+          serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: now + 120,
+        };
+        await seedAllocation(
+          newDrainingAllocation.allocationRequestId,
+          newDrainingAllocation.accountId,
+          newDrainingAllocation.matchId,
+          newDrainingAllocation.serverInstanceId,
+        );
+        assert.deepEqual(
+          await store.createOrGetReservation(newDrainingAllocation, "f".repeat(64), "new-grant-on-draining"),
+          { status: "allocation_request_conflict" },
+        );
+        const rejectedRows = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [newDrainingAllocation.allocationRequestId],
+        );
+        assert.equal(rejectedRows.rows[0]?.count, 0);
       });
 
       await t.test("reservation expiry cannot exceed its allocation or already be in the past", async () => {
