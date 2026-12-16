@@ -225,3 +225,77 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+
+test("lease expiry during provider create preserves uncertainty and next worker reconciles by the same operation UUID", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 8 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let enteredCreate!: () => void;
+  let releaseCreate!: () => void;
+  const createEntered = new Promise<void>(resolve => { enteredCreate = resolve; });
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const originalCreate = provider.createServer.bind(provider);
+  provider.createServer = async input => {
+    enteredCreate();
+    await createGate;
+    return originalCreate(input);
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    const oldWorker = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 15, operationTimeoutMs: 1_000,
+    });
+    await createEntered;
+    const beforeExpiry = await pool.query<{ resource_may_exist: boolean; locked_by: string }>(
+      "SELECT resource_may_exist, locked_by FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(beforeExpiry.rows[0]?.resource_may_exist, true,
+      "uncertainty must be durable before the external create call");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    releaseCreate();
+    const oldResult = await oldWorker;
+    assert.equal(oldResult.leaseLost, 1, "the old worker must not persist a result after lease expiry");
+    assert.equal(provider.resourceCount, 1, "the provider created exactly one resource");
+    const afterOldWorker = await pool.query<{ status: string; provider_server_id: string | null; resource_may_exist: boolean }>(
+      "SELECT status, provider_server_id, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(afterOldWorker.rows[0]?.provider_server_id, null);
+    assert.equal(afterOldWorker.rows[0]?.resource_may_exist, true);
+
+    const recovered = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 15, operationTimeoutMs: 1_000,
+    });
+    assert.equal(recovered.resourcesSaved, 1);
+    assert.equal(provider.resourceCount, 1, "the new worker must discover the existing resource, not create another");
+    const finalRow = await pool.query<{ status: string; provider_server_id: string | null; resource_may_exist: boolean }>(
+      "SELECT status, provider_server_id, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(finalRow.rows[0]?.status, "resource_created");
+    assert.ok(finalRow.rows[0]?.provider_server_id);
+    assert.equal(finalRow.rows[0]?.resource_may_exist, true);
+  } finally {
+    releaseCreate?.();
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
