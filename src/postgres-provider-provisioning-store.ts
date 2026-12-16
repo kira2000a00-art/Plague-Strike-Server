@@ -184,6 +184,21 @@ export class PostgresProviderProvisioningStore {
     return result.rowCount === 1;
   }
 
+  async defer(input: { operationId: string; leaseToken: string; delaySeconds: number }): Promise<boolean> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken) ||
+        !Number.isSafeInteger(input.delaySeconds) || input.delaySeconds < 1 || input.delaySeconds > 3600) {
+      throw new TypeError("Invalid provisioning defer request.");
+    }
+    const result = await this.pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+      "AND status IN ('pending', 'resource_created', 'registration_pending')",
+      [input.operationId, input.leaseToken, input.delaySeconds],
+    );
+    return result.rowCount === 1;
+  }
+
   async fail(input: {
     operationId: string; leaseToken: string; errorCode: string; retryable: boolean;
     retryDelaySeconds: number; maxAttempts?: number;
