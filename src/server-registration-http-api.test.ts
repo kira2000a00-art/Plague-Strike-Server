@@ -49,7 +49,7 @@ test("HTTP registration adapter signs the exact request and validates recovered 
         status: "provisioning",
         heartbeatToken: command.heartbeatToken,
         admissionCredential: command.admissionCredential,
-      }, { status: 201 });
+      }, { status: 201, headers: { "cache-control": "no-store" } });
     },
   });
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
@@ -61,7 +61,7 @@ test("HTTP registration adapter accepts the same credentials when the server has
     fetcher: async () => Response.json({
       serverInstanceId: serverId, processGeneration: 1, status: "ready",
       heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential,
-    }, { status: 200 }),
+    }, { status: 200, headers: { "cache-control": "no-store" } }),
   });
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
 });
