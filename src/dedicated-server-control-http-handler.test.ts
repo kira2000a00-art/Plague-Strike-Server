@@ -43,7 +43,8 @@ function setup(options: { permissions?: string[] } = {}) {
     async provision(command: unknown) {
       calls.push({ method: "provision", args: [command] });
       const input = command as typeof registration;
-      return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: "created" as const };
+      const replay = calls.filter(call => call.method === "provision").length > 1;
+      return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: replay ? "replayed" as const : "created" as const };
     },
     async rotateAdmissionCredential(id: string, command: unknown) {
       calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
@@ -114,7 +115,12 @@ test("orchestrator registers a provider-created server and receives its heartbea
   assert.equal(result.heartbeatToken, registration.heartbeatToken);
   assert.equal(result.admissionCredential, registration.admissionCredential);
   assert.equal(result.processGeneration, 1);
-  assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
+  const retry = await handler(request("/internal/servers/register", registration));
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), result);
+  assert.equal(calls.filter(call => call.method === "provision").length, 2);
+  assert.deepEqual(calls[0], { method: "provision", args: [registration] });
+  assert.deepEqual(calls[1], { method: "provision", args: [registration] });
 });
 
 test("orchestrator sweep and lifecycle transitions require exact permissions and validated command bodies", async () => {
