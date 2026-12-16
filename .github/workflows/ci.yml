@@ -63,7 +63,8 @@ jobs:
             MATCHMAKER_SERVICE_SECRET; do
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
-          sudo systemd-analyze verify "$GITHUB_WORKSPACE/ops/systemd/psz-api.service"
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
+          sudo env SYSTEMD_LOG_LEVEL=debug systemd-analyze verify psz-api.service
 
       - name: Verify PostgreSQL server major version
         run: |
