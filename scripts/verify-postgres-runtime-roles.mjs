@@ -182,6 +182,18 @@ async function expectPermissionDenied(pool, sql, label) {
 }
 
 async function main() {
+  const groupRoleStatus = await admin.query(
+    "SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolinherit " +
+    "FROM pg_roles WHERE rolname = ANY($1::text[]) ORDER BY rolname",
+    [groups],
+  );
+  if (groupRoleStatus.rowCount !== groups.length || groupRoleStatus.rows.some(role =>
+    role.rolcanlogin || role.rolsuper || role.rolcreatedb || role.rolcreaterole ||
+    role.rolreplication || role.rolbypassrls || !role.rolinherit
+  )) {
+    fail("Every runtime group role must be NOLOGIN/INHERIT with no elevated role attributes.");
+  }
+
   let provisioningIntent = null;
   let providerTerminationOperationId = null;
   let provisioningOperationId = null;
