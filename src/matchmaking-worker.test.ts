@@ -54,6 +54,23 @@ test("forms and allocates a full match through the existing atomic allocator", a
   assert.deepEqual(h.calls, ["form", "claim", "allocate", "complete"]);
 });
 
+test("recovers committed match completion when the first acknowledgement is lost", async () => {
+  const h = harness();
+  let firstCompletion = true;
+  h.store.completeAllocation = async () => {
+    h.calls.push("complete-attempt");
+    if (firstCompletion) {
+      firstCompletion = false;
+      throw new Error("simulated lost completion acknowledgement");
+    }
+    return true;
+  };
+  const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
+  assert.equal(result.allocated, 1);
+  assert.equal(result.leaseLost, 0);
+  assert.deepEqual(h.calls, ["form", "claim", "allocate", "complete-attempt", "complete-attempt"]);
+});
+
 test("no ready server capacity is retried instead of discarding a formed match", async () => {
   const h = harness({ status: "no_server_capacity" });
   const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
