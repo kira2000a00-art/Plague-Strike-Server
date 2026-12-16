@@ -64,7 +64,11 @@ function parseJson(body: Uint8Array): unknown | null {
 function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "buildId,gamePort,maxPlayers,providerServerId,region" ||
+  if (Object.keys(record).sort().join(",") !== "admissionCredential,buildId,gamePort,heartbeatToken,maxPlayers,providerServerId,region,registrationRequestId" ||
+      typeof record.registrationRequestId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.registrationRequestId) ||
+      typeof record.heartbeatToken !== "string" || !/^pszsrv_[A-Za-z0-9_-]{43}$/.test(record.heartbeatToken) ||
+      typeof record.admissionCredential !== "string" || !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
       typeof record.providerServerId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,256}$/.test(record.providerServerId) ||
       typeof record.region !== "string" || !REGIONS.has(record.region as DedicatedServerRegion) ||
@@ -195,7 +199,8 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         const command = parseRegistration(parsed);
         if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         const provisioned = await dependencies.registry.provision(command);
-        return json(provisioned, 201);
+        const { registration, ...response } = provisioned;
+        return json(response, registration === "created" ? 201 : 200);
       }
       if (action === "rotate_credential") {
         const command = parseCredentialRotation(parsed);
