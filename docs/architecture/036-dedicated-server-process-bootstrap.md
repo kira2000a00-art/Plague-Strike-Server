@@ -38,7 +38,7 @@ Claims use `FOR UPDATE SKIP LOCKED`, expiring leases and fencing tokens. Deliver
 
 ## Readiness criteria
 
-A provider process reporting ready is not sufficient by itself. The worker also requires the server registry row to be in `ready`, have the expected `process_generation`, and have a fresh heartbeat. The heartbeat is authenticated with the independently provisioned heartbeat bearer and process admission credential. A stale or replaced process generation cannot complete bootstrap.
+A provider process reporting ready is not sufficient by itself. The worker also requires the server registry row to have the expected `process_generation` and a fresh authenticated heartbeat. The registry may already have advanced from `ready` to `allocated`, `in_match` or `draining` if matchmaking or an operator action wins the race after the ready heartbeat; those allocator-owned states are accepted as proof that the server passed through ready. The heartbeat is authenticated with the independently provisioned heartbeat bearer and process admission credential. A stale or replaced process generation cannot complete bootstrap.
 
 ## Production boundaries
 
