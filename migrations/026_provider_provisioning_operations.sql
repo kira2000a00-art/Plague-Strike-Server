@@ -27,6 +27,14 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
     (worker_id IS NULL AND locked_by IS NULL AND locked_until IS NULL)
     OR (worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
   ),
+  CONSTRAINT provider_provisioning_spec_consistency CHECK (
+    immutable_spec->>'region' = region
+    AND immutable_spec->>'buildId' = build_id
+    AND immutable_spec->>'gamePort' = game_port::text
+    AND immutable_spec->>'maxPlayers' = max_players::text
+    AND length(immutable_spec->>'machineType') BETWEEN 1 AND 128
+    AND length(immutable_spec->>'imageId') BETWEEN 1 AND 128
+  ),
   CONSTRAINT provider_provisioning_completion_consistency CHECK (
     (status = 'completed' AND completed_at IS NOT NULL AND server_instance_id IS NOT NULL
       AND registration_request_id IS NOT NULL AND provider_server_id IS NOT NULL)
