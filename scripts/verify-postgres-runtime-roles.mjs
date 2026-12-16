@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
@@ -140,8 +140,7 @@ function quoteLiteral(value) {
 }
 
 function createUuid() {
-  const hex = randomBytes(16).toString("hex");
-  return hex.replace(/^(\\w{8})(\\w{4})(\\w{4})(\\w{4})(\\w{12})$/, "$1-$2-$3-$4-$5");
+  return randomUUID();
 }
 
 function fail(message) {
