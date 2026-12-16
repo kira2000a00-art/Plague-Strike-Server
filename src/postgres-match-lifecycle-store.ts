@@ -86,9 +86,8 @@ export class PostgresMatchLifecycleStore {
         status: string;
         process_generation: string;
         heartbeat_fresh: boolean;
-        current_players: number;
       }>(
-        "SELECT status, process_generation, current_players, " +
+        "SELECT status, process_generation, " +
         "(last_heartbeat_at > clock_timestamp() - ($3 * INTERVAL '1 second')) AS heartbeat_fresh " +
         "FROM server_instances WHERE server_instance_id = $1::uuid " +
         "AND heartbeat_token_hash = $2 AND admission_credential_hash = $4 FOR UPDATE",
@@ -151,14 +150,22 @@ export class PostgresMatchLifecycleStore {
             "AND server_instance_id = $2::uuid AND server_process_generation = $3",
             [command.matchId, serverInstanceId, command.processGeneration],
           );
-          const released = await client.query<{ allocation_count: number }>(
-            "SELECT COUNT(*)::int AS allocation_count FROM match_allocations " +
-            "WHERE match_id = $1::text AND server_instance_id = $2 AND server_process_generation = $3 " +
-            "AND status = 'released'",
+          const released = await client.query<{ allocation_count: number; total_allocation_count: number }>(
+            "SELECT COUNT(*)::int AS total_allocation_count, " +
+            "COUNT(*) FILTER (WHERE status = 'released' AND server_instance_id = $2 " +
+            "AND server_process_generation = $3)::int AS allocation_count " +
+            "FROM match_allocations WHERE match_id = $1::text",
+            [command.matchId, serverInstanceId, command.processGeneration],
+          );
+          const outstandingReservations = await client.query<{ count: number }>(
+            "SELECT COUNT(*)::int AS count FROM admission_reservations " +
+            "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
+            "AND status = 'reserved' AND expires_at > clock_timestamp()",
             [command.matchId, serverInstanceId, command.processGeneration],
           );
           if (match.status === "completed" && prior.rows[0]?.outcome === command.outcome &&
-              released.rows[0]?.allocation_count === 10) {
+              released.rows[0]?.total_allocation_count === 10 && released.rows[0]?.allocation_count === 10 &&
+              outstandingReservations.rows[0]?.count === 0) {
             await client.query("COMMIT");
             transactionOpen = false;
             return { status: "accepted", event: "completed", outcome: command.outcome, idempotent: true };
@@ -209,16 +216,22 @@ export class PostgresMatchLifecycleStore {
           transactionOpen = false;
           return { status: "match_conflict" };
         }
-        const active = await client.query<{ allocation_count: number; roster_allocation_count: number }>(
-          "SELECT COUNT(*)::int AS allocation_count, COUNT(player.account_id)::int AS roster_allocation_count " +
+        const active = await client.query<{
+          total_allocation_count: number; allocation_count: number; roster_allocation_count: number;
+        }>(
+          "SELECT COUNT(*)::int AS total_allocation_count, " +
+          "COUNT(*) FILTER (WHERE allocation.server_instance_id = $2 AND allocation.server_process_generation = $3 " +
+          "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp())::int AS allocation_count, " +
+          "COUNT(player.account_id) FILTER (WHERE allocation.server_instance_id = $2 " +
+          "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
+          "AND allocation.expires_at > clock_timestamp())::int AS roster_allocation_count " +
           "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
           "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
-          "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $2 " +
-          "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
-          "AND allocation.expires_at > clock_timestamp()",
+          "WHERE allocation.match_id = $1::text",
           [command.matchId, serverInstanceId, command.processGeneration],
         );
-        if (active.rows[0]?.allocation_count !== 10 || active.rows[0]?.roster_allocation_count !== 10) {
+        if (active.rows[0]?.total_allocation_count !== 10 ||
+            active.rows[0]?.allocation_count !== 10 || active.rows[0]?.roster_allocation_count !== 10) {
           await client.query("COMMIT");
           transactionOpen = false;
           return { status: "match_conflict" };
@@ -230,6 +243,13 @@ export class PostgresMatchLifecycleStore {
           [command.matchId, serverInstanceId, command.processGeneration],
         );
         if (released.rowCount !== 10) throw new Error("The complete match allocation set could not be released.");
+        await client.query(
+          "UPDATE admission_reservations SET status = CASE WHEN expires_at <= clock_timestamp() " +
+          "THEN 'expired' ELSE 'cancelled' END, protected_grant_token = NULL " +
+          "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
+          "AND status = 'reserved'",
+          [command.matchId, serverInstanceId, command.processGeneration],
+        );
         await client.query(
           "INSERT INTO matchmaking_match_results " +
           "(match_id, server_instance_id, server_process_generation, outcome, lifecycle_sequence) " +
@@ -243,10 +263,11 @@ export class PostgresMatchLifecycleStore {
           [command.matchId, command.sequence],
         );
         if (server.status === "in_match") {
+          // Require a post-completion heartbeat before making this instance reusable.
           await client.query(
-            "UPDATE server_instances SET status = $2, updated_at = clock_timestamp() " +
+            "UPDATE server_instances SET status = 'allocated', updated_at = clock_timestamp() " +
             "WHERE server_instance_id = $1::uuid AND status = 'in_match'",
-            [serverInstanceId, server.current_players === 0 ? "ready" : "allocated"],
+            [serverInstanceId],
           );
         }
         await client.query("COMMIT");

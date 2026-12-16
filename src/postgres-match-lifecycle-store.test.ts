@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -82,6 +83,15 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
         ["allocation-" + index, accounts[index], matchId, serverId],
       );
     }
+
+    await pool.query(
+      "INSERT INTO admission_reservations " +
+      "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, " +
+      "server_process_generation, expires_at, issuance_fingerprint, protected_grant_token) " +
+      "VALUES ('reservation-pending-match-end', 'allocation-0', 'account-0', $1, $2, 1, " +
+      "clock_timestamp() + interval '60 seconds', $3, 'encrypted-grant-placeholder')",
+      [matchId, serverId, "c".repeat(64)],
+    );
 
     const started = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "started", processGeneration: 1, sequence: 0,
@@ -170,6 +180,28 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     );
     assert.deepEqual(persistedResult.rows[0], { outcome: "team_0_win", lifecycle_sequence: "2" });
 
+    const cancelledReservation = await pool.query<{ status: string; protected_grant_token: string | null }>(
+      "SELECT status, protected_grant_token FROM admission_reservations " +
+      "WHERE reservation_id = 'reservation-pending-match-end'",
+    );
+    assert.deepEqual(cancelledReservation.rows[0], {
+      status: "cancelled", protected_grant_token: null,
+    }, "completion must invalidate every unredeemed grant before the server can be reused");
+
+    const allocatedServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    assert.equal(allocatedServer.rows[0]?.status, "allocated",
+      "completion must wait for a post-completion heartbeat before making the server reusable");
+
+    const registry = new PostgresDedicatedServerRegistry(pool);
+    const idleHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
+      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 0,
+    });
+    assert.deepEqual(idleHeartbeat, {
+      status: "accepted", serverInstanceId: serverId, serverStatus: "ready",
+    });
     const reusableServer = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverId],

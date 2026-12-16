@@ -28,7 +28,7 @@
 - [x] Persist formed match records and immutable roster from trusted matchmaking decisions.
 - [x] Accept a process-credential-authenticated match-start event and atomically convert the initial admission window into a 120-second rolling lease across all ten player allocations.
 - [ ] Connect periodic lease renewal to the real Linux Dedicated Server process and test expiry/watchdog behavior.
-- [x] Persist a bounded server-authenticated match outcome; atomically release all ten allocations and make the server reusable after a fresh zero-player heartbeat.
+- [x] Persist a bounded server-authenticated match outcome; cancel unredeemed grants and atomically release all ten allocations. Reuse requires a subsequent fresh zero-player heartbeat and no active reservations.
 - [ ] Implement disconnect/reconnect and recovery semantics.
 - [ ] Return a trusted public server address/travel payload and integrate UE travel.
 - Keep provider-specific hosting behind an adapter; no provider is selected yet.

@@ -49,9 +49,9 @@ Migration 031 adds terminal `completed` state, completion timestamp, an immutabl
 A completion is accepted only for an `in_progress` match with a still-live lease and the complete active ten-player allocation set. In one transaction the backend:
 
 1. Persists the server-reported outcome with server instance, process generation and lifecycle sequence.
-2. Transitions all ten active allocations to `released` (exactly ten rows or the transaction rolls back).
+2. Transitions all ten active allocations to `released` (exactly ten rows or the transaction rolls back), and invalidates every still-reserved admission grant for that match by cancelling its reservation and clearing the protected token.
 3. Marks the match `completed`, stores `completed_at`, clears the rolling lease and advances the lifecycle sequence.
-4. Makes the server `ready` if its heartbeat reports zero connected players, or leaves it allocator-owned as `allocated` until a later fresh heartbeat confirms zero players and no active allocations. A `draining` server remains draining.
+4. Moves an `in_match` server to `allocated` (a `draining` server remains draining). It does not trust a pre-completion heartbeat to make the server reusable. Only a subsequent fresh heartbeat reporting zero connected players and no active allocations or unredeemed reservations may transition `allocated` to `ready`.
 
 A repeated exact completion is acknowledged only if the stored outcome matches and all ten allocations are already released. A conflicting outcome cannot overwrite the stored result. Released allocations no longer block a player's next queue request. The queue's current-ticket lookup no longer reports a completed match as active.
 

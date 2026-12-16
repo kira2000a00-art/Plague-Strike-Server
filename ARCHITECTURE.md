@@ -68,7 +68,7 @@ The public player admission issuance route is `POST /v1/admission/grant`. It use
 | `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
 | `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
 
-Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment.
+Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, cancellation of still-reserved admission grants, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment. A server remains allocator-owned until a subsequent fresh heartbeat confirms zero players and no active allocations or reservations.
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
