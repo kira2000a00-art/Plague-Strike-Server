@@ -1,0 +1,305 @@
+import { randomBytes } from "node:crypto";
+import { Pool } from "pg";
+
+const adminUrl = process.env.PSZ_PRIVILEGE_TEST_ADMIN_URL?.trim();
+const rolePassword = process.env.PSZ_CI_ROLE_PASSWORD?.trim();
+if (!adminUrl || !rolePassword || !/^[a-f0-9]{48,128}$/i.test(rolePassword)) {
+  throw new Error("PSZ_PRIVILEGE_TEST_ADMIN_URL and a hex PSZ_CI_ROLE_PASSWORD are required.");
+}
+
+const groups = [
+  "psz_runtime_api",
+  "psz_runtime_matchmaking_worker",
+  "psz_runtime_provider_operation_worker",
+  "psz_runtime_provisioning_worker",
+  "psz_runtime_server_registration_worker",
+  "psz_runtime_process_bootstrap_worker",
+  "psz_runtime_maintenance",
+];
+
+const roles = [
+  {
+    login: "psz_ci_api",
+    group: "psz_runtime_api",
+    allow: {
+      accounts: ["INSERT"],
+      account_platform_identities: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      account_identity_link_challenges: ["SELECT", "INSERT", "UPDATE"],
+      account_identity_unlink_challenges: ["SELECT", "INSERT", "UPDATE"],
+      account_identity_audit_events: ["INSERT"],
+      account_sessions: ["SELECT", "INSERT", "UPDATE"],
+      account_session_tokens: ["SELECT", "INSERT", "UPDATE"],
+      account_link_rate_limit_buckets: ["SELECT", "INSERT", "UPDATE"],
+      session_rate_limit_buckets: ["SELECT", "INSERT", "UPDATE"],
+      steam_auth_rate_limit_buckets: ["SELECT", "INSERT", "UPDATE"],
+      mobile_auth_challenges: ["SELECT", "INSERT", "UPDATE"],
+      service_request_nonces: ["INSERT", "UPDATE"],
+      server_instances: ["SELECT", "INSERT", "UPDATE"],
+      match_allocations: ["SELECT", "INSERT", "UPDATE"],
+      admission_reservations: ["SELECT", "INSERT", "UPDATE"],
+      consumed_admission_grants: ["INSERT"],
+      matchmaking_tickets: ["SELECT", "INSERT", "UPDATE"],
+      matchmaking_matches: ["SELECT", "UPDATE"],
+      matchmaking_match_players: ["SELECT"],
+      matchmaking_match_results: ["SELECT", "INSERT"],
+      provider_operations: ["SELECT", "INSERT", "UPDATE"],
+      provider_operation_admin_audit: ["INSERT"],
+      provider_worker_instances: ["SELECT"],
+      provider_provisioning_operations: ["SELECT", "UPDATE"],
+      provider_provisioning_admin_audit: ["INSERT"],
+      server_process_bootstrap_operations: ["SELECT"],
+      server_registration_outbox: ["SELECT"],
+    },
+  },
+  {
+    login: "psz_ci_matchmaking",
+    group: "psz_runtime_matchmaking_worker",
+    allow: {
+      matchmaking_tickets: ["SELECT", "UPDATE"],
+      matchmaking_matches: ["SELECT", "INSERT", "UPDATE"],
+      matchmaking_match_players: ["SELECT", "INSERT"],
+      match_allocations: ["SELECT", "INSERT", "UPDATE"],
+      server_instances: ["SELECT", "UPDATE"],
+      provider_provisioning_operations: ["SELECT", "INSERT"],
+    },
+  },
+  {
+    login: "psz_ci_provider_ops",
+    group: "psz_runtime_provider_operation_worker",
+    allow: {
+      provider_operations: ["SELECT", "UPDATE"],
+      provider_worker_instances: ["INSERT", "UPDATE"],
+    },
+  },
+  {
+    login: "psz_ci_provisioning",
+    group: "psz_runtime_provisioning_worker",
+    allow: {
+      provider_provisioning_operations: ["SELECT", "UPDATE"],
+      server_registration_outbox: ["SELECT", "INSERT", "UPDATE"],
+    },
+  },
+  {
+    login: "psz_ci_registration",
+    group: "psz_runtime_server_registration_worker",
+    allow: {
+      server_registration_outbox: ["SELECT", "UPDATE"],
+      server_instances: ["SELECT", "INSERT", "UPDATE"],
+      provider_provisioning_operations: ["SELECT"],
+      provider_worker_instances: ["INSERT", "UPDATE"],
+    },
+  },
+  {
+    login: "psz_ci_bootstrap",
+    group: "psz_runtime_process_bootstrap_worker",
+    allow: {
+      server_process_bootstrap_operations: ["SELECT", "INSERT", "UPDATE"],
+      provider_provisioning_operations: ["SELECT"],
+      server_registration_outbox: ["SELECT"],
+      server_instances: ["SELECT"],
+    },
+  },
+  {
+    login: "psz_ci_maintenance",
+    group: "psz_runtime_maintenance",
+    allow: {
+      service_request_nonces: ["DELETE"],
+      steam_auth_rate_limit_buckets: ["DELETE"],
+      session_rate_limit_buckets: ["DELETE"],
+      account_link_rate_limit_buckets: ["DELETE"],
+      account_identity_link_challenges: ["DELETE"],
+      account_identity_unlink_challenges: ["DELETE"],
+      mobile_auth_challenges: ["DELETE"],
+      account_sessions: ["DELETE"],
+      server_instances: ["SELECT", "UPDATE"],
+      matchmaking_matches: ["SELECT", "UPDATE"],
+      matchmaking_match_players: ["SELECT"],
+      matchmaking_tickets: ["SELECT", "UPDATE"],
+      match_allocations: ["SELECT", "UPDATE"],
+      admission_reservations: ["SELECT", "UPDATE"],
+      expired_match_recovery_cursor: ["SELECT", "UPDATE"],
+    },
+  },
+];
+
+const privileges = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
+const admin = new Pool({ connectionString: adminUrl, max: 2, connectionTimeoutMillis: 5000 });
+
+function quoteLiteral(value) {
+  return "'" + value.replaceAll("'", "''") + "'";
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+async function expectPermissionDenied(pool, sql, label) {
+  try {
+    await pool.query(sql);
+    fail(label + " unexpectedly succeeded.");
+  } catch (error) {
+    if (error?.code !== "42501") throw error;
+  }
+}
+
+async function main() {
+  const database = new URL(adminUrl);
+  const databaseName = database.pathname.replace(/^\//, "");
+  if (!databaseName) fail("Admin URL must identify a database.");
+
+  for (const role of roles) {
+    const exists = await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role.login]);
+    if (exists.rowCount) {
+      await admin.query(
+        `ALTER ROLE ${role.login} LOGIN INHERIT PASSWORD ${quoteLiteral(rolePassword)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+    } else {
+      await admin.query(
+        `CREATE ROLE ${role.login} LOGIN INHERIT PASSWORD ${quoteLiteral(rolePassword)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+    }
+    for (const group of groups) {
+      if (group !== role.group) await admin.query(`REVOKE ${group} FROM ${role.login}`);
+    }
+    await admin.query(`GRANT ${role.group} TO ${role.login}`);
+  }
+
+  const tableResult = await admin.query(
+    "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+  );
+  const tables = tableResult.rows.map(row => row.tablename);
+  if (!tables.includes("schema_migrations") || !tables.includes("accounts")) {
+    fail("The privilege test database is not fully migrated.");
+  }
+
+  const ownerResult = await admin.query(
+    "SELECT count(*)::int AS count FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+    "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND pg_get_userbyid(c.relowner) <> 'psz_migrator'",
+  );
+  if (ownerResult.rows[0].count !== 0) {
+    fail("Not all public tables are owned by psz_migrator; the least-privilege migration path was not used.");
+  }
+
+  const migratorUrl = new URL(adminUrl);
+  migratorUrl.username = "psz_migrator";
+  migratorUrl.password = rolePassword;
+  const migrator = new Pool({ connectionString: migratorUrl.toString(), max: 1, connectionTimeoutMillis: 5000 });
+  try {
+    const identity = await migrator.query(
+      "SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole, " +
+      "has_schema_privilege(current_user, 'public', 'CREATE') AS can_create " +
+      "FROM pg_roles r WHERE r.rolname = current_user",
+    );
+    const m = identity.rows[0];
+    if (!m || m.current_user !== "psz_migrator" || m.rolsuper || m.rolcreatedb || m.rolcreaterole || !m.can_create) {
+      fail("Migration role must own the migrated schema objects, have public CREATE, and have no superuser/CREATEDB/CREATEROLE attributes.");
+    }
+    await migrator.query("CREATE TABLE public.psz_migrator_ddl_probe (id integer PRIMARY KEY)");
+    await migrator.query("DROP TABLE public.psz_migrator_ddl_probe");
+  } finally {
+    await migrator.end();
+  }
+
+  for (const role of roles) {
+    const url = new URL(adminUrl);
+    url.username = role.login;
+    url.password = rolePassword;
+    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
+    try {
+      const identity = await pool.query(
+        "SELECT current_user, current_database(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, " +
+        "has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage, " +
+        "has_schema_privilege(current_user, 'public', 'CREATE') AS schema_create, " +
+        "has_database_privilege(current_user, current_database(), 'CREATE') AS database_create " +
+        "FROM pg_roles r WHERE r.rolname = current_user",
+      );
+      const row = identity.rows[0];
+      if (!row || row.current_user !== role.login || row.rolsuper || row.rolcreatedb || row.rolcreaterole ||
+          row.rolreplication || row.rolbypassrls || !row.schema_usage || row.schema_create || row.database_create) {
+        fail(role.login + " has an unexpected role or schema privilege.");
+      }
+
+      for (const group of groups) {
+        const membership = await pool.query("SELECT pg_has_role(current_user, $1, 'MEMBER') AS member", [group]);
+        const expected = group === role.group;
+        if (membership.rows[0].member !== expected) {
+          fail(role.login + " has unexpected membership in " + group + ".");
+        }
+      }
+
+      for (const table of tables) {
+        const expected = new Set(role.allow[table] ?? []);
+        for (const privilege of privileges) {
+          const result = await pool.query(
+            "SELECT has_table_privilege(current_user, $1, $2) AS allowed",
+            [`public.${table}`, privilege],
+          );
+          const actual = result.rows[0].allowed;
+          if (actual !== expected.has(privilege)) {
+            fail(`${role.login}: ${privilege} on public.${table} expected ${expected.has(privilege)}, got ${actual}.`);
+          }
+        }
+        if (expected.has("SELECT")) {
+          await pool.query(`SELECT 1 FROM public."${table}" LIMIT 0`);
+        }
+      }
+
+      const sequences = await pool.query(
+        "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' ORDER BY sequencename",
+      );
+      for (const sequence of sequences.rows) {
+        for (const privilege of ["USAGE", "SELECT", "UPDATE"]) {
+          const result = await pool.query(
+            "SELECT has_sequence_privilege(current_user, $1, $2) AS allowed",
+            [`public.${sequence.sequencename}`, privilege],
+          );
+          if (result.rows[0].allowed) fail(role.login + " unexpectedly has " + privilege + " on sequence " + sequence.sequencename + ".");
+        }
+      }
+
+      await expectPermissionDenied(pool, "CREATE TABLE public.psz_runtime_ddl_probe (id integer)", role.login + " CREATE TABLE");
+      await expectPermissionDenied(pool, "ALTER TABLE public.accounts ADD COLUMN psz_runtime_probe integer", role.login + " ALTER TABLE");
+      await expectPermissionDenied(pool, "TRUNCATE TABLE public.accounts", role.login + " TRUNCATE");
+      await expectPermissionDenied(pool, "CREATE ROLE psz_runtime_role_probe", role.login + " CREATE ROLE");
+
+      if (role.login === "psz_ci_api") {
+        const operationId = randomBytes(16).toString("hex").replace(
+          /^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/,
+          "$1-$2-$3-$4-$5",
+        );
+        const provisionOperationId = randomBytes(16).toString("hex").replace(
+          /^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/,
+          "$1-$2-$3-$4-$5",
+        );
+        const opAudit = await pool.query(
+          "INSERT INTO provider_operation_admin_audit (operation_id, actor_principal_id, action, outcome) " +
+          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found') RETURNING audit_id",
+          [operationId],
+        );
+        const provisioningAudit = await pool.query(
+          "INSERT INTO provider_provisioning_admin_audit (operation_id, actor_principal_id, action, outcome) " +
+          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found') RETURNING audit_id",
+          [provisionOperationId],
+        );
+        if (!opAudit.rows[0]?.audit_id || !provisioningAudit.rows[0]?.audit_id) {
+          fail("API runtime role could not insert identity-backed audit rows.");
+        }
+      }
+
+      if (role.login === "psz_ci_maintenance") {
+        await pool.query("DELETE FROM public.service_request_nonces WHERE false");
+        await pool.query("UPDATE public.expired_match_recovery_cursor SET updated_at = updated_at WHERE false");
+      }
+      process.stdout.write(`PASS ${role.login}: exact table grants, no DDL/ownership/sequence access.\n`);
+    } finally {
+      await pool.end();
+    }
+  }
+}
+
+main()
+  .catch(error => {
+    process.stderr.write((error instanceof Error ? error.stack : String(error)) + "\n");
+    process.exitCode = 1;
+  })
+  .finally(async () => admin.end());
