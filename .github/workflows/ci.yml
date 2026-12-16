@@ -3,9 +3,9 @@ name: Server Directory CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, integration/stage-2-on-stage-1]
   pull_request:
-    branches: [main]
+    branches: [main, integration/stage-2-on-stage-1]
 
 permissions:
   contents: read
