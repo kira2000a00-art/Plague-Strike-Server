@@ -196,6 +196,7 @@ test(
             accountId: "capacity-account-" + index,
             matchId: "capacity-match",
             serverInstanceId: serverId,
+            serverProcessGeneration: 1,
             expiresAtSeconds: now + 120,
           }),
         ));
@@ -205,6 +206,7 @@ test(
           accountId: "capacity-account-overflow",
           matchId: "capacity-match",
           serverInstanceId: serverId,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
         assert.deepEqual(await store.createAllocation({
@@ -212,6 +214,7 @@ test(
           accountId: "capacity-account-other-match",
           matchId: "different-match",
           serverInstanceId: serverId,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
