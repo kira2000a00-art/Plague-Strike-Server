@@ -260,15 +260,23 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         match_id: string;
         server_instance_id: string;
         server_process_generation: string;
+        current_server_process_generation: string;
+        server_status: string;
+        heartbeat_fresh: boolean;
         status: string;
         active: boolean;
         expires_at_seconds: string;
       }>(
-        "SELECT account_id, match_id, server_instance_id, server_process_generation, status, " +
-        "(expires_at > clock_timestamp()) AS active, " +
-        "EXTRACT(EPOCH FROM expires_at)::bigint::text AS expires_at_seconds " +
-        "FROM match_allocations WHERE allocation_request_id = $1 FOR UPDATE",
-        [command.allocationRequestId],
+        "SELECT allocation.account_id, allocation.match_id, allocation.server_instance_id, " +
+        "allocation.server_process_generation, server.process_generation AS current_server_process_generation, " +
+        "server.status AS server_status, " +
+        "(server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh, " +
+        "allocation.status, (allocation.expires_at > clock_timestamp()) AS active, " +
+        "EXTRACT(EPOCH FROM allocation.expires_at)::bigint::text AS expires_at_seconds " +
+        "FROM match_allocations AS allocation " +
+        "JOIN server_instances AS server ON server.server_instance_id::text = allocation.server_instance_id " +
+        "WHERE allocation.allocation_request_id = $1 FOR UPDATE OF allocation, server",
+        [command.allocationRequestId, this.serverHeartbeatMaxAgeSeconds],
       );
       const prior = existingRequest.rows[0];
       if (prior) {
@@ -276,6 +284,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           prior.match_id === command.matchId &&
           prior.server_instance_id === command.serverInstanceId &&
           Number(prior.server_process_generation) === command.serverProcessGeneration &&
+          Number(prior.current_server_process_generation) === command.serverProcessGeneration &&
+          prior.server_status !== "ready" && prior.server_status !== "offline" &&
+          prior.server_status !== "unhealthy" && prior.server_status !== "terminated" &&
+          prior.heartbeat_fresh === true &&
           prior.status === "allocated" && prior.active === true &&
           prior.expires_at_seconds === String(command.expiresAtSeconds);
         await client.query("COMMIT");
