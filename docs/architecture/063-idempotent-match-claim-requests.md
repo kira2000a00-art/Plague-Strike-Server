@@ -8,11 +8,13 @@ Empty polling cycles do not create durable request rows: they claim no leases, c
 
 The PostgreSQL integration test simulates a lost application-level COMMIT acknowledgement after the database commit. It verifies recovery of the same lease token, unchanged attempt count, rejection of cross-worker reuse, and no resurrection after expiry/reclaim. This is not a raw TCP disconnect test or a database crash test.
 
-Non-empty request rows are retained as durable idempotency records. A bounded retention/cleanup policy is intentionally not introduced here because deleting a request record would permit a delayed retry to be interpreted as a new claim.
+Claim-request retention is bounded to the latest accepted non-empty request per stable worker ID. A new non-empty claim first creates its request record in the same SQL statement/transaction that assigns the new claim ID to matches, then removes superseded request rows for that worker. Migration 043 changes the match-to-request foreign key to `ON DELETE SET NULL`, so historical completed matches and older still-pending matches do not keep superseded request rows alive. Older pending matches remain recoverable by `worker_id`; restart recovery re-fences them under the next request ID.
 
-Migration 042 follows the existing migration sequence on the stacked PR #59 base.
+This bounded retention relies on the worker runtime's serialized execution contract: a worker runs one batch at a time, retries an uncertain claim using the same request ID before that batch returns, and cannot start the next logical batch until the previous call has either succeeded or failed. The session advisory lock prevents a second live process with the same worker ID. Therefore, once a newer non-empty request has been accepted, the runtime will not legitimately replay an older request ID. Direct callers must preserve this sequencing contract; this design does not provide indefinite replay protection for arbitrarily delayed external retries.
 
-The worker first locks eligible match rows with `FOR UPDATE SKIP LOCKED`. It inserts a durable claim-request record only when at least one match is selected, then writes the request ID and new lease tokens in the same transaction. Idle polling therefore performs no permanent idempotency-table writes. Durable records are still retained for non-empty batches until a separately designed bounded retry horizon can make cleanup safe.
+Migration 042 introduces claim request IDs; migration 043 bounds retained request rows.
+
+The worker first locks eligible match rows with `FOR UPDATE SKIP LOCKED`. It inserts a durable claim-request record only when at least one match is selected, then writes the request ID and new lease tokens in the same transaction. Restart recovery follows the same atomic rule: its SQL statement creates the new request row only when recovery candidates exist, before assigning the foreign key. Idle polling therefore performs no permanent idempotency-table writes.
 
 ## Worker restart fencing
 
