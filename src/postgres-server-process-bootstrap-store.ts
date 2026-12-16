@@ -157,7 +157,7 @@ export class PostgresServerProcessBootstrapStore {
     if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken)) {
       throw new TypeError("Invalid process bootstrap completion.");
     }
-    const maxAge = input.heartbeatMaxAgeSeconds ?? 60;
+    const maxAge = input.heartbeatMaxAgeSeconds ?? 30;
     if (!Number.isSafeInteger(maxAge) || maxAge < 5 || maxAge > 3600) {
       throw new TypeError("Heartbeat freshness bound is invalid.");
     }
