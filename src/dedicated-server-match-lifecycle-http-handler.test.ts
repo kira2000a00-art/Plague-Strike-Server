@@ -58,6 +58,23 @@ test("match lifecycle endpoint rejects missing credentials, browser origins and 
   assert.equal((await handler(request("{"))).status, 400);
 });
 
+test("authenticated Dedicated Server can submit a bounded match outcome", async () => {
+  const { handler, request, received } = setup({
+    result: { status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false },
+  });
+  const completion = {
+    matchId, event: "completed", outcome: "team_0_win", processGeneration: 3, sequence: 8,
+  };
+  const response = await handler(request(completion));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    status: "completed", matchId, outcome: "team_0_win", idempotent: false,
+  });
+  assert.deepEqual(received, [[token, processCredential, completion]]);
+  assert.equal((await handler(request({ ...completion, outcome: "client_claimed_win" }))).status, 400);
+  assert.equal((await handler(request({ ...completion, extra: "not allowed" }))).status, 400);
+});
+
 test("match lifecycle maps stale process, invalid match state and storage outage", async () => {
   const stale = setup({ result: { status: "stale_process" } });
   assert.equal((await stale.handler(stale.request())).status, 409);

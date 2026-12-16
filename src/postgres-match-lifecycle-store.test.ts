@@ -30,6 +30,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "028_matchmaking_tickets.sql",
       "029_matchmaking_match_formation.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
+      "031_trusted_match_completion_and_allocation_release.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -141,6 +142,51 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       matchId, event: "renew", processGeneration: 2, sequence: 2,
     });
     assert.deepEqual(stale, { status: "stale_process" });
+
+    const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+    });
+    assert.deepEqual(completed, {
+      status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false,
+    });
+
+    const completedState = await pool.query<{ status: string; completed_at: Date; lease_expires_at: Date | null }>(
+      "SELECT status, completed_at, lease_expires_at FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(completedState.rows[0]?.status, "completed");
+    assert.ok(completedState.rows[0]?.completed_at instanceof Date);
+    assert.equal(completedState.rows[0]?.lease_expires_at, null);
+
+    const releasedAllocations = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1 AND status = 'released'",
+      [matchId],
+    );
+    assert.equal(releasedAllocations.rows[0]?.count, 10);
+
+    const persistedResult = await pool.query<{ outcome: string; lifecycle_sequence: string }>(
+      "SELECT outcome, lifecycle_sequence FROM matchmaking_match_results WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.deepEqual(persistedResult.rows[0], { outcome: "team_0_win", lifecycle_sequence: "2" });
+
+    const reusableServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    assert.equal(reusableServer.rows[0]?.status, "ready");
+
+    const completionRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+    });
+    assert.deepEqual(completionRetry, {
+      status: "accepted", event: "completed", outcome: "team_0_win", idempotent: true,
+    });
+
+    const conflictingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "completed", outcome: "team_1_win", processGeneration: 1, sequence: 2,
+    });
+    assert.deepEqual(conflictingCompletion, { status: "match_conflict" });
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

@@ -58,4 +58,4 @@
 
 ## Immediate next task
 
-Complete the minimum match lifecycle around the newly implemented Mutation Wars 5v5 formation and allocation path: trusted server/player connection readiness, match start/end state, result persistence, disconnect/reconnect behavior, and safe cleanup/release of allocations. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
+Continue the minimum match lifecycle around the Mutation Wars 5v5 formation/allocation path: connect the real Dedicated Server heartbeat/lease watchdog, then define and test disconnect/reconnect and crash-recovery behavior. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
