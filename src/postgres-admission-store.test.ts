@@ -180,6 +180,76 @@ test(
         assert.equal(rejectedRows.rows[0]?.count, 0);
       });
 
+      await t.test("reservation issuance is recoverable when COMMIT succeeds but its acknowledgement is lost", async () => {
+        await pool.query(
+          "UPDATE server_instances SET status = 'allocated', last_heartbeat_at = clock_timestamp() WHERE server_instance_id = $1",
+          [reservationServerId],
+        );
+        const command = {
+          reservationId: "reservation-commit-ack-loss",
+          allocationRequestId: "allocator-request-commit-ack-loss",
+          accountId: "psz-account-commit-ack-loss",
+          matchId: "match-commit-ack-loss",
+          serverInstanceId: reservationServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+        };
+        const fingerprint = "9".repeat(64);
+        const grantToken = "protected-grant-commit-ack-loss";
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
+
+        let loseCommitAcknowledgement = true;
+        const wrappedPool = {
+          connect: async () => {
+            const client = await pool.connect();
+            return new Proxy(client, {
+              get(target, property) {
+                if (property === "query") {
+                  return async (...args: unknown[]) => {
+                    const result = await target.query(args[0] as never, args[1] as never);
+                    if (args[0] === "COMMIT" && loseCommitAcknowledgement) {
+                      loseCommitAcknowledgement = false;
+                      throw new Error("simulated lost COMMIT acknowledgement after server commit");
+                    }
+                    return result;
+                  };
+                }
+                if (property === "release") return target.release.bind(target);
+                const value = Reflect.get(target, property, target);
+                return typeof value === "function" ? value.bind(target) : value;
+              },
+            });
+          },
+        } as unknown as Pool;
+
+        const uncertainStore = new PostgresAdmissionStore(wrappedPool);
+        await assert.rejects(
+          uncertainStore.createOrGetReservation(command, fingerprint, grantToken),
+          /simulated lost COMMIT acknowledgement/,
+        );
+
+        const persisted = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(persisted.rows[0]?.count, 1);
+
+        const retry = await store.createOrGetReservation({
+          ...command,
+          reservationId: "reservation-commit-ack-loss-retry",
+        }, fingerprint, "different-retry-token");
+        assert.equal(retry.status, "reused");
+        if (retry.status === "reused") {
+          assert.equal(retry.reservationId, command.reservationId);
+          assert.equal(retry.protectedGrantToken, grantToken);
+        }
+        const count = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(count.rows[0]?.count, 1);
+      });
+
       await t.test("reservation expiry cannot exceed its allocation or already be in the past", async () => {
         const command = {
           reservationId: "reservation-expiry-bound",
