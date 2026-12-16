@@ -84,9 +84,39 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
 });
 
 
+test("capacity planner rejects unsafe provisioning rate-limit configuration", () => {
+  const base = {
+    region: "europe" as const,
+    buildId: "psz-capacity-rate-config-test",
+    spec: {
+      region: "europe" as const,
+      buildId: "psz-capacity-rate-config-test",
+      gamePort: 27015,
+      maxPlayers: 10,
+      machineType: "trusted-small",
+      imageId: "trusted-psz-image",
+    },
+    maxServersGlobal: 100,
+    maxServersPerRegion: 10,
+    maxProvisioningIntentsPerMinuteGlobal: 6,
+    maxProvisioningIntentsPerMinuteRegion: 3,
+    heartbeatMaxAgeSeconds: 30,
+  };
+  assert.doesNotThrow(() => new PostgresCapacityPlanner({} as Pool, base));
+  assert.throws(() => new PostgresCapacityPlanner({} as Pool, {
+    ...base, maxProvisioningIntentsPerMinuteGlobal: 0,
+  }), /configuration is invalid/);
+  assert.throws(() => new PostgresCapacityPlanner({} as Pool, {
+    ...base, maxProvisioningIntentsPerMinuteGlobal: 61,
+  }), /configuration is invalid/);
+  assert.throws(() => new PostgresCapacityPlanner({} as Pool, {
+    ...base, maxProvisioningIntentsPerMinuteRegion: 7,
+  }), /configuration is invalid/);
+});
+
 test("capacity planner enforces global and regional rolling provisioning intent limits", {
   skip: !databaseUrl,
-}, async t => {
+}, async () => {
   const pool = new Pool({ connectionString: databaseUrl, max: 8 });
   const suffix = randomUUID().replace(/-/g, "").slice(0, 16);
   const scenarios = [
