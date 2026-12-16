@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
   ),
   CONSTRAINT provider_provisioning_metadata_consistency CHECK (
     (provider_server_id IS NULL AND provider_metadata IS NULL)
-    OR (provider_server_id IS NOT NULL AND provider_metadata->>'psz_operation_id' = operation_id::text
+    OR (provider_server_id IS NOT NULL AND provider_metadata IS NOT NULL
+      AND provider_metadata->>'psz_operation_id' = operation_id::text
       AND provider_metadata->>'psz_managed_by' = 'plague-strike')
   ),
   CONSTRAINT provider_provisioning_phase_consistency CHECK (
