@@ -157,7 +157,16 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       providerServerId: "stale-provider-resource",
       providerMetadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
     }), false);
+    await provider.createServer({
+      idempotencyKey: operationId, operationId, spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
     provider.duplicateLookupResults = true;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
     const result = await processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
     });
