@@ -9,7 +9,7 @@
 - Steam account linking is implemented and composed; EOS linking is not enabled in the runtime.
 - Admission-grant signing, reservation storage/redemption primitives, match-allocation storage and Dedicated Server registry modules exist, but are not all composed into public/private HTTP routes or a running orchestration service.
 - 14 SQL migrations exist.
-- CI checks TypeScript, builds, runs tests against PostgreSQL 16, and verifies database backup/restore.
+- CI checks TypeScript, builds, runs tests against PostgreSQL 19, and verifies database backup/restore.
 - There is no production deployment, hosting-provider integration, live Dedicated Server, UE build, or end-to-end match test established by this repository.
 
 ## Implementation order

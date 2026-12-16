@@ -58,12 +58,12 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Database and operations
 
-- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql, migrations/024_idempotent_server_registration.sql and migrations/025_server_registration_outbox.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql and migrations/024_idempotent_server_registration.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
-- The orchestrator-side encrypted registration queue and retry worker are implemented in code, but no production DB, provider credentials, hosting account, scheduler, alerting or UE dedicated-server process is configured.
+- No production DB, provider credentials, hosting account, scheduler, alerting or UE dedicated-server process is configured.
 
 ## Validation status
 
-PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 16 service only; it will not prove production deployment or Unreal integration.
+PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 19 service only; it will not prove production deployment or Unreal integration.

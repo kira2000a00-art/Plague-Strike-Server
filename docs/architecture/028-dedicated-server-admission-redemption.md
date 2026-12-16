@@ -97,7 +97,7 @@ The automated tests cover:
 - PostgreSQL generation comparison during consumption;
 - atomic one-time grant redemption and PostgreSQL backup/restore.
 
-CI against disposable PostgreSQL 16 does not prove production secret delivery, TLS/network deployment, a real Dedicated Server process, or Unreal Engine integration.
+CI against disposable PostgreSQL 19 does not prove production secret delivery, TLS/network deployment, a real Dedicated Server process, or Unreal Engine integration.
 
 ## Remaining work
 
