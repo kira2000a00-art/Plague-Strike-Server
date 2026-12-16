@@ -28,7 +28,7 @@ sources is rejected.
 The unit expects root-managed files:
 
 - `/etc/plague-strike/credentials/provisioning-worker/DATABASE_URL`
-- `/etc/plague-strike/credentials/provisioning-worker/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64`
+- `/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64`
 
 Keep the credential directory inaccessible to the service account directly;
 systemd stages the credentials into its private credential directory for the
