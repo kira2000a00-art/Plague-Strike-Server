@@ -113,7 +113,7 @@ test("orchestrator registers a provider-created server and receives its heartbea
   assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
 });
 
-test("orchestrator sweep and lifecycle transitions require exact permissions and empty command bodies", async () => {
+test("orchestrator sweep and lifecycle transitions require exact permissions and validated command bodies", async () => {
   const { handler, request, calls } = setup();
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
@@ -137,6 +137,32 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
+});
+
+test("orchestrator reports safe conflicts for active-server credential rotation", async () => {
+  const base = setup();
+  const handler = createDedicatedServerControlHttpHandler({
+    authenticator: base.authenticator,
+    registry: {
+      async provision() { throw new Error("not used"); },
+      async markStale() { return 0; },
+      async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential() { return "busy" as const; },
+      async markTerminated() { return "still_in_use" as const; },
+    },
+    operations: {
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+      async retryDeadLetter() { return "not_found" as const; },
+    },
+    staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
+  });
+  const response = await handler(base.request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    expectedProcessGeneration: 2,
+    admissionCredential: "pszproc_" + "D".repeat(43),
+  }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "SERVER_PROCESS_MUST_BE_INACTIVE" });
 });
 
 test("orchestrator can inspect provider operation backlog and lease health", async () => {
