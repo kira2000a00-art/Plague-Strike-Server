@@ -115,6 +115,19 @@ export class PostgresMatchmakingMatchStore {
     try {
       await client.query("BEGIN");
       open = true;
+      const expired = await client.query<{ match_id: string }>(
+        "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
+        "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+        "WHERE status = 'allocation_pending' AND allocation_expires_at <= clock_timestamp() " +
+        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) RETURNING match_id",
+      );
+      if (expired.rows.length > 0) {
+        await client.query(
+          "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+          "WHERE match_id = ANY($1::text[]) AND status = 'matched'",
+          [expired.rows.map(row => row.match_id)],
+        );
+      }
       const claimed = await client.query<{
         match_id: string; region: MatchmakingRegion; build_id: string;
         allocation_expires_at: Date; attempts: number; lease_token: string;
