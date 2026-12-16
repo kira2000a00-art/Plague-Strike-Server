@@ -101,8 +101,23 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
 
     assert.equal(await recovery.inspectExpired(), 1);
-    const recovered = await recovery.recoverExpired(10);
+    // Race the trusted server's completion request against expired-lease recovery.
+    // Both paths must serialize on the same per-match advisory lock. Since the lease
+    // is already expired, completion must not create a result; recovery must reconcile
+    // the match exactly once regardless of which contender acquires the lock first.
+    const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
+    const [recovered, completionDuringRecovery] = await Promise.all([
+      recovery.recoverExpired(10),
+      lifecycle.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+      }),
+    ]);
     assert.deepEqual(recovered, { examined: 1, recovered: 1, skipped: 0, inconsistent: 0 });
+    assert.ok(
+      completionDuringRecovery.status === "match_conflict" ||
+      completionDuringRecovery.status === "server_not_ready",
+      "an expired match must not accept a completion event during recovery",
+    );
 
     const match = await pool.query<{
       status: string; server_instance_id: string | null; allocated_at: Date | null;
