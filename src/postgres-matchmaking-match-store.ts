@@ -112,8 +112,8 @@ export class PostgresMatchmakingMatchStore {
     }
   }
 
-  async claimPendingMatches(input: { workerId: string; limit: number; leaseSeconds: number }): Promise<ClaimedMatchmakingMatch[]> {
-    if (!UUID.test(input.workerId) || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100 ||
+  async claimPendingMatches(input: { workerId: string; claimRequestId: string; limit: number; leaseSeconds: number }): Promise<ClaimedMatchmakingMatch[]> {
+    if (!UUID.test(input.workerId) || !UUID.test(input.claimRequestId) || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100 ||
         !Number.isSafeInteger(input.leaseSeconds) || input.leaseSeconds < 10 || input.leaseSeconds > 900) {
       throw new TypeError("Invalid matchmaking worker claim.");
     }
@@ -123,6 +123,43 @@ export class PostgresMatchmakingMatchStore {
     try {
       open = true;
       await client.query("BEGIN");
+      // Serialize retries of one logical claim request. A committed request is
+      // immutable: retries may recover its still-live leases, but never claim
+      // additional matches or increment attempts again.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match-request:" + input.claimRequestId],
+      );
+      const requestInsert = await client.query(
+        "INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) " +
+        "VALUES ($1::uuid, $2::uuid) ON CONFLICT (claim_request_id) DO NOTHING",
+        [input.claimRequestId, input.workerId],
+      );
+      if (requestInsert.rowCount !== 1) {
+        const priorRequest = await client.query<{ worker_id: string }>(
+          "SELECT worker_id FROM matchmaking_match_claim_requests WHERE claim_request_id = $1::uuid",
+          [input.claimRequestId],
+        );
+        if (priorRequest.rows[0]?.worker_id !== input.workerId) {
+          throw new Error("Match claim request ID is already owned by another worker.");
+        }
+        const priorClaims = await client.query<{
+          match_id: string; region: MatchmakingRegion; build_id: string;
+          allocation_expires_at: Date; attempts: number; lease_token: string;
+        }>(
+          "SELECT match_id, region, build_id, allocation_expires_at, attempts, lease_token " +
+          "FROM matchmaking_matches WHERE claim_request_id = $1::uuid AND worker_id = $2::uuid " +
+          "AND status = 'allocation_pending' AND lease_token IS NOT NULL " +
+          "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp() " +
+          "ORDER BY created_at, match_id",
+          [input.claimRequestId, input.workerId],
+        );
+        const recovered = await this.loadClaimedMatches(client, priorClaims.rows);
+        await client.query("COMMIT");
+        open = false;
+        return recovered;
+      }
+
       const expired = await client.query<{ match_id: string }>(
         "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
         "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
@@ -147,36 +184,12 @@ export class PostgresMatchmakingMatchStore {
         " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
         ") UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
         " locked_until = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
-        " attempts = target.attempts + 1, updated_at = clock_timestamp() " +
+        " claim_request_id = $4::uuid, attempts = target.attempts + 1, updated_at = clock_timestamp() " +
         "FROM candidates WHERE target.match_id = candidates.match_id " +
         "RETURNING target.match_id, target.region, target.build_id, target.allocation_expires_at, target.attempts, target.lease_token",
-        [input.limit, input.workerId, input.leaseSeconds],
+        [input.limit, input.workerId, input.leaseSeconds, input.claimRequestId],
       );
-      const matches: ClaimedMatchmakingMatch[] = [];
-      for (const row of claimed.rows) {
-        const players = await client.query<{
-          account_id: string; allocation_request_id: string; team: 0 | 1; team_slot: number;
-        }>(
-          "SELECT account_id, allocation_request_id, team, team_slot FROM matchmaking_match_players " +
-          "WHERE match_id = $1::uuid ORDER BY team, team_slot",
-          [row.match_id],
-        );
-        if (players.rows.length !== 10) throw new Error("Formed match roster must contain exactly ten players.");
-        matches.push({
-          matchId: row.match_id,
-          region: row.region,
-          buildId: row.build_id,
-          allocationExpiresAtSeconds: Math.floor(new Date(row.allocation_expires_at).getTime() / 1000),
-          attempt: row.attempts,
-          leaseToken: row.lease_token,
-          players: players.rows.map(player => ({
-            accountId: player.account_id,
-            allocationRequestId: player.allocation_request_id,
-            team: player.team,
-            teamSlot: player.team_slot,
-          })),
-        });
-      }
+      const matches = await this.loadClaimedMatches(client, claimed.rows);
       await client.query("COMMIT");
       open = false;
       return matches;
@@ -192,6 +205,41 @@ export class PostgresMatchmakingMatchStore {
     } finally {
       client.release(releaseError);
     }
+  }
+
+  private async loadClaimedMatches(
+    client: PoolClient,
+    rows: Array<{
+      match_id: string; region: MatchmakingRegion; build_id: string;
+      allocation_expires_at: Date; attempts: number; lease_token: string;
+    }>,
+  ): Promise<ClaimedMatchmakingMatch[]> {
+    const matches: ClaimedMatchmakingMatch[] = [];
+    for (const row of rows) {
+      const players = await client.query<{
+        account_id: string; allocation_request_id: string; team: 0 | 1; team_slot: number;
+      }>(
+        "SELECT account_id, allocation_request_id, team, team_slot FROM matchmaking_match_players " +
+        "WHERE match_id = $1::uuid ORDER BY team, team_slot",
+        [row.match_id],
+      );
+      if (players.rows.length !== 10) throw new Error("Formed match roster must contain exactly ten players.");
+      matches.push({
+        matchId: row.match_id,
+        region: row.region,
+        buildId: row.build_id,
+        allocationExpiresAtSeconds: Math.floor(new Date(row.allocation_expires_at).getTime() / 1000),
+        attempt: row.attempts,
+        leaseToken: row.lease_token,
+        players: players.rows.map(player => ({
+          accountId: player.account_id,
+          allocationRequestId: player.allocation_request_id,
+          team: player.team,
+          teamSlot: player.team_slot,
+        })),
+      });
+    }
+    return matches;
   }
 
   async completeAllocation(matchId: string, leaseToken: string, serverInstanceId: string): Promise<boolean> {
