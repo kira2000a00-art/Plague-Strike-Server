@@ -165,11 +165,11 @@ function fail(message) {
   throw new Error(message);
 }
 
-function createRolePool(login) {
+function createRolePool(login, max = 1) {
   const url = new URL(adminUrl);
   url.username = login;
   url.password = rolePassword;
-  return new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
+  return new Pool({ connectionString: url.toString(), max, connectionTimeoutMillis: 5000 });
 }
 
 async function expectPermissionDenied(pool, sql, label) {
@@ -626,7 +626,7 @@ async function main() {
 
         // Exercise reservation creation and one-time grant redemption through
         // the restricted API role, against the real allocation created above.
-        const apiPool = createRolePool("psz_ci_api");
+        const apiPool = createRolePool("psz_ci_api", 2);
         try {
           const api = new PostgresAdmissionStore(apiPool);
           const player = match.players[0];
@@ -667,10 +667,14 @@ async function main() {
             grantExpiresAtSeconds: expiresAtSeconds,
             nowSeconds: Math.floor(Date.now() / 1000),
           };
-          const consumed = await api.consumeGrant(consumeCommand);
-          if (consumed.status !== "consumed") fail("API role could not atomically consume an admission grant.");
-          const replay = await api.consumeGrant(consumeCommand);
-          if (replay.status !== "already_consumed") fail("API role did not reject a replayed admission grant.");
+          const redemptions = await Promise.all([
+            api.consumeGrant(consumeCommand),
+            api.consumeGrant(consumeCommand),
+          ]);
+          const redemptionStatuses = redemptions.map(result => result.status).sort();
+          if (redemptionStatuses[0] !== "already_consumed" || redemptionStatuses[1] !== "consumed") {
+            fail("Concurrent admission redemption did not produce exactly one consume and one replay rejection.");
+          }
 
           if (!lifecycleHeartbeatToken || !lifecycleProcessCredential) {
             fail("Match lifecycle server credentials were not captured.");
