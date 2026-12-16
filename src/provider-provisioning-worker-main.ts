@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { assertTrustedProviderAdapterPath } from "./trusted-provider-adapter-path.js";
+import { resolveTrustedProviderAdapterPath } from "./trusted-provider-adapter-path.js";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
@@ -37,7 +37,7 @@ function encryptionKey(value: string): Uint8Array {
 }
 
 async function loadProvider(modulePath: string, signal: AbortSignal): Promise<DedicatedServerProvisioningProvider> {
-  const trustedPath = await assertTrustedProviderAdapterPath(modulePath);
+  const trustedPath = await resolveTrustedProviderAdapterPath(modulePath);
   const loaded = await import(pathToFileURL(trustedPath).href) as AdapterModule;
   if (typeof loaded.createDedicatedServerProvisioningProvider !== "function") {
     throw new Error("Trusted adapter module must export createDedicatedServerProvisioningProvider().");
