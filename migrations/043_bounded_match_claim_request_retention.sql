@@ -30,3 +30,7 @@ ALTER TABLE matchmaking_matches
   FOREIGN KEY (claim_request_id)
   REFERENCES matchmaking_match_claim_requests(claim_request_id)
   ON DELETE SET NULL;
+
+-- Supports per-worker compaction without scanning the complete request history.
+CREATE INDEX IF NOT EXISTS matchmaking_match_claim_requests_worker_idx
+  ON matchmaking_match_claim_requests (worker_id, claim_request_id);
