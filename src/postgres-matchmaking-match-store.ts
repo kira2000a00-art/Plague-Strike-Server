@@ -50,14 +50,38 @@ export class PostgresMatchmakingMatchStore {
       );
       let formed = 0;
       for (const group of groups.rows) {
-        const tickets = await client.query<{
+        // Discover candidate accounts without row locks, then acquire the same
+        // account-scoped advisory locks used by enqueue() and cancel(). This
+        // prevents a player from being re-queued while their ticket is moving
+        // from waiting into a formed match.
+        const candidates = await client.query<{
           ticket_id: string; account_id: string;
         }>(
           "SELECT ticket_id, account_id FROM matchmaking_tickets " +
           "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
-          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id " +
-          "LIMIT 10 FOR UPDATE SKIP LOCKED",
+          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
           [group.region, group.build_id],
+        );
+        if (candidates.rows.length !== 10 ||
+            new Set(candidates.rows.map(row => row.account_id)).size !== 10) continue;
+
+        const accountIds = candidates.rows.map(row => row.account_id).sort();
+        for (const accountId of accountIds) {
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            ["matchmaking-account:" + accountId],
+          );
+        }
+
+        const ticketIds = candidates.rows.map(row => row.ticket_id);
+        const tickets = await client.query<{
+          ticket_id: string; account_id: string;
+        }>(
+          "SELECT ticket_id, account_id FROM matchmaking_tickets " +
+          "WHERE ticket_id = ANY($1::uuid[]) AND status = 'waiting' AND playlist = 'mutation-wars' " +
+          "AND region = $2 AND build_id = $3 AND expires_at > clock_timestamp() " +
+          "ORDER BY created_at, ticket_id FOR UPDATE",
+          [ticketIds, group.region, group.build_id],
         );
         if (tickets.rows.length !== 10 || new Set(tickets.rows.map(row => row.account_id)).size !== 10) continue;
 
