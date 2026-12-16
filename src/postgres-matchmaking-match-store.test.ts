@@ -109,7 +109,27 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
       );
+      let loseCompletionAcknowledgement = true;
+      const faultPool = {
+        query: async (queryText: string, values?: (string | number)[]) => {
+          const result = await pool.query(queryText, values);
+          if (queryText.startsWith("UPDATE matchmaking_matches SET status = 'allocated'") &&
+              result.rowCount === 1 && loseCompletionAcknowledgement) {
+            loseCompletionAcknowledgement = false;
+            throw new Error("simulated lost match completion acknowledgement");
+          }
+          return result;
+        },
+      } as unknown as Pool;
+      const faultStore = new PostgresMatchmakingMatchStore(faultPool);
+      await assert.rejects(
+        faultStore.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        /simulated lost match completion acknowledgement/,
+      );
+      // Retry recovers the committed result; a different server is never accepted.
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, randomUUID()), false);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
         [claimed.matchId],
