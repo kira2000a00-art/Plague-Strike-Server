@@ -18,7 +18,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql",
+        "030_trusted_match_lifecycle_start_and_lease.sql", "033_idempotent_match_allocation_failure_outcomes.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
@@ -88,10 +88,39 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(claimed.players.length, 10);
       assert.ok(claimed.allocationExpiresAtSeconds > Math.floor(Date.now() / 1000));
 
-      assert.equal(await matches.failAllocation({
+      let loseFailureCommitAcknowledgement = true;
+      const failureFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && loseFailureCommitAcknowledgement) {
+                loseFailureCommitAcknowledgement = false;
+                throw new Error("simulated lost failure COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const failureFaultStore = new PostgresMatchmakingMatchStore(failureFaultPool);
+      const retryableFailure = {
         matchId: claimed.matchId, leaseToken: claimed.leaseToken,
         retryable: true, maxAttempts: 12, retryDelaySeconds: 5, errorCode: "no_server_capacity",
-      }), "retry_scheduled");
+      };
+      await assert.rejects(
+        failureFaultStore.failAllocation(retryableFailure),
+        /simulated lost failure COMMIT acknowledgement/,
+      );
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
+      const failureRecordCount = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+        [claimed.matchId],
+      );
+      assert.equal(failureRecordCount.rows[0]?.count, "1");
 
       await pool.query(
         "UPDATE matchmaking_matches SET available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
