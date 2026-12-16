@@ -285,7 +285,7 @@ test("lease expiry during provider create preserves uncertainty and next worker 
       "UPDATE provider_provisioning_operations SET status = 'dead_letter' WHERE operation_id = $1",
       [operationId],
     );
-    for (let index = 0; index < 10; index += 1) {
+    for (let index = 0; index < 20; index += 1) {
       const ticketId = randomUUID();
       capacityTicketIds.push(ticketId);
       await pool.query(
