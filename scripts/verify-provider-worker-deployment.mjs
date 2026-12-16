@@ -150,10 +150,10 @@ for (const [expression, message] of [
   [/attempting rollback/i, "API release switch must attempt rollback after readiness failure"],
   [/^RELEASE_ID="\$1"$/m, "API release switch must consume a validated release identifier"],
   [/dist\/server\.js/m, "API release switch must validate the compiled API entry point"],
-  [/package-lock\\.json/m, "API release switch must require the lockfile in each release"],
-  [/node_modules\\/pg/m, "API release switch must require the PostgreSQL runtime dependency"],
+  [/package-lock\.json/m, "API release switch must require the lockfile in each release"],
+  [/node_modules\/pg/m, "API release switch must require the PostgreSQL runtime dependency"],
   [/migrations/m, "API release switch must require migration files in each release"],
-  [/find "\\$RELEASE_DIR" -type l -print -quit/, "API release switch must reject symlinks in release trees"],
+  [/find.*-type l -print -quit/, "API release switch must reject symlinks in release trees"],
 ]) requireLine(apiReleaseSwitch, expression, message);
 forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
 forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
