@@ -115,31 +115,41 @@ export class PostgresMatchmakingMatchStore {
   async acquireWorkerLock(workerId: string): Promise<() => Promise<void>> {
     if (!UUID.test(workerId)) throw new TypeError("Invalid matchmaking worker ID.");
     const client = await this.pool.connect();
+    let result: { rows: Array<{ acquired: boolean }> };
     try {
-      const result = await client.query<{ acquired: boolean }>(
+      result = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
         ["matchmaking-worker-owner:" + workerId],
       );
-      if (result.rows[0]?.acquired !== true) {
-        throw new Error("A matchmaking worker with this stable ID is already running.");
-      }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        try {
-          await client.query(
-            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-            ["matchmaking-worker-owner:" + workerId],
-          );
-        } finally {
-          client.release();
-        }
-      };
     } catch (error) {
-      client.release();
+      // The lock may have been acquired even if its acknowledgement was lost.
+      // Destroy this session so PostgreSQL releases any uncertain session lock.
+      client.release(error instanceof Error ? error : new Error("Worker lock acquisition outcome is uncertain."));
       throw error;
     }
+    if (result.rows[0]?.acquired !== true) {
+      client.release();
+      throw new Error("A matchmaking worker with this stable ID is already running.");
+    }
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        const unlock = await client.query<{ unlocked: boolean }>(
+          "SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked",
+          ["matchmaking-worker-owner:" + workerId],
+        );
+        if (unlock.rows[0]?.unlocked !== true) {
+          throw new Error("Matchmaking worker advisory lock was not held at shutdown.");
+        }
+      } catch (error) {
+        // Never return a session to the pool if it may still own the lock.
+        client.release(error instanceof Error ? error : new Error("Worker lock release outcome is uncertain."));
+        throw error;
+      }
+      client.release();
+    };
   }
 
   async claimPendingMatches(input: { workerId: string; claimRequestId: string; limit: number; leaseSeconds: number }): Promise<ClaimedMatchmakingMatch[]> {
