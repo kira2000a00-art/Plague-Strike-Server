@@ -123,7 +123,7 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const record = value as Record<string, unknown>;
-        if (Object.keys(record).join(",") !== "requestId" ||
+        if (Object.keys(record).sort().join(",") !== "requestId" ||
             typeof record.requestId !== "string" || !REQUEST.test(record.requestId)) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
