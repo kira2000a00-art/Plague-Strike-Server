@@ -97,15 +97,30 @@ for (const [expression, message] of [
 ]) requireLine(apiUnit, expression, message);
 
 for (const [expression, message] of [
-  [/^DATABASE_URL=postgresql:\/\/psz_api:REPLACE_WITH_SECRET@DB_HOST:5432\/psz$/m, "API example must contain a placeholder PostgreSQL URL"],
-  [/^DATABASE_SSL=true$/m, "API example must keep PostgreSQL TLS enabled"],
   [/^HOST=127\.0\.0\.1$/m, "API example must bind to loopback by default"],
+  [/^PORT=8080$/m, "API example must use the documented local listener port"],
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
-  [/^STEAM_PUBLISHER_API_KEY=REPLACE_WITH_BACKEND_ONLY_STEAM_PUBLISHER_KEY$/m, "API example must keep the Steam key as a placeholder"],
-  [/^MATCHMAKER_SERVICE_SECRET=REPLACE_WITH_RANDOM_SECRET$/m, "API example must keep service credentials as placeholders"],
-  [/^ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64=REPLACE_WITH_BASE64_32_BYTE_KEY$/m, "API example must keep the encryption key as a placeholder"],
+  [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
 ]) requireLine(apiEnv, expression, message);
+
+for (const name of [
+  "DATABASE_URL",
+  "STEAM_PUBLISHER_API_KEY",
+  "SESSION_BINDING_PEPPER",
+  "CSRF_SECRET",
+  "STEAM_RATE_LIMIT_PEPPER",
+  "SESSION_RATE_LIMIT_PEPPER",
+  "ACCOUNT_LINK_RATE_LIMIT_PEPPER",
+  "ADMISSION_GRANT_PRIVATE_KEY_PEM",
+  "ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64",
+  "MATCHMAKER_SERVICE_SECRET",
+]) {
+  requireLine(apiUnit, new RegExp("^LoadCredential=" + name + ":/etc/plague-strike/credentials/" + name + "$", "m"),
+    "API unit must load " + name + " through systemd credentials");
+  forbidLine(apiEnv, new RegExp("^" + name + "=", "m"),
+    "API environment example must not place " + name + " in process environment");
+}
 
 forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable PostgreSQL TLS");
 forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
