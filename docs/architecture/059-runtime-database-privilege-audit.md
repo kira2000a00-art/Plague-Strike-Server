@@ -126,7 +126,7 @@ The maintenance role has table-level `UPDATE` on the eight cleanup tables even t
 
 ## Runtime login roles and systemd credential binding
 
-The SQL file creates capability/group roles only; production login identities and passwords must be provisioned separately. Create one LOGIN role per process, with a unique secret generated and stored by the deployment secret manager. Example for the API (repeat the same pattern for each mapping below):
+The SQL policy also revokes existing `PUBLIC` access to objects in `public` and clears default grants for future tables, sequences, and functions created by `psz_migrator`. CI creates new migration-owned probe objects after applying the policy and verifies that runtime logins receive no inherited table, sequence, or function privileges. The SQL file creates capability/group roles only; production login identities and passwords must be provisioned separately. Create one LOGIN role per process, with a unique secret generated and stored by the deployment secret manager. Example for the API (repeat the same pattern for each mapping below):
 
 ```sql
 CREATE ROLE psz_api_login
