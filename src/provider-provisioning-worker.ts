@@ -27,16 +27,19 @@ async function processOne(input: {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
-      let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
-      if (!resource) {
-        resource = await provider.createServer({
+      const lookup = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
+      if (lookup.status === "indeterminate") {
+        throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
+      }
+      const resource = lookup.status === "found"
+        ? lookup.resource
+        : await provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
           spec: operation.spec,
           metadata,
           signal,
         });
-      }
       const inspected = await provider.inspectServer(resource.providerServerId, signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
