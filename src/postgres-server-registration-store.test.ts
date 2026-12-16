@@ -4,6 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { runMigrations } from "./migration-runner.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -82,15 +83,20 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const recovered = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 });
     assert.equal(recovered.length, 1);
     assert.equal(recovered[0]?.registrationRequestId, registrationRequestId);
-    const serverInstanceId = randomUUID();
-    assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, serverInstanceId), true);
-    assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, serverInstanceId), false);
+    const registry = new PostgresDedicatedServerRegistry(pool);
+    const provisioned = await registry.provision({
+      ...recovered[0]!,
+    });
+    if (typeof provisioned === "string") throw new Error("Unexpected server registration conflict.");
+    assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), true);
+    assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
     assert.equal(summary.pending, 0);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
+      await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [providerServerId]).catch(() => undefined);
     }
     await pool.end();
   }
