@@ -62,3 +62,49 @@ test("failAllocation releases a normally rolled-back client without destroying i
   assert.deepEqual(h.calls, ["BEGIN", "SELECT", "ROLLBACK"]);
   assert.equal(h.releasedWith(), undefined);
 });
+
+const completionCommand = {
+  matchId: "11111111-1111-4111-8111-111111111111",
+  leaseToken: "22222222-2222-4222-8222-222222222222",
+  serverInstanceId: "33333333-3333-4333-8333-333333333333",
+};
+
+test("completeAllocation rolls back when BEGIN acknowledgement is uncertain", async () => {
+  const beginError = new Error("BEGIN acknowledgement lost");
+  const h = fakePool({ beginError });
+  await assert.rejects(
+    h.store.completeAllocation(
+      completionCommand.matchId, completionCommand.leaseToken, completionCommand.serverInstanceId,
+    ),
+    error => error === beginError,
+  );
+  assert.deepEqual(h.calls, ["BEGIN", "ROLLBACK"]);
+  assert.equal(h.releasedWith(), undefined);
+});
+
+test("completeAllocation destroys the client when rollback fails and preserves the original error", async () => {
+  const operationError = new Error("completion advisory lock query failed");
+  const rollbackError = new Error("rollback failed");
+  const h = fakePool({ selectError: operationError, rollbackError });
+  await assert.rejects(
+    h.store.completeAllocation(
+      completionCommand.matchId, completionCommand.leaseToken, completionCommand.serverInstanceId,
+    ),
+    error => error === operationError,
+  );
+  assert.deepEqual(h.calls, ["BEGIN", "SELECT", "ROLLBACK"]);
+  assert.equal(h.releasedWith(), rollbackError);
+});
+
+test("completeAllocation releases a normally rolled-back client without destroying it", async () => {
+  const operationError = new Error("completion advisory lock query failed");
+  const h = fakePool({ selectError: operationError });
+  await assert.rejects(
+    h.store.completeAllocation(
+      completionCommand.matchId, completionCommand.leaseToken, completionCommand.serverInstanceId,
+    ),
+    error => error === operationError,
+  );
+  assert.deepEqual(h.calls, ["BEGIN", "SELECT", "ROLLBACK"]);
+  assert.equal(h.releasedWith(), undefined);
+});
