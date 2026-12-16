@@ -169,7 +169,7 @@ for (const [expression, message] of [
   [/^User=psz-provisioning-worker$/m, "provisioning worker must use its dedicated user"],
   [/^Group=psz-provisioning-worker$/m, "provisioning worker must use its dedicated group"],
   [/^WorkingDirectory=\/opt\/plague-strike\/current$/m, "unexpected provisioning release directory"],
-  [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\\.env$/m, "unexpected provisioning environment file"],
+  [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\.env$/m, "unexpected provisioning environment file"],
   [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-provisioning-worker-main\\.js$/m, "unexpected provisioning worker entry point"],
   [/^Restart=on-failure$/m, "provisioning worker must restart after failure"],
   [/^TimeoutStopSec=360s$/m, "provisioning worker shutdown ceiling must remain explicit"],
@@ -185,7 +185,7 @@ for (const [expression, message] of [
 
 for (const [expression, message] of [
   [/^DATABASE_SSL=true$/m, "provisioning example must explicitly enable PostgreSQL TLS"],
-  [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provisioning-adapter\\.mjs$/m, "provisioning adapter path must be absolute and documented"],
+  [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provisioning-adapter\.mjs$/m, "provisioning adapter path must be absolute and documented"],
 ]) requireLine(provisioningEnv, expression, message);
 forbidLine(provisioningEnv, /^DATABASE_URL=/m, "database URL must not be placed in provisioning environment file");
 forbidLine(provisioningEnv, /^SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64=/m, "registration encryption key must not be placed in provisioning environment file");
