@@ -203,3 +203,22 @@ test("routes the player-facing admission grant endpoint only when configured", a
   assert.equal(await response.text(), "/v1/admission/grant");
   assert.equal(calls, 1);
 });
+
+
+test("routes trusted Dedicated Server match lifecycle only when configured", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/internal/matches/lifecycle", { method: "POST" }))).status, 404);
+  let calls = 0;
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    dedicatedServerMatchLifecycle: async () => { calls += 1; return new Response("accepted"); },
+  });
+  const response = await configured(new Request("https://api.example/internal/matches/lifecycle", { method: "POST" }));
+  assert.equal(await response.text(), "accepted");
+  assert.equal(calls, 1);
+});

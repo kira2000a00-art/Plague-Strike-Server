@@ -35,6 +35,8 @@ import { createReservationIssueGateway } from "./reservation-issue-gateway.js";
 import { createReservationIssueHttpHandler } from "./reservation-issue-http-handler.js";
 import { createPlayerAdmissionHttpHandler } from "./player-admission-http-handler.js";
 import { createMatchAllocationHttpHandler } from "./match-allocation-http-handler.js";
+import { createDedicatedServerMatchLifecycleHttpHandler } from "./dedicated-server-match-lifecycle-http-handler.js";
+import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
 import { createMatchmakingTicketHttpHandler } from "./matchmaking-ticket-http-handler.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
@@ -198,6 +200,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
+  const matchLifecycleStore = new PostgresMatchLifecycleStore(
+    config.pool,
+    config.serverHeartbeatMaxAgeSeconds,
+  );
+  const dedicatedServerMatchLifecycleHandler = createDedicatedServerMatchLifecycleHttpHandler({
+    store: matchLifecycleStore,
+  });
   const platformIdentityStore = new PostgresPlayerAccountIdentityStore(config.pool);
   const tokenProtector = createAesGcmReservationTokenProtector(config.admissionTokenEncryptionKey);
   const grantSigner = await createJoseAdmissionGrantIssuer({
@@ -339,6 +348,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     reservationIssue: reservationIssueHandler,
     playerAdmissionIssue: playerAdmissionIssueHandler,
     matchAllocation: matchAllocationHandler,
+    dedicatedServerMatchLifecycle: dedicatedServerMatchLifecycleHandler,
     matchmakingTickets: matchmakingTicketHandler,
     dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
     dedicatedServerControl: dedicatedServerControlHandler,
@@ -358,6 +368,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts },
+    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts },
   };
 }
