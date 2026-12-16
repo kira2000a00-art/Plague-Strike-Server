@@ -5,8 +5,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=psz-server-process-bootstrap-worker
-Group=psz-server-process-bootstrap-worker
+User=psz-bootstrap-worker
+Group=psz-bootstrap-worker
 WorkingDirectory=/opt/plague-strike/current
 EnvironmentFile=/etc/plague-strike/server-process-bootstrap-worker.env
 LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL
@@ -30,7 +30,7 @@ LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=psz-server-process-bootstrap-worker
+SyslogIdentifier=psz-bootstrap-worker
 
 [Install]
 WantedBy=multi-user.target
