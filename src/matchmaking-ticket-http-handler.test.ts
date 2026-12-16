@@ -38,8 +38,8 @@ function harness(options: {
         calls.push("find:" + accountId);
         return null;
       },
-      cancel: async accountId => {
-        calls.push("cancel:" + accountId);
+      cancel: async (accountId, requestId) => {
+        calls.push("cancel:" + accountId + ":" + requestId);
         return "cancelled" as const;
       },
     },
@@ -119,11 +119,15 @@ test("current ticket and cancellation are scoped to the authenticated account", 
   assert.equal(current.status, 200);
   assert.deepEqual(await current.json(), { ticket: null });
   const cancelled = await handler(new Request("https://api.example/v1/matchmaking/tickets/current/cancel", {
-    method: "POST", headers: { origin: "https://game.example", cookie: "__Host-psz_session=pszs_" + "a".repeat(43) },
+    method: "POST", headers: {
+      origin: "https://game.example", cookie: "__Host-psz_session=pszs_" + "a".repeat(43),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ requestId: "request-to-cancel" }),
   }));
   assert.equal(cancelled.status, 200);
   assert.ok(calls.includes("find:" + account));
-  assert.ok(calls.includes("cancel:" + account));
+  assert.ok(calls.includes("cancel:" + account + ":request-to-cancel"));
 });
 
 test("rejects a new queue ticket while the authenticated account has an active match", async () => {
