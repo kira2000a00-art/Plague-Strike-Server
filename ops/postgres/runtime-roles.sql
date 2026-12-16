@@ -97,12 +97,12 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator IN SCHEMA public
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON TABLES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
-ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator IN SCHEMA public
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON SEQUENCES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
