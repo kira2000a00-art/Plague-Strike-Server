@@ -34,8 +34,10 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       admissionCredential: "pszproc_" + "S".repeat(43),
     };
     const provisioned = await registry.provision(registrationCommand);
+    if (typeof provisioned === "string") throw new Error("Expected a newly provisioned server.");
     assert.equal(provisioned.registration, "created");
     const recoveredRegistration = await registry.provision(registrationCommand);
+    if (typeof recoveredRegistration === "string") throw new Error("Expected registration retry recovery.");
     assert.equal(recoveredRegistration.registration, "replayed");
     assert.deepEqual(recoveredRegistration, { ...provisioned, registration: "replayed" });
     assert.equal(recoveredRegistration.serverInstanceId, provisioned.serverInstanceId);
