@@ -90,6 +90,7 @@ test("capacity planner counts terminated servers until provider deletion is conf
   const buildId = "psz-termination-capacity-" + suffix;
   const region = "europe" as const;
   const serverInstanceId = randomUUID();
+  const orphanServerInstanceId = randomUUID();
   const terminationOperationId = randomUUID();
   const ticketIds: string[] = [];
   try {
@@ -141,12 +142,23 @@ test("capacity planner counts terminated servers until provider deletion is conf
       "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp() WHERE operation_id = $1",
       [terminationOperationId],
     );
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, " +
+      "current_players, status, heartbeat_token_hash) " +
+      "VALUES ($1::uuid, $2, $3, $4, 27015, 10, 0, 'terminated', $5)",
+      [orphanServerInstanceId, "capacity-orphan-termination-" + suffix, region, buildId, "b".repeat(64)],
+    );
+    const orphanStillConsumesCapacity = await planner.planOne();
+    assert.equal(orphanStillConsumesCapacity.status, "fleet_limit_reached",
+      "a legacy terminated server without a completion record must not be assumed deleted");
+    await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [orphanServerInstanceId]);
     const afterConfirmedDeletion = await planner.planOne();
     assert.equal(afterConfirmedDeletion.status, "provisioning_intent_created",
       "capacity is released only after the provider termination operation is confirmed completed");
   } finally {
     await pool.query("DELETE FROM provider_operations WHERE operation_id = $1", [terminationOperationId]).catch(() => undefined);
-    await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
+    await pool.query("DELETE FROM server_instances WHERE server_instance_id = ANY($1::uuid[])", [[serverInstanceId, orphanServerInstanceId]]).catch(() => undefined);
     await pool.query(
       "DELETE FROM provider_provisioning_operations WHERE region = $1 AND build_id = $2",
       [region, buildId],
