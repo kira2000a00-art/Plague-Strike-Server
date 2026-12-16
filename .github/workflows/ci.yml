@@ -43,6 +43,10 @@ jobs:
         run: |
           command -v systemd-analyze
           systemd-analyze --version
+          node_bin="$(command -v node)"
+          if [ ! -x /usr/bin/node ]; then
+            sudo ln -s "$node_bin" /usr/bin/node
+          fi
           test -x /usr/bin/node
           if ! getent passwd psz-api >/dev/null; then
             sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-api
