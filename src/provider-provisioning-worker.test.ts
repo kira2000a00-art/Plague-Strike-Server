@@ -48,6 +48,7 @@ test("provider provisioning recovers a lost create response and completes regist
     const created = await provisioning.createIntent({ idempotencyKey, spec });
     assert.equal(created.status, "created");
     operationId = created.intent.operationId;
+    assert.equal(provider.resourceCount, 0, "provider must not be called before the intent is committed");
     const repeated = await provisioning.createIntent({ idempotencyKey, spec });
     assert.equal(repeated.status, "existing");
     assert.deepEqual(repeated.intent, created.intent);
@@ -72,6 +73,22 @@ test("provider provisioning recovers a lost create response and completes regist
     assert.equal(recovered.resourcesSaved, 1);
     assert.equal(provider.resourceCount, 1);
 
+    // Simulate a crash after registration enqueue commits but before the provisioning row stores its request ID.
+    const resourceRow = await pool.query<{ provider_server_id: string }>(
+      "SELECT provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1", [operationId],
+    );
+    const resourceLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))[0];
+    assert.ok(resourceLease);
+    const preCrashRegistration = await registrations.enqueue({
+      providerServerId: resourceRow.rows[0]!.provider_server_id,
+      region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
+    });
+    assert.equal(preCrashRegistration.status, "queued");
+    registrationRequestId = preCrashRegistration.command.registrationRequestId;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
     const handoff = await processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
     });
@@ -81,7 +98,7 @@ test("provider provisioning recovers a lost create response and completes regist
       "SELECT registration_request_id, status, provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1",
       [operationId],
     );
-    registrationRequestId = operationRow.rows[0]?.registration_request_id;
+    assert.equal(operationRow.rows[0]?.registration_request_id, registrationRequestId);
     assert.ok(registrationRequestId);
     assert.equal(operationRow.rows[0]?.status, "registration_pending");
 
