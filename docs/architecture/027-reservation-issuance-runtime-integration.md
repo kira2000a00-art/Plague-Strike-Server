@@ -69,7 +69,7 @@ The API startup validates the configuration and imports the ES256 private key be
 
 The test suite covers the composed runtime using generated test keys, a mocked Steam response, and a fake PostgreSQL pool. It verifies that a correctly signed service request passes through proof verification, account lookup, live allocation lookup, reservation persistence, and produces a verifiable ES256 grant. The persisted token is encrypted and differs from the returned plaintext token.
 
-The full CI also runs TypeScript type-checking, production compilation, all tests, and a PostgreSQL 16 backup/restore drill.
+The full CI also runs TypeScript type-checking, production compilation, all tests, and a PostgreSQL 19 backup/restore drill.
 
 These checks do not contact Valve, a production database, or a deployed matchmaker. They do not prove that deployment secrets are configured or that the route is reachable only through a private network.
 
