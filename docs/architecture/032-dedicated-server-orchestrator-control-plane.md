@@ -82,7 +82,7 @@ The registry transition and a `terminate_server` provider operation are committe
 
 ## Reservation/termination race protection
 
-Reservation creation locks the assigned server_instances row, verifies that it remains allocated, in_match or draining with a fresh heartbeat, and locks/verifies the exact unexpired match allocation. The requested reservation expiry cannot exceed the allocation expiry. It then creates or reuses the idempotent reservation within the same transaction.
+Reservation creation locks the assigned server_instances row, verifies that it remains allocated, in_match or draining with a fresh heartbeat, and locks/verifies the exact unexpired match allocation. The requested reservation expiry cannot exceed the allocation expiry. On allocated or in_match servers it may create or reuse the idempotent reservation. On a draining server it may only recover an already-existing, matching, unexpired reservation after a lost response; it must not create a new reservation. This lets a player complete an already-started admission while preventing new admissions during drain.
 
 The lock order means:
 - if reservation issuance wins first, termination sees the live reservation and returns 409 SERVER_STILL_IN_USE;
