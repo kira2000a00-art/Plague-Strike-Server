@@ -33,6 +33,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "029_matchmaking_match_formation.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
+      "032_expired_match_recovery_scan_cursor.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -297,6 +298,82 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
     assert.deepEqual(prestartTickets.rows, [{ status: "expired", count: 10 }]);
 
+    // More than one batch of permanently inconsistent old records must not
+    // pin every future recovery invocation to the same first 100 candidates.
+    await pool.query(
+      "WITH inserted_servers AS (" +
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "SELECT gen_random_uuid(), 'provider-starvation-' || n, 'europe', 'test-build', 8100 + n, 10, 0, 'offline', " +
+      "0, clock_timestamp(), md5('hb-' || n) || md5('hb2-' || n), 1, " +
+      "md5('proc-' || n) || md5('proc2-' || n) FROM generate_series(1, 105) AS n " +
+      "RETURNING server_instance_id) " +
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "SELECT gen_random_uuid(), 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes', server_instance_id, clock_timestamp() - interval '3 minutes' " +
+      "FROM inserted_servers",
+    );
+
+    const starvationServerId = randomUUID();
+    const starvationMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8206, 10, 0, 'allocated', 1, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [starvationServerId, "provider-" + starvationServerId,
+        hash("pszsrv_" + "G".repeat(43)), hash("pszproc_" + "H".repeat(43))],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
+      [starvationMatchId, starvationServerId],
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const accountId = "starvation-account-" + index;
+      const ticketId = randomUUID();
+      const allocationId = "starvation-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "starvation-request-" + index, starvationMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [starvationMatchId, ticketId, accountId, allocationId,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        [allocationId, accountId, starvationMatchId, starvationServerId],
+      );
+    }
+
+    assert.deepEqual(await recovery.recoverExpired(100), {
+      examined: 100, recovered: 0, skipped: 0, inconsistent: 100,
+    });
+    assert.deepEqual(await recovery.recoverExpired(100), {
+      examined: 6, recovered: 1, skipped: 0, inconsistent: 5,
+    });
+    const starvationState = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [starvationMatchId],
+    );
+    assert.deepEqual(starvationState.rows[0], {
+      status: "failed",
+      last_error_code: "allocation_window_expired",
+    });
 
   } finally {
     await pool.end();
