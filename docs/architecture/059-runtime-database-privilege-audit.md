@@ -30,7 +30,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 
 | Table | DML | Reason |
 |---|---|---|
-| accounts | I | Steam and OIDC account creation; resolution uses platform identity rows |
+| accounts | I + SELECT(account_id) | Steam and OIDC account creation; resolution uses platform identity rows |
 | account_platform_identities | R, I, D | Identity lookup/link/unlink |
 | account_identity_link_challenges | R, I, U, D | Link challenge lifecycle and stale-challenge cleanup |
 | account_identity_unlink_challenges | R, I, U, D | Unlink challenge lifecycle and stale-challenge cleanup |
