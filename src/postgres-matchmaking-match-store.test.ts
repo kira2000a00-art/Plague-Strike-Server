@@ -426,6 +426,41 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(retainedRequests.rows.length, 2);
       assert.ok(retainedRequests.rows.some(row => row.claim_request_id === boundedRequestId));
       assert.ok(retainedRequests.rows.some(row => row.claim_request_id === restartedRequestId));
+
+      // Concurrent formation workers must take disjoint ticket sets rather than
+      // serializing all regions/builds behind one global advisory lock.
+      for (let i = 0; i < 30; i += 1) {
+        await addTicket({ buildId: "psz-parallel-formation" });
+      }
+      let signalFirstSelection!: () => void;
+      let releaseFirstSelection!: () => void;
+      const firstSelection = new Promise<void>(resolve => { signalFirstSelection = resolve; });
+      const selectionGate = new Promise<void>(resolve => { releaseFirstSelection = resolve; });
+      const gatedPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let paused = false;
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (!paused && queryText.includes("SELECT ticket_id, account_id FROM matchmaking_tickets")) {
+                paused = true;
+                signalFirstSelection();
+                await selectionGate;
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const firstFormation = new PostgresMatchmakingMatchStore(gatedPool).formReadyMatches(10);
+      await firstSelection;
+      const secondFormed = await matches.formReadyMatches(10);
+      releaseFirstSelection();
+      const firstFormed = await firstFormation;
+      assert.equal(firstFormed, 1);
+      assert.equal(secondFormed, 1);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
