@@ -29,6 +29,13 @@ async function processOne(input: {
       };
       let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (!resource) {
+        // Persist uncertainty before the external call. If the response is lost, capacity
+        // accounting must assume the provider may have created a billable resource.
+        const marked = await provisioning.markResourceMayExist({
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+        });
+        if (!marked) return "lease_lost";
         resource = await provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
