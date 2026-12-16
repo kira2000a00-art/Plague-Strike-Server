@@ -40,6 +40,27 @@ Before the first call, the orchestrator generates and durably stores a UUID regi
 
 Registration is idempotent across a lost response: retrying with the exact same registrationRequestId, providerServerId, server fields and credentials returns the same serverInstanceId and credentials (201 on creation, 200 on exact retry). A reused providerServerId or registrationRequestId with any different field or credential returns 409 REGISTRATION_CONFLICT. The API never returns a different secret for an existing registration. The orchestrator must persist its candidate secrets before the first request; if it loses those local values, the API cannot recover raw secrets from their stored hashes.
 
+### Durable orchestrator registration outbox
+
+Migration 025 adds `server_registration_outbox`, which is separate from `provider_operations`: it tracks the earlier registration handshake, not cloud provisioning or termination. After a provider has created a server resource, the orchestrator calls `PostgresServerRegistrationStore.enqueue` with its immutable provider ID, region, build, game port and capacity. The store creates one stable registration request UUID and two independent 256-bit credentials. A unique provider-server constraint makes repeated enqueue calls recover the same request and exact same secrets; a changed immutable payload is a conflict.
+
+The two raw credentials are encrypted with AES-256-GCM before storage. The dedicated 32-byte encryption key is supplied through `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64`; it must be held in a secret manager and must not reuse `ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64` or any signing key. Authenticated encryption uses the registration UUID and credential purpose as additional authenticated data. PostgreSQL stores ciphertext, never plaintext credentials. Loss or rotation of this key without a planned re-encryption procedure makes pending registrations unrecoverable and must be treated as a key-recovery incident.
+
+The `worker:server-registration` process claims bounded batches using `FOR UPDATE SKIP LOCKED` and expiring per-item leases. It sends the exact stored request to `POST /internal/servers/register` using the existing HMAC service-request signature. A successful 200/201 response is accepted only when it returns the same server UUID shape, process generation 1, both exact credentials and a non-terminated lifecycle state. A timeout, connection loss or worker crash after backend commit leaves the row retryable; the next worker sends the same request UUID and secrets, allowing the backend registration idempotency check to return the same server identity. The worker then records the server UUID and marks the queue row completed.
+
+Transient network, timeout, 429 and 5xx failures use bounded exponential retry; permanent 4xx, registration conflicts and credential/identity mismatches enter `dead_letter`. Operators can explicitly call `retryDeadLetter` after inspecting the conflict. Error storage contains only bounded error codes, not raw provider responses, request bodies or credentials. The worker has graceful SIGINT/SIGTERM shutdown, bounded operation timeouts, worker liveness heartbeats and structured logs that omit secrets.
+
+The worker requires:
+- `DATABASE_URL`, `DATABASE_SSL`, and optional `DATABASE_SSL_CA`;
+- `SERVER_REGISTRATION_API_ORIGIN` (exact HTTPS origin);
+- `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` and `SERVER_ORCHESTRATOR_SERVICE_SECRET`;
+- `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` (canonical Base64 for a dedicated 32-byte key);
+- optional `SERVER_REGISTRATION_PG_POOL_MAX`, `SERVER_REGISTRATION_POLL_INTERVAL_MS`, `SERVER_REGISTRATION_BATCH_SIZE`, `SERVER_REGISTRATION_LEASE_SECONDS`, `SERVER_REGISTRATION_TIMEOUT_MS`, and `SERVER_REGISTRATION_MAX_ATTEMPTS`.
+
+Run the compiled worker with `npm run worker:server-registration`. Migrations are still applied separately by the deployment process; the worker does not auto-migrate.
+
+This queue begins after the hosting provider has created the resource. Provider create/provision API integration, durable recovery of a provider-create response lost before enqueue, secret-manager delivery to the actual Dedicated Server process, and provider/DB reconciliation remain separate work. Do not claim those are implemented by this registration outbox.
+
 ### Rotate the active process admission credential
 
 POST /internal/servers/{serverInstanceId}/rotate-admission-credential
@@ -140,11 +161,13 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 
 ## Deployment requirements not yet completed
 
-- Select and integrate a hosting provider API and implement `DedicatedServerProviderAdapter.terminateServer` with provider-side idempotency/reconciliation.
+- Select and integrate a hosting provider API and implement provider create/terminate adapters with provider-side idempotency/reconciliation.
 - Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
 - Provision Dedicated Server images/builds and securely inject server identity, heartbeat token and the active process admission credential.
+- Deploy and supervise `worker:server-registration` with the dedicated encryption key; configure alerting and operator handling for dead-letter registrations.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
-- Run the outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
+- Run the provider-termination outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
+- Implement durable reconciliation for provider resources created successfully but not yet enqueued in the registration outbox.
 - Implement heartbeat and graceful drain in the Unreal Dedicated Server process.
 - Test with a real provider-created server and production TLS/network policy.
 
