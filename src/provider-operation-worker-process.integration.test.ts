@@ -83,6 +83,7 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
         process.kill(process.pid, "SIGKILL");
         await new Promise(() => {});
       }
+      return { state: "terminated" };
     }
   };
 }
