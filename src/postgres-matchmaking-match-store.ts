@@ -278,7 +278,7 @@ export class PostgresMatchmakingMatchStore {
       await client.query(
         "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid " +
           "AND claim_request_id NOT IN (SELECT claim_request_id FROM matchmaking_match_claim_requests " +
-          "WHERE worker_id = $1::uuid ORDER BY created_at DESC, claim_request_id DESC LIMIT 2)",
+          "WHERE worker_id = $1::uuid ORDER BY request_sequence DESC LIMIT 2)",
         [input.workerId],
       );
       await client.query("COMMIT");
