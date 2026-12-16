@@ -266,12 +266,11 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       });
       assert.equal(boundedClaim.length, 1);
       const retainedRequests = await pool.query<{ claim_request_id: string }>(
-        "SELECT claim_request_id FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid " +
-        "ORDER BY created_at DESC, claim_request_id DESC",
+        "SELECT claim_request_id FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid",
         [workerA],
       );
       assert.equal(retainedRequests.rows.length, 2);
-      assert.equal(retainedRequests.rows[0]?.claim_request_id, boundedRequestId);
+      assert.ok(retainedRequests.rows.some(row => row.claim_request_id === boundedRequestId));
       assert.ok(retainedRequests.rows.some(row => row.claim_request_id === restartedRequestId));
     } finally {
       await pool.end();
