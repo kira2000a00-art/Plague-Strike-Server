@@ -150,14 +150,14 @@ GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_process_b
 GRANT SELECT ON TABLE public.server_instances TO psz_runtime_process_bootstrap_worker;
 
 -- Maintenance is the only runtime identity allowed to delete retained data.
-GRANT SELECT, DELETE ON TABLE public.service_request_nonces TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.session_rate_limit_buckets TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.account_link_rate_limit_buckets TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_maintenance;
-GRANT SELECT, DELETE ON TABLE public.account_sessions TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.service_request_nonces TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.session_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.account_link_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.account_sessions TO psz_runtime_maintenance;
 GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_maintenance;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_maintenance;
 GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_maintenance;
