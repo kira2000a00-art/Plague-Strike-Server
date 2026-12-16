@@ -41,9 +41,9 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(recoveredRegistration.serverInstanceId, provisioned.serverInstanceId);
     assert.equal(recoveredRegistration.heartbeatToken, provisioned.heartbeatToken);
     assert.equal(recoveredRegistration.admissionCredential, provisioned.admissionCredential);
-    await assert.rejects(
-      registry.provision({ ...registrationCommand, admissionCredential: "pszproc_" + "T".repeat(43) }),
-      /conflicts with an existing provider instance or request ID/,
+    assert.equal(
+      await registry.provision({ ...registrationCommand, admissionCredential: "pszproc_" + "T".repeat(43) }),
+      "registration_conflict",
     );
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
