@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { processMatchmakingBatch } from "./matchmaking-worker.js";
 
@@ -23,7 +24,11 @@ function harness(allocation: { status: "allocated"; serverInstanceId: string } |
   const calls: string[] = [];
   const store = {
     formReadyMatches: async () => { calls.push("form"); return 1; },
-    claimPendingMatches: async () => { calls.push("claim"); return [match]; },
+    claimPendingMatches: async (input: { claimRequestId: string }) => {
+      calls.push("claim");
+      assert.match(input.claimRequestId, /^[0-9a-f-]{36}$/i);
+      return [match];
+    },
     completeAllocation: async () => { calls.push("complete"); return true; },
     failAllocation: async (input: { retryable: boolean; errorCode: string }) => {
       calls.push("fail:" + input.retryable + ":" + input.errorCode);
@@ -52,6 +57,24 @@ test("forms and allocates a full match through the existing atomic allocator", a
   const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
   assert.deepEqual(result, { formed: 1, claimed: 1, allocated: 1, retryScheduled: 0, failed: 0, leaseLost: 0 });
   assert.deepEqual(h.calls, ["form", "claim", "allocate", "complete"]);
+});
+
+test("retries an uncertain claim with the exact same request ID", async () => {
+  const h = harness();
+  const requestIds: string[] = [];
+  let first = true;
+  h.store.claimPendingMatches = async (input: { claimRequestId: string }) => {
+    requestIds.push(input.claimRequestId);
+    if (first) {
+      first = false;
+      throw new Error("simulated lost claim COMMIT acknowledgement");
+    }
+    return [match];
+  };
+  const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
+  assert.equal(result.claimed, 1);
+  assert.equal(requestIds.length, 2);
+  assert.equal(requestIds[0], requestIds[1]);
 });
 
 test("no ready server capacity is retried instead of discarding a formed match", async () => {
