@@ -375,6 +375,57 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       last_error_code: "allocation_window_expired",
     });
 
+    // A finite high-water mark must force a wrap even while newer expired
+    // records continue to arrive; otherwise an old row that expires behind
+    // the cursor can be starved indefinitely.
+    const lateExpiryMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() + interval '10 minutes')",
+      [lateExpiryMatchId],
+    );
+    // This row has a larger scan ID and keeps the first sweep moving.
+    const sweepTailMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes')",
+      [sweepTailMatchId],
+    );
+    const firstSweep = await recovery.recoverExpired(1);
+    assert.deepEqual(firstSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
+    await pool.query(
+      "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
+      "WHERE match_id = $1::uuid",
+      [lateExpiryMatchId],
+    );
+    const secondSweep = await recovery.recoverExpired(1);
+    assert.deepEqual(secondSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
+
+    // A newly inserted expired row is beyond the sweep ceiling. It must not
+    // keep the cursor moving forever instead of wrapping to lateExpiryMatchId.
+    const postCeilingMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes')",
+      [postCeilingMatchId],
+    );
+    const wrappedSweep = await recovery.recoverExpired(1);
+    assert.deepEqual(wrappedSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
+    const cursorAfterWrap = await pool.query<{ last_scan_id: string }>(
+      "SELECT last_scan_id FROM expired_match_recovery_cursor WHERE singleton = TRUE",
+    );
+    const lateScanId = await pool.query<{ recovery_scan_id: string }>(
+      "SELECT recovery_scan_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [lateExpiryMatchId],
+    );
+    assert.equal(cursorAfterWrap.rows[0]!.last_scan_id, lateScanId.rows[0]!.recovery_scan_id);
+
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
