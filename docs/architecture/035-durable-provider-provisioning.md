@@ -1,0 +1,113 @@
+# 035 — Durable provider provisioning and crash reconciliation
+
+## Status and scope
+
+This is the provider-neutral contract for creating official Dedicated Server resources. It closes the crash window between an external provider accepting a create request and the backend recording the returned provider resource ID.
+
+This stage does not select a vendor, call a real cloud API, provision a VM, deploy a worker, create paid resources, or configure billing. A deterministic fake provider is used for automated tests. A concrete provider adapter is not production-approved until it proves the idempotency and lookup contract below against that provider's API.
+
+Credential delivery into a Dedicated Server process and actual process startup are separate follow-up stages.
+
+## Required ordering
+
+1. Persist a provisioning intent in PostgreSQL before any provider API call.
+2. Give the intent a stable UUID. This UUID is the provider idempotency key and the PSZ resource correlation ID.
+3. Claim the intent with a bounded lease. Never hold a database transaction open during provider network I/O.
+4. Reconcile before creating: ask the adapter to find a resource carrying the exact PSZ provisioning operation ID.
+5. If found, validate its PSZ ownership metadata and immutable requested configuration. Do not adopt a resource with mismatched metadata.
+6. If not found, call create with the same stable operation UUID as the idempotency key and include immutable PSZ metadata.
+7. Persist the provider resource ID and immutable provider facts. If the worker crashes before this write, the next attempt repeats step 4 and discovers the same resource.
+8. Hand the resource to the existing server-registration outbox. Its unique providerServerId and immutable metadata make enqueue replay idempotent. If the worker crashes after enqueue but before acknowledging provisioning, the next attempt gets the existing registration request rather than generating another set of credentials.
+9. Mark provisioning complete only after the registration outbox reports the corresponding registration as completed and returns the PSZ serverInstanceId.
+
+## Provider adapter contract
+
+The provider-neutral adapter must expose:
+- findServerByProvisioningOperationId(operationId, signal): returns the unique matching resource or null;
+- createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal }): creates or returns the same resource for repeated use of that key;
+- inspectServer(providerServerId, signal): returns authoritative resource identity, metadata and state.
+
+At least one reliable recovery mechanism is mandatory:
+- provider-native idempotent create keyed by the stable operation UUID; or
+- provider resource lookup by an immutable, unique PSZ operation tag/metadata field.
+
+Production adapters should implement both when the provider supports them. If neither can be guaranteed, that provider is not safe for unattended provisioning and must not be enabled.
+
+The adapter must reject ambiguous duplicate matches, foreign resources, metadata mismatches and unsupported resource states. It must not treat arbitrary 404/timeout/5xx responses as proof that no resource exists. Provider API errors are reduced to bounded machine-readable codes; raw responses, credentials and secrets are not written to logs or PostgreSQL.
+
+## Durable state and leases
+
+The provisioning table is independent from:
+- server_instances (created only after successful registration);
+- provider_operations (termination lifecycle);
+- server_registration_outbox (backend registration after a provider resource exists).
+
+Suggested lifecycle:
+- pending: intent persisted, ready for reconciliation/create;
+- processing: held by a worker lease;
+- resource_created: provider resource ID and validated metadata persisted;
+- registration_pending: registration outbox accepted the immutable resource details;
+- completed: backend registration completed and serverInstanceId persisted;
+- dead_letter: bounded retries exhausted or a permanent conflict requires operator review;
+- cancelled: intent cancelled before a resource exists.
+
+Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock expiry. Acknowledge/fail operations require the current lease token and unexpired lease. Expired work is reclaimable. The operation UUID never changes across retries or operator requeue.
+
+## Crash recovery matrix
+
+| Failure point | Durable state | Recovery |
+|---|---|---|
+| Before intent commit | No provider call is permitted | Caller retries intent creation |
+| After intent commit, before provider call | pending | Worker reconciles, then creates |
+| Provider accepted create, response lost | pending/processing | Worker finds resource by operation UUID or repeats idempotent create |
+| Provider response received, worker crashes before DB write | pending/processing | Same lookup/idempotent create returns the same resource |
+| Resource ID saved, before registration enqueue | resource_created | Worker enqueues registration |
+| Registration enqueue committed, worker crashes before provisioning acknowledgement | resource_created/registration_pending | Idempotent enqueue returns existing request and credentials |
+| Registration committed, worker crashes before provisioning completion | registration_pending | Worker observes completed registration and records serverInstanceId |
+| Provider returns conflicting or ambiguous resource | dead_letter | Operator inspects; never create a second resource blindly |
+
+## Database and registration consistency
+
+The provisioning worker must not create server_instances directly. It must use the existing registration API/outbox contract. The registration request remains responsible for issuing and protecting heartbeat and process admission credentials.
+
+The handoff is at-least-once, not exactly-once. Correctness comes from stable operation IDs, provider idempotency/lookup, immutable metadata validation, and the existing registration outbox's unique providerServerId behavior.
+
+The system must never infer that a provider resource was deleted because a local operation timed out. Resource deletion is the existing provider termination workflow, with its own idempotency and reconciliation.
+
+## Required automated tests
+
+A fake provider must support deterministic fault injection at every external boundary. Tests must cover:
+- intent persistence before any provider call;
+- duplicate intent submission;
+- two workers racing to claim;
+- worker crash after provider create but before provider ID persistence;
+- lost create response followed by lookup/recovery;
+- repeated create with the same idempotency key returning one resource;
+- metadata mismatch and duplicate-match rejection;
+- resource ID persistence followed by crash before registration enqueue;
+- crash after registration enqueue but before provisioning acknowledgement;
+- registration response lost/replayed without new credentials;
+- stale lease cannot acknowledge or fail a reclaimed operation;
+- retry backoff, dead-letter, explicit operator requeue;
+- bounded logs and error codes contain no raw provider response or secrets.
+
+CI uses disposable PostgreSQL 19 and a fake adapter. Passing CI does not certify a real provider adapter.
+
+## Security and operational boundaries
+
+- Provider credentials belong in a secret manager only when a provider is selected; they must never be committed or stored in the provisioning table.
+- This stage does not deliver heartbeat or process admission credentials to a VM.
+- No shell commands, arbitrary startup scripts, public SSH ingress, or provider user-data secrets are accepted from clients.
+- Resource type, image/build, region, ports and capacity are server-side allowlisted configuration.
+- No provider account, cloud resource, paid plan, deployment, billing or real secret is authorized by this document.
+- A later stage must implement secret-manager delivery, boot-time secret retrieval, process identity validation, heartbeat, graceful shutdown and real Linux Dedicated Server startup/join tests.
+
+## Production readiness gate
+
+A concrete adapter is not production-ready until:
+1. Provider documentation confirms idempotency or authoritative metadata lookup semantics.
+2. A disposable non-production provider account is explicitly authorized.
+3. Integration tests create, lose responses, rediscover, validate and clean up a resource without duplication.
+4. Provider credentials are supplied by a secret manager with least privilege.
+5. Cost limits, region allowlists, network policy, cleanup and alerting are reviewed.
+6. User separately approves any paid cloud account/resource and deployment.
