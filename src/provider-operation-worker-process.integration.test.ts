@@ -53,7 +53,8 @@ test("provider worker process recovers a crash after provider side effect and sh
   const serverIds: string[] = [];
   const tempDirectory = await mkdtemp(join(tmpdir(), "psz-provider-worker-"));
   const stateDirectory = join(tempDirectory, "provider-state");
-  const adapterPath = join(tempDirectory, "fake-provider-adapter.mjs");
+  const adapterRoot = join(tempDirectory, "trusted-providers");
+  const adapterPath = join(adapterRoot, "fake-provider-adapter.mjs");
   const callLogPath = join(stateDirectory, "calls.log");
 
   const adapterSource = `
@@ -92,7 +93,8 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
   let secondWorker: ChildProcess | undefined;
   try {
     await mkdir(stateDirectory, { recursive: true });
-    await writeFile(adapterPath, adapterSource, "utf8");
+    await mkdir(adapterRoot, { recursive: true, mode: 0o755 });
+    await writeFile(adapterPath, adapterSource, { encoding: "utf8", mode: 0o644 });
 
     const migrationNames = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
@@ -126,6 +128,8 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
       ...process.env,
       DATABASE_URL: databaseUrl!,
       DATABASE_SSL: "false",
+      NODE_ENV: "test",
+      PSZ_TEST_PROVIDER_ADAPTER_ROOT: adapterRoot,
       PROVIDER_WORKER_ADAPTER_MODULE: adapterPath,
       PROVIDER_WORKER_POLL_INTERVAL_MS: "250",
       PROVIDER_WORKER_BATCH_SIZE: "1",
