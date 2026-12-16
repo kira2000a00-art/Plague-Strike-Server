@@ -194,6 +194,14 @@ async function main() {
     fail("Every runtime group role must be NOLOGIN/INHERIT with no elevated role attributes.");
   }
 
+  const cleanupProbePrincipal = "ci-maintenance-" + createUuid();
+  const cleanupProbeNonce = createUuid();
+  await admin.query(
+    "INSERT INTO service_request_nonces (principal_id, nonce, expires_at) " +
+    "VALUES ($1, $2, clock_timestamp() - INTERVAL '1 hour')",
+    [cleanupProbePrincipal, cleanupProbeNonce],
+  );
+
   let provisioningIntent = null;
   let providerTerminationOperationId = null;
   let provisioningOperationId = null;
@@ -945,17 +953,39 @@ async function main() {
 
       if (role.login === "psz_ci_maintenance") {
         await inspectMaintenance(pool);
-        const parallelMaintenancePool = createRolePool("psz_ci_maintenance");
+        const lockHolderPool = createRolePool("psz_ci_maintenance");
+        const lockClient = await lockHolderPool.connect();
         try {
-          const [primaryCleanup, concurrentCleanup] = await Promise.all([
-            runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 }),
-            runMaintenance(parallelMaintenancePool, { batchSize: 1, maxBatchesPerTask: 1 }),
-          ]);
-          if (primaryCleanup.length !== 8 || concurrentCleanup.length !== 8) {
-            fail("Concurrent maintenance cleanup did not complete all bounded tasks.");
+          await lockClient.query("BEGIN");
+          await lockClient.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('psz:maintenance:service_request_nonces', 0))",
+          );
+          const skippedCleanup = await runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 });
+          const skippedTask = skippedCleanup.find(item => item.key === "service_request_nonces");
+          const stillPresent = await admin.query(
+            "SELECT count(*)::int AS count FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2",
+            [cleanupProbePrincipal, cleanupProbeNonce],
+          );
+          if (skippedTask?.deletedRows !== 0 || stillPresent.rows[0]?.count !== 1) {
+            fail("Maintenance cleanup did not skip a task whose advisory lock was held by another worker.");
+          }
+          await lockClient.query("COMMIT");
+
+          const resumedCleanup = await runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 });
+          const resumedTask = resumedCleanup.find(item => item.key === "service_request_nonces");
+          const removed = await admin.query(
+            "SELECT count(*)::int AS count FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2",
+            [cleanupProbePrincipal, cleanupProbeNonce],
+          );
+          if (resumedTask?.deletedRows !== 1 || removed.rows[0]?.count !== 0) {
+            fail("Maintenance cleanup did not delete the expired row after the advisory lock was released.");
           }
         } finally {
-          await parallelMaintenancePool.end();
+          try {
+            await lockClient.query("ROLLBACK");
+          } catch {}
+          lockClient.release();
+          await lockHolderPool.end();
         }
         await inspectDedicatedServerMaintenance(pool, 3600, 3600);
         await runDedicatedServerMaintenance(pool, {
