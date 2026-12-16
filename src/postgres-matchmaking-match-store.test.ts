@@ -161,6 +161,44 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A held region/build lock must not block an independent queue.
+      for (let i = 0; i < 10; i += 1) {
+        await addTicket({ region: "europe", buildId: "psz-lock-a" });
+        await addTicket({ region: "asia", buildId: "psz-lock-b" });
+      }
+      const heldGroupLock = await pool.connect();
+      await heldGroupLock.query("BEGIN");
+      await heldGroupLock.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["psz:mutation-wars:match-formation:europe:psz-lock-a"],
+      );
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const independentMatch = await pool.query<{ region: string; build_id: string }>(
+        "SELECT region, build_id FROM matchmaking_matches WHERE build_id IN ('psz-lock-a', 'psz-lock-b')",
+      );
+      assert.deepEqual(independentMatch.rows, [{ region: "asia", build_id: "psz-lock-b" }]);
+      await heldGroupLock.query("COMMIT");
+      heldGroupLock.release();
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const releasedGroupMatch = await pool.query<{ region: string; build_id: string }>(
+        "SELECT region, build_id FROM matchmaking_matches WHERE build_id = 'psz-lock-a'",
+      );
+      assert.deepEqual(releasedGroupMatch.rows, [{ region: "europe", build_id: "psz-lock-a" }]);
+
+      // Two workers racing for one queue may form the same ten tickets only once.
+      for (let i = 0; i < 10; i += 1) {
+        await addTicket({ region: "north_america", buildId: "psz-lock-c" });
+      }
+      const sameGroupRace = await Promise.all([
+        matches.formReadyMatches(10),
+        matches.formReadyMatches(10),
+      ]);
+      assert.equal(sameGroupRace[0]! + sameGroupRace[1]!, 1);
+      const sameGroupMatches = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'north_america' AND build_id = 'psz-lock-c'",
+      );
+      assert.equal(sameGroupMatches.rows[0]?.count, "1");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
