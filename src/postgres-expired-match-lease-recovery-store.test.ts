@@ -350,7 +350,13 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     }
 
     const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
-    const [recoveryA, recoveryB, lateCompletion] = await Promise.all([
+    // Hold the exact per-match transaction advisory lock until all three
+    // competing transactions are visible in pg_stat_activity waiting on it.
+    // This proves actual lock contention rather than relying on Promise.all
+    // scheduling to happen to overlap.
+    const barrier = await admin.connect();
+    let barrierOpen = false;
+    const operations = [
       recovery.recoverExpired(10),
       recovery.recoverExpired(10),
       lifecycle.recordLifecycleEvent(concurrentHeartbeatToken, concurrentProcessCredential, {
@@ -360,7 +366,44 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
         processGeneration: 1,
         sequence: 2,
       }),
-    ]);
+    ] as const;
+    let recoveryA: Awaited<ReturnType<typeof recovery.recoverExpired>>;
+    let recoveryB: Awaited<ReturnType<typeof recovery.recoverExpired>>;
+    let lateCompletion: Awaited<ReturnType<typeof lifecycle.recordLifecycleEvent>>;
+    try {
+      await barrier.query("BEGIN");
+      barrierOpen = true;
+      await barrier.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + concurrentMatchId],
+      );
+
+      const deadline = Date.now() + 10000;
+      let waitingTransactions = 0;
+      while (Date.now() < deadline) {
+        const waiting = await admin.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM pg_stat_activity " +
+          "WHERE datname = current_database() AND wait_event_type = 'Lock' " +
+          "AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%'",
+        );
+        waitingTransactions = waiting.rows[0]?.count ?? 0;
+        if (waitingTransactions === 3) break;
+        await admin.query("SELECT pg_sleep(0.01)");
+      }
+      assert.equal(
+        waitingTransactions,
+        3,
+        "both recovery transactions and the late completion must be waiting on the held match advisory lock",
+      );
+
+      await barrier.query("COMMIT");
+      barrierOpen = false;
+      [recoveryA, recoveryB, lateCompletion] = await Promise.all(operations);
+    } finally {
+      if (barrierOpen) await barrier.query("ROLLBACK").catch(() => undefined);
+      await Promise.allSettled(operations);
+      barrier.release();
+    }
     assert.equal(recoveryA.recovered + recoveryB.recovered, 1,
       "exactly one concurrent recovery invocation must perform the transition");
     assert.equal(recoveryA.examined + recoveryB.examined >= 1, true);
