@@ -8,7 +8,7 @@ The match-level allocateMatch operation also recognizes an exact replay of the c
 
 ## Match completion
 
-A completion is accepted only when the match lease is still valid and all ten player allocations are active on the requested server and match the server's current process generation. A retry after a lost COMMIT acknowledgement succeeds only if the match is already allocated to that same server and the same process generation still owns all ten active allocations. A stale completion for a different server or an old process generation remains rejected. The worker retries one time after an uncertain completion acknowledgement, using the same match, lease token, and server identity.
+A completion is accepted only when the match lease is still valid, the server heartbeat is fresh, the server is in an allocation-capable active state, and all ten player allocations are active on the requested server and match the server's current process generation. A retry after a lost COMMIT acknowledgement succeeds only if the match is already allocated to that same server and the same process generation still owns all ten active allocations. A stale completion for a different server or an old process generation remains rejected. The worker retries one time after an uncertain completion acknowledgement, using the same match, lease token, and server identity.
 
 ## Durable failure outcomes
 
