@@ -167,19 +167,50 @@ export class PostgresMatchmakingTicketStore {
 
   async cancel(accountId: string): Promise<"cancelled" | "not_waiting" | "not_found"> {
     if (!ACCOUNT.test(accountId)) throw new TypeError("Invalid account ID.");
-    const result = await this.pool.query(
-      "UPDATE matchmaking_tickets SET status = 'cancelled', updated_at = clock_timestamp() " +
-      "WHERE ticket_id = (SELECT ticket_id FROM matchmaking_tickets " +
-      "WHERE account_id = $1 AND status = 'waiting' AND expires_at > clock_timestamp() " +
-      "ORDER BY created_at DESC LIMIT 1 FOR UPDATE) RETURNING ticket_id",
-      [accountId],
-    );
-    if (result.rowCount === 1) return "cancelled";
-    const current = await this.pool.query(
-      "SELECT 1 FROM matchmaking_tickets WHERE account_id = $1 AND status IN ('waiting', 'matched') " +
-      "AND expires_at > clock_timestamp() LIMIT 1",
-      [accountId],
-    );
-    return current.rowCount ? "not_waiting" : "not_found";
+    const client: PoolClient = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN");
+      open = true;
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["matchmaking-account:" + accountId],
+      );
+      await client.query(
+        "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+        "WHERE account_id = $1 AND status = 'waiting' AND expires_at <= clock_timestamp()",
+        [accountId],
+      );
+      const current = await client.query<{ ticket_id: string; status: MatchmakingTicket["status"] }>(
+        "SELECT ticket_id, status FROM matchmaking_tickets " +
+        "WHERE account_id = $1 AND status IN ('waiting', 'matched') " +
+        "ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+        [accountId],
+      );
+      const ticket = current.rows[0];
+      if (!ticket) {
+        await client.query("COMMIT");
+        open = false;
+        return "not_found";
+      }
+      if (ticket.status !== "waiting") {
+        await client.query("COMMIT");
+        open = false;
+        return "not_waiting";
+      }
+      const cancelled = await client.query(
+        "UPDATE matchmaking_tickets SET status = 'cancelled', updated_at = clock_timestamp() " +
+        "WHERE ticket_id = $1::uuid AND status = 'waiting' AND expires_at > clock_timestamp()",
+        [ticket.ticket_id],
+      );
+      await client.query("COMMIT");
+      open = false;
+      return cancelled.rowCount === 1 ? "cancelled" : "not_found";
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
