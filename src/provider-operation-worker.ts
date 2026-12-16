@@ -40,13 +40,14 @@ function safeErrorCode(error: unknown): string {
 
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
 export async function processProviderOperationBatch(input: {
-  store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail">;
+  store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail" | "release">;
   provider: DedicatedServerProviderAdapter;
   workerId: string;
   limit?: number;
   leaseSeconds?: number;
   maxAttempts?: number;
   operationTimeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<ProviderOperationBatchResult> {
   const operationTimeoutMs = input.operationTimeoutMs ?? 60_000;
   const leaseSeconds = input.leaseSeconds ?? 120;
@@ -68,7 +69,8 @@ export async function processProviderOperationBatch(input: {
   };
 
   await Promise.all(operations.map(async operation => {
-    const operationSignal = AbortSignal.timeout(operationTimeoutMs);
+    const timeoutSignal = AbortSignal.timeout(operationTimeoutMs);
+    const operationSignal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
     try {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
@@ -80,10 +82,16 @@ export async function processProviderOperationBatch(input: {
         signal: operationSignal,
       });
     } catch (error) {
+      if (input.signal?.aborted) {
+        const released = await input.store.release(operation.operationId, operation.leaseToken).catch(() => false);
+        if (released) result.retryScheduled += 1;
+        else result.leaseLost += 1;
+        return;
+      }
       const failure = await input.store.fail({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
-        errorCode: operationSignal.aborted ? "provider_timeout" : safeErrorCode(error),
+        errorCode: timeoutSignal.aborted ? "provider_timeout" : safeErrorCode(error),
         retryDelaySeconds: retryDelay(operation.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
       }).catch(() => "lease_lost" as const);
