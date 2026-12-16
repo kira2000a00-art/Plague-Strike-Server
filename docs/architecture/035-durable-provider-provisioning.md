@@ -6,7 +6,7 @@ This is the provider-neutral contract for creating official Dedicated Server res
 
 This branch implements the provider-neutral PostgreSQL intent store, leased worker, adapter contract, deterministic fake provider and handoff to the existing registration outbox. It does not select a vendor, call a real cloud API, provision a VM, create paid resources or configure billing. A concrete provider adapter is not included and is not production-approved until it proves the idempotency and lookup contract below against that provider's API.
 
-Credential delivery into a Dedicated Server process and actual process startup are separate follow-up stages.
+Provider-neutral credential-delivery orchestration and readiness gating are described in architecture document 036. A concrete provider secret-manager adapter and actual Unreal Dedicated Server startup remain separate follow-up work.
 
 ## Required ordering
 
