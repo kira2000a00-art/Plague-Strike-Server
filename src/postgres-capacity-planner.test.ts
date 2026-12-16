@@ -86,7 +86,7 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
 
 test("capacity planner enforces global and regional rolling provisioning intent limits", {
   skip: !databaseUrl,
-}, async () => {
+}, async t => {
   const pool = new Pool({ connectionString: databaseUrl, max: 8 });
   const suffix = randomUUID().replace(/-/g, "").slice(0, 16);
   const scenarios = [
@@ -98,6 +98,18 @@ test("capacity planner enforces global and regional rolling provisioning intent 
   const ticketIds: string[] = [];
   try {
     await migrate(pool);
+    const baseline = await pool.query<{ region: string; count: number }>(
+      "SELECT region, COUNT(*)::int AS count FROM provider_provisioning_operations " +
+      "WHERE created_at > clock_timestamp() - INTERVAL '1 minute' GROUP BY region",
+    );
+    const baselineGlobal = baseline.rows.reduce((total, row) => total + row.count, 0);
+    const baselineByRegion = new Map(baseline.rows.map(row => [row.region, row.count]));
+    if (baselineGlobal > 58 || scenarios.some(scenario => (baselineByRegion.get(scenario.region) ?? 0) > 59)) {
+      t.skip("recent provisioning activity leaves insufficient headroom for an isolated rolling-window test");
+      return;
+    }
+    const globalLimit = baselineGlobal + 2;
+    const regionLimit = (region: string) => (baselineByRegion.get(region) ?? 0) + 1;
     for (const scenario of scenarios) {
       for (let index = 0; index < 10; index += 1) {
         const ticketId = randomUUID();
@@ -124,8 +136,8 @@ test("capacity planner enforces global and regional rolling provisioning intent 
       },
       maxServersGlobal: 100,
       maxServersPerRegion: 10,
-      maxProvisioningIntentsPerMinuteGlobal: 2,
-      maxProvisioningIntentsPerMinuteRegion: 1,
+      maxProvisioningIntentsPerMinuteGlobal: globalLimit,
+      maxProvisioningIntentsPerMinuteRegion: regionLimit(scenario.region),
       heartbeatMaxAgeSeconds: 30,
     });
 
@@ -136,8 +148,8 @@ test("capacity planner enforces global and regional rolling provisioning intent 
     assert.equal(secondEurope.status, "provisioning_rate_limited",
       "a second region/build intent must respect the regional rolling-window cap");
     if (secondEurope.status === "provisioning_rate_limited") {
-      assert.equal(secondEurope.regionIntentsLastMinute, 1);
-      assert.equal(secondEurope.globalIntentsLastMinute, 1);
+      assert.equal(secondEurope.regionIntentsLastMinute, regionLimit("europe"));
+      assert.equal(secondEurope.globalIntentsLastMinute, baselineGlobal + 1);
     }
 
     const firstAsia = await makePlanner(scenarios[2]).planOne();
@@ -148,8 +160,8 @@ test("capacity planner enforces global and regional rolling provisioning intent 
     assert.equal(firstAfrica.status, "provisioning_rate_limited",
       "the global rolling-window cap must apply across regions and planner instances");
     if (firstAfrica.status === "provisioning_rate_limited") {
-      assert.equal(firstAfrica.globalIntentsLastMinute, 2);
-      assert.equal(firstAfrica.regionIntentsLastMinute, 0);
+      assert.equal(firstAfrica.globalIntentsLastMinute, globalLimit);
+      assert.equal(firstAfrica.regionIntentsLastMinute, baselineByRegion.get("africa") ?? 0);
     }
   } finally {
     await pool.query(
