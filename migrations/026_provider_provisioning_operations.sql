@@ -29,12 +29,26 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
     OR (worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
   ),
   CONSTRAINT provider_provisioning_spec_consistency CHECK (
-    immutable_spec->>'region' = region
+    immutable_spec ?& ARRAY['region', 'buildId', 'gamePort', 'maxPlayers', 'machineType', 'imageId']
+    AND immutable_spec->>'region' = region
     AND immutable_spec->>'buildId' = build_id
     AND immutable_spec->>'gamePort' = game_port::text
     AND immutable_spec->>'maxPlayers' = max_players::text
-    AND length(immutable_spec->>'machineType') BETWEEN 1 AND 128
-    AND length(immutable_spec->>'imageId') BETWEEN 1 AND 128
+    AND COALESCE(length(immutable_spec->>'machineType'), 0) BETWEEN 1 AND 128
+    AND COALESCE(length(immutable_spec->>'imageId'), 0) BETWEEN 1 AND 128
+  ),
+  CONSTRAINT provider_provisioning_metadata_consistency CHECK (
+    (provider_server_id IS NULL AND provider_metadata IS NULL)
+    OR (provider_server_id IS NOT NULL AND provider_metadata->>'psz_operation_id' = operation_id::text
+      AND provider_metadata->>'psz_managed_by' = 'plague-strike')
+  ),
+  CONSTRAINT provider_provisioning_phase_consistency CHECK (
+    (status = 'pending' AND provider_server_id IS NULL AND registration_request_id IS NULL AND server_instance_id IS NULL)
+    OR (status = 'resource_created' AND provider_server_id IS NOT NULL AND registration_request_id IS NULL AND server_instance_id IS NULL)
+    OR (status = 'registration_pending' AND provider_server_id IS NOT NULL AND registration_request_id IS NOT NULL AND server_instance_id IS NULL)
+    OR (status = 'completed' AND provider_server_id IS NOT NULL AND registration_request_id IS NOT NULL AND server_instance_id IS NOT NULL)
+    OR (status = 'dead_letter' AND (registration_request_id IS NULL OR provider_server_id IS NOT NULL) AND server_instance_id IS NULL)
+    OR (status = 'cancelled' AND provider_server_id IS NULL AND registration_request_id IS NULL AND server_instance_id IS NULL)
   ),
   CONSTRAINT provider_provisioning_completion_consistency CHECK (
     (status = 'completed' AND completed_at IS NOT NULL AND server_instance_id IS NOT NULL
