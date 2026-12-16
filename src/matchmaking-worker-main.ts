@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
@@ -67,7 +66,7 @@ async function main(): Promise<void> {
       allocator: new PostgresMatchAllocationStore(pool, heartbeatMaxAgeSeconds),
       ...(capacityPlanner ? { capacityPlanner } : {}),
       config: {
-        workerId: randomUUID(),
+        workerId: required("MATCHMAKING_WORKER_ID"),
         pollIntervalMs: integer("MATCHMAKING_POLL_INTERVAL_MS", 1000, 250, 60_000),
         batchSize: integer("MATCHMAKING_BATCH_SIZE", 10, 1, 100),
         leaseSeconds: integer("MATCHMAKING_LEASE_SECONDS", 60, 10, 900),
