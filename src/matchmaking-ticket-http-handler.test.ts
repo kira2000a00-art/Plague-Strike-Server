@@ -116,6 +116,16 @@ test("current ticket and cancellation are scoped to the authenticated account", 
   assert.ok(calls.includes("cancel:" + account));
 });
 
+test("returns method-not-allowed for a known route with the wrong method", async () => {
+  const { handler, calls } = harness();
+  const response = await handler(new Request("https://api.example/v1/matchmaking/tickets/current", {
+    method: "POST",
+    headers: { origin: "https://game.example", cookie: "__Host-psz_session=pszs_" + "a".repeat(43) },
+  }));
+  assert.equal(response.status, 405);
+  assert.deepEqual(calls, []);
+});
+
 test("fails closed on authentication and rate-limit failures", async () => {
   const unauthenticated = harness({ session: null });
   assert.equal((await unauthenticated.handler(createRequest({
