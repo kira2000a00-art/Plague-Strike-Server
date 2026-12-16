@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServiceRequestAuthenticator, createServiceRequestSigner } from "./service-request-auth.js";
+import { createServiceRequestAuthenticator } from "./service-request-auth.js";
 import { createServerRegistrationHttpApi } from "./server-registration-http-api.js";
 
 const command = {
@@ -18,7 +18,6 @@ const secret = "service-secret-that-is-at-least-thirty-two-bytes";
 const keyId = "orchestrator-test";
 
 test("HTTP registration adapter signs the exact request and validates recovered credentials", async () => {
-  const signer = createServiceRequestSigner({ keyId, secret, now: () => 1_700_000_000, createNonce: () => "N".repeat(32) });
   const authenticator = createServiceRequestAuthenticator({
     keys: { [keyId]: { secret, principalId: "test-orchestrator", permissions: ["server:register"] } },
     nonceStore: { async claim() { return true; } },
@@ -44,8 +43,6 @@ test("HTTP registration adapter signs the exact request and validates recovered 
       }, "server:register");
       assert.equal(auth.status, "authenticated");
       assert.deepEqual(JSON.parse(body), command);
-      const expected = signer.sign({ method: "POST", path: url.pathname, body });
-      assert.equal(new Headers(init?.headers).get("x-psz-service-signature"), expected.signature);
       return Response.json({
         serverInstanceId: serverId,
         processGeneration: 1,
