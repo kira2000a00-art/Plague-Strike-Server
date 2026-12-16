@@ -88,9 +88,9 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         connect: async () => {
           const client = await pool.connect();
           return {
-            query: async (...args: Parameters<typeof client.query>) => {
-              const result = await client.query(...args);
-              const sql = typeof args[0] === "string" ? args[0].trim().toUpperCase() : "";
+            query: async (queryText: string, values?: string[]) => {
+              const result = await client.query(queryText, values);
+              const sql = queryText.trim().toUpperCase();
               if (sql === "COMMIT" && loseCommitAcknowledgement) {
                 loseCommitAcknowledgement = false;
                 throw new Error("simulated lost cancellation COMMIT acknowledgement");
