@@ -160,7 +160,12 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     const intent = await provisioning.createIntent({ idempotencyKey, spec });
     operationId = intent.intent.operationId;
     const workerA = randomUUID();
-    const firstLease = (await provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30, operationId }))[0];
+    const [claimA, claimB] = await Promise.all([
+      provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30, operationId }),
+      provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }),
+    ]);
+    assert.equal(claimA.length + claimB.length, 1, "concurrent workers must not claim the same intent");
+    const firstLease = claimA[0] ?? claimB[0];
     assert.ok(firstLease);
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
