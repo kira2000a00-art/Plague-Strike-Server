@@ -182,6 +182,10 @@ export class PostgresDedicatedServerRegistry {
       }
 
       const currentGeneration = Number(server.process_generation);
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 1 ||
+          currentGeneration >= Number.MAX_SAFE_INTEGER) {
+        throw new Error("Server process generation is invalid or exhausted.");
+      }
       const candidateHash = hashToken(command.admissionCredential);
 
       // A lost HTTP response can be retried with a fresh service nonce but
@@ -199,10 +203,6 @@ export class PostgresDedicatedServerRegistry {
       if (currentGeneration !== command.expectedProcessGeneration) {
         await client.query("COMMIT");
         return "generation_conflict";
-      }
-      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 1 ||
-          currentGeneration >= Number.MAX_SAFE_INTEGER) {
-        throw new Error("Server process generation is invalid or exhausted.");
       }
       if ((server.status !== "provisioning" && server.status !== "offline") ||
           server.current_players !== 0) {
