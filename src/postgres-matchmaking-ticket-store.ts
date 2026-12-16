@@ -111,7 +111,7 @@ export class PostgresMatchmakingTicketStore {
       const assignedMatch = await client.query<{
         match_id: string; status: "allocation_pending" | "allocated";
       }>(
-        "SELECT match.match_id, match.status FROM matchmaking_match_players AS player " +
+        "SELECT m.match_id, m.status FROM matchmaking_match_players AS player " +
         "INNER JOIN matchmaking_matches AS m ON m.match_id = player.match_id " +
         "WHERE player.account_id = $1 AND m.status IN ('allocation_pending', 'allocated') " +
         "AND m.allocation_expires_at > clock_timestamp() " +
