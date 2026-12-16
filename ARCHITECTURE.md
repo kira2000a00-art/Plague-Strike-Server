@@ -65,7 +65,8 @@ The public player admission issuance route is `POST /v1/admission/grant`. It use
 | `server_process_bootstrap_operations` | Non-secret process credential delivery receipts, start receipts, generation and readiness phase | 027 |
 | `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028 |
 | `matchmaking_matches` | Formed Mutation Wars 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence/completion | 029, 030, 031 |
-| `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |\n| `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
+| `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
+| `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
 
 Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment.
 

@@ -119,8 +119,10 @@ export class PostgresMatchLifecycleStore {
         lifecycle_sequence: string;
         last_lifecycle_event: string | null;
         lease_expires_at: Date | null;
+        lease_active: boolean;
       }>(
-        "SELECT status, server_instance_id, lifecycle_sequence, last_lifecycle_event, lease_expires_at " +
+        "SELECT status, server_instance_id, lifecycle_sequence, last_lifecycle_event, lease_expires_at, " +
+        "(lease_expires_at > clock_timestamp()) AS lease_active " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
         [command.matchId],
       );
@@ -202,7 +204,7 @@ export class PostgresMatchLifecycleStore {
         return { status: "replayed" };
       }
       if (command.event === "completed") {
-        if (match.status !== "in_progress" || !match.lease_expires_at) {
+        if (match.status !== "in_progress" || !match.lease_active) {
           await client.query("COMMIT");
           transactionOpen = false;
           return { status: "match_conflict" };
