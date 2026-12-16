@@ -14,7 +14,8 @@ This file is the repository-level architecture index. Detailed behavior and cont
 
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
-- Provider lifecycle outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
+- Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
+- Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
 - Community server directory is separate from the official Dedicated Server fleet.
 
@@ -48,6 +49,7 @@ The public player admission issuance route is `POST /v1/admission/grant`. See `d
 | `provider_operations` | Durable provider termination outbox | 016 |
 | `provider_worker_instances` | Worker liveness and health | See migration file defining this table |
 | `server_registration_outbox` | Encrypted orchestrator registration requests, leases and retry state | 025 |
+| `provider_provisioning_operations` | Durable provider create intents, immutable resource spec, recovery phase and registration handoff | 026 |
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
@@ -55,6 +57,7 @@ The registration outbox stores AES-256-GCM ciphertext for the heartbeat and proc
 
 - `npm run worker:provider-operations` — executes provider termination outbox work.
 - `npm run worker:server-registration` — retries backend registration using the stable request UUID and encrypted, caller-retained credentials.
+- `npm run worker:provider-provisioning` — reconciles provider resources using an explicitly supplied trusted adapter module; no provider SDK is bundled.
 - `npm run maintenance -- --dry-run` / `--apply` — stale registry maintenance.
 - `npm run migrate -- plan` / `up` — explicit database migration workflow. Services and workers do not auto-migrate.
 
@@ -76,6 +79,12 @@ The registration outbox stores AES-256-GCM ciphertext for the heartbeat and proc
 - Dedicated at-rest encryption key: `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` (canonical Base64 encoding of exactly 32 random bytes; do not reuse another application key).
 - Optional worker tuning: `SERVER_REGISTRATION_PG_POOL_MAX`, `SERVER_REGISTRATION_POLL_INTERVAL_MS`, `SERVER_REGISTRATION_BATCH_SIZE`, `SERVER_REGISTRATION_LEASE_SECONDS`, `SERVER_REGISTRATION_TIMEOUT_MS`, `SERVER_REGISTRATION_MAX_ATTEMPTS`.
 
+### Provider provisioning worker
+
+- Required: `DATABASE_URL`, `DATABASE_SSL`, `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64`, `PROVIDER_WORKER_ADAPTER_MODULE` (absolute path to trusted adapter code).
+- Optional tuning: `PROVIDER_PROVISIONING_PG_POOL_MAX`, `PROVIDER_PROVISIONING_POLL_INTERVAL_MS`, `PROVIDER_PROVISIONING_BATCH_SIZE`, `PROVIDER_PROVISIONING_LEASE_SECONDS`, `PROVIDER_PROVISIONING_TIMEOUT_MS`, `PROVIDER_PROVISIONING_MAX_ATTEMPTS`.
+- The worker uses the same dedicated registration-outbox encryption key as the registration worker; key distribution remains an operator responsibility and is not configured by this repository.
+
 ### Provider termination worker
 
 See `src/provider-operation-worker-config.ts` for its complete required and optional environment variables. It uses `DATABASE_URL`, `DATABASE_SSL`, the provider adapter module path and bounded worker tuning.
@@ -83,5 +92,6 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 ## Operational limits and unimplemented integrations
 
 - Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
-- Provider resource creation, discovery/reconciliation for a provider resource created before enqueue, actual provider secret-manager delivery, provider SDK integration and production scheduling remain unimplemented until a hosting provider is selected.
+- Provider provisioning intent persistence, leased worker orchestration, resource lookup/create/inspect adapter contract, fake provider, and registration-outbox handoff are implemented in this branch. Migration 026 adds the durable intent table. No concrete provider SDK or provider account is included; the worker requires a trusted adapter module to be supplied explicitly.
+- Actual secret-manager delivery into VM processes, provider-specific SDK integration, paid resources, production deployment and Unreal Engine Dedicated Server launch/join remain unimplemented and require separate approval.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.

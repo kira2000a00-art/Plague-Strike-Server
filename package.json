@@ -15,6 +15,7 @@
     "maintenance": "tsx src/maintenance.ts",
     "worker:provider-operations": "node dist/provider-operation-worker-main.js",
     "worker:server-registration": "node dist/server-registration-worker-main.js",
+    "worker:provider-provisioning": "node dist/provider-provisioning-worker-main.js",
     "verify:deployment": "node scripts/verify-provider-worker-deployment.mjs"
   },
   "devDependencies": {
