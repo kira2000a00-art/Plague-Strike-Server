@@ -55,11 +55,20 @@ export async function processMatchmakingBatch(input: {
         expiresAtSeconds: match.allocationExpiresAtSeconds,
       });
       if (allocation.status === "allocated") {
-        if (await input.store.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId)) {
-          result.allocated += 1;
-        } else {
-          result.leaseLost += 1;
+        let completed: boolean;
+        try {
+          completed = await input.store.completeAllocation(
+            match.matchId, match.leaseToken, allocation.serverInstanceId,
+          );
+        } catch {
+          // The UPDATE may have committed even if its acknowledgement was
+          // lost. completeAllocation is idempotent for the same server.
+          completed = await input.store.completeAllocation(
+            match.matchId, match.leaseToken, allocation.serverInstanceId,
+          );
         }
+        if (completed) result.allocated += 1;
+        else result.leaseLost += 1;
         return;
       }
       const retryable = allocation.status === "no_server_capacity";
