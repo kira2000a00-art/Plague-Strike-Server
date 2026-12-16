@@ -93,6 +93,23 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
     assert.equal(summary.pending, 0);
+
+    const deadInput = { ...input, providerServerId: providerServerId + "-dead" };
+    const dead = await store.enqueue(deadInput);
+    assert.equal(dead.status, "queued");
+    const deadClaim = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 });
+    const deadItem = deadClaim.find(item => item.providerServerId === deadInput.providerServerId);
+    assert.ok(deadItem);
+    assert.equal(await store.fail({
+      registrationRequestId: deadItem.registrationRequestId,
+      leaseToken: deadItem.leaseToken,
+      errorCode: "registration_conflict",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "requeued");
+    assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "not_dead_letter");
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [deadInput.providerServerId]);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
