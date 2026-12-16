@@ -16,7 +16,7 @@ const registration = {
   admissionCredential: "pszproc_" + "A".repeat(43),
 };
 
-function setup(options: { permissions?: string[]; registrationConflict?: boolean } = {}) {
+function setup(options: { permissions?: string[]; registrationConflict?: boolean; provisioningRetryResult?: "requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached" } = {}) {
   const nonces = new Set<string>();
   const signer = createServiceRequestSigner({ keyId: "orchestrator-v1", secret });
   const authenticator = createServiceRequestAuthenticator({
@@ -81,10 +81,17 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
       return "requeued" as const;
     },
   };
+  const provisioning = {
+    async retryDeadLetter(id: string, actor: string) {
+      calls.push({ method: "retryProvisioningDeadLetter", args: [id, actor] });
+      return options.provisioningRetryResult ?? "requeued";
+    },
+  };
   const handler = createDedicatedServerControlHttpHandler({
     authenticator,
     registry,
     operations,
+    provisioning,
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
@@ -241,6 +248,28 @@ test("orchestrator can explicitly retry a dead-lettered provider operation", asy
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { status: "requeued", operationId });
   assert.deepEqual(calls, [{ method: "retryDeadLetter", args: [operationId, "server-orchestrator"] }]);
+});
+
+test("orchestrator can explicitly retry a dead-lettered provider provisioning operation", async () => {
+  const { handler, request, calls } = setup();
+  const operationId = "40000000-0000-4000-8000-000000000004";
+  const response = await handler(request("/internal/provider-provisioning/" + operationId + "/retry", {}));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { status: "requeued", operationId });
+  assert.deepEqual(calls, [{
+    method: "retryProvisioningDeadLetter",
+    args: [operationId, "server-orchestrator"],
+  }]);
+});
+
+test("provisioning retry endpoint rejects manual retries after the configured limit", async () => {
+  const { handler, request } = setup({ provisioningRetryResult: "retry_limit_reached" });
+  const operationId = "40000000-0000-4000-8000-000000000004";
+  const response = await handler(request("/internal/provider-provisioning/" + operationId + "/retry", {}));
+  assert.equal(response.status, 429);
+  assert.deepEqual(await response.json(), {
+    error: "PROVISIONING_OPERATION_MANUAL_RETRY_LIMIT_REACHED",
+  });
 });
 
 test("orchestrator endpoint rejects missing credentials, wrong permissions and replay", async () => {
