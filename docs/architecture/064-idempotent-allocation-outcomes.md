@@ -12,7 +12,7 @@ A completion is accepted only when the match lease is still valid, the server he
 
 ## Durable failure outcomes
 
-Each failed lease attempt writes one row to matchmaking_match_allocation_failures keyed by (match_id, lease_token), in the same transaction as the lease transition and any terminal ticket expiration. If COMMIT succeeds but its acknowledgement is lost, a retry reads the original outcome instead of reporting lease_lost or writing a second outcome. The original error_code is retained. The matchmaking runtime role receives only SELECT and INSERT on this table; the runtime-role verifier checks those exact grants.
+Each failed lease attempt writes one row to matchmaking_match_allocation_failures keyed by (match_id, lease_token), in the same transaction as the lease transition and any terminal ticket expiration. If COMMIT succeeds but its acknowledgement is lost, a retry reads and returns the original outcome instead of reporting lease_lost or writing a second outcome. The original error_code remains persisted in the outcome row for audit and is not overwritten by the retry. The matchmaking runtime role receives only SELECT and INSERT on this table; the runtime-role verifier checks those exact grants.
 
 The table intentionally keeps one record per failed lease attempt for the lifetime of the corresponding match record. Its primary key bounds duplicates per lease token, while the match retry limit bounds the number of outcomes per match. Any future archival/deletion policy must preserve the documented replay window before deleting these records.
 
