@@ -194,6 +194,12 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
+    const reclaimedCounts = await pool.query<{ attempts: number; failure_attempts: number }>(
+      "SELECT attempts, failure_attempts FROM provider_provisioning_operations WHERE operation_id = $1",
+      [currentOperationId],
+    );
+    assert.equal(reclaimedCounts.rows[0]?.attempts, 2, "lifetime claims must include the expired lease reclaim");
+    assert.equal(reclaimedCounts.rows[0]?.failure_attempts, 1, "expired lease reclaim must consume one automatic retry");
     assert.equal(await provisioning.recordResource({
       operationId: currentOperationId, leaseToken: firstLease.leaseToken,
       providerServerId: "stale-provider-resource",
