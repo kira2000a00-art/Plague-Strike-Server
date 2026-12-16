@@ -19,6 +19,33 @@ async function migrate(pool: Pool): Promise<void> {
   await runMigrations(pool, migrations, "up");
 }
 
+test("capacity planner permits an explicitly configured 10,000-server ceiling without changing its default", () => {
+  const base = {
+    region: "europe" as const,
+    buildId: "psz-capacity-limit-test",
+    spec: {
+      region: "europe" as const,
+      buildId: "psz-capacity-limit-test",
+      gamePort: 27015,
+      maxPlayers: 10,
+      machineType: "trusted-small",
+      imageId: "trusted-psz-image",
+    },
+    maxServersGlobal: 10_000,
+    maxServersPerRegion: 10_000,
+    heartbeatMaxAgeSeconds: 30,
+  };
+  assert.doesNotThrow(() => new PostgresCapacityPlanner({} as Pool, base));
+  assert.throws(
+    () => new PostgresCapacityPlanner({} as Pool, { ...base, maxServersGlobal: 10_001 }),
+    /configuration is invalid/,
+  );
+  assert.throws(
+    () => new PostgresCapacityPlanner({} as Pool, { ...base, maxServersPerRegion: 10_001 }),
+    /configuration is invalid/,
+  );
+});
+
 test("capacity planner serializes concurrent decisions and enforces regional fleet caps", {
   skip: !databaseUrl,
 }, async () => {
