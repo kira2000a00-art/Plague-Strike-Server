@@ -300,13 +300,14 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
 
     // This low-ID row is initially not expired. The scan will pass its ID
     // while processing later expired rows; it becomes expired only afterward.
+    const starvationMatchId = randomUUID();
     const lateExpiryMatchId = randomUUID();
     await pool.query(
       "INSERT INTO matchmaking_matches " +
-      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
       "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
-      "clock_timestamp() + interval '10 minutes')",
-      [lateExpiryMatchId],
+      "clock_timestamp() + interval '10 minutes', $2::uuid, clock_timestamp())",
+      [lateExpiryMatchId, starvationServerId],
     );
 
     // More than one batch of permanently inconsistent old records must not
@@ -397,10 +398,10 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     const postCeilingMatchId = randomUUID();
     await pool.query(
       "INSERT INTO matchmaking_matches " +
-      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
       "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
-      "clock_timestamp() - interval '2 minutes')",
-      [postCeilingMatchId],
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp())",
+      [postCeilingMatchId, starvationServerId],
     );
     const wrappedSweep = await recovery.recoverExpired(1);
     assert.deepEqual(wrappedSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
