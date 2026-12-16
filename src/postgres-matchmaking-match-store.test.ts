@@ -18,7 +18,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql",
+        "030_trusted_match_lifecycle_start_and_lease.sql", "034_idempotent_match_claim_requests.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
@@ -80,8 +80,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const workerA = randomUUID();
       const workerB = randomUUID();
       const concurrent = await Promise.all([
-        matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 }),
-        matches.claimPendingMatches({ workerId: workerB, limit: 10, leaseSeconds: 30 }),
+        matches.claimPendingMatches({ workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
+        matches.claimPendingMatches({ workerId: workerB, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
       ]);
       assert.equal(concurrent.flat().length, 1);
       const claimed = concurrent.flat()[0]!;
@@ -97,7 +97,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "UPDATE matchmaking_matches SET available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
         [claimed.matchId],
       );
-      const retry = await matches.claimPendingMatches({ workerId: workerB, limit: 1, leaseSeconds: 30 });
+      const retry = await matches.claimPendingMatches({ workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30 });
       assert.equal(retry.length, 1);
       assert.equal(retry[0]?.attempt, 2);
       assert.notEqual(retry[0]?.leaseToken, claimed.leaseToken);
@@ -115,13 +115,59 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [claimed.matchId],
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
-      assert.equal((await matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 })).length, 0);
+      assert.equal((await matches.claimPendingMatches({ workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 })).length, 0);
 
       await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
+      const secondClaimRequestId = randomUUID();
+      const claimFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT") {
+                throw new Error("simulated lost claim COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const claimFaultStore = new PostgresMatchmakingMatchStore(claimFaultPool);
+      await assert.rejects(
+        claimFaultStore.claimPendingMatches({
+          workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+        }),
+        /simulated lost claim COMMIT acknowledgement/,
+      );
       const secondClaim = await matches.claimPendingMatches({
-        workerId: workerA, limit: 1, leaseSeconds: 30,
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
       });
+      assert.equal(secondClaim.length, 1);
+      assert.equal(secondClaim[0]?.attempt, 1);
+      assert.equal((await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }))[0]?.leaseToken, secondClaim[0]?.leaseToken);
+      await assert.rejects(
+        matches.claimPendingMatches({
+          workerId: workerB, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+        }),
+        /already owned by another worker/,
+      );
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second', available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
+        [secondClaim[0]!.matchId],
+      );
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }), []);
+      const reclaimed = await matches.claimPendingMatches({
+        workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(reclaimed.length, 1);
+      assert.equal(reclaimed[0]?.attempt, 2);
       assert.equal(secondClaim.length, 1);
       assert.equal(await matches.failAllocation({
         matchId: secondClaim[0]!.matchId,
