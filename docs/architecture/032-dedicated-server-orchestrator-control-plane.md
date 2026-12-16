@@ -142,7 +142,7 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 
 - Select and integrate a hosting provider API and implement `DedicatedServerProviderAdapter.terminateServer` with provider-side idempotency/reconciliation.
 - Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
-- Provision Dedicated Server images/builds and securely inject server identity and heartbeat token.
+- Provision Dedicated Server images/builds and securely inject server identity, heartbeat token and the active process admission credential.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
 - Run the outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
 - Implement heartbeat and graceful drain in the Unreal Dedicated Server process.
