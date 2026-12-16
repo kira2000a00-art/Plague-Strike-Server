@@ -125,6 +125,7 @@ export async function processProviderProvisioningBatch(input: {
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProvisioningProvider;
   workerId: string;
+  operationId?: string;
   limit?: number;
   leaseSeconds?: number;
   operationTimeoutMs?: number;
@@ -138,6 +139,7 @@ export async function processProviderProvisioningBatch(input: {
   }
   const operations = await input.provisioning.claim({
     workerId: input.workerId,
+    operationId: input.operationId,
     limit: input.limit,
     leaseSeconds,
   });
