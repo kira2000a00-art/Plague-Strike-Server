@@ -37,7 +37,6 @@ ALTER TABLE matchmaking_match_claim_requests
   ADD COLUMN request_sequence BIGINT GENERATED ALWAYS AS IDENTITY;
 
 -- Supports per-worker newest-request selection and bounded compaction.
-DROP INDEX IF EXISTS matchmaking_match_claim_request_requests_worker_idx;
 DROP INDEX IF EXISTS matchmaking_match_claim_requests_worker_idx;
 CREATE INDEX matchmaking_match_claim_requests_worker_idx
   ON matchmaking_match_claim_requests (worker_id, request_sequence DESC);
