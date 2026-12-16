@@ -29,6 +29,7 @@ export class PostgresMatchmakingMatchStore {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError("limit is outside safe bounds.");
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -98,10 +99,16 @@ export class PostgresMatchmakingMatchStore {
       open = false;
       return formed;
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -112,6 +119,7 @@ export class PostgresMatchmakingMatchStore {
     }
     const client = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -173,10 +181,16 @@ export class PostgresMatchmakingMatchStore {
       open = false;
       return matches;
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -205,6 +219,7 @@ export class PostgresMatchmakingMatchStore {
         !/^[a-z0-9_]{1,64}$/.test(input.errorCode)) throw new TypeError("Invalid match allocation failure.");
     const client = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -240,8 +255,14 @@ export class PostgresMatchmakingMatchStore {
       );
       await client.query("COMMIT"); open = false; return "failed";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
-    } finally { client.release(); }
+    } finally { client.release(releaseError); }
   }
 }
