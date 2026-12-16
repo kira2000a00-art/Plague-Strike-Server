@@ -14,6 +14,7 @@ const releaseSwitch = await readFile(switchPath, "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
+const apiOrchestratorDropIn = await readFile(new URL("../ops/systemd/psz-api.service.d/20-server-orchestrator.conf.example", import.meta.url), "utf8");
 
 // Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
 execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
@@ -132,6 +133,12 @@ for (const name of [
     "API environment example must not place " + name + " in process environment");
 }
 
+requireLine(apiEnv, /^SERVER_ORCHESTRATOR_SERVICE_KEY_ID=orchestrator-v1$/m,
+  "API must use the orchestrator key ID shared with the registration worker");
+requireLine(apiOrchestratorDropIn,
+  /^LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:\/etc\/plague-strike\/credentials\/shared\/SERVER_ORCHESTRATOR_SERVICE_SECRET$/m,
+  "optional API drop-in must load the shared orchestrator secret");
+
 forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable PostgreSQL TLS");
 forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
   "API example must not contain populated provider or database credentials");
@@ -201,7 +208,7 @@ const auxiliaryWorkers = [
     entry: "server-registration-worker-main.js",
     credentials: [
       "DATABASE_URL:/etc/plague-strike/credentials/server-registration-worker/DATABASE_URL",
-      "SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/server-registration-worker/SERVER_ORCHESTRATOR_SERVICE_SECRET",
+      "SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET",
       "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64",
     ],
   },
