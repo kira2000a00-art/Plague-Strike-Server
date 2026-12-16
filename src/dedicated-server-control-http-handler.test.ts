@@ -6,11 +6,14 @@ import { createServiceRequestAuthenticator, createServiceRequestSigner } from ".
 const secret = "dedicated-server-orchestrator-secret-at-least-32-bytes";
 const serverId = "10000000-0000-4000-8000-000000000001";
 const registration = {
+  registrationRequestId: "30000000-0000-4000-8000-000000000003",
   providerServerId: "provider-instance-1001",
   region: "europe",
   buildId: "psz-0.1.0",
   gamePort: 7777,
   maxPlayers: 16,
+  heartbeatToken: "pszsrv_" + "H".repeat(43),
+  admissionCredential: "pszproc_" + "A".repeat(43),
 };
 
 function setup(options: { permissions?: string[] } = {}) {
@@ -39,7 +42,7 @@ function setup(options: { permissions?: string[] } = {}) {
   const registry = {
     async provision(command: unknown) {
       calls.push({ method: "provision", args: [command] });
-      return { serverInstanceId: serverId, heartbeatToken: "pszsrv_" + "A".repeat(43), admissionCredential: "pszproc_" + "B".repeat(43), processGeneration: 1, status: "provisioning" as const };
+      return { serverInstanceId: serverId, heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: "created" as const };
     },
     async rotateAdmissionCredential(id: string, command: unknown) {
       calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
@@ -107,8 +110,8 @@ test("orchestrator registers a provider-created server and receives its heartbea
   const result = await response.json() as Record<string, unknown>;
   assert.equal(result.serverInstanceId, serverId);
   assert.equal(result.status, "provisioning");
-  assert.match(String(result.heartbeatToken), /^pszsrv_[A-Za-z0-9_-]{43}$/);
-  assert.match(String(result.admissionCredential), /^pszproc_[A-Za-z0-9_-]{43}$/);
+  assert.equal(result.heartbeatToken, registration.heartbeatToken);
+  assert.equal(result.admissionCredential, registration.admissionCredential);
   assert.equal(result.processGeneration, 1);
   assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
 });
