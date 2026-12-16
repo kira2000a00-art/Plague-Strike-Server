@@ -42,6 +42,7 @@ interface DeliveredCredentials {
   operationId: string;
   heartbeatToken: string;
   admissionCredential: string;
+  providerServerId: string;
   receiptId: string;
 }
 
@@ -85,6 +86,7 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
       operationId: input.operationId,
       heartbeatToken: input.heartbeatToken,
       admissionCredential: input.admissionCredential,
+      providerServerId: input.providerServerId,
       receiptId,
     });
     if (this.loseDeliveryResponseOnce) {
@@ -108,7 +110,7 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
     }
     const key = `${input.serverInstanceId}:${input.processGeneration}`;
     const credentials = this.credentials.get(key);
-    if (!credentials || credentials.operationId !== input.operationId) {
+    if (!credentials || credentials.operationId !== input.operationId || credentials.providerServerId !== input.providerServerId) {
       throw new ProcessBootstrapProviderError("bootstrap_secrets_not_delivered", false);
     }
     const existing = this.starts.get(key);
@@ -131,6 +133,10 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
   }): Promise<{ state: "starting" | "ready" | "failed" | "stopped"; processGeneration: number }> {
     if (input.signal.aborted) throw new ProcessBootstrapProviderError("bootstrap_timeout");
     const key = `${input.serverInstanceId}:${input.processGeneration}`;
+    const credentials = this.credentials.get(key);
+    if (!credentials || credentials.providerServerId !== input.providerServerId) {
+      throw new ProcessBootstrapProviderError("bootstrap_provider_resource_mismatch", false);
+    }
     return {
       state: this.states.get(key) ?? "stopped",
       processGeneration: input.processGeneration,
