@@ -149,6 +149,20 @@ make_release locked
 run_expect 1 env MOCK_FLOCK_FAIL=1 bash "$TEST_SCRIPT" locked
 [[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "lock contention changed current"
 
+# If both the candidate and rollback fail readiness, preserve the previous pointer and report the critical state.
+reset_case
+make_release previous-fails
+make_release candidate-fails
+ln -s "$DEPLOY_ROOT/releases/previous-fails" "$DEPLOY_ROOT/current"
+run_expect 1 env MOCK_CURL_MODE=fail bash "$TEST_SCRIPT" candidate-fails
+[[ "$(readlink "$DEPLOY_ROOT/current")" == "$DEPLOY_ROOT/releases/previous-fails" ]] || fail "rollback failure did not leave the previous release selected"
+[[ "$(cat "$MOCK_STATE/restart-count")" == "2" ]] || fail "rollback failure did not attempt both service restarts"
+
+# Reject path traversal in the release identifier before touching deployment state.
+reset_case
+run_expect 2 bash "$TEST_SCRIPT" "../escape"
+[[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "invalid release identifier changed current"
+
 # Reject a non-symlink current path rather than replacing an unexpected filesystem object.
 reset_case
 make_release blocked
@@ -156,4 +170,4 @@ printf 'do not replace\n' >"$DEPLOY_ROOT/current"
 run_expect 1 bash "$TEST_SCRIPT" blocked
 [[ ! -L "$DEPLOY_ROOT/current" ]] || fail "non-symlink current path was replaced"
 
-echo "API release-switch behavioral tests passed (success, rollback, first-deploy failure, symlink rejection, lock contention, and invalid current path)."
+echo "API release-switch behavioral tests passed (success, rollback, first-deploy failure, rollback failure, symlink rejection, lock contention, invalid release ID, and invalid current path)."
