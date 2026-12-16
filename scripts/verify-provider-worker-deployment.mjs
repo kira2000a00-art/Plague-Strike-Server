@@ -55,10 +55,12 @@ for (const [expression, message] of [
 ]) requireLine(unit, expression, message);
 
 for (const [expression, message] of [
-  [/^DATABASE_URL=postgresql:\/\//m, "example must declare a PostgreSQL DATABASE_URL"],
   [/^DATABASE_SSL=true$/m, "example must keep PostgreSQL TLS enabled"],
   [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provider-adapter\.mjs$/m, "adapter path must match deployment documentation"],
 ]) requireLine(env, expression, message);
+requireLine(unit, /^LoadCredential=DATABASE_URL:\/etc\/plague-strike\/credentials\/DATABASE_URL$/m,
+  "provider worker must load DATABASE_URL through systemd credentials");
+forbidLine(env, /^DATABASE_URL=/m, "database credentials must not be placed in the worker environment file");
 
 forbidLine(env, /^DATABASE_SSL=false$/m, "TLS must not be disabled in the deployment example");
 forbidLine(env, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
@@ -158,4 +160,28 @@ for (const [expression, message] of [
 forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
 forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
 
-console.log("API and provider worker deployment-template checks passed.");
+
+const workerUnits = [
+  ["psz-matchmaking-worker.service", "matchmaking-worker.env", "matchmaking-worker-main.js", ["DATABASE_URL"]],
+  ["psz-provider-provisioning-worker.service", "provider-provisioning-worker.env", "provider-provisioning-worker-main.js", ["DATABASE_URL", "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"]],
+  ["psz-server-registration-worker.service", "server-registration-worker.env", "server-registration-worker-main.js", ["DATABASE_URL", "SERVER_ORCHESTRATOR_SERVICE_SECRET", "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"]],
+  ["psz-server-process-bootstrap-worker.service", "server-process-bootstrap-worker.env", "server-process-bootstrap-worker-main.js", ["DATABASE_URL", "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"]],
+];
+for (const [filename, environmentFile, entryPoint, credentials] of workerUnits) {
+  const source = await readFile(new URL("../ops/systemd/" + filename, import.meta.url), "utf8");
+  requireLine(source, /^User=psz-worker$/m, filename + " must run as psz-worker");
+  requireLine(source, new RegExp("^EnvironmentFile=/etc/plague-strike/" + environmentFile.replaceAll(".", "\\.") + "$", "m"),
+    filename + " must use its dedicated environment file");
+  requireLine(source, new RegExp("^ExecStart=/usr/bin/node /opt/plague-strike/current/dist/" + entryPoint.replaceAll(".", "\\.") + "$", "m"),
+    filename + " must execute the compiled worker entry point");
+  requireLine(source, /^Restart=on-failure$/m, filename + " must restart on failure");
+  requireLine(source, /^KillSignal=SIGTERM$/m, filename + " must request graceful shutdown");
+  requireLine(source, /^NoNewPrivileges=true$/m, filename + " must disable privilege escalation");
+  requireLine(source, /^ProtectSystem=strict$/m, filename + " must use strict filesystem protection");
+  for (const credential of credentials) {
+    requireLine(source, new RegExp("^LoadCredential=" + credential + ":/etc/plague-strike/credentials/" + credential + "$", "m"),
+      filename + " must load " + credential + " as a systemd credential");
+  }
+}
+
+console.log("API and all worker deployment-template checks passed.");
