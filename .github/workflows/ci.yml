@@ -64,15 +64,13 @@ jobs:
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
-          set +e
-          sudo env SYSTEMD_LOG_LEVEL=debug systemd-analyze verify psz-api.service
-          direct_status=$?
-          echo "systemd-analyze verify exit status: $direct_status"
-          sudo env SYSTEMD_LOG_LEVEL=debug systemd-analyze --root=/ verify psz-api.service
-          root_status=$?
-          echo "systemd-analyze --root=/ verify exit status: $root_status"
-          test "$root_status" -eq 0
-
+          if sudo systemd-analyze verify /etc/systemd/system/psz-api.service; then
+            echo "systemd-analyze verify passed"
+          else
+            verify_status=$?
+            echo "systemd-analyze verify failed with exit status $verify_status"
+            exit "$verify_status"
+          fi
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
