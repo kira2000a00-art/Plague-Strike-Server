@@ -16,6 +16,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
   const registry = new PostgresDedicatedServerRegistry(pool);
   const operations = new PostgresProviderOperationStore(pool);
   const serverIds: string[] = [];
+  const operationIds: string[] = [];
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
@@ -44,6 +45,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       assert.equal(typeof result, "object");
       if (typeof result === "string") throw new Error("Termination was not enqueued.");
       assert.equal(result.status, "termination_queued");
+      operationIds.push(result.operationId);
       return result.operationId;
     }
 
@@ -147,6 +149,9 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       oldestPendingAgeSeconds: null,
     });
   } finally {
+    if (operationIds.length) {
+      await pool.query("DELETE FROM provider_operation_admin_audit WHERE operation_id = ANY($1::uuid[])", [operationIds]).catch(() => undefined);
+    }
     if (serverIds.length) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
