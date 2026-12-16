@@ -19,3 +19,5 @@ The worker first locks eligible match rows with `FOR UPDATE SKIP LOCKED`. It ins
 The runtime requires a stable, unique `MATCHMAKING_WORKER_ID` per worker slot. It acquires a PostgreSQL session advisory lock for that identity before polling; a second live process with the same ID fails closed. On restart, a new claim request first re-fences unfinished matches still assigned to that worker ID, including expired leases, by rotating the lease token and extending the lease without incrementing `attempts`. Old request IDs cannot reclaim leases after they have been attached to the new request. Different worker replicas must use different stable IDs.
 
 Empty claim requests are durable idempotency records too: repeating an empty request after new matches arrive must still return empty. The request record is committed even when no match is claimed.
+
+`MATCHMAKING_WORKER_ID` is an operational identity, not a secret. The UUID shown in `ops/systemd/matchmaking-worker.env.example` is a placeholder example: deployments must assign a different stable UUID to each concurrently running worker slot and preserve that UUID when restarting or replacing the process in the same slot.
