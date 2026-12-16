@@ -40,8 +40,10 @@ const IDENTIFIER = /^[A-Za-z0-9._:-]{1,256}$/;
 const ERROR_CODE = /^[a-z0-9_]{1,64}$/;
 
 function validateInput(input: ServerRegistrationInput): void {
-  if (!input || typeof input !== "object" || !IDENTIFIER.test(input.providerServerId) ||
-      !REGIONS.has(input.region) || !/^[A-Za-z0-9._+-]{1,128}$/.test(input.buildId) ||
+  if (!input || typeof input !== "object" ||
+      typeof input.providerServerId !== "string" || !IDENTIFIER.test(input.providerServerId) ||
+      !REGIONS.has(input.region) ||
+      typeof input.buildId !== "string" || !/^[A-Za-z0-9._+-]{1,128}$/.test(input.buildId) ||
       !Number.isSafeInteger(input.gamePort) || input.gamePort < 1 || input.gamePort > 65535 ||
       !Number.isSafeInteger(input.maxPlayers) || input.maxPlayers < 1 || input.maxPlayers > 256) {
     throw new TypeError("Invalid server registration input.");
@@ -197,7 +199,7 @@ export class PostgresServerRegistrationStore {
     retryable: boolean; retryDelaySeconds: number; maxAttempts?: number;
   }): Promise<"retry_scheduled" | "dead_letter" | "lease_lost"> {
     if (!UUID.test(input.registrationRequestId) || !UUID.test(input.leaseToken) ||
-        !ERROR_CODE.test(input.errorCode) || !Number.isSafeInteger(input.retryDelaySeconds) ||
+        typeof input.errorCode !== "string" || !ERROR_CODE.test(input.errorCode) || !Number.isSafeInteger(input.retryDelaySeconds) ||
         input.retryDelaySeconds < 1 || input.retryDelaySeconds > 3600) {
       throw new TypeError("Invalid server registration failure.");
     }
