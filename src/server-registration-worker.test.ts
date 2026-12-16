@@ -23,6 +23,7 @@ function fakeStore() {
       async claim() { calls.push({ method: "claim", args: [] }); return [registration]; },
       async complete(...args: [string, string, string]) { calls.push({ method: "complete", args }); return true; },
       async fail(args: unknown) { calls.push({ method: "fail", args: [args] }); return "dead_letter" as const; },
+      async release(...args: unknown[]) { calls.push({ method: "release", args }); return true; },
     },
   };
 }
@@ -58,4 +59,31 @@ test("permanent registration conflicts are dead-lettered instead of retried", as
   const failure = calls.find(call => call.method === "fail")?.args[0] as { retryable: boolean; errorCode: string };
   assert.equal(failure.retryable, false);
   assert.equal(failure.errorCode, "registration_conflict");
+});
+
+test("registration worker aborts the HTTP request and releases its lease on shutdown", async () => {
+  const { store, calls } = fakeStore();
+  const controller = new AbortController();
+  let started!: () => void;
+  const startedPromise = new Promise<void>(resolve => { started = resolve; });
+  const resultPromise = processServerRegistrationBatch({
+    store,
+    workerId: "60000000-0000-4000-8000-000000000006",
+    signal: controller.signal,
+    api: {
+      async registerServer(_command, signal) {
+        started();
+        await new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+        return "50000000-0000-4000-8000-000000000005";
+      },
+    },
+  });
+  await startedPromise;
+  controller.abort();
+  const result = await resultPromise;
+  assert.equal(result.retryScheduled, 1);
+  assert.deepEqual(calls.map(call => call.method), ["claim", "release"]);
+  assert.deepEqual(calls.at(-1)?.args, [registration.registrationRequestId, registration.leaseToken]);
 });
