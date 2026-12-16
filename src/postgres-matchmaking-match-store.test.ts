@@ -128,13 +128,12 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "SELECT 1 FROM matchmaking_match_claim_requests WHERE claim_request_id = $1",
         [emptyClaimRequestId],
       );
-      assert.equal(emptyRequestRecord.rows.length, 1);
+      // Empty polls have no lease side effects and are intentionally not
+      // retained as permanent idempotency rows.
+      assert.equal(emptyRequestRecord.rows.length, 0);
 
-      await addTicket();
+      for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
-      assert.deepEqual(await matches.claimPendingMatches({
-        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 10, leaseSeconds: 30,
-      }), []);
       const secondClaimRequestId = randomUUID();
       const claimFaultPool = {
         connect: async () => {
