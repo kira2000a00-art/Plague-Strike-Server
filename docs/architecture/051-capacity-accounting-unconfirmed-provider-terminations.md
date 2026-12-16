@@ -8,7 +8,7 @@ The capacity planner previously counted non-terminated `server_instances` and pr
 
 ## Change
 
-The planner now includes all `terminate_server` operations whose status is not `completed` in both global and regional fleet accounting. This includes pending, processing, and dead-letter operations. Capacity is released only after the provider worker records a confirmed completion.
+The planner now counts every registry row with status `terminated` unless a corresponding `terminate_server` provider operation is `completed`. This includes pending, processing, and dead-letter operations, and also conservatively counts legacy/orphaned terminated rows that have no provider operation record. Capacity is released only after the provider worker records a confirmed completion.
 
 The count is added to the existing server and provisioning-intent totals while the global capacity-planner advisory transaction lock is held, preserving the existing serialized fleet-cap decision.
 
