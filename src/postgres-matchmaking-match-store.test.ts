@@ -21,7 +21,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "023_bind_admission_to_server_process_generation.sql", "028_matchmaking_tickets.sql",
         "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
         "042_idempotent_match_claim_requests.sql", "043_bounded_match_claim_request_retention.sql",
-        "044_idempotent_match_allocation_failure_outcomes.sql",
+        "044_idempotent_match_allocation_failure_outcomes.sql", "045_parallel_matchmaking_formation.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
@@ -426,6 +426,41 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(retainedRequests.rows.length, 2);
       assert.ok(retainedRequests.rows.some(row => row.claim_request_id === boundedRequestId));
       assert.ok(retainedRequests.rows.some(row => row.claim_request_id === restartedRequestId));
+
+      // Concurrent formation workers must take disjoint ticket sets rather than
+      // serializing all regions/builds behind one global advisory lock.
+      for (let i = 0; i < 30; i += 1) {
+        await addTicket({ buildId: "psz-parallel-formation" });
+      }
+      let signalFirstSelection!: () => void;
+      let releaseFirstSelection!: () => void;
+      const firstSelection = new Promise<void>(resolve => { signalFirstSelection = resolve; });
+      const selectionGate = new Promise<void>(resolve => { releaseFirstSelection = resolve; });
+      const gatedPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let paused = false;
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (!paused && queryText.includes("SELECT ticket_id, account_id FROM matchmaking_tickets")) {
+                paused = true;
+                signalFirstSelection();
+                await selectionGate;
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const firstFormation = new PostgresMatchmakingMatchStore(gatedPool).formReadyMatches(10);
+      await firstSelection;
+      const secondFormed = await matches.formReadyMatches(10);
+      releaseFirstSelection();
+      const firstFormed = await firstFormation;
+      assert.equal(firstFormed, 1);
+      assert.equal(secondFormed, 1);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

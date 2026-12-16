@@ -41,15 +41,7 @@ export class PostgresMatchmakingMatchStore {
     try {
       open = true;
       await client.query("BEGIN");
-      const lock = await client.query<{ acquired: boolean }>(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('psz:mutation-wars:match-formation', 0)) AS acquired",
-      );
-      if (lock.rows[0]?.acquired !== true) {
-        await client.query("COMMIT");
-        open = false;
-        return 0;
-      }
-
+      // No global formation lock: concurrent workers take disjoint row batches via SKIP LOCKED.
       const groups = await client.query<{ region: MatchmakingRegion; build_id: string }>(
         "SELECT region, build_id FROM matchmaking_tickets " +
         "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND expires_at > clock_timestamp() " +
