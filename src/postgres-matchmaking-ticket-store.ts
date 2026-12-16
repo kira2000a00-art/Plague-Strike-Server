@@ -186,7 +186,7 @@ export class PostgresMatchmakingTicketStore {
       "SELECT 1 FROM matchmaking_matches AS match_record WHERE match_record.match_id = ticket.match_id::uuid " +
       "AND ((match_record.status IN ('allocation_pending', 'allocated') " +
       "AND match_record.allocation_expires_at > clock_timestamp()) " +
-      "OR (match_record.status = 'in_progress' AND match_record.lease_expires_at > clock_timestamp())))) " +
+      "OR (match_record.status = 'in_progress' AND match_record.lease_expires_at > clock_timestamp()))))) " +
       "ORDER BY ticket.created_at DESC LIMIT 1",
       [accountId],
     );

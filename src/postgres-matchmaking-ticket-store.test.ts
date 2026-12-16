@@ -18,7 +18,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
     try {
       for (const migrationName of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql", "031_trusted_match_completion_and_allocation_release.sql",
       ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
@@ -114,6 +114,15 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         [matchId],
       );
       assert.equal((await store.enqueue({ ...command, requestId: "queue-after-lease-expiry" })).status, "created");
+      await pool.query(
+        "UPDATE matchmaking_matches SET status = 'completed', completed_at = clock_timestamp(), " +
+        "lease_expires_at = NULL WHERE match_id = $1::uuid",
+        [matchId],
+      );
+      const currentAfterCompletion = await store.findCurrent(command.accountId);
+      assert.equal(currentAfterCompletion?.status, "waiting",
+        "a completed historical match must not be returned as the current active ticket");
+      assert.equal(currentAfterCompletion?.matchId, null);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
