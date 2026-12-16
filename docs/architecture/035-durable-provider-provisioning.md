@@ -44,7 +44,6 @@ The provisioning table is independent from:
 
 Implemented lifecycle in migration 026 (`provider_provisioning_operations`):
 - pending: intent persisted, ready for reconciliation/create;
-- processing: held by a worker lease;
 - resource_created: provider resource ID and validated metadata persisted;
 - registration_pending: registration outbox accepted the immutable resource details;
 - completed: backend registration completed and serverInstanceId persisted;
