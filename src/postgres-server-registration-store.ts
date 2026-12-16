@@ -138,10 +138,11 @@ export class PostgresServerRegistrationStore {
     }
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number }): Promise<ClaimedServerRegistration[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; registrationRequestId?: string }): Promise<ClaimedServerRegistration[]> {
     const limit = options.limit ?? 10;
     const leaseSeconds = options.leaseSeconds ?? 120;
     if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
+    if (options.registrationRequestId !== undefined && !UUID.test(options.registrationRequestId)) throw new TypeError("Invalid registration request ID.");
     retryBounds(limit, leaseSeconds);
     const result = await this.pool.query<{
       registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
@@ -150,8 +151,9 @@ export class PostgresServerRegistrationStore {
     }>(
       "WITH candidates AS (" +
       " SELECT registration_request_id FROM server_registration_outbox " +
-      " WHERE (status = 'pending' AND available_at <= clock_timestamp()) " +
-      " OR (status = 'processing' AND locked_until <= clock_timestamp()) " +
+      " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
+      " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
+      " AND ($4::uuid IS NULL OR registration_request_id = $4::uuid) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_registration_outbox AS item SET status = 'processing', attempts = item.attempts + 1, " +
@@ -159,7 +161,7 @@ export class PostgresServerRegistrationStore {
       " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
       " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
       " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
-      [limit, leaseSeconds, options.workerId],
+      [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
     );
     return Promise.all(result.rows.map(async row => ({
       registrationRequestId: row.registration_request_id,
