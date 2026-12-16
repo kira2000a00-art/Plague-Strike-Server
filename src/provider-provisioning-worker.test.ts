@@ -263,11 +263,11 @@ test("manual provisioning dead-letter retries are audited, bounded, and preserve
       );
       assert.equal(operationStateResult.rows[0]?.status, "pending");
       assert.equal(operationStateResult.rows[0]?.attempts, 42, "total worker claims must remain monotonic");
-      assert.equal(state.rows[0]?.failure_attempts, 0, "a manual recovery starts a fresh automatic retry window");
-      assert.equal(state.rows[0]?.manual_retry_count, retry);
-      assert.equal(state.rows[0]?.idempotency_key, idempotencyKey);
+      assert.equal(operationStateResult.rows[0]?.failure_attempts, 0, "a manual recovery starts a fresh automatic retry window");
+      assert.equal(operationStateResult.rows[0]?.manual_retry_count, retry);
+      assert.equal(operationStateResult.rows[0]?.idempotency_key, idempotencyKey);
       if (hasResourceOutcomeFlag.rows[0]?.exists) {
-        assert.equal(state.rows[0]?.resource_may_exist, true, "uncertain provider resource marker must never be cleared by retry");
+        assert.equal(operationStateResult.rows[0]?.resource_may_exist, true, "uncertain provider resource marker must never be cleared by retry");
       }
       await pool.query(
         "UPDATE provider_provisioning_operations SET status = 'dead_letter', failure_attempts = 12 WHERE operation_id = $1",
