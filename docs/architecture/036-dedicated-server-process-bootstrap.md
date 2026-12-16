@@ -9,7 +9,7 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 ## Required ordering
 
 1. A provisioning operation and its registration outbox entry must both be completed.
-2. The bootstrap worker creates one durable initial-start operation for the provisioning operation, referencing the registration request, server instance, provider resource and currently enrolled process generation. Process credential rotation/restart after this initial bootstrap is a separate workflow.
+2. The bootstrap worker creates one durable initial-start operation for the provisioning operation, referencing the registration request, server instance, provider resource and currently enrolled process generation. It may do so while the registered server is `provisioning` or `offline`: if the stale-server sweep marks a never-started instance offline after the startup timeout, initial bootstrap must still recover it. Process credential rotation/restart after this initial bootstrap is a separate workflow.
 3. The worker decrypts heartbeat and process-admission credentials only in trusted process memory, using the existing dedicated registration encryption key. It retrieves them only for the exact completed registration and matching server/process generation.
 4. The provider adapter delivers both credentials to the target instance's protected secret store using an idempotency key derived from the bootstrap operation and generation. It returns only a non-secret receipt identifier.
 5. Only after secret delivery is durably acknowledged does the worker request process start, again with a stable idempotency key.
