@@ -123,10 +123,13 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "SELECT 1 FROM matchmaking_match_claim_requests WHERE claim_request_id = $1",
         [emptyClaimRequestId],
       );
-      assert.equal(emptyRequestRecord.rows.length, 0);
+      assert.equal(emptyRequestRecord.rows.length, 1);
 
       await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 10, leaseSeconds: 30,
+      }), []);
       const secondClaimRequestId = randomUUID();
       const claimFaultPool = {
         connect: async () => {
@@ -158,15 +161,26 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal((await matches.claimPendingMatches({
         workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
       }))[0]?.leaseToken, secondClaim[0]?.leaseToken);
+      const restartedRequestId = randomUUID();
+      const restartedClaim = await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: restartedRequestId, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(restartedClaim.length, 1);
+      assert.equal(restartedClaim[0]?.matchId, secondClaim[0]?.matchId);
+      assert.notEqual(restartedClaim[0]?.leaseToken, secondClaim[0]?.leaseToken);
+      assert.equal(restartedClaim[0]?.attempt, 1);
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }), []);
       await assert.rejects(
         matches.claimPendingMatches({
-          workerId: workerB, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+          workerId: workerB, claimRequestId: restartedRequestId, limit: 1, leaseSeconds: 30,
         }),
         /already owned by another worker/,
       );
       await pool.query(
         "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second', available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
-        [secondClaim[0]!.matchId],
+        [restartedClaim[0]!.matchId],
       );
       assert.deepEqual(await matches.claimPendingMatches({
         workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
