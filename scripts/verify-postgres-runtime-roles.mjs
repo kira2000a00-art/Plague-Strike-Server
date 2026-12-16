@@ -271,17 +271,23 @@ async function main() {
           /^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/,
           "$1-$2-$3-$4-$5",
         );
-        const opAudit = await pool.query(
+        await pool.query(
           "INSERT INTO provider_operation_admin_audit (operation_id, actor_principal_id, action, outcome) " +
-          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found') RETURNING audit_id",
+          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found')",
           [operationId],
         );
-        const provisioningAudit = await pool.query(
+        await pool.query(
           "INSERT INTO provider_provisioning_admin_audit (operation_id, actor_principal_id, action, outcome) " +
-          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found') RETURNING audit_id",
+          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found')",
           [provisionOperationId],
         );
-        if (!opAudit.rows[0]?.audit_id || !provisioningAudit.rows[0]?.audit_id) {
+        const auditRows = await admin.query(
+          "SELECT " +
+          "(SELECT count(*)::int FROM provider_operation_admin_audit WHERE operation_id = $1::uuid) AS operation_rows, " +
+          "(SELECT count(*)::int FROM provider_provisioning_admin_audit WHERE operation_id = $2::uuid) AS provisioning_rows",
+          [operationId, provisionOperationId],
+        );
+        if (auditRows.rows[0]?.operation_rows !== 1 || auditRows.rows[0]?.provisioning_rows !== 1) {
           fail("API runtime role could not insert identity-backed audit rows.");
         }
       }
