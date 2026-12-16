@@ -1,0 +1,36 @@
+[Unit]
+Description=Plague-Strike Zombie matchmaking worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-worker
+Group=psz-worker
+WorkingDirectory=/opt/plague-strike/current
+EnvironmentFile=/etc/plague-strike/matchmaking-worker.env
+LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/DATABASE_URL
+ExecStart=/usr/bin/node /opt/plague-strike/current/dist/matchmaking-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=matchmaking-worker
+
+[Install]
+WantedBy=multi-user.target
