@@ -6,6 +6,7 @@ import { PostgresProviderProvisioningStore } from "./postgres-provider-provision
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import type { DedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
 import { runProviderProvisioningWorker } from "./provider-provisioning-worker-runtime.js";
+import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 interface AdapterModule {
   createDedicatedServerProvisioningProvider?: (input: { signal: AbortSignal }) =>
@@ -56,14 +57,14 @@ async function main(): Promise<void> {
   process.once("SIGTERM", onSignal);
   let pool: Pool | undefined;
   try {
-    const databaseUrl = required("DATABASE_URL");
+    const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
     const parsed = new URL(databaseUrl);
     if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") throw new Error("DATABASE_URL must use PostgreSQL.");
     const sslRaw = required("DATABASE_SSL").toLowerCase();
     if (sslRaw !== "true" && sslRaw !== "false") throw new Error("DATABASE_SSL must be explicitly true or false.");
     const ca = process.env.DATABASE_SSL_CA?.trim();
     if (ca && sslRaw !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-    const key = encryptionKey(required("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
+    const key = encryptionKey(requiredCredentialOrEnvironment(process.env, "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
     const adapterPath = required("PROVIDER_WORKER_ADAPTER_MODULE");
     const provider = await loadProvider(adapterPath, abort.signal);
     if (abort.signal.aborted) return;
