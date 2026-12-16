@@ -12,6 +12,7 @@ CREATE INDEX matchmaking_matches_recovery_scan_candidates_idx
 CREATE TABLE expired_match_recovery_cursor (
   singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   last_scan_id BIGINT NOT NULL DEFAULT 0 CHECK (last_scan_id >= 0),
+  scan_ceiling_id BIGINT NOT NULL DEFAULT 0 CHECK (scan_ceiling_id >= 0),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 
