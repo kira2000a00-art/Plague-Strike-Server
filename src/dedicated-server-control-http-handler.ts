@@ -83,7 +83,7 @@ function parseCredentialRotation(value: unknown): RotateAdmissionCredentialComma
       typeof record.admissionCredential !== "string" ||
       !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
       !Number.isSafeInteger(record.expectedProcessGeneration) ||
-      (record.expectedProcessGeneration as number) < 1) {
+      (record.expectedProcessGeneration as number) < 0) {
     return null;
   }
   return record as unknown as RotateAdmissionCredentialCommand;
