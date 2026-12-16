@@ -92,13 +92,14 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       maxAttempts: 1,
     }), "dead_letter");
     assert.deepEqual(await operations.claim({ workerId: workerB, limit: 10 }), []);
-    const status = await pool.query<{ status: string; attempts: number; last_error_code: string }>(
-      "SELECT status, attempts, last_error_code FROM provider_operations WHERE operation_id = $1",
+    const status = await pool.query<{ status: string; attempts: number; failure_attempts: number; last_error_code: string }>(
+      "SELECT status, attempts, failure_attempts, last_error_code FROM provider_operations WHERE operation_id = $1",
       [deadLetterOperationId],
     );
     assert.deepEqual(status.rows[0], {
       status: "dead_letter",
       attempts: 1,
+      failure_attempts: 1,
       last_error_code: "provider_timeout",
     });
     assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
@@ -115,7 +116,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       const operatorRetry = (await operations.claim({ workerId: workerB, limit: 1 }))
         .find(item => item.operationId === deadLetterOperationId);
       assert.ok(operatorRetry);
-      assert.equal(operatorRetry.attempt, 1);
+      assert.equal(operatorRetry.attempt, manualRetry + 1, "lifetime claim count must remain monotonic across manual retries");
       assert.equal(await operations.fail({
         operationId: deadLetterOperationId,
         leaseToken: operatorRetry.leaseToken,
