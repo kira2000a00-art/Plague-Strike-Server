@@ -86,7 +86,7 @@ const roles = [
       matchmaking_tickets: ["SELECT", "UPDATE"],
       matchmaking_matches: ["SELECT", "INSERT", "UPDATE"],
       matchmaking_match_players: ["SELECT", "INSERT"],
-      matchmaking_match_claim_requests: ["SELECT", "INSERT"],
+      matchmaking_match_claim_requests: ["SELECT", "INSERT", "DELETE"],
       match_allocations: ["SELECT", "INSERT", "UPDATE"],
       server_instances: ["SELECT", "UPDATE"],
       provider_provisioning_operations: ["SELECT", "INSERT"],
