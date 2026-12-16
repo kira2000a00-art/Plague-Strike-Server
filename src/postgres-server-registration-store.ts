@@ -218,6 +218,22 @@ export class PostgresServerRegistrationStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
+  async retryDeadLetter(registrationRequestId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+    if (!UUID.test(registrationRequestId)) throw new TypeError("Invalid registration request ID.");
+    const updated = await this.pool.query(
+      "UPDATE server_registration_outbox SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
+      "last_error_code = NULL, updated_at = clock_timestamp() " +
+      "WHERE registration_request_id = $1::uuid AND status = 'dead_letter'",
+      [registrationRequestId],
+    );
+    if (updated.rowCount === 1) return "requeued";
+    const existing = await this.pool.query(
+      "SELECT 1 FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+  }
+
   async getSummary(): Promise<ServerRegistrationSummary> {
     const result = await this.pool.query<{
       pending: number; processing: number; completed: number; dead_letter: number;
