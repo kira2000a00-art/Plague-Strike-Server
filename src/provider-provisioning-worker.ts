@@ -102,7 +102,7 @@ async function processOne(input: {
       operationId: operation.operationId,
       leaseToken: operation.leaseToken,
       errorCode: signal.aborted ? "provider_timeout" : failure.code,
-      retryable: failure.retryable && !signal.aborted,
+      retryable: signal.aborted ? true : failure.retryable,
       retryDelaySeconds: retryDelay(operation.attempt),
     }).catch(() => "lease_lost" as const);
     return outcome === "lease_lost" ? "lease_lost" : "failed";
