@@ -62,6 +62,12 @@ test("provider provisioning recovers a lost create response and completes regist
     });
     assert.equal(firstAttempt.failed, 1);
     assert.equal(provider.resourceCount, 1);
+    const uncertainAfterLostResponse = await pool.query<{ resource_may_exist: boolean }>(
+      "SELECT resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(uncertainAfterLostResponse.rows[0]?.resource_may_exist, true,
+      "the possible external resource must be recorded before the provider create call");
     const idempotentReplay = await provider.createServer({
       idempotencyKey: operationId,
       operationId,
