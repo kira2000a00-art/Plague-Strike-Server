@@ -43,7 +43,7 @@ A start is accepted only while the match is `allocated`; renewal is accepted onl
 
 All ten allocation expiries are extended together to 120 seconds in one PostgreSQL transaction. A partial extension rolls back. The match row records the event sequence and lease expiry in that transaction. A start changes server state from `allocated` to `in_match`; `draining` is preserved so the server receives no new assignments but may finish its existing match.
 
-If the lease has already expired, this endpoint will not resurrect it. An exact retry is successful only while all ten allocation leases remain active.
+If the lease has already expired, this endpoint will not resurrect it. An exact retry is successful only while all ten allocation leases remain active. The player queue guard also treats an `in_progress` match as assigned while `lease_expires_at` is in the future, even after the original 15-minute bootstrap deadline; once the rolling lease expires, the account may queue again.
 
 ## Operational limits
 

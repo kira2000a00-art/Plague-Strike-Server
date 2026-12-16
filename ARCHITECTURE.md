@@ -14,7 +14,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
-- Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`.
+- Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`. Requeue is blocked during the initial allocation window and while an `in_progress` match has an unexpired rolling lease.
 - Player admission accepts an already-linked Steam, Apple, Google or EOS identity while always deriving the canonical PSZ account from the authenticated session: `src/player-admission-http-handler.ts`; contract: `docs/architecture/047-mobile-platform-match-admission.md`.
 - Mutation Wars 5v5 match formation and atomic allocation worker: `src/postgres-matchmaking-match-store.ts`, `src/matchmaking-worker.ts`, `src/matchmaking-worker-main.ts`; contract: `docs/architecture/046-mutation-wars-match-formation-and-allocation.md`.
 - Trusted Dedicated Server match start and rolling allocation lease renewal: `src/postgres-match-lifecycle-store.ts`, `src/dedicated-server-match-lifecycle-http-handler.ts`; contract: `docs/architecture/048-trusted-match-start-and-lease-renewal.md`.

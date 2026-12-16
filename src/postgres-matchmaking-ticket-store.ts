@@ -29,7 +29,7 @@ export interface MatchmakingTicket {
 export type EnqueueMatchmakingTicketResult =
   | { status: "created" | "existing"; ticket: MatchmakingTicket }
   | { status: "already_queued"; ticket: MatchmakingTicket }
-  | { status: "already_in_match"; matchId: string; matchStatus: "allocation_pending" | "allocated" }
+  | { status: "already_in_match"; matchId: string; matchStatus: "allocation_pending" | "allocated" | "in_progress" }
   | { status: "request_conflict" };
 
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;

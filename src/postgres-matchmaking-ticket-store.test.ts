@@ -18,7 +18,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
     try {
       for (const migrationName of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
       ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
@@ -71,6 +71,13 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
 
       const matchId = randomUUID();
+      const serverInstanceId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances " +
+        "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash, status) " +
+        "VALUES ($1::uuid, $2, 'europe', 'psz-0.1.0', 7777, 10, $3, 'allocated')",
+        [serverInstanceId, "provider-" + serverInstanceId, "a".repeat(64)],
+      );
       await pool.query(
         "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
         "VALUES ($1, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
@@ -92,9 +99,21 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.deepEqual(await store.enqueue({ ...command, requestId: "queue-during-match" }), {
         status: "already_in_match", matchId, matchStatus: "allocation_pending",
       });
-      await pool.query("UPDATE matchmaking_matches SET status = 'failed' WHERE match_id = $1", [matchId]);
-      await pool.query("UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL WHERE ticket_id = $1", [afterCancel.ticket.ticketId]);
-      assert.equal((await store.enqueue({ ...command, requestId: "queue-after-match-failure" })).status, "created");
+      await pool.query(
+        "UPDATE matchmaking_matches SET status = 'in_progress', server_instance_id = $2::uuid, " +
+        "allocated_at = clock_timestamp(), started_at = clock_timestamp(), " +
+        "allocation_expires_at = clock_timestamp() - interval '1 second', " +
+        "lease_expires_at = clock_timestamp() + interval '120 seconds' WHERE match_id = $1::uuid",
+        [matchId, serverInstanceId],
+      );
+      assert.deepEqual(await store.enqueue({ ...command, requestId: "queue-during-live-match" }), {
+        status: "already_in_match", matchId, matchStatus: "in_progress",
+      });
+      await pool.query(
+        "UPDATE matchmaking_matches SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+        [matchId],
+      );
+      assert.equal((await store.enqueue({ ...command, requestId: "queue-after-lease-expiry" })).status, "created");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
