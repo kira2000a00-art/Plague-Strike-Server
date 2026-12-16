@@ -24,8 +24,8 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   completed_at TIMESTAMPTZ,
   CONSTRAINT provider_provisioning_lease_consistency CHECK (
-    (status = 'processing' AND worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
-    OR (status <> 'processing' AND worker_id IS NULL AND locked_by IS NULL AND locked_until IS NULL)
+    (worker_id IS NULL AND locked_by IS NULL AND locked_until IS NULL)
+    OR (worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
   ),
   CONSTRAINT provider_provisioning_completion_consistency CHECK (
     (status = 'completed' AND completed_at IS NOT NULL AND server_instance_id IS NOT NULL
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
     OR (status <> 'completed' AND completed_at IS NULL)
   ),
   CONSTRAINT provider_provisioning_resource_consistency CHECK (
-    (status IN ('pending', 'processing', 'cancelled', 'dead_letter') AND provider_server_id IS NULL)
+    (status IN ('pending', 'cancelled', 'dead_letter') AND provider_server_id IS NULL)
     OR (status IN ('resource_created', 'registration_pending', 'completed') AND provider_server_id IS NOT NULL)
   ),
   CONSTRAINT provider_provisioning_registration_consistency CHECK (
