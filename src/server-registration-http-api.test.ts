@@ -21,7 +21,7 @@ test("HTTP registration adapter signs the exact request and validates recovered 
   const authenticator = createServiceRequestAuthenticator({
     keys: { [keyId]: { secret, principalId: "test-orchestrator", permissions: ["server:register"] } },
     nonceStore: { async claim() { return true; } },
-    now: () => 1_700_000_000,
+    now: () => Math.floor(Date.now() / 1000),
   });
   const api = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test",
