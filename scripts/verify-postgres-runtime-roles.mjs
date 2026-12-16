@@ -12,6 +12,8 @@ import { PostgresAccountLinkRateLimiter } from "../dist/postgres-account-link-ra
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
 import { PostgresServerRegistrationStore } from "../dist/postgres-server-registration-store.js";
+import { DedicatedServerRegistry } from "../dist/dedicated-server-registry.js";
+import { PostgresServerProcessBootstrapStore } from "../dist/postgres-server-process-bootstrap-store.js";
 import {
   inspectMaintenance,
   runMaintenance,
@@ -157,6 +159,13 @@ function fail(message) {
   throw new Error(message);
 }
 
+function createRolePool(login) {
+  const url = new URL(adminUrl);
+  url.username = login;
+  url.password = rolePassword;
+  return new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
+}
+
 async function expectPermissionDenied(pool, sql, label) {
   try {
     await pool.query(sql);
@@ -168,7 +177,12 @@ async function expectPermissionDenied(pool, sql, label) {
 
 async function main() {
   let provisioningIntent = null;
+  let provisioningOperationId = null;
+  let providerServerId = null;
   let registrationRequestId = null;
+  let serverInstanceId = null;
+  let heartbeatToken = null;
+  let admissionCredential = null;
   const registrationEncryptionKey = randomBytes(32);
   const database = new URL(adminUrl);
   const databaseName = database.pathname.replace(/^\//, "");
@@ -446,28 +460,41 @@ async function main() {
       if (role.login === "psz_ci_provisioning") {
         if (!provisioningIntent) fail("Provisioning intent fixture was not created by the matchmaking role.");
         const store = new PostgresProviderProvisioningStore(pool);
-        const claimed = await store.claim({
+        provisioningOperationId = provisioningIntent.operationId;
+        providerServerId = "ci-provider-" + createUuid();
+
+        const firstClaim = await store.claim({
           workerId: createUuid(),
-          operationId: provisioningIntent.operationId,
+          operationId: provisioningOperationId,
           leaseSeconds: 120,
         });
-        if (claimed.length !== 1) fail("Provisioning worker role could not claim its operation.");
-        const operation = claimed[0];
-        const marked = await store.markResourceMayExist({
-          operationId: operation.operationId,
-          leaseToken: operation.leaseToken,
+        if (firstClaim.length !== 1) fail("Provisioning worker role could not claim its operation.");
+        const firstLease = firstClaim[0];
+        if (!(await store.markResourceMayExist({
+          operationId: firstLease.operationId,
+          leaseToken: firstLease.leaseToken,
+        }))) fail("Provisioning worker role could not persist the resource-may-exist marker.");
+
+        if (!(await store.recordResource({
+          operationId: firstLease.operationId,
+          leaseToken: firstLease.leaseToken,
+          providerServerId,
+          providerMetadata: {
+            psz_operation_id: provisioningOperationId,
+            psz_managed_by: "plague-strike",
+          },
+        }))) fail("Provisioning worker role could not persist the provider resource result.");
+
+        const secondClaim = await store.claim({
+          workerId: createUuid(),
+          operationId: provisioningOperationId,
+          leaseSeconds: 120,
         });
-        if (!marked) fail("Provisioning worker role could not persist the resource-may-exist marker.");
-        const deferred = await store.defer({
-          operationId: operation.operationId,
-          leaseToken: operation.leaseToken,
-          delaySeconds: 60,
-        });
-        if (!deferred) fail("Provisioning worker role could not safely defer the claimed operation.");
+        if (secondClaim.length !== 1) fail("Provisioning worker role could not reclaim the resource-created operation.");
 
         const registrationStore = new PostgresServerRegistrationStore(pool, registrationEncryptionKey);
         const registration = await registrationStore.enqueue({
-          providerServerId: "ci-provider-" + createUuid(),
+          providerServerId,
           region: "europe",
           buildId: "ci-role-probe",
           gamePort: 27016,
@@ -475,6 +502,11 @@ async function main() {
         });
         if (registration.status !== "queued") fail("Provisioning worker role could not enqueue server registration.");
         registrationRequestId = registration.command.registrationRequestId;
+        if (!(await store.recordRegistration({
+          operationId: provisioningOperationId,
+          leaseToken: secondClaim[0].leaseToken,
+          registrationRequestId,
+        }))) fail("Provisioning worker role could not persist the registration handoff.");
       }
 
       if (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration") {
@@ -494,14 +526,99 @@ async function main() {
           leaseSeconds: 120,
         });
         if (claimed.length !== 1) fail("Server-registration role could not claim and decrypt its registration request.");
-        const failed = await registrationStore.fail({
-          registrationRequestId,
-          leaseToken: claimed[0].leaseToken,
-          errorCode: "ci_probe_retry",
-          retryable: true,
-          retryDelaySeconds: 60,
+
+        const registry = new DedicatedServerRegistry(pool);
+        const provisioned = await registry.provision(claimed[0]);
+        if (provisioned === "registration_conflict") fail("Server-registration role could not create its server instance.");
+        serverInstanceId = provisioned.serverInstanceId;
+        heartbeatToken = provisioned.heartbeatToken;
+        admissionCredential = provisioned.admissionCredential;
+        if (!(await registrationStore.complete(registrationRequestId, claimed[0].leaseToken, serverInstanceId))) {
+          fail("Server-registration role could not complete the durable registration.");
+        }
+      }
+
+      if (role.login === "psz_ci_bootstrap") {
+        if (!provisioningOperationId || !registrationRequestId || !serverInstanceId ||
+            !heartbeatToken || !admissionCredential) {
+          fail("Completed provisioning and registration fixtures were not created.");
+        }
+
+        const provisioningPool = createRolePool("psz_ci_provisioning");
+        try {
+          const provisioningStore = new PostgresProviderProvisioningStore(provisioningPool);
+          const claimedProvisioning = await provisioningStore.claim({
+            workerId: createUuid(),
+            operationId: provisioningOperationId,
+            leaseSeconds: 120,
+          });
+          if (claimedProvisioning.length !== 1) fail("Provisioning worker could not reclaim registration-pending operation.");
+          if (!(await provisioningStore.complete({
+            operationId: provisioningOperationId,
+            leaseToken: claimedProvisioning[0].leaseToken,
+            serverInstanceId,
+          }))) fail("Provisioning worker could not complete the server registration handoff.");
+        } finally {
+          await provisioningPool.end();
+        }
+
+        const bootstrapStore = new PostgresServerProcessBootstrapStore(pool);
+        const enqueued = await bootstrapStore.enqueueCompletedProvisioning(10);
+        if (enqueued !== 1) fail("Process-bootstrap worker could not enqueue the completed provisioning.");
+        const firstClaim = await bootstrapStore.claim({ workerId: createUuid(), limit: 1, leaseSeconds: 120 });
+        if (firstClaim.length !== 1) fail("Process-bootstrap worker could not claim the bootstrap operation.");
+        const bootstrapOperation = firstClaim[0];
+        if (!(await bootstrapStore.recordSecretsDelivered({
+          operationId: bootstrapOperation.operationId,
+          leaseToken: bootstrapOperation.leaseToken,
+          receiptId: "ci-secret-delivery",
+          processGeneration: bootstrapOperation.processGeneration,
+        }))) fail("Process-bootstrap worker could not persist secret delivery.");
+
+        const secondClaim = await bootstrapStore.claim({
+          workerId: createUuid(),
+          operationId: bootstrapOperation.operationId,
+          limit: 1,
+          leaseSeconds: 120,
         });
-        if (failed !== "retry_scheduled") fail("Server-registration role could not safely defer its claimed registration.");
+        if (secondClaim.length !== 1) fail("Process-bootstrap worker could not reclaim after secret delivery.");
+        if (!(await bootstrapStore.recordStartRequested({
+          operationId: bootstrapOperation.operationId,
+          leaseToken: secondClaim[0].leaseToken,
+          receiptId: "ci-start-receipt",
+          processGeneration: bootstrapOperation.processGeneration,
+        }))) fail("Process-bootstrap worker could not persist the start receipt.");
+
+        const apiPool = createRolePool("psz_ci_api");
+        try {
+          const heartbeat = await new DedicatedServerRegistry(apiPool).heartbeat(
+            heartbeatToken,
+            admissionCredential,
+            {
+              processGeneration: bootstrapOperation.processGeneration,
+              sequence: 0,
+              status: "ready",
+              currentPlayers: 0,
+            },
+          );
+          if (heartbeat.status !== "accepted" || heartbeat.serverStatus !== "ready") {
+            fail("API role could not accept the post-start process heartbeat.");
+          }
+        } finally {
+          await apiPool.end();
+        }
+
+        const finalClaim = await bootstrapStore.claim({
+          workerId: createUuid(),
+          operationId: bootstrapOperation.operationId,
+          limit: 1,
+          leaseSeconds: 120,
+        });
+        if (finalClaim.length !== 1) fail("Process-bootstrap worker could not reclaim after the ready heartbeat.");
+        if (!(await bootstrapStore.markReady({
+          operationId: bootstrapOperation.operationId,
+          leaseToken: finalClaim[0].leaseToken,
+        }))) fail("Process-bootstrap worker could not mark the exact live process generation ready.");
       }
 
       if (role.login === "psz_ci_maintenance") {
