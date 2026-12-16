@@ -31,8 +31,8 @@ export class PostgresMatchmakingMatchStore {
     let open = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       const lock = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('psz:mutation-wars:match-formation', 0)) AS acquired",
       );
@@ -121,8 +121,8 @@ export class PostgresMatchmakingMatchStore {
     let open = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       const expired = await client.query<{ match_id: string }>(
         "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
         "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
@@ -221,8 +221,8 @@ export class PostgresMatchmakingMatchStore {
     let open = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
         "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
