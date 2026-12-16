@@ -1,0 +1,54 @@
+# PostgreSQL connection-budget audit (2026-12-16)
+
+## Scope and status
+
+This is a source-code configuration audit of the current PR #59 head. It is not a production database measurement. No production database, PgBouncer deployment, or representative load test is available.
+
+## Verified implementation
+
+- The API creates one `pg.Pool` in `src/server.ts`. Its `max` comes from `PG_POOL_MAX`, default 10, bounded from 1 to 100 by `src/server-config.ts`.
+- The matchmaking worker creates its own pool in `src/matchmaking-worker-main.ts`. `MATCHMAKING_PG_POOL_MAX` defaults to 5 and is bounded from 1 to 30.
+- Provider operation, provider provisioning, server registration, and process bootstrap workers each construct their own pools in their respective `*-main.ts` entry points. Their pool maxima are independently configured, default to 5, and are bounded from 1 to 30.
+- These pools configure a 5-second connection timeout and 30-second idle timeout. The API and several worker entry points also configure TLS explicitly from environment configuration.
+- Each process closes its pool during its normal shutdown path.
+
+## Finding: no deployment-wide connection budget
+
+The code limits each individual pool, but does not calculate or enforce a deployment-wide PostgreSQL connection ceiling across API replicas and worker replicas.
+
+The effective upper bound is therefore a deployment calculation, not a single application setting:
+
+`total client connections <= API replicas × API pool max + sum(worker replicas × each worker pool max) + migration/maintenance/monitoring connections`
+
+The repository does not currently supply a validated production replica-count and pool-budget configuration. Consequently, the individual pool limits must not be interpreted as a safe aggregate database connection limit.
+
+## Finding: query and lock execution ceilings are not centrally configured
+
+The inspected pool constructors set connection and idle timeouts, but do not set a common policy for PostgreSQL `statement_timeout`, `lock_timeout`, or `idle_in_transaction_session_timeout`.
+
+This is not by itself proof of a production defect: appropriate values depend on transaction semantics and deployment topology. However, without an explicit policy, a blocked query or lock wait can occupy a pool client longer than intended. Applying a blanket timeout without reviewing each transaction could also break valid lifecycle and provisioning operations.
+
+## Transaction review observations
+
+- Match lifecycle writes and expired-lease recovery both use a per-match advisory transaction lock before locking the server row and then the match row.
+- The recovery path revalidates lease expiry and allocation consistency inside the transaction before changing allocations, reservations, tickets, server state, and match state.
+- Matchmaking ticket enqueue and cancellation use a per-account advisory transaction lock.
+- The capacity planner uses a global advisory transaction lock to serialize fleet-cap decisions. This preserves its quota invariant but is a deliberate concurrency bottleneck that must be measured rather than removed casually.
+- These observations are code review findings, not a proof of race-freedom under arbitrary load.
+
+## Required next work
+
+1. Define a deployment-level connection budget from the planned API/worker replica counts and the PostgreSQL server's actual connection capacity.
+2. Reserve connections for migrations, maintenance, monitoring, administrative access, and failover.
+3. Decide whether PgBouncer or another pooling layer is required; test transaction-pooling compatibility with the application's advisory locks and transaction usage before adoption.
+4. Introduce explicit, configurable query/lock/idle-transaction timeout policy only after identifying the longest legitimate operations and adding tests for timeout rollback and client release.
+5. Add tests or deployment validation that reject a configured replica/pool combination exceeding the approved connection budget.
+6. Measure pool wait time, active/idle counts, query latency, lock waits, and database saturation under staged load.
+
+## Completion status
+
+- Source inspection: complete for the listed API and worker pool constructors.
+- Aggregate production connection budget: not defined.
+- PgBouncer decision and compatibility tests: not done.
+- Production connection saturation test: not done.
+- No runtime code or production infrastructure was changed by this audit note.
