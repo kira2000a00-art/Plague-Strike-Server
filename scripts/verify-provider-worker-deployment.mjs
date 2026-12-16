@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 
 const unitPath = new URL("../ops/systemd/psz-provider-worker.service", import.meta.url);
@@ -6,11 +7,17 @@ const envPath = new URL("../ops/systemd/provider-worker.env.example", import.met
 const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.url);
 const apiUnitPath = new URL("../ops/systemd/psz-api.service", import.meta.url);
 const apiEnvPath = new URL("../ops/systemd/api.env.example", import.meta.url);
+const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
+const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
+
+// Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
+execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
+execFileSync("bash", ["-n"], { input: apiReleaseSwitch, encoding: "utf8" });
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
@@ -103,6 +110,7 @@ for (const [expression, message] of [
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
   [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
+  [/^MATCHMAKER_SERVICE_KEY_ID=matchmaker-v1$/m, "API example must declare the required matchmaker service key ID"],
 ]) requireLine(apiEnv, expression, message);
 
 for (const name of [
@@ -127,5 +135,27 @@ forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable Postgr
 forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
   "API example must not contain populated provider or database credentials");
 forbidLine(apiUnit, /^ExecStart=.*(?:tsx|src\/)/m, "API production unit must run compiled JavaScript, not TypeScript source");
+
+
+// The API release switch is distinct from the provider-worker switch and waits for
+// application readiness (not merely a running systemd process).
+for (const [expression, message] of [
+  [/^ROOT="\/opt\/plague-strike-api"$/m, "API switch must use its own release root"],
+  [/^SERVICE="psz-api\.service"$/m, "API switch must target only the API unit"],
+  [/^LOCK="\/run\/lock\/psz-api-deploy\.lock"$/m, "API deployments must have a separate lock"],
+  [/^HEALTH_URL="http:\/\/127\.0\.0\.1:8080\/health\/ready"$/m, "API switch must probe the local readiness endpoint"],
+  [/^flock -n 9/m, "API release switch must serialize concurrent deployments"],
+  [/^\s*mv -Tf /m, "API release switch must atomically replace the active symlink"],
+  [/wait_until_ready/m, "API release switch must wait for application readiness"],
+  [/attempting rollback/i, "API release switch must attempt rollback after readiness failure"],
+  [/^RELEASE_ID="\$1"$/m, "API release switch must consume a validated release identifier"],
+  [/dist\/server\.js/m, "API release switch must validate the compiled API entry point"],
+  [/package-lock\.json/m, "API release switch must require the lockfile in each release"],
+  [/node_modules\/pg/m, "API release switch must require the PostgreSQL runtime dependency"],
+  [/migrations/m, "API release switch must require migration files in each release"],
+  [/find.*-type l -print -quit/, "API release switch must reject symlinks in release trees"],
+]) requireLine(apiReleaseSwitch, expression, message);
+forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
+forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
 
 console.log("API and provider worker deployment-template checks passed.");
