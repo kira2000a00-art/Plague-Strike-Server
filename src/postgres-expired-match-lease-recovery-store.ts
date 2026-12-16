@@ -130,7 +130,6 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       recovery_scan_id: BigInt(row.recovery_scan_id),
     }));
   }
-  }
 
   private async recoverOne(
     matchId: string,
