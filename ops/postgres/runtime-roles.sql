@@ -94,6 +94,7 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
 -- API: public account/session/authentication and player admission surfaces,
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
 GRANT INSERT ON TABLE public.accounts TO psz_runtime_api;
+GRANT SELECT (account_id) ON TABLE public.accounts TO psz_runtime_api;
 GRANT SELECT, INSERT, DELETE ON TABLE public.account_platform_identities TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_api;
