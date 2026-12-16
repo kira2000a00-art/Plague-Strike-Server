@@ -1,14 +1,20 @@
 import type { ClaimedProviderOperation, PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 
 export interface DedicatedServerProviderAdapter {
-  /** Must be idempotent for a repeated operationId after worker crash or lease expiry. */
+  /**
+   * Must be idempotent for a repeated operationId after worker crash or lease expiry.
+   * Resolve only after the provider confirms the resource is terminal/deleted; an
+   * asynchronous "delete accepted" response is not completion. If state is uncertain,
+   * reject so the durable operation is retried. Treat an already-absent resource as
+   * terminated only when the adapter can establish that for this exact provider ID.
+   */
   terminateServer(input: {
     operationId: string;
     serverInstanceId: string;
     providerServerId: string;
     /** Adapter must enforce its own network timeout and honor this signal. */
     signal: AbortSignal;
-  }): Promise<void>;
+  }): Promise<{ state: "terminated" }>;
 }
 
 export class ProviderOperationError extends Error {
@@ -73,12 +79,15 @@ export async function processProviderOperationBatch(input: {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      await input.provider.terminateServer({
+      const termination = await input.provider.terminateServer({
         operationId: operation.operationId,
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
         signal: operationSignal,
       });
+      if (!termination || termination.state !== "terminated") {
+        throw new ProviderOperationError("provider_termination_unconfirmed");
+      }
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
