@@ -117,8 +117,8 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     let transactionOpen = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [input.accountId]);
 
       const challenge = await client.query<{ challenge_id: string }>(
@@ -212,8 +212,8 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     let releaseError: Error | undefined;
 
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
       // Serialize all identity mutations for this PSZ account, including concurrent
       // link/unlink attempts created with different challenges.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [input.accountId]);
