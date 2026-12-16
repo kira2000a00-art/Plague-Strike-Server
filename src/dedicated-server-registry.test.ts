@@ -314,3 +314,159 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     await pool.end();
   }
 });
+
+
+test("server process cannot rotate or heartbeat back to ready while an expired match remains unresolved", {
+  skip: !databaseUrl,
+}, async () => {
+  const schema = "psz_registry_expired_match_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  await admin.query('CREATE SCHEMA "' + schema + '"');
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 2,
+    options: "-c search_path=" + schema,
+  });
+  const registry = new PostgresDedicatedServerRegistry(pool);
+  const registrationRequestId = randomUUID();
+  const providerServerId = "registry-expired-match-" + randomUUID();
+  const heartbeatToken = "pszsrv_" + "W".repeat(43);
+  const admissionCredential = "pszproc_" + "X".repeat(43);
+  const matchId = randomUUID();
+  const allocationRequestId = "expired-match-rotation-" + randomUUID();
+  let serverInstanceId: string | undefined;
+  try {
+    const names = (await readdir(new URL("../migrations/", import.meta.url)))
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
+    for (const name of names) {
+      await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+
+    const provisioned = await registry.provision({
+      registrationRequestId,
+      providerServerId,
+      region: "europe",
+      buildId: "psz-0.1.0",
+      gamePort: 27016,
+      maxPlayers: 10,
+      heartbeatToken,
+      admissionCredential,
+    });
+    if (typeof provisioned === "string") throw new Error("Expected a provisioned server.");
+    serverInstanceId = provisioned.serverInstanceId;
+
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline', current_players = 0 WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, " +
+      "allocated_at, started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'in_progress', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
+      "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
+      [matchId, serverInstanceId],
+    );
+    await pool.query(
+      "INSERT INTO match_allocations " +
+      "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+      "VALUES ($1, 'expired-match-account', $2, $3::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+      [allocationRequestId, matchId, serverInstanceId],
+    );
+
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Y".repeat(43),
+    }), "busy", "an expired allocation must not permit process rotation while its match is still in_progress");
+
+    const lateHeartbeat = await registry.heartbeat(heartbeatToken, admissionCredential, {
+      processGeneration: 1,
+      sequence: 1,
+      status: "ready",
+      currentPlayers: 0,
+    });
+    assert.deepEqual(lateHeartbeat, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "offline",
+    }, "a late heartbeat must not make a server reusable before match recovery");
+    assert.equal(
+      await registry.markTerminated(serverInstanceId),
+      "still_in_use",
+      "an expired but unresolved match must be recovered before the server can be terminated",
+    );
+
+
+    await pool.query(
+      "UPDATE matchmaking_matches SET status = 'failed', server_instance_id = NULL, allocated_at = NULL, " +
+      "started_at = NULL, lease_expires_at = NULL, last_error_code = 'match_lease_expired' " +
+      "WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    const rotated = await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Y".repeat(43),
+    });
+    assert.equal(typeof rotated, "object");
+    if (typeof rotated === "string") throw new Error("Expected process rotation after recovery.");
+    assert.equal(rotated.processGeneration, 2);
+
+    const allocatedMatchId = randomUUID();
+    const allocatedAllocationId = "expired-allocated-match-" + randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
+      [allocatedMatchId, serverInstanceId],
+    );
+    await pool.query(
+      "INSERT INTO match_allocations " +
+      "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+      "VALUES ($1, 'allocated-match-account', $2, $3::uuid, 2, 'allocated', clock_timestamp() - interval '1 second')",
+      [allocatedAllocationId, allocatedMatchId, serverInstanceId],
+    );
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 2,
+      admissionCredential: "pszproc_" + "Z".repeat(43),
+    }), "busy", "an expired pre-start allocation must also block process rotation");
+    const allocatedLateHeartbeat = await registry.heartbeat(
+      heartbeatToken,
+      "pszproc_" + "Y".repeat(43),
+      { processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 0 },
+    );
+    assert.deepEqual(allocatedLateHeartbeat, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "offline",
+    }, "a ready heartbeat must not release a server while its allocated match is unresolved");
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use");
+
+    await pool.query(
+      "UPDATE matchmaking_matches SET status = 'failed', server_instance_id = NULL, allocated_at = NULL, " +
+      "last_error_code = 'allocation_window_expired' WHERE match_id = $1::uuid",
+      [allocatedMatchId],
+    );
+    const rotatedAfterAllocationRecovery = await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 2,
+      admissionCredential: "pszproc_" + "Z".repeat(43),
+    });
+    assert.equal(typeof rotatedAfterAllocationRecovery, "object");
+    if (typeof rotatedAfterAllocationRecovery === "string") {
+      throw new Error("Expected process rotation after allocated-match recovery.");
+    }
+    assert.equal(rotatedAfterAllocationRecovery.processGeneration, 3);
+    await pool.query("DELETE FROM match_allocations WHERE allocation_request_id = $1", [allocatedAllocationId]);
+    await pool.query("DELETE FROM matchmaking_matches WHERE match_id = $1::uuid", [allocatedMatchId]);
+  } finally {
+    if (serverInstanceId) {
+      await pool.query("DELETE FROM match_allocations WHERE allocation_request_id = $1", [allocationRequestId]).catch(() => undefined);
+      await pool.query("DELETE FROM matchmaking_matches WHERE match_id = $1::uuid", [matchId]).catch(() => undefined);
+      await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1::uuid", [serverInstanceId]).catch(() => undefined);
+    }
+    await pool.end();
+    await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin.end();
+  }
+});

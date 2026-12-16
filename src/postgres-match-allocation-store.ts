@@ -163,6 +163,9 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "AND NOT EXISTS (SELECT 1 FROM match_allocations AS allocation " +
         "WHERE allocation.server_instance_id = server.server_instance_id::text " +
         "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp()) " +
+        "AND NOT EXISTS (SELECT 1 FROM matchmaking_matches AS active_match " +
+        "WHERE active_match.server_instance_id = server.server_instance_id " +
+        "AND active_match.status IN ('allocated', 'in_progress')) " +
         "ORDER BY server.last_heartbeat_at DESC, server.created_at ASC " +
         "FOR UPDATE OF server SKIP LOCKED LIMIT 1",
         [region, buildId, this.serverHeartbeatMaxAgeSeconds, accountIds.length],
@@ -270,6 +273,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const server = serverResult.rows[0];
       if (!server || server.heartbeat_fresh !== true ||
           Number(server.process_generation) !== command.serverProcessGeneration) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      const unresolvedMatch = await client.query<{ active_match: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM matchmaking_matches " +
+        "WHERE server_instance_id = $1::uuid AND status IN ('allocated', 'in_progress')) AS active_match",
+        [command.serverInstanceId],
+      );
+      if (unresolvedMatch.rows[0]?.active_match === true) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "allocation_conflict" };

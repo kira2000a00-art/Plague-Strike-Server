@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { PostgresExpiredMatchLeaseRecoveryStore, type ExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
 
 export interface MaintenancePlanItem {
   key: string;
@@ -194,4 +195,21 @@ export async function runMaintenance(
     results.push({ key: task.key, deletedRows, batches });
   }
   return results;
+}
+
+
+/** Preview the bounded set of in-progress matches whose rolling server lease expired. */
+export async function inspectExpiredMatchLeaseRecovery(
+  pool: Pool,
+  limit = 1000,
+): Promise<number> {
+  return new PostgresExpiredMatchLeaseRecoveryStore(pool).inspectExpired(limit);
+}
+
+/** Fail expired matches closed and atomically invalidate their allocations and pending grants. */
+export async function runExpiredMatchLeaseRecovery(
+  pool: Pool,
+  limit = 100,
+): Promise<ExpiredMatchLeaseRecoveryResult> {
+  return new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpired(limit);
 }

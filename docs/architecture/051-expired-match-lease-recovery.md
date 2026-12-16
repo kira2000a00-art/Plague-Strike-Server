@@ -1,0 +1,38 @@
+# 051 — Expired Dedicated Server allocation and match-lease recovery
+
+## Purpose
+
+A match that never starts before its allocation window expires, or whose 120-second rolling lease expires after start, cannot be completed by a late server report. The backend must release the affected players safely without inventing a win, draw or no-contest result. This is separate from the live match completion endpoint.
+
+## Recovery transaction
+
+`PostgresExpiredMatchLeaseRecoveryStore` scans a bounded set of `allocated` matches whose `allocation_expires_at` has passed and `in_progress` matches whose `lease_expires_at` has passed. For each candidate it uses the same per-match advisory lock and lock order as trusted lifecycle writes: match advisory lock, assigned server row, then match row. It rechecks state and expiry after acquiring locks.
+
+The transaction requires the immutable ten-player roster and exactly ten expired allocations bound to the same assigned server and the server's current process generation. It also refuses to take the server offline if another allocated or in-progress match references that server. Missing server identity, generation mismatch, unexpired/partial/duplicate allocations, or an overlapping active match is classified as inconsistent and left unchanged for operator review.
+
+For a consistent expired match, one transaction:
+
+1. Changes all ten allocations from `allocated` to `expired`.
+2. Expires already-expired reservations and cancels any anomalous still-live reservations, clearing every protected grant token.
+3. Marks the ten matched queue tickets `expired` and clears their `match_id`, allowing players to enqueue again.
+4. Marks the assigned server `offline` unless it is already terminated. It deliberately preserves the last reported `current_players` value; lease expiry is not proof that the process stopped or that players disconnected.
+5. Changes the match to `failed`, clears its active server/lease fields and records `allocation_window_expired` for a match that never started or `match_lease_expired` for a started match. It does not create a row in `matchmaking_match_results` and does not manufacture an outcome.
+
+The transaction is idempotent under retries and concurrent maintenance invocations. A candidate completed by the server before recovery obtains the advisory lock is skipped after the state recheck.
+
+## Operations
+
+The existing maintenance command now includes expired match allocations and leases in both modes:
+
+- `npm run maintenance -- --dry-run` reports the bounded number of expired pre-start allocations and in-progress leases without changing rows.
+- `npm run maintenance -- --apply` runs the existing cleanup, marks stale servers offline, then recovers up to 100 expired matches (pre-start allocations or in-progress leases) in one invocation.
+
+The maintenance command is not a scheduler. Production must explicitly configure and monitor an external scheduler after deployment. The store supports a maximum batch of 1,000 candidates; the command intentionally applies a smaller batch of 100.
+
+## Safety boundary and remaining work
+
+- A server is marked offline to block new admission and allocation. The recovery transaction does not set `current_players` to zero.
+- Process restart and credential rotation must wait until a trusted provider adapter confirms the old process is stopped and the server is safe to reuse. A missing heartbeat alone is not proof of process termination.
+- The server registry refuses process-credential rotation and provider termination while any `allocated` or `in_progress` match still references that server, even if allocation timestamps have expired. A late `ready` heartbeat also cannot make the server allocatable while an in-progress match remains unresolved. Recovery must first atomically fail an expired allocated or in-progress match; only then can the orchestrator complete its independent provider-stop checks, reconcile the player count to zero and rotate the process credential or terminate the server.
+- This does not implement disconnect/reconnect, player migration, match resume, UE travel, provider process termination, or automatic server restart.
+- It is backend code tested against disposable PostgreSQL 19 only. No UE 5.8 Linux process, real provider, production database or live outage has been tested.
