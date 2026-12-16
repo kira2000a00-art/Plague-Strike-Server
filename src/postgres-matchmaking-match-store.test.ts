@@ -47,7 +47,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(expiredTicket.status, "created");
       if (expiredTicket.status !== "created") throw new Error("Expected expired-ticket fixture.");
       await pool.query(
-        "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() - interval '1 second' WHERE ticket_id = $1::uuid",
+        "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '10 minutes' " +
+        "WHERE ticket_id = $1::uuid",
         [expiredTicket.ticket.ticketId],
       );
       assert.equal(await matches.expireWaitingTickets(1), 1);
