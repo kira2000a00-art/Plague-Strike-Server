@@ -170,8 +170,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(reclaimed[0]?.attempt, 2);
       assert.equal(secondClaim.length, 1);
       assert.equal(await matches.failAllocation({
-        matchId: secondClaim[0]!.matchId,
-        leaseToken: secondClaim[0]!.leaseToken,
+        matchId: reclaimed[0]!.matchId,
+        leaseToken: reclaimed[0]!.leaseToken,
         retryable: false,
         maxAttempts: 12,
         retryDelaySeconds: 5,
