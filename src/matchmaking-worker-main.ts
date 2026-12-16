@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
   const pool = new Pool({
     connectionString: databaseUrl,
-    max: integer("MATCHMAKING_PG_POOL_MAX", 5, 1, 30),
+    max: integer("MATCHMAKING_PG_POOL_MAX", 5, 2, 30),
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     ssl: sslValue === "true" ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
