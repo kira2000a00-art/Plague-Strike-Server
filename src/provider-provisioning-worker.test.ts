@@ -228,6 +228,70 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
 });
 
 
+test("registration dead-letter retry is fenced by the owning provisioning lease", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let registrationRequestId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+    const lease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
+    assert.ok(lease);
+    const queued = await registrations.enqueue({
+      providerServerId: "lease-fence-provider-" + operationId,
+      region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
+    });
+    if (queued.status !== "queued") throw new Error("Unexpected registration idempotency conflict.");
+    registrationRequestId = queued.command.registrationRequestId;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'registration_pending', provider_server_id = $2, " +
+      "registration_request_id = $3::uuid WHERE operation_id = $1",
+      [operationId, "lease-fence-provider-" + operationId, registrationRequestId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'dead_letter' WHERE registration_request_id = $1",
+      [registrationRequestId],
+    );
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    await registrations.retryDeadLetter(registrationRequestId, {
+      operationId, leaseToken: lease.leaseToken,
+    });
+    let row = await pool.query<{ status: string }>(
+      "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
+      [registrationRequestId],
+    );
+    assert.equal(row.rows[0]?.status, "dead_letter", "a stale provisioning lease must not requeue registration");
+    const renewed = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
+    assert.ok(renewed);
+    assert.equal(await registrations.retryDeadLetter(registrationRequestId, {
+      operationId, leaseToken: renewed.leaseToken,
+    }), "requeued");
+    row = await pool.query<{ status: string }>(
+      "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
+      [registrationRequestId],
+    );
+    assert.equal(row.rows[0]?.status, "pending", "the current provisioning lease may requeue registration");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    if (registrationRequestId) {
+      await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
 test("lease expiry during provider create preserves uncertainty and next worker reconciles by the same operation UUID", {
   skip: !databaseUrl,
 }, async () => {
