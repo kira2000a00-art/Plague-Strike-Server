@@ -479,7 +479,9 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     // recovery cursor: the target must be the only eligible expired match,
     // so both bounded invocations select it (the second after cursor wrap).
     await pool.query(
-      "UPDATE matchmaking_matches SET status = 'failed' " +
+      "UPDATE matchmaking_matches SET status = 'failed', server_instance_id = NULL, " +
+      "allocated_at = NULL, started_at = NULL, lease_expires_at = NULL, " +
+      "last_error_code = 'test_fixture_isolated' " +
       "WHERE match_id <> $1::uuid AND status IN ('allocated', 'in_progress')",
       [concurrentMatchId],
     );
