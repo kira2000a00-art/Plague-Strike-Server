@@ -20,7 +20,7 @@ function required(name: string): string {
 
 function integer(name: string, fallback: number, min: number, max: number): number {
   const raw = process.env[name]?.trim() || String(fallback);
-  if (!/^\\d+$/.test(raw)) throw new Error(name + " must be an integer.");
+  if (!/^\d+$/.test(raw)) throw new Error(name + " must be an integer.");
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(name + " is outside safe bounds.");
   return value;
@@ -105,7 +105,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     process.stderr.write(JSON.stringify({
       event: "server_process_bootstrap_worker_startup_failed",
       errorCode: "startup_failed",
-    }) + "\\n");
+    }) + "\n");
     process.exitCode = 1;
   });
 }
