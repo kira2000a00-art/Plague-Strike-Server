@@ -28,7 +28,7 @@ function loadBenchmarkConfig() {
     throw new Error("PSZ_BENCHMARK_DATABASE_URL must use PostgreSQL.");
   }
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
-  if (!/(benchmark|bench|test)/i.test(databaseName)) {
+  if (!/(?:^|[_-])(benchmark|bench|test)(?:$|[_-])/i.test(databaseName)) {
     throw new Error("Refusing to run: database name must contain benchmark, bench, or test.");
   }
   const players = positiveInteger("PSZ_BENCHMARK_PLAYERS", 100_000, 1_000, 1_000_000);
