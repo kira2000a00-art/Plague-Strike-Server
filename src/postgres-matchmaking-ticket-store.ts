@@ -128,8 +128,9 @@ export class PostgresMatchmakingTicketStore {
         match_id: string | null; created_at: Date; expires_at: Date;
       }>(
         "INSERT INTO matchmaking_tickets " +
-        "(ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, clock_timestamp() + ($7 * INTERVAL '1 second')) " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, created_at, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, statement_timestamp(), " +
+        "statement_timestamp() + ($7 * INTERVAL '1 second')) " +
         "RETURNING ticket_id, request_id, account_id, region, playlist, build_id, status, match_id, created_at, expires_at",
         [randomUUID(), command.accountId, command.requestId, command.region,
           command.playlist, command.buildId, this.ticketLifetimeSeconds],
