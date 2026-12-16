@@ -98,6 +98,10 @@ test("admission reservation recovers when TCP drops after PostgreSQL confirms CO
   // may surface the resulting idle-client socket error through the Pool emitter.
   // Observe it so the expected fault-injection does not become an uncaught error.
   proxiedPool.on("error", () => {});
+  // Checked-out pg clients emit socket errors on the Client itself; Pool's
+  // error event only covers idle clients. Keep the injected reset observable
+  // by the in-flight query without letting EventEmitter treat it as uncaught.
+  proxiedPool.on("connect", client => client.on("error", () => {}));
 
   try {
     for (const name of [
