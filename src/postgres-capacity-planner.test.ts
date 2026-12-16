@@ -53,8 +53,8 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
       },
       maxServersGlobal: 1000,
       maxServersPerRegion: 1,
-      maxProvisioningIntentsPerMinuteGlobal: 6,
-      maxProvisioningIntentsPerMinuteRegion: 3,
+      maxProvisioningIntentsPerMinuteGlobal: 60,
+      maxProvisioningIntentsPerMinuteRegion: 60,
       heartbeatMaxAgeSeconds: 30,
     };
     const plannerA = new PostgresCapacityPlanner(pool, config);
@@ -116,7 +116,7 @@ test("capacity planner rejects unsafe provisioning rate-limit configuration", ()
 
 test("capacity planner enforces global and regional rolling provisioning intent limits", {
   skip: !databaseUrl,
-}, async () => {
+}, async t => {
   const pool = new Pool({ connectionString: databaseUrl, max: 8 });
   const suffix = randomUUID().replace(/-/g, "").slice(0, 16);
   const scenarios = [
@@ -128,6 +128,12 @@ test("capacity planner enforces global and regional rolling provisioning intent 
   const ticketIds: string[] = [];
   try {
     await migrate(pool);
+    const indexes = await pool.query<{ global_index: string | null; regional_index: string | null }>(
+      "SELECT to_regclass('provider_provisioning_created_at_rate_limit_idx')::text AS global_index, " +
+      "to_regclass('provider_provisioning_region_created_at_rate_limit_idx')::text AS regional_index",
+    );
+    assert.equal(indexes.rows[0]?.global_index, "provider_provisioning_created_at_rate_limit_idx");
+    assert.equal(indexes.rows[0]?.regional_index, "provider_provisioning_region_created_at_rate_limit_idx");
     const baseline = await pool.query<{ region: string; count: number }>(
       "SELECT region, COUNT(*)::int AS count FROM provider_provisioning_operations " +
       "WHERE created_at > clock_timestamp() - INTERVAL '1 minute' GROUP BY region",
