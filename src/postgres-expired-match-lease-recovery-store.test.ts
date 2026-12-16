@@ -350,26 +350,19 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     }
 
     const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
-    // Hold the exact per-match transaction advisory lock until all three
-    // competing transactions are visible in pg_stat_activity waiting on it.
-    // This proves actual lock contention rather than relying on Promise.all
-    // scheduling to happen to overlap.
+    // Acquire the barrier before starting any contender, then wait until all
+    // three transactions are blocked on this exact match advisory lock.
     const barrier = await admin.connect();
     let barrierOpen = false;
-    const operations = [
-      recovery.recoverExpired(10),
-      recovery.recoverExpired(10),
-      lifecycle.recordLifecycleEvent(concurrentHeartbeatToken, concurrentProcessCredential, {
-        matchId: concurrentMatchId,
-        event: "completed",
-        outcome: "team_0_win",
-        processGeneration: 1,
-        sequence: 2,
-      }),
-    ] as const;
-    let recoveryA: Awaited<ReturnType<typeof recovery.recoverExpired>>;
-    let recoveryB: Awaited<ReturnType<typeof recovery.recoverExpired>>;
-    let lateCompletion: Awaited<ReturnType<typeof lifecycle.recordLifecycleEvent>>;
+    let operations: readonly [
+      Promise<Awaited<ReturnType<typeof recovery.recoverExpired>>>,
+      Promise<Awaited<ReturnType<typeof recovery.recoverExpired>>>,
+      Promise<Awaited<ReturnType<typeof lifecycle.recordLifecycleEvent>>>,
+    ] | undefined;
+    let recoveryA: Awaited<ReturnType<typeof recovery.recoverExpired>> | undefined;
+    let recoveryB: Awaited<ReturnType<typeof recovery.recoverExpired>> | undefined;
+    let lateCompletion: Awaited<ReturnType<typeof lifecycle.recordLifecycleEvent>> | undefined;
+    let waitingTransactions = 0;
     try {
       await barrier.query("BEGIN");
       barrierOpen = true;
@@ -378,8 +371,22 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
         ["match:" + concurrentMatchId],
       );
 
+      // Start only after the barrier owns the lock; otherwise one contender
+      // could finish before the test begins observing lock contention.
+      const competingOperations = [
+        recovery.recoverExpired(10),
+        recovery.recoverExpired(10),
+        lifecycle.recordLifecycleEvent(concurrentHeartbeatToken, concurrentProcessCredential, {
+          matchId: concurrentMatchId,
+          event: "completed",
+          outcome: "team_0_win",
+          processGeneration: 1,
+          sequence: 2,
+        }),
+      ] as const;
+      operations = competingOperations;
+
       const deadline = Date.now() + 10000;
-      let waitingTransactions = 0;
       while (Date.now() < deadline) {
         const waiting = await admin.query<{ count: number }>(
           "SELECT COUNT(*)::int AS count FROM pg_locks " +
@@ -392,19 +399,22 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
         if (waitingTransactions === 3) break;
         await admin.query("SELECT pg_sleep(0.01)");
       }
-      assert.equal(
-        waitingTransactions,
-        3,
-        "both recovery transactions and the late completion must be waiting on the held match advisory lock",
-      );
 
       await barrier.query("COMMIT");
       barrierOpen = false;
-      [recoveryA, recoveryB, lateCompletion] = await Promise.all(operations);
+      [recoveryA, recoveryB, lateCompletion] = await Promise.all(competingOperations);
     } finally {
       if (barrierOpen) await barrier.query("ROLLBACK").catch(() => undefined);
-      await Promise.allSettled(operations);
+      if (operations) await Promise.allSettled(operations);
       barrier.release();
+    }
+    assert.equal(
+      waitingTransactions,
+      3,
+      "both recovery transactions and the late completion must be waiting on the held match advisory lock",
+    );
+    if (!recoveryA || !recoveryB || !lateCompletion) {
+      throw new Error("The synchronized concurrency operations did not all return results.");
     }
     assert.equal(recoveryA.recovered + recoveryB.recovered, 1,
       "exactly one concurrent recovery invocation must perform the transition");
