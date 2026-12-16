@@ -281,3 +281,43 @@ test("intentional provisioning worker shutdown releases its lease without consum
     await pool.end();
   }
 });
+
+
+test("a stale provisioning worker cannot release a newer worker's lease", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    assert.equal(intent.status, "created");
+    operationId = intent.intent.operationId;
+    const oldLease = (await provisioning.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId,
+    }))[0];
+    assert.ok(oldLease);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    const newLease = (await provisioning.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId,
+    }))[0];
+    assert.ok(newLease);
+    assert.notEqual(oldLease.leaseToken, newLease.leaseToken);
+    assert.equal(await provisioning.release({
+      operationId, leaseToken: oldLease.leaseToken,
+    }), false);
+    assert.equal(await provisioning.release({
+      operationId, leaseToken: newLease.leaseToken,
+    }), true);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
