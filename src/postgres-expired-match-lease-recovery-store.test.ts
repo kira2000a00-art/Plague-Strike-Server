@@ -627,3 +627,42 @@ test("expired match recovery bounds its batch size", async () => {
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
 });
+
+test("expired match recovery discards its cursor client when rollback fails", async () => {
+  const operationError = new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM expired_match_recovery_cursor")) return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in expired match recovery test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresExpiredMatchLeaseRecoveryStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.recoverExpired(10), error => error instanceof Error &&
+    error.message === operationError.message);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("expired match recovery normally releases its cursor client after rollback", async () => {
+  const operationError = new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM expired_match_recovery_cursor")) return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in expired match recovery test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresExpiredMatchLeaseRecoveryStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.recoverExpired(10), error => error instanceof Error &&
+    error.message === operationError.message);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
