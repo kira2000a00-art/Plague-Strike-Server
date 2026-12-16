@@ -17,6 +17,7 @@ export type CapacityPlanResult =
   | { status: "provisioning_intent_created"; operationId: string; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
   | { status: "capacity_sufficient"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
   | { status: "fleet_limit_reached"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
+  | { status: "provisioning_rate_limited"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number; globalIntentsLastMinute: number; regionIntentsLastMinute: number }
   | { status: "no_queue_demand" };
 
 const REGIONS = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
@@ -32,6 +33,8 @@ function validate(config: CapacityPlannerConfig): void {
       !Number.isSafeInteger(config.maxServersGlobal) || config.maxServersGlobal < 1 || config.maxServersGlobal > 1000 ||
       !Number.isSafeInteger(config.maxServersPerRegion) || config.maxServersPerRegion < 1 ||
       config.maxServersPerRegion > config.maxServersGlobal ||
+      !Number.isSafeInteger(config.maxProvisioningIntentsPerMinuteGlobal) || config.maxProvisioningIntentsPerMinuteGlobal < 1 || config.maxProvisioningIntentsPerMinuteGlobal > 60 ||
+      !Number.isSafeInteger(config.maxProvisioningIntentsPerMinuteRegion) || config.maxProvisioningIntentsPerMinuteRegion < 1 || config.maxProvisioningIntentsPerMinuteRegion > config.maxProvisioningIntentsPerMinuteGlobal ||
       !Number.isSafeInteger(config.heartbeatMaxAgeSeconds) ||
       config.heartbeatMaxAgeSeconds < 5 || config.heartbeatMaxAgeSeconds > 3600) {
     throw new TypeError("Capacity planner configuration is invalid or outside safe bounds.");
