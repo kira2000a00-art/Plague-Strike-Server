@@ -39,6 +39,32 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      - name: Verify API systemd unit syntax and referenced paths
+        run: |
+          command -v systemd-analyze
+          systemd-analyze --version
+          test -x /usr/bin/node
+          if ! getent passwd psz-api >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-api
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-api/current
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/api.env
+          for credential in \
+            DATABASE_URL \
+            STEAM_PUBLISHER_API_KEY \
+            SESSION_BINDING_PEPPER \
+            CSRF_SECRET \
+            STEAM_RATE_LIMIT_PEPPER \
+            SESSION_RATE_LIMIT_PEPPER \
+            ACCOUNT_LINK_RATE_LIMIT_PEPPER \
+            ADMISSION_GRANT_PRIVATE_KEY_PEM \
+            ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64 \
+            MATCHMAKER_SERVICE_SECRET; do
+            sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
+          done
+          sudo systemd-analyze verify "$GITHUB_WORKSPACE/ops/systemd/psz-api.service"
+
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
