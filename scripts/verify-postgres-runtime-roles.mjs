@@ -11,6 +11,7 @@ import { PostgresAccountLinkRateLimiter } from "../dist/postgres-account-link-ra
 
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
+import { PostgresServerRegistrationStore } from "../dist/postgres-server-registration-store.js";
 import {
   inspectMaintenance,
   runMaintenance,
@@ -167,6 +168,8 @@ async function expectPermissionDenied(pool, sql, label) {
 
 async function main() {
   let provisioningIntent = null;
+  let registrationRequestId = null;
+  const registrationEncryptionKey = randomBytes(32);
   const database = new URL(adminUrl);
   const databaseName = database.pathname.replace(/^\//, "");
   if (!databaseName) fail("Admin URL must identify a database.");
@@ -461,6 +464,17 @@ async function main() {
           delaySeconds: 60,
         });
         if (!deferred) fail("Provisioning worker role could not safely defer the claimed operation.");
+
+        const registrationStore = new PostgresServerRegistrationStore(pool, registrationEncryptionKey);
+        const registration = await registrationStore.enqueue({
+          providerServerId: "ci-provider-" + createUuid(),
+          region: "europe",
+          buildId: "ci-role-probe",
+          gamePort: 27016,
+          maxPlayers: 10,
+        });
+        if (registration.status !== "queued") fail("Provisioning worker role could not enqueue server registration.");
+        registrationRequestId = registration.command.registrationRequestId;
       }
 
       if (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration") {
@@ -469,6 +483,25 @@ async function main() {
         await registry.start(workerId);
         await registry.heartbeat(workerId, "healthy");
         await registry.stop(workerId);
+      }
+
+      if (role.login === "psz_ci_registration") {
+        if (!registrationRequestId) fail("Registration request fixture was not created by the provisioning role.");
+        const registrationStore = new PostgresServerRegistrationStore(pool, registrationEncryptionKey);
+        const claimed = await registrationStore.claim({
+          workerId: createUuid(),
+          registrationRequestId,
+          leaseSeconds: 120,
+        });
+        if (claimed.length !== 1) fail("Server-registration role could not claim and decrypt its registration request.");
+        const failed = await registrationStore.fail({
+          registrationRequestId,
+          leaseToken: claimed[0].leaseToken,
+          errorCode: "ci_probe_retry",
+          retryable: true,
+          retryDelaySeconds: 60,
+        });
+        if (failed !== "retry_scheduled") fail("Server-registration role could not safely defer its claimed registration.");
       }
 
       if (role.login === "psz_ci_maintenance") {
