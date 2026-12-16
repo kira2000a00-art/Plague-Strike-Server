@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
+import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-match-store.js";
 import { PostgresServiceRequestNonceStore } from "../dist/postgres-service-request-nonce-store.js";
 import { PostgresMobileAuthChallengeStore } from "../dist/postgres-mobile-auth-challenge-store.js";
 import { PostgresSessionRateLimiter } from "../dist/postgres-session-rate-limiter.js";
@@ -375,6 +376,26 @@ async function main() {
         if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
 
         const ticketStore = new PostgresMatchmakingTicketStore(pool, 180);
+        for (let index = 0; index < 10; index += 1) {
+          const queuedAccountId = "ci-match-" + createUuid();
+          const queuedSteamId = (
+            10_000_000_000_000_000n +
+            BigInt("0x" + randomBytes(8).toString("hex")) % 90_000_000_000_000_000n
+          ).toString();
+          const queuedAccount = await accountStore.findOrCreateSteamAccount({
+            proposedAccountId: queuedAccountId,
+            steamId: queuedSteamId,
+          });
+          if (!queuedAccount.created) fail("API role could not create a unique matchmaking test account.");
+          const queued = await ticketStore.enqueue({
+            accountId: queuedAccountId,
+            requestId: "ci-match-" + createUuid(),
+            region: "europe",
+            playlist: "mutation-wars",
+            buildId: "ci-role-probe",
+          });
+          if (queued.status !== "created") fail("API role could not enqueue a 5v5 matchmaking test ticket.");
+        }
         const ticket = await ticketStore.enqueue({
           accountId,
           requestId: "ci-" + createUuid(),
@@ -466,6 +487,29 @@ async function main() {
       }
 
       if (role.login === "psz_ci_matchmaking") {
+        const matchStore = new PostgresMatchmakingMatchStore(pool);
+        const formed = await matchStore.formReadyMatches(1);
+        if (formed !== 1) fail("Matchmaking worker could not form one complete Mutation Wars 5v5 match.");
+        const claimedMatches = await matchStore.claimPendingMatches({
+          workerId: createUuid(),
+          limit: 1,
+          leaseSeconds: 120,
+        });
+        if (claimedMatches.length !== 1 || claimedMatches[0].players.length !== 10) {
+          fail("Matchmaking worker could not claim the complete ten-player match.");
+        }
+        const allocationFailure = await matchStore.failAllocation({
+          matchId: claimedMatches[0].matchId,
+          leaseToken: claimedMatches[0].leaseToken,
+          retryable: true,
+          maxAttempts: 5,
+          retryDelaySeconds: 60,
+          errorCode: "ci_probe_retry",
+        });
+        if (allocationFailure !== "retry_scheduled") {
+          fail("Matchmaking worker could not safely schedule an allocation retry.");
+        }
+
         const store = new PostgresProviderProvisioningStore(pool);
         const created = await store.createIntent({
           idempotencyKey: createUuid(),
