@@ -62,7 +62,9 @@ export function createServerRegistrationHttpApi(config: {
       }
       const result = payload as Record<string, unknown>;
       if (typeof result.serverInstanceId !== "string" || !UUID.test(result.serverInstanceId) ||
-          result.processGeneration !== 1 || result.status !== "provisioning" ||
+          result.processGeneration !== 1 ||
+          typeof result.status !== "string" ||
+          !["provisioning", "starting", "ready", "allocated", "in_match", "draining", "unhealthy", "offline"].includes(result.status) ||
           result.heartbeatToken !== command.heartbeatToken ||
           result.admissionCredential !== command.admissionCredential) {
         throw new ServerRegistrationError("registration_response_mismatch", false);
