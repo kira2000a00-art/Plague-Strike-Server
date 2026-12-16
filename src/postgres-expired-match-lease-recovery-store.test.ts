@@ -307,7 +307,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
       "SELECT gen_random_uuid(), 'provider-starvation-' || n, 'europe', 'test-build', 8100 + n, 10, 0, 'offline', " +
       "0, clock_timestamp(), md5('hb-' || n) || md5('hb2-' || n), 1, " +
-      "md5('proc-' || n) || md5('proc2-' || n) FROM generate_series(1, 105) AS n " +
+      "md5('proc-' || n) || md5('proc2-' || n) FROM generate_series(1, 105) AS series(n) " +
       "RETURNING server_instance_id) " +
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
