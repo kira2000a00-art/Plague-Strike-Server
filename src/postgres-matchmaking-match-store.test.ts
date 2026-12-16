@@ -134,6 +134,18 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
 
       for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
+      // An empty poll is not persisted; the same request UUID can be reused
+      // only because the first call had no durable claim side effects.
+      const emptyRetryClaim = await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(emptyRetryClaim.length, 1);
+      assert.equal(await matches.completeAllocation(
+        emptyRetryClaim[0]!.matchId, emptyRetryClaim[0]!.leaseToken, serverId,
+      ), true);
+
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
       const secondClaimRequestId = randomUUID();
       const claimFaultPool = {
         connect: async () => {
