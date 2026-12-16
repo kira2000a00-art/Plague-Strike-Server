@@ -193,13 +193,17 @@ export class PostgresMatchmakingTicketStore {
     return result.rows[0] ? mapTicket(result.rows[0]) : null;
   }
 
-  async cancel(accountId: string): Promise<"cancelled" | "not_waiting" | "not_found"> {
+  async cancel(accountId: string, requestId: string): Promise<"cancelled" | "not_waiting" | "not_found"> {
     if (!ACCOUNT.test(accountId)) throw new TypeError("Invalid account ID.");
+    if (!REQUEST.test(requestId)) throw new TypeError("Invalid matchmaking request ID.");
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
+      // Mark the transaction as potentially open before awaiting BEGIN. If the
+      // acknowledgement is lost, the catch path must still attempt ROLLBACK.
       open = true;
+      await client.query("BEGIN");
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["matchmaking-account:" + accountId],
@@ -209,17 +213,24 @@ export class PostgresMatchmakingTicketStore {
         "WHERE account_id = $1 AND status = 'waiting' AND expires_at <= clock_timestamp()",
         [accountId],
       );
-      const current = await client.query<{ ticket_id: string; status: MatchmakingTicket["status"] }>(
+      const selected = await client.query<{ ticket_id: string; status: MatchmakingTicket["status"] }>(
         "SELECT ticket_id, status FROM matchmaking_tickets " +
-        "WHERE account_id = $1 AND status IN ('waiting', 'matched') " +
+        "WHERE account_id = $1 AND request_id = $2 " +
         "ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
-        [accountId],
+        [accountId, requestId],
       );
-      const ticket = current.rows[0];
-      if (!ticket) {
+      const ticket = selected.rows[0];
+      if (!ticket || ticket.status === "expired") {
         await client.query("COMMIT");
         open = false;
         return "not_found";
+      }
+      // A retry for the same ticket is successful even if a newer ticket now
+      // exists. Never resolve cancellation by "latest ticket for account".
+      if (ticket.status === "cancelled") {
+        await client.query("COMMIT");
+        open = false;
+        return "cancelled";
       }
       if (ticket.status !== "waiting") {
         await client.query("COMMIT");
@@ -235,10 +246,17 @@ export class PostgresMatchmakingTicketStore {
       open = false;
       return cancelled.rowCount === 1 ? "cancelled" : "not_found";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
+}
 }
