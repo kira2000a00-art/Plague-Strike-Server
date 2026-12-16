@@ -41,9 +41,18 @@ A providerServerId uniqueness conflict or database failure fails closed; no fake
 
 POST /internal/servers/{serverInstanceId}/rotate-admission-credential
 
-The body must be exactly `{}`. The caller needs `server:credential:rotate`. The registry locks the server row, increments `process_generation`, generates a new independent `pszproc_` credential, and replaces the stored SHA-256 digest in one transaction. The response returns the new raw credential and generation exactly once with `Cache-Control: no-store`. The prior credential is invalidated immediately; the heartbeat credential and heartbeat sequence are unchanged. Terminated instances cannot be re-enrolled.
+The caller needs `server:credential:rotate`. The orchestrator generates a cryptographically random `pszproc_` candidate credential and retains it securely before sending this exact JSON body:
 
-The orchestrator must deliver the new credential only to the intended replacement process through its secret-delivery mechanism. This API does not itself restart the process or deliver secrets to a provider. The credential is used by the private player-grant redemption handler. The handler resolves its active generation, and the PostgreSQL consumption transaction locks the server row and compares that generation atomically before consuming the reservation. Match allocations and admission reservations retain the generation they were created for. Heartbeat requests also include the process generation and are rejected after rotation if they come from the previous process.
+~~~json
+{
+  "expectedProcessGeneration": 1,
+  "admissionCredential": "pszproc_<43-character-base64url-secret>"
+}
+~~~
+
+The API locks the server row and requires the supplied expected generation to match the current generation. A fresh rotation is allowed only for `provisioning` or `offline` instances with zero connected players and no unexpired allocations or reservations. It increments `process_generation` and stores only the candidate's SHA-256 digest in the same transaction. The response returns the candidate credential and new generation with Cache-Control: no-store. If the response is lost, the orchestrator retries with a fresh service-request nonce but the same expected generation and candidate; the API returns the same result without incrementing the generation again. A different candidate or stale generation returns 409. The prior credential is invalidated immediately; the heartbeat credential and heartbeat sequence are unchanged. Terminated instances cannot be re-enrolled.
+
+The orchestrator must deliver the candidate only to the intended replacement process through its secret-delivery mechanism. This API does not itself generate the candidate, restart the process or deliver secrets to a provider. The credential is used by the private player-grant redemption handler. The handler resolves its active generation, and the PostgreSQL consumption transaction locks the server row and compares that generation atomically before consuming the reservation. Match allocations and admission reservations retain the generation they were created for. Heartbeat requests also include the process generation and are rejected after rotation if they come from the previous process.
 
 ### Trigger stale-server reconciliation
 
@@ -127,7 +136,7 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 ## Deployment requirements not yet completed
 
 - Select and integrate a hosting provider API and implement `DedicatedServerProviderAdapter.terminateServer` with provider-side idempotency/reconciliation.
-- Store the orchestrator HMAC key and each returned heartbeat token in a secret manager.
+- Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
 - Provision Dedicated Server images/builds and securely inject server identity and heartbeat token.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
 - Run the outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
