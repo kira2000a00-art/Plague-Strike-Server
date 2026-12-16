@@ -199,6 +199,23 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'north_america' AND build_id = 'psz-lock-c'",
       );
       assert.equal(sameGroupMatches.rows[0]?.count, "1");
+
+      // Bound one formation batch per queue per worker cycle; subsequent
+      // cycles continue draining the same busy queue without one region
+      // monopolizing every group slot in a batch.
+      for (let i = 0; i < 20; i += 1) {
+        await addTicket({ region: "south_america", buildId: "psz-lock-d" });
+      }
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const afterFirstCycle = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'south_america' AND build_id = 'psz-lock-d'",
+      );
+      assert.equal(afterFirstCycle.rows[0]?.count, "1");
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const afterSecondCycle = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'south_america' AND build_id = 'psz-lock-d'",
+      );
+      assert.equal(afterSecondCycle.rows[0]?.count, "2");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
