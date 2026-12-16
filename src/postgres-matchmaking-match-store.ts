@@ -338,24 +338,43 @@ export class PostgresMatchmakingMatchStore {
       throw new TypeError("Invalid match allocation completion.");
     }
     const result = await this.pool.query(
-      "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
+      "UPDATE matchmaking_matches AS target SET status = 'allocated', server_instance_id = $3::uuid, " +
       "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
       "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
+      "FROM server_instances AS server " +
+      "WHERE target.match_id = $1::uuid AND target.status = 'allocation_pending' " +
+      "AND target.lease_token = $2::uuid AND target.locked_until > clock_timestamp() " +
+      "AND server.server_instance_id = $3::uuid " +
+      "AND (SELECT COUNT(*)::int FROM match_allocations AS allocation " +
+      "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $3::text " +
+      "AND allocation.server_process_generation = server.process_generation " +
+      "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp()) = 10",
       [matchId, leaseToken, serverInstanceId],
     );
     if (result.rowCount === 1) return true;
 
-    // If the UPDATE committed but its acknowledgement was lost, a retry no
-    // longer owns a live lease. Recover success only when this exact match is
-    // already allocated to the same server; never bless a different server.
-    const existing = await this.pool.query<{ status: string; server_instance_id: string | null }>(
-      "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+    // A replay is valid only while the same server process generation still
+    // owns all ten active player allocations for this match.
+    const existing = await this.pool.query<{
+      status: string;
+      server_instance_id: string | null;
+      active_allocations: number;
+    }>(
+      "SELECT target.status, target.server_instance_id, " +
+      "COUNT(allocation.allocation_request_id)::int AS active_allocations " +
+      "FROM matchmaking_matches AS target " +
+      "JOIN server_instances AS server ON server.server_instance_id = target.server_instance_id " +
+      "LEFT JOIN match_allocations AS allocation ON allocation.match_id = target.match_id::text " +
+      "AND allocation.server_instance_id = target.server_instance_id::text " +
+      "AND allocation.server_process_generation = server.process_generation " +
+      "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp() " +
+      "WHERE target.match_id = $1::uuid " +
+      "GROUP BY target.status, target.server_instance_id, server.process_generation",
       [matchId],
     );
     return existing.rows[0]?.status === "allocated" &&
-      existing.rows[0]?.server_instance_id === serverInstanceId;
+      existing.rows[0]?.server_instance_id === serverInstanceId &&
+      existing.rows[0]?.active_allocations === 10;
   }
 
   async failAllocation(input: {
