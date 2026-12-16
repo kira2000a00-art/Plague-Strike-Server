@@ -218,3 +218,66 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+
+test("intentional provisioning worker shutdown releases its lease without consuming a failure attempt", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const controller = new AbortController();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    assert.equal(intent.status, "created");
+    operationId = intent.intent.operationId;
+
+    const provider = {
+      async findServerByProvisioningOperationId() {
+        controller.abort();
+        throw new Error("adapter_cancelled");
+      },
+      async createServer() {
+        throw new Error("create_must_not_run");
+      },
+      async inspectServer() {
+        throw new Error("inspect_must_not_run");
+      },
+    };
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId,
+      limit: 1, signal: controller.signal,
+    });
+    assert.equal(result.released, 1);
+    assert.equal(result.failed, 0);
+
+    const row = await pool.query<{
+      status: string; attempts: number; failure_attempts: number;
+      locked_by: string | null; locked_until: Date | null;
+    }>(
+      "SELECT status, attempts, failure_attempts, locked_by, locked_until " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "pending",
+      attempts: 1,
+      failure_attempts: 0,
+      locked_by: null,
+      locked_until: null,
+    });
+
+    const reclaimed = await provisioning.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 120, operationId,
+    });
+    assert.equal(reclaimed.length, 1, "another worker must immediately be able to claim the released intent");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
