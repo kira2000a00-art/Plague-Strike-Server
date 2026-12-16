@@ -63,12 +63,17 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(concurrent.filter(item => item.status === "created").length, 1);
       assert.equal(concurrent.filter(item => item.status === "already_queued").length, 1);
 
-      assert.equal(await store.cancel(command.accountId), "cancelled");
+      assert.equal(await store.cancel(command.accountId, command.requestId), "cancelled");
       assert.equal(await store.findCurrent(command.accountId), null);
       const afterCancel = await store.enqueue({ ...command, requestId: "request-after-cancel" });
       assert.equal(afterCancel.status, "created");
       if (afterCancel.status !== "created") throw new Error("Expected a new ticket after cancellation.");
-      assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
+      // Retrying cancellation for the old request must be idempotent and must
+      // not cancel the newer ticket belonging to the same account.
+      assert.equal(await store.cancel(command.accountId, command.requestId), "cancelled");
+      assert.equal(await store.cancel(command.accountId, command.requestId), "cancelled");
+      assert.deepEqual(await store.findCurrent(command.accountId), afterCancel.ticket);
+      assert.equal(await store.cancel("psz-account-never-queued", "request-missing"), "not_found");
 
       const matchId = randomUUID();
       const serverInstanceId = randomUUID();
@@ -92,7 +97,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         "UPDATE matchmaking_tickets SET status = 'matched', match_id = $2 WHERE ticket_id = $1",
         [afterCancel.ticket.ticketId, matchId],
       );
-      assert.equal(await store.cancel(command.accountId), "not_waiting");
+      assert.equal(await store.cancel(command.accountId, afterCancel.ticket.requestId), "not_waiting");
       const matched = await store.findCurrent(command.accountId);
       assert.equal(matched?.status, "matched");
       assert.equal(matched?.matchId, matchId);
