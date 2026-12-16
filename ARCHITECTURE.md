@@ -2,6 +2,14 @@
 
 This file is the repository-level architecture index. Detailed behavior and contracts live in the linked documents and executable code. Update this index whenever an endpoint, persistent table, migration, worker command or required environment variable is added or removed. CI is configured to validate pull requests targeting both `main` and the staged `integration/stage-2-on-stage-1` branch.
 
+## Database platform
+
+- Target database major version: PostgreSQL 19.
+- Node.js driver: `pg` 8.23.x; exact dependency versions are locked in `package-lock.json`.
+- CI verifies the PostgreSQL server major version explicitly, runs the complete backend test suite, and performs a logical backup/restore drill using PostgreSQL 19 client tools.
+- A separate CI compatibility drill has verified a logical dump of the project schema on PostgreSQL 16 using PostgreSQL 19 `pg_dump` tools and restoration into PostgreSQL 19. This is a disposable test, not a production migration or production recovery guarantee.
+- Production provider compatibility, managed-database availability, TLS configuration, capacity, failover and operational recovery procedures must still be verified when a hosting provider is selected.
+
 ## Service boundaries
 
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
