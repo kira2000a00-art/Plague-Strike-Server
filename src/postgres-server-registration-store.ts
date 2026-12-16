@@ -1,0 +1,241 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
+import type { ReservationTokenProtector } from "./reservation-token-protector.js";
+import type { DedicatedServerRegion, ProvisionDedicatedServerCommand } from "./dedicated-server-registry.js";
+
+export interface ServerRegistrationInput {
+  providerServerId: string;
+  region: DedicatedServerRegion;
+  buildId: string;
+  gamePort: number;
+  maxPlayers: number;
+}
+
+export interface ClaimedServerRegistration {
+  registrationRequestId: string;
+  providerServerId: string;
+  region: DedicatedServerRegion;
+  buildId: string;
+  gamePort: number;
+  maxPlayers: number;
+  heartbeatToken: string;
+  admissionCredential: string;
+  attempt: number;
+  leaseToken: string;
+}
+
+export interface ServerRegistrationSummary {
+  pending: number;
+  processing: number;
+  completed: number;
+  deadLetter: number;
+  expiredLeases: number;
+  oldestPendingAgeSeconds: number | null;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const REGIONS = new Set<DedicatedServerRegion>(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
+const IDENTIFIER = /^[A-Za-z0-9._:-]{1,256}$/;
+const ERROR_CODE = /^[a-z0-9_]{1,64}$/;
+
+function validateInput(input: ServerRegistrationInput): void {
+  if (!input || typeof input !== "object" || !IDENTIFIER.test(input.providerServerId) ||
+      !REGIONS.has(input.region) || !/^[A-Za-z0-9._+-]{1,128}$/.test(input.buildId) ||
+      !Number.isSafeInteger(input.gamePort) || input.gamePort < 1 || input.gamePort > 65535 ||
+      !Number.isSafeInteger(input.maxPlayers) || input.maxPlayers < 1 || input.maxPlayers > 256) {
+    throw new TypeError("Invalid server registration input.");
+  }
+}
+
+function retryBounds(limit: number, leaseSeconds: number): void {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+      !Number.isSafeInteger(leaseSeconds) || leaseSeconds < 10 || leaseSeconds > 900) {
+    throw new TypeError("Server registration claim bounds are invalid.");
+  }
+}
+
+/** Durable orchestrator queue. Registration secrets are AES-256-GCM encrypted at rest. */
+export class PostgresServerRegistrationStore {
+  private readonly protector: ReservationTokenProtector;
+
+  constructor(private readonly pool: Pool, encryptionKey: Uint8Array) {
+    if (!pool) throw new TypeError("A PostgreSQL pool is required.");
+    this.protector = createAesGcmReservationTokenProtector(encryptionKey);
+  }
+
+  async enqueue(input: ServerRegistrationInput): Promise<
+    { status: "queued" | "existing"; command: ProvisionDedicatedServerCommand } | { status: "conflict" }
+  > {
+    validateInput(input);
+    const registrationRequestId = randomUUID();
+    const command: ProvisionDedicatedServerCommand = {
+      ...input,
+      registrationRequestId,
+      heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
+      admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+    };
+    const heartbeatCiphertext = await this.protector.seal(
+      command.heartbeatToken, `server-registration:${registrationRequestId}:heartbeat`,
+    );
+    const admissionCiphertext = await this.protector.seal(
+      command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
+    );
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const inserted = await client.query(
+        "INSERT INTO server_registration_outbox " +
+        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) " +
+        "ON CONFLICT (provider_server_id) DO NOTHING RETURNING registration_request_id",
+        [registrationRequestId, input.providerServerId, input.region, input.buildId, input.gamePort,
+          input.maxPlayers, heartbeatCiphertext, admissionCiphertext],
+      );
+      if (inserted.rowCount === 1) {
+        await client.query("COMMIT");
+        return { status: "queued", command };
+      }
+      const existing = await client.query<{
+        registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
+        build_id: string; game_port: number; max_players: number;
+        heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      }>(
+        "SELECT registration_request_id, provider_server_id, region, build_id, game_port, max_players, " +
+        "heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox " +
+        "WHERE provider_server_id = $1 FOR UPDATE",
+        [input.providerServerId],
+      );
+      const row = existing.rows[0];
+      if (!row || row.region !== input.region || row.build_id !== input.buildId ||
+          row.game_port !== input.gamePort || row.max_players !== input.maxPlayers) {
+        await client.query("COMMIT");
+        return { status: "conflict" };
+      }
+      const recovered: ProvisionDedicatedServerCommand = {
+        registrationRequestId: row.registration_request_id,
+        providerServerId: row.provider_server_id,
+        region: row.region,
+        buildId: row.build_id,
+        gamePort: row.game_port,
+        maxPlayers: row.max_players,
+        heartbeatToken: await this.protector.open(
+          row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
+        ),
+        admissionCredential: await this.protector.open(
+          row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
+        ),
+      };
+      await client.query("COMMIT");
+      return { status: "existing", command: recovered };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number }): Promise<ClaimedServerRegistration[]> {
+    const limit = options.limit ?? 10;
+    const leaseSeconds = options.leaseSeconds ?? 120;
+    if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
+    retryBounds(limit, leaseSeconds);
+    const result = await this.pool.query<{
+      registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
+      build_id: string; game_port: number; max_players: number; heartbeat_token_ciphertext: string;
+      admission_credential_ciphertext: string; attempts: number; locked_by: string;
+    }>(
+      "WITH candidates AS (" +
+      " SELECT registration_request_id FROM server_registration_outbox " +
+      " WHERE (status = 'pending' AND available_at <= clock_timestamp()) " +
+      " OR (status = 'processing' AND locked_until <= clock_timestamp()) " +
+      " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
+      " LIMIT $1 FOR UPDATE SKIP LOCKED" +
+      ") UPDATE server_registration_outbox AS item SET status = 'processing', attempts = item.attempts + 1, " +
+      " worker_id = $3::uuid, locked_by = gen_random_uuid(), locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
+      " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
+      " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
+      " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
+      [limit, leaseSeconds, options.workerId],
+    );
+    return Promise.all(result.rows.map(async row => ({
+      registrationRequestId: row.registration_request_id,
+      providerServerId: row.provider_server_id,
+      region: row.region,
+      buildId: row.build_id,
+      gamePort: row.game_port,
+      maxPlayers: row.max_players,
+      heartbeatToken: await this.protector.open(
+        row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
+      ),
+      admissionCredential: await this.protector.open(
+        row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
+      ),
+      attempt: row.attempts,
+      leaseToken: row.locked_by,
+    })));
+  }
+
+  async complete(registrationRequestId: string, leaseToken: string, serverInstanceId: string): Promise<boolean> {
+    if (!UUID.test(registrationRequestId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
+      throw new TypeError("Invalid server registration completion.");
+    }
+    const result = await this.pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $3::uuid, " +
+      "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      "last_error_code = NULL, updated_at = clock_timestamp() " +
+      "WHERE registration_request_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
+      "AND locked_until > clock_timestamp()",
+      [registrationRequestId, leaseToken, serverInstanceId],
+    );
+    return result.rowCount === 1;
+  }
+
+  async fail(input: {
+    registrationRequestId: string; leaseToken: string; errorCode: string;
+    retryable: boolean; retryDelaySeconds: number; maxAttempts?: number;
+  }): Promise<"retry_scheduled" | "dead_letter" | "lease_lost"> {
+    if (!UUID.test(input.registrationRequestId) || !UUID.test(input.leaseToken) ||
+        !ERROR_CODE.test(input.errorCode) || !Number.isSafeInteger(input.retryDelaySeconds) ||
+        input.retryDelaySeconds < 1 || input.retryDelaySeconds > 3600) {
+      throw new TypeError("Invalid server registration failure.");
+    }
+    const maxAttempts = input.maxAttempts ?? 12;
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts must be from 1 to 100.");
+    }
+    const result = await this.pool.query<{ status: "pending" | "dead_letter" }>(
+      "UPDATE server_registration_outbox SET status = CASE WHEN $6::boolean = false OR attempts >= $4 THEN 'dead_letter' ELSE 'pending' END, " +
+      "available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      "last_error_code = $5, updated_at = clock_timestamp() " +
+      "WHERE registration_request_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
+      "AND locked_until > clock_timestamp() RETURNING status",
+      [input.registrationRequestId, input.leaseToken, input.retryDelaySeconds, maxAttempts, input.errorCode, input.retryable],
+    );
+    const status = result.rows[0]?.status;
+    if (!status) return "lease_lost";
+    return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
+  }
+
+  async getSummary(): Promise<ServerRegistrationSummary> {
+    const result = await this.pool.query<{
+      pending: number; processing: number; completed: number; dead_letter: number;
+      expired_leases: number; oldest_pending_age_seconds: number | null;
+    }>(
+      "SELECT COUNT(*) FILTER (WHERE status = 'pending')::int AS pending, " +
+      "COUNT(*) FILTER (WHERE status = 'processing')::int AS processing, " +
+      "COUNT(*) FILTER (WHERE status = 'completed')::int AS completed, " +
+      "COUNT(*) FILTER (WHERE status = 'dead_letter')::int AS dead_letter, " +
+      "COUNT(*) FILTER (WHERE status = 'processing' AND locked_until <= clock_timestamp())::int AS expired_leases, " +
+      "EXTRACT(EPOCH FROM (clock_timestamp() - MIN(created_at) FILTER (WHERE status = 'pending')))::int AS oldest_pending_age_seconds " +
+      "FROM server_registration_outbox",
+    );
+    const row = result.rows[0];
+    return {
+      pending: row?.pending ?? 0, processing: row?.processing ?? 0,
+      completed: row?.completed ?? 0, deadLetter: row?.dead_letter ?? 0,
+      expiredLeases: row?.expired_leases ?? 0, oldestPendingAgeSeconds: row?.oldest_pending_age_seconds ?? null,
+    };
+  }
+}
