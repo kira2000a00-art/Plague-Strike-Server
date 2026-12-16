@@ -19,3 +19,13 @@ CREATE INDEX IF NOT EXISTS server_instances_capacity_active_region_idx
 CREATE INDEX IF NOT EXISTS server_instances_capacity_warming_idx
   ON server_instances (region, build_id) INCLUDE (max_players)
   WHERE status IN ('provisioning', 'starting');
+
+-- Capacity planning counts durable provisioning intents globally and by
+-- region/build. Keep the provider-resource anti-join columns in the index.
+CREATE INDEX IF NOT EXISTS provider_provisioning_capacity_global_idx
+  ON provider_provisioning_operations (provider_server_id)
+  WHERE status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter');
+
+CREATE INDEX IF NOT EXISTS provider_provisioning_capacity_region_idx
+  ON provider_provisioning_operations (region, build_id, provider_server_id)
+  WHERE status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter');
