@@ -9,7 +9,7 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 ## Required ordering
 
 1. A provisioning operation and its registration outbox entry must both be completed.
-2. The bootstrap worker creates one durable operation for that provisioning operation, registration request, server instance, provider resource and current process generation.
+2. The bootstrap worker creates one durable operation per provisioning operation and process generation, referencing the registration request, server instance and provider resource. A later process generation receives a distinct operation and cannot reuse the prior generation's receipt.
 3. The worker decrypts heartbeat and process-admission credentials only in trusted process memory, using the existing dedicated registration encryption key. It retrieves them only for the exact completed registration and matching server/process generation.
 4. The provider adapter delivers both credentials to the target instance's protected secret store using an idempotency key derived from the bootstrap operation and generation. It returns only a non-secret receipt identifier.
 5. Only after secret delivery is durably acknowledged does the worker request process start, again with a stable idempotency key.
@@ -26,7 +26,7 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 
 ## Durable recovery
 
-Migration 027 stores operation identity, references, process generation, non-secret delivery/start receipts, phase, retry state and lease ownership. It never stores plaintext credentials.
+Migration 027 stores operation identity, references, process generation, non-secret delivery/start receipts, phase, retry state and lease ownership. The uniqueness key is the provisioning operation plus process generation, so a later controlled process generation has its own bootstrap history. It never stores plaintext credentials.
 
 - `pending`: deliver credentials.
 - `secrets_delivered`: request process start.
