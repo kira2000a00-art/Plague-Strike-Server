@@ -66,4 +66,4 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Validation status
 
-PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 16 service only; it will not prove production deployment or Unreal integration.
+PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 19 service only; it will not prove production deployment or Unreal integration.
