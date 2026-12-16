@@ -209,14 +209,23 @@ export class PostgresMatchmakingMatchStore {
         " AND worker_id = $1::uuid AND lease_token IS NOT NULL " +
         " AND allocation_expires_at > clock_timestamp() " +
         " ORDER BY created_at, match_id LIMIT $2 FOR UPDATE SKIP LOCKED" +
-        ") UPDATE matchmaking_matches AS target SET claim_request_id = $3::uuid, " +
+        "), request AS (" +
+        " INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) " +
+        " SELECT $3::uuid, $1::uuid WHERE EXISTS (SELECT 1 FROM candidates) " +
+        " RETURNING claim_request_id" +
+        ") UPDATE matchmaking_matches AS target SET claim_request_id = request.claim_request_id, " +
         " lease_token = gen_random_uuid(), locked_until = clock_timestamp() + ($4 * INTERVAL '1 second'), " +
-        " updated_at = clock_timestamp() FROM candidates WHERE target.match_id = candidates.match_id " +
+        " updated_at = clock_timestamp() FROM candidates, request " +
+        " WHERE target.match_id = candidates.match_id " +
         "RETURNING target.match_id, target.region, target.build_id, target.allocation_expires_at, target.attempts, target.lease_token",
         [input.workerId, input.limit, input.claimRequestId, input.leaseSeconds],
       );
       if (recoveredRows.rows.length > 0) {
         const recovered = await this.loadClaimedMatches(client, recoveredRows.rows);
+        await client.query(
+          "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid AND claim_request_id <> $2::uuid",
+          [input.workerId, input.claimRequestId],
+        );
         await client.query("COMMIT");
         open = false;
         return recovered;
@@ -249,22 +258,25 @@ export class PostgresMatchmakingMatchStore {
         open = false;
         return [];
       }
-      await client.query(
-        "INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) VALUES ($1::uuid, $2::uuid)",
-        [input.claimRequestId, input.workerId],
-      );
       const claimed = await client.query<{
         match_id: string; region: MatchmakingRegion; build_id: string;
         allocation_expires_at: Date; attempts: number; lease_token: string;
       }>(
-        "UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
+        "WITH request AS (" +
+        " INSERT INTO matchmaking_match_claim_requests (claim_request_id, worker_id) " +
+        " VALUES ($4::uuid, $2::uuid) RETURNING claim_request_id" +
+        ") UPDATE matchmaking_matches AS target SET worker_id = $2::uuid, lease_token = gen_random_uuid(), " +
         "locked_until = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
-        "claim_request_id = $4::uuid, attempts = target.attempts + 1, updated_at = clock_timestamp() " +
-        "WHERE target.match_id = ANY($1::uuid[]) " +
+        "claim_request_id = request.claim_request_id, attempts = target.attempts + 1, updated_at = clock_timestamp() " +
+        "FROM request WHERE target.match_id = ANY($1::uuid[]) " +
         "RETURNING target.match_id, target.region, target.build_id, target.allocation_expires_at, target.attempts, target.lease_token",
         [candidates.rows.map(row => row.match_id), input.workerId, input.leaseSeconds, input.claimRequestId],
       );
       const matches = await this.loadClaimedMatches(client, claimed.rows);
+      await client.query(
+        "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid AND claim_request_id <> $2::uuid",
+        [input.workerId, input.claimRequestId],
+      );
       await client.query("COMMIT");
       open = false;
       return matches;
