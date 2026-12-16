@@ -31,6 +31,13 @@ ALTER TABLE matchmaking_matches
   REFERENCES matchmaking_match_claim_requests(claim_request_id)
   ON DELETE SET NULL;
 
--- Supports per-worker compaction without scanning the complete request history.
-CREATE INDEX IF NOT EXISTS matchmaking_match_claim_requests_worker_idx
-  ON matchmaking_match_claim_requests (worker_id, claim_request_id);
+-- A monotonic identity, rather than wall-clock timestamps or UUID ordering, defines
+-- request acceptance order even when multiple requests share a timestamp.
+ALTER TABLE matchmaking_match_claim_requests
+  ADD COLUMN request_sequence BIGINT GENERATED ALWAYS AS IDENTITY;
+
+-- Supports per-worker newest-request selection and bounded compaction.
+DROP INDEX IF EXISTS matchmaking_match_claim_request_requests_worker_idx;
+DROP INDEX IF EXISTS matchmaking_match_claim_requests_worker_idx;
+CREATE INDEX matchmaking_match_claim_requests_worker_idx
+  ON matchmaking_match_claim_requests (worker_id, request_sequence DESC);
