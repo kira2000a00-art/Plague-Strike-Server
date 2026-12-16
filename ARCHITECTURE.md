@@ -35,10 +35,10 @@ The public player admission issuance route is `POST /v1/admission/grant`. See `d
 | Table | Purpose | Migration |
 |---|---|---|
 | `server_instances` | Official Dedicated Server identity, lifecycle, heartbeat and credential digests | 014, 022, 023, 024 |
-| `match_allocations` | Match assignment and process-generation binding | 015, 023 |
-| `admission_reservations` | One-time player admission reservations | 017, 023 |
+| `match_allocations` | Match assignment and process-generation binding | See migration files defining this table and 023 |
+| `admission_reservations` | One-time player admission reservations | See migration files defining this table and 023 |
 | `provider_operations` | Durable provider termination outbox | 016 |
-| `provider_worker_instances` | Worker liveness and health | 018 |
+| `provider_worker_instances` | Worker liveness and health | See migration file defining this table |
 | `server_registration_outbox` | Encrypted orchestrator registration requests, leases and retry state | 025 |
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
