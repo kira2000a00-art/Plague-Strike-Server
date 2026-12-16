@@ -59,15 +59,17 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       registry.provision(concurrentCommand),
       registry.provision(concurrentCommand),
     ]);
-    if (typeof concurrentResults[0] === "string" || typeof concurrentResults[1] === "string") {
+    const concurrentFirst = concurrentResults[0];
+    const concurrentSecond = concurrentResults[1];
+    if (typeof concurrentFirst === "string" || typeof concurrentSecond === "string") {
       throw new Error("Concurrent exact registration requests must both resolve.");
     }
-    assert.equal(concurrentResults[0].serverInstanceId, concurrentResults[1].serverInstanceId);
+    assert.equal(concurrentFirst.serverInstanceId, concurrentSecond.serverInstanceId);
     assert.deepEqual(
-      concurrentResults.map(result => result.registration).sort(),
+      [concurrentFirst.registration, concurrentSecond.registration].sort(),
       ["created", "replayed"],
     );
-    concurrentServerInstanceId = concurrentResults[0].serverInstanceId;
+    concurrentServerInstanceId = concurrentFirst.serverInstanceId;
 
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
