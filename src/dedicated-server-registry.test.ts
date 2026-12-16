@@ -89,6 +89,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(first, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
+    assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
+      "a retry after the replacement process starts must return the already-committed credential");
 
     const replay = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
