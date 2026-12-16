@@ -42,20 +42,42 @@ async function processOne(input: {
         leaseToken: operation.leaseToken,
       });
       if (!marked) return "lease_lost";
-      const lookup = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
-      if (lookup.status === "indeterminate") {
-        throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
+      const lookup: unknown = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
+      if (!lookup || typeof lookup !== "object") {
+        throw new ProviderProvisioningError("provider_lookup_invalid", false);
       }
-      if (lookup.status === "confirmed_absent") await requireCurrentLease();
-      const resource = lookup.status === "found"
-        ? lookup.resource
-        : await provider.createServer({
-          idempotencyKey: operation.operationId,
-          operationId: operation.operationId,
-          spec: operation.spec,
-          metadata,
-          signal,
-        });
+      let resource;
+      switch ((lookup as { status?: unknown }).status) {
+        case "found": {
+          const foundResource = (lookup as { resource?: unknown }).resource;
+          try {
+            validateProviderResource({
+              resource: foundResource as Parameters<typeof validateProviderResource>[0]["resource"],
+              operationId: operation.operationId,
+              spec: operation.spec,
+            });
+          } catch {
+            throw new ProviderProvisioningError("provider_lookup_invalid", false);
+          }
+          resource = foundResource as Parameters<typeof validateProviderResource>[0]["resource"];
+          break;
+        }
+        case "confirmed_absent":
+          await requireCurrentLease();
+          resource = await provider.createServer({
+            idempotencyKey: operation.operationId,
+            operationId: operation.operationId,
+            spec: operation.spec,
+            metadata,
+            signal,
+          });
+          break;
+        case "indeterminate":
+          throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
+        default:
+          throw new ProviderProvisioningError("provider_lookup_invalid", false);
+      }
+      validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       await requireCurrentLease();
       const inspected = await provider.inspectServer(resource.providerServerId, signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
