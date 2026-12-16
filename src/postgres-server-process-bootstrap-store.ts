@@ -168,7 +168,8 @@ export class PostgresServerProcessBootstrapStore {
       "AND operation.locked_until > clock_timestamp() AND operation.status = 'start_requested' " +
       "AND operation.secret_delivery_receipt IS NOT NULL AND operation.start_receipt IS NOT NULL " +
       "AND EXISTS (SELECT 1 FROM server_instances AS server WHERE server.server_instance_id = operation.server_instance_id " +
-      "AND server.process_generation = operation.process_generation AND server.status = 'ready' " +
+      "AND server.process_generation = operation.process_generation " +
+      "AND server.status IN ('ready', 'allocated', 'in_match', 'draining') " +
       "AND server.last_heartbeat_at >= clock_timestamp() - ($3 * INTERVAL '1 second'))",
       [input.operationId, input.leaseToken, maxAge],
     );
