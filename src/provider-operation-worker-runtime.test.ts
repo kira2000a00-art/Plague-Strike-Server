@@ -148,6 +148,7 @@ test("worker rejects lease settings that cannot cover operation timeout", async 
       async claim() { return []; },
       async complete() { return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { return true; },
       async getSummary() { return summary(); },
     },
     provider: { async terminateServer() {} },
