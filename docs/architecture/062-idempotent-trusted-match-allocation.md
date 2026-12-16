@@ -17,3 +17,13 @@ The test simulates application-level acknowledgement loss after a successful dat
 The PostgreSQL integration test simulates acknowledgement loss after the completion UPDATE has committed, verifies that retry returns success for the same server, and verifies that a different server is rejected.
 
 The matchmaking worker retries `completeAllocation()` once when its first acknowledgement is uncertain. Because completion is now idempotent for the same server, a committed completion is counted as allocated rather than incorrectly reported as a lost lease. If the retry also fails, the existing failure/retry path remains in effect.
+
+## Idempotent allocation failure outcomes
+
+A failed allocation attempt is now recorded in `matchmaking_match_allocation_failures`, keyed by `(match_id, lease_token)` in the same transaction that releases the lease and, for terminal failures, expires the ten matched tickets. The durable outcome is either `retry_scheduled` or `failed`.
+
+If the worker loses the COMMIT acknowledgement and retries with the same lease token, the store returns the recorded outcome instead of incorrectly reporting `lease_lost`. Records are retained independently of later leases, so a delayed retry remains identifiable after another worker has claimed the match.
+
+The failure path marks the transaction as potentially open before awaiting BEGIN. If rollback fails, the PostgreSQL client is released with the rollback error so node-postgres destroys it; the original operation error is preserved.
+
+Tests cover lost COMMIT acknowledgement for both retryable and terminal failures, exactly one durable outcome per lease token, uncertain BEGIN, and rollback failure. The acknowledgement-loss tests simulate an application-level lost response after a successful PostgreSQL COMMIT, not a raw TCP disconnect.
