@@ -41,9 +41,10 @@ function setup(options: { permissions?: string[] } = {}) {
       calls.push({ method: "provision", args: [command] });
       return { serverInstanceId: serverId, heartbeatToken: "pszsrv_" + "A".repeat(43), admissionCredential: "pszproc_" + "B".repeat(43), processGeneration: 1, status: "provisioning" as const };
     },
-    async rotateAdmissionCredential(id: string) {
-      calls.push({ method: "rotateAdmissionCredential", args: [id] });
-      return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 };
+    async rotateAdmissionCredential(id: string, command: unknown) {
+      calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
+      const rotation = command as { expectedProcessGeneration: number; admissionCredential: string };
+      return { serverInstanceId: id, admissionCredential: rotation.admissionCredential, processGeneration: rotation.expectedProcessGeneration + 1 };
     },
     async markStale(options: unknown) {
       calls.push({ method: "markStale", args: [options] });
@@ -117,9 +118,10 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
   assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
-  const rotated = await handler(handlerRequest("/internal/servers/" + serverId + "/rotate-admission-credential"));
+  const rotationCommand = { expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
+  const rotated = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", rotationCommand));
   assert.equal(rotated.status, 200);
-  assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: "pszproc_" + "C".repeat(43) });
+  assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: rotationCommand.admissionCredential });
   const drain = await handler(handlerRequest("/internal/servers/" + serverId + "/drain"));
   assert.equal(drain.status, 200);
   assert.deepEqual(await drain.json(), { status: "draining", serverInstanceId: serverId });
@@ -131,6 +133,7 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
     serverInstanceId: serverId,
   });
   assert.deepEqual(calls.map(x => x.method), ["markStale", "rotateAdmissionCredential", "markDraining", "markTerminated"]);
+  assert.deepEqual(calls[1]?.args, [serverId, rotationCommand]);
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
@@ -167,7 +170,10 @@ test("orchestrator exposes worker liveness only through the authenticated mainte
       async provision() { throw new Error("not used"); },
       async markStale() { return 0; },
       async markDraining() { return "draining" as const; },
-      async rotateAdmissionCredential(id: string) { return { serverInstanceId: id, admissionCredential: "pszproc_" + "C".repeat(43), processGeneration: 2 }; },
+      async rotateAdmissionCredential(id: string, command: unknown) {
+        const rotation = command as { expectedProcessGeneration: number; admissionCredential: string };
+        return { serverInstanceId: id, admissionCredential: rotation.admissionCredential, processGeneration: rotation.expectedProcessGeneration + 1 };
+      },
       async markTerminated() { return "still_in_use" as const; },
     },
     operations: {
@@ -205,7 +211,10 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   const forbidden = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
-  const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {}));
+  const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    expectedProcessGeneration: 1,
+    admissionCredential: "pszproc_" + "C".repeat(43),
+  }));
   assert.equal(forbiddenRotation.status, 403);
   assert.deepEqual(await forbiddenRotation.json(), { error: "SERVICE_PERMISSION_DENIED" });
 
@@ -249,6 +258,7 @@ test("orchestrator rejects browser requests, malformed registration and extra ac
     providerServerId: "../attacker",
   }))).status, 400);
   assert.equal((await handler(request("/internal/servers/sweep-stale", { force: true }))).status, 400);
+  assert.equal((await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {}))).status, 400);
   assert.equal((await handler(request("/internal/servers/not-a-uuid/drain", {}))).status, 404);
 });
 
