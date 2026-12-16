@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
+import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
 import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-match-store.js";
@@ -375,6 +376,58 @@ async function main() {
           steamId,
         });
         if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
+
+        // Exercise link/unlink transactions using the restricted API login.
+        const identityStore = new PostgresAccountIdentityLinkStore(pool);
+        const sessionBindingHash = randomBytes(32).toString("hex");
+        const linkChallengeId = createUuid();
+        const linkTokenHash = randomBytes(32);
+        await identityStore.createChallenge({
+          challengeId: linkChallengeId,
+          tokenHash: linkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "google",
+          expiresAt: new Date(Date.now() + 5 * 60_000),
+        });
+        const linked = await identityStore.completeLink({
+          challengeId: linkChallengeId,
+          tokenHash: linkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "google",
+          providerSubject: "ci-google-" + createUuid(),
+        });
+        if (linked.status !== "linked") fail("API role could not complete an account identity link.");
+        if (!(await identityStore.listLinkedIdentities(accountId)).some(identity => identity.provider === "google")) {
+          fail("API role could not list a newly linked identity.");
+        }
+
+        const unlinkChallengeId = createUuid();
+        const unlinkTokenHash = randomBytes(32);
+        const googleIdentity = await identityStore.findLinkedIdentity(accountId, "google");
+        if (!googleIdentity) fail("API role could not resolve the linked Google identity.");
+        await identityStore.createUnlinkChallenge({
+          challengeId: unlinkChallengeId,
+          tokenHash: unlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "google",
+          expiresAt: new Date(Date.now() + 5 * 60_000),
+        });
+        const unlinked = await identityStore.completeUnlink({
+          challengeId: unlinkChallengeId,
+          tokenHash: unlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "google",
+          providerSubject: googleIdentity.providerSubject,
+          usableLoginProviders: ["steam", "google"],
+        });
+        if (unlinked.status !== "unlinked") fail("API role could not complete a safe account identity unlink.");
+        if ((await identityStore.listLinkedIdentities(accountId)).some(identity => identity.provider === "google")) {
+          fail("API role did not remove the unlinked provider identity.");
+        }
 
         const ticketStore = new PostgresMatchmakingTicketStore(pool, 180);
         for (let index = 0; index < 10; index += 1) {
