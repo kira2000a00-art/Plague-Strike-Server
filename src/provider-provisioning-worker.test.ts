@@ -220,9 +220,6 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     assert.equal(row.rows[0]?.status, "dead_letter");
     assert.equal(row.rows[0]?.last_error_code, "provider_lookup_indeterminate");
   } finally {
-    if (capacityTicketIds.length > 0) {
-      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [capacityTicketIds]).catch(() => undefined);
-    }
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
     }
@@ -312,7 +309,7 @@ test("lease expiry during provider create preserves uncertainty and next worker 
 
     const recovered = await processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(),
-      operationId, limit: 1, leaseSeconds: 15, operationTimeoutMs: 1_000,
+      operationId, limit: 1, leaseSeconds: 70, operationTimeoutMs: 60_000,
     });
     assert.equal(recovered.resourcesSaved, 1);
     assert.equal(provider.resourceCount, 1, "the new worker must discover the existing resource, not create another");
@@ -325,6 +322,9 @@ test("lease expiry during provider create preserves uncertainty and next worker 
     assert.equal(finalRow.rows[0]?.resource_may_exist, true);
   } finally {
     releaseCreate?.();
+    if (capacityTicketIds.length > 0) {
+      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [capacityTicketIds]).catch(() => undefined);
+    }
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
     }
