@@ -77,7 +77,7 @@ test("provider provisioning recovers a lost create response and completes regist
     const resourceRow = await pool.query<{ provider_server_id: string }>(
       "SELECT provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1", [operationId],
     );
-    const resourceLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))[0];
+    const resourceLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
     assert.ok(resourceLease);
     const preCrashRegistration = await registrations.enqueue({
       providerServerId: resourceRow.rows[0]!.provider_server_id,
@@ -160,13 +160,13 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     const intent = await provisioning.createIntent({ idempotencyKey, spec });
     operationId = intent.intent.operationId;
     const workerA = randomUUID();
-    const firstLease = (await provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30 }))[0];
+    const firstLease = (await provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30, operationId }))[0];
     assert.ok(firstLease);
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
     );
-    const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))[0];
+    const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
     assert.equal(await provisioning.recordResource({
