@@ -42,7 +42,8 @@ function setup(options: { permissions?: string[] } = {}) {
   const registry = {
     async provision(command: unknown) {
       calls.push({ method: "provision", args: [command] });
-      return { serverInstanceId: serverId, heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: "created" as const };
+      const input = command as typeof registration;
+      return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: "created" as const };
     },
     async rotateAdmissionCredential(id: string, command: unknown) {
       calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
