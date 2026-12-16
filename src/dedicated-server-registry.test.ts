@@ -97,6 +97,12 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     });
     assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
       "a retry after the replacement process starts must return the already-committed credential");
+    const sequenceAfterRotationRetry = await pool.query<{ heartbeat_sequence: string }>(
+      "SELECT heartbeat_sequence FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(sequenceAfterRotationRetry.rows[0]?.heartbeat_sequence, "1",
+      "an idempotent rotation retry must not reset the replacement process heartbeat sequence");
 
     const replay = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 1, status: "ready", currentPlayers: 3,
