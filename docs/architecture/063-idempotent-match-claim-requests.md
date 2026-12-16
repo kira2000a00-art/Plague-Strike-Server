@@ -23,3 +23,6 @@ The runtime requires a stable, unique `MATCHMAKING_WORKER_ID` per worker slot. I
 Empty claim requests are not persisted. If a retry of an empty poll runs after new matches become available, it may claim them; this is safe because the original empty transaction created no leases or other match-side effects.
 
 `MATCHMAKING_WORKER_ID` is an operational identity, not a secret. The UUID shown in `ops/systemd/matchmaking-worker.env.example` is a placeholder example: deployments must assign a different stable UUID to each concurrently running worker slot and preserve that UUID when restarting or replacing the process in the same slot.
+
+
+Operational invariant: do not invoke `claimPendingMatches` concurrently for the same worker ID outside the serialized worker runtime. The per-worker transaction advisory lock serializes database mutations, while the runtime's sequential batch loop guarantees that an older request ID is never retried after a newer request has superseded it.
