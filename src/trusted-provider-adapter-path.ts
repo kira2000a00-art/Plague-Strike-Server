@@ -59,3 +59,17 @@ export async function assertTrustedProviderAdapterPath(
   }
   return candidate;
 }
+
+/** Test-only override for process integration tests; production always uses the root-owned default. */
+export async function resolveTrustedProviderAdapterPath(modulePath: string): Promise<string> {
+  if (process.env.NODE_ENV === "test") {
+    const testRoot = process.env.PSZ_TEST_PROVIDER_ADAPTER_ROOT;
+    if (testRoot) {
+      return assertTrustedProviderAdapterPath(modulePath, {
+        trustedRoot: testRoot,
+        ownerUid: typeof process.getuid === "function" ? process.getuid() : 0,
+      });
+    }
+  }
+  return assertTrustedProviderAdapterPath(modulePath);
+}
