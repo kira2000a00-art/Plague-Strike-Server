@@ -77,6 +77,7 @@ export class PostgresMatchmakingTicketStore {
     if (!validCommand(command)) throw new TypeError("Invalid matchmaking ticket command.");
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -160,10 +161,16 @@ export class PostgresMatchmakingTicketStore {
       open = false;
       return { status: "created", ticket: mapTicket(inserted.rows[0]!) };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
