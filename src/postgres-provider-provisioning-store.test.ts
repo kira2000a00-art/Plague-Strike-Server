@@ -54,7 +54,7 @@ test("PostgreSQL provisioning intent recovers after a successful INSERT result i
     const uncertainStore = new PostgresProviderProvisioningStore(uncertainPool);
     await assert.rejects(
       uncertainStore.createIntent({ idempotencyKey, spec }),
-      /simulated lost provisioning intent commit acknowledgement/,
+      /simulated application-level provisioning INSERT result loss/,
     );
 
     const store = new PostgresProviderProvisioningStore(pool);
