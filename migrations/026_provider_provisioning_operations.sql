@@ -54,4 +54,4 @@ CREATE INDEX IF NOT EXISTS provider_provisioning_claim_idx
 
 CREATE INDEX IF NOT EXISTS provider_provisioning_expired_lease_idx
   ON provider_provisioning_operations (locked_until, created_at)
-  WHERE status = 'processing';
+  WHERE locked_by IS NOT NULL;
