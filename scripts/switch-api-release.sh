@@ -24,7 +24,7 @@ RELEASE_ID="$1"
   echo "Run this script as root (normally via sudo)." >&2
   exit 1
 }
-for command in realpath install chown chmod find flock systemctl curl grep; do
+for command in realpath install chown chmod find flock systemctl curl grep readlink dirname ln mv rm sleep; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command is missing: $command" >&2
     exit 1
