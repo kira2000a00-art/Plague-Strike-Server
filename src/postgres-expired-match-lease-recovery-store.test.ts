@@ -501,7 +501,6 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       [concurrentMatchId],
     );
 
-    const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
     // Acquire the barrier before starting any contender, then wait until all
     // three transactions are blocked on this exact match advisory lock.
     const barrier = await admin.connect();
