@@ -51,4 +51,4 @@ The PostgreSQL integration test covers:
 - expired allocation rejection;
 - reuse only after prior reservations expire and heartbeat reports zero connected players.
 
-The full CI PostgreSQL 16 integration suite must pass before treating this change as verified.
+The full CI PostgreSQL 19 integration suite must pass before treating this change as verified.

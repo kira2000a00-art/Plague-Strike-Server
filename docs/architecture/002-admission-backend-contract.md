@@ -20,7 +20,7 @@
 
 ## Important implementation boundary
 
-The in-process fake uses a Set and synchronous check-and-set and demonstrates service behavior only. A separate PostgreSQL implementation now exists in `src/postgres-admission-store.ts`; its integration test runs against PostgreSQL 16 in CI and exercises concurrent independent connections. Production hosting, failover, and cross-region deployment are not configured.
+The in-process fake uses a Set and synchronous check-and-set and demonstrates service behavior only. A separate PostgreSQL implementation now exists in `src/postgres-admission-store.ts`; its integration test currently runs against PostgreSQL 19 in CI and exercises concurrent independent connections. Production hosting, failover, and cross-region deployment are not configured.
 
 ## Production transaction requirement
 
@@ -87,4 +87,4 @@ The backend now includes `src/jose-admission.ts` and `src/jose-admission.test.ts
 - PostgreSQL `INSERT ... ON CONFLICT` and unique-index semantics: https://www.postgresql.org/docs/current/sql-insert.html
 - PostgreSQL transaction isolation: https://www.postgresql.org/docs/current/transaction-iso.html
 
-**Verification status:** GitHub Actions has passed TypeScript checks and the PostgreSQL 16 integration suite (73 tests, 0 failures). This verifies the adapter against the CI PostgreSQL service, not a production deployment or multi-region failover.
+**Verification status:** Historical initial validation used PostgreSQL 16 (73 tests, 0 failures). Current GitHub Actions validation uses PostgreSQL 19. CI verifies the adapter against a disposable CI database, not a production deployment or multi-region failover.
