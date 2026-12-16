@@ -46,4 +46,4 @@ No retention policy has been inferred for those records. They remain until an ex
 
 ## Validation
 
-CI uses an isolated PostgreSQL 16 service. The integration test seeds expired and unexpired rows, previews the plan, applies cleanup and verifies that only rows beyond the documented retention windows are removed, including the session-token cascade. Dedicated Server maintenance tests verify that stale provisioning and draining instances become offline while a recently created provisioning instance and a fresh ready instance remain unchanged.
+CI uses an isolated PostgreSQL 19 service. The integration test seeds expired and unexpired rows, previews the plan, applies cleanup and verifies that only rows beyond the documented retention windows are removed, including the session-token cascade. Dedicated Server maintenance tests verify that stale provisioning and draining instances become offline while a recently created provisioning instance and a fresh ready instance remain unchanged.

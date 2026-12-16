@@ -115,7 +115,8 @@ export function createTrustedReservationCommandResolver(dependencies: {
         typeof allocation.allocationRequestId !== "string" ||
         !ACCOUNT_PATTERN.test(allocation.allocationRequestId) ||
         typeof allocation.matchId !== "string" || !ACCOUNT_PATTERN.test(allocation.matchId) ||
-        typeof allocation.serverInstanceId !== "string" || !ACCOUNT_PATTERN.test(allocation.serverInstanceId)) {
+        typeof allocation.serverInstanceId !== "string" || !ACCOUNT_PATTERN.test(allocation.serverInstanceId) ||
+        !Number.isSafeInteger(allocation.serverProcessGeneration) || allocation.serverProcessGeneration < 1) {
       throw new Error("No valid active match allocation exists for this account.");
     }
 

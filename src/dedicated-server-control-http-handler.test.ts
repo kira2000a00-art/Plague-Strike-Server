@@ -6,14 +6,17 @@ import { createServiceRequestAuthenticator, createServiceRequestSigner } from ".
 const secret = "dedicated-server-orchestrator-secret-at-least-32-bytes";
 const serverId = "10000000-0000-4000-8000-000000000001";
 const registration = {
+  registrationRequestId: "30000000-0000-4000-8000-000000000003",
   providerServerId: "provider-instance-1001",
   region: "europe",
   buildId: "psz-0.1.0",
   gamePort: 7777,
   maxPlayers: 16,
+  heartbeatToken: "pszsrv_" + "H".repeat(43),
+  admissionCredential: "pszproc_" + "A".repeat(43),
 };
 
-function setup(options: { permissions?: string[] } = {}) {
+function setup(options: { permissions?: string[]; registrationConflict?: boolean } = {}) {
   const nonces = new Set<string>();
   const signer = createServiceRequestSigner({ keyId: "orchestrator-v1", secret });
   const authenticator = createServiceRequestAuthenticator({
@@ -22,7 +25,7 @@ function setup(options: { permissions?: string[] } = {}) {
         secret,
         principalId: "server-orchestrator",
         permissions: options.permissions ?? [
-          "server:register", "server:maintenance", "server:drain", "server:terminate",
+          "server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate",
         ],
       },
     },
@@ -39,7 +42,15 @@ function setup(options: { permissions?: string[] } = {}) {
   const registry = {
     async provision(command: unknown) {
       calls.push({ method: "provision", args: [command] });
-      return { serverInstanceId: serverId, heartbeatToken: "pszsrv_" + "A".repeat(43), status: "provisioning" as const };
+      if (options.registrationConflict) return "registration_conflict" as const;
+      const input = command as typeof registration;
+      const replay = calls.filter(call => call.method === "provision").length > 1;
+      return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: replay ? "replayed" as const : "created" as const };
+    },
+    async rotateAdmissionCredential(id: string, command: unknown) {
+      calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
+      const rotation = command as { expectedProcessGeneration: number; admissionCredential: string };
+      return { serverInstanceId: id, admissionCredential: rotation.admissionCredential, processGeneration: rotation.expectedProcessGeneration + 1 };
     },
     async markStale(options: unknown) {
       calls.push({ method: "markStale", args: [options] });
@@ -102,15 +113,33 @@ test("orchestrator registers a provider-created server and receives its heartbea
   const result = await response.json() as Record<string, unknown>;
   assert.equal(result.serverInstanceId, serverId);
   assert.equal(result.status, "provisioning");
-  assert.match(String(result.heartbeatToken), /^pszsrv_[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(calls, [{ method: "provision", args: [registration] }]);
+  assert.equal(result.heartbeatToken, registration.heartbeatToken);
+  assert.equal(result.admissionCredential, registration.admissionCredential);
+  assert.equal(result.processGeneration, 1);
+  const retry = await handler(request("/internal/servers/register", registration));
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), result);
+  assert.equal(calls.filter(call => call.method === "provision").length, 2);
+  assert.deepEqual(calls[0], { method: "provision", args: [registration] });
+  assert.deepEqual(calls[1], { method: "provision", args: [registration] });
 });
 
-test("orchestrator sweep and lifecycle transitions require exact permissions and empty command bodies", async () => {
+test("orchestrator receives an explicit conflict when a registration key is reused with different data", async () => {
+  const { handler, request } = setup({ registrationConflict: true });
+  const response = await handler(request("/internal/servers/register", registration));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "REGISTRATION_CONFLICT" });
+});
+
+test("orchestrator sweep and lifecycle transitions require exact permissions and validated command bodies", async () => {
   const { handler, request, calls } = setup();
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
   assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
+  const rotationCommand = { expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
+  const rotated = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", rotationCommand));
+  assert.equal(rotated.status, 200);
+  assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: rotationCommand.admissionCredential });
   const drain = await handler(handlerRequest("/internal/servers/" + serverId + "/drain"));
   assert.equal(drain.status, 200);
   assert.deepEqual(await drain.json(), { status: "draining", serverInstanceId: serverId });
@@ -121,10 +150,37 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
     operationId: "20000000-0000-4000-8000-000000000002",
     serverInstanceId: serverId,
   });
-  assert.deepEqual(calls.map(x => x.method), ["markStale", "markDraining", "markTerminated"]);
+  assert.deepEqual(calls.map(x => x.method), ["markStale", "rotateAdmissionCredential", "markDraining", "markTerminated"]);
+  assert.deepEqual(calls[1]?.args, [serverId, rotationCommand]);
   assert.deepEqual(calls[0]?.args, [{ staleAfterSeconds: 30, provisioningTimeoutSeconds: 300, limit: 1000 }]);
 
   function handlerRequest(path: string) { return request(path, {}); }
+});
+
+test("orchestrator reports safe conflicts for active-server credential rotation", async () => {
+  const base = setup();
+  const handler = createDedicatedServerControlHttpHandler({
+    authenticator: base.authenticator,
+    registry: {
+      async provision() { throw new Error("not used"); },
+      async markStale() { return 0; },
+      async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential() { return "busy" as const; },
+      async markTerminated() { return "still_in_use" as const; },
+    },
+    operations: {
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+      async retryDeadLetter() { return "not_found" as const; },
+    },
+    staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
+  });
+  const response = await handler(base.request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    expectedProcessGeneration: 2,
+    admissionCredential: "pszproc_" + "D".repeat(43),
+  }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "SERVER_PROCESS_MUST_BE_INACTIVE" });
 });
 
 test("orchestrator can inspect provider operation backlog and lease health", async () => {
@@ -158,6 +214,10 @@ test("orchestrator exposes worker liveness only through the authenticated mainte
       async provision() { throw new Error("not used"); },
       async markStale() { return 0; },
       async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential(id: string, command: unknown) {
+        const rotation = command as { expectedProcessGeneration: number; admissionCredential: string };
+        return { serverInstanceId: id, admissionCredential: rotation.admissionCredential, processGeneration: rotation.expectedProcessGeneration + 1 };
+      },
       async markTerminated() { return "still_in_use" as const; },
     },
     operations: {
@@ -195,6 +255,12 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   const forbidden = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
+  const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    expectedProcessGeneration: 1,
+    admissionCredential: "pszproc_" + "C".repeat(43),
+  }));
+  assert.equal(forbiddenRotation.status, 403);
+  assert.deepEqual(await forbiddenRotation.json(), { error: "SERVICE_PERMISSION_DENIED" });
 
   const authorizedSetup = setup();
   const first = authorizedSetup.request("/internal/servers/sweep-stale", {});
@@ -236,6 +302,7 @@ test("orchestrator rejects browser requests, malformed registration and extra ac
     providerServerId: "../attacker",
   }))).status, 400);
   assert.equal((await handler(request("/internal/servers/sweep-stale", { force: true }))).status, 400);
+  assert.equal((await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {}))).status, 400);
   assert.equal((await handler(request("/internal/servers/not-a-uuid/drain", {}))).status, 404);
 });
 
@@ -247,6 +314,7 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
       async provision() { throw new Error("database detail"); },
       async markStale() { throw new Error("database detail"); },
       async markDraining() { return "invalid_state"; },
+      async rotateAdmissionCredential() { return "terminated"; },
       async markTerminated() { return "still_in_use"; },
     },
     operations: {

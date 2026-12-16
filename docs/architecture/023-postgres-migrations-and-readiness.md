@@ -25,4 +25,4 @@ Set `DATABASE_URL` and explicitly set `DATABASE_SSL=true` or `DATABASE_SSL=false
 - `GET /health/live` reports that the API process is running; it does not query PostgreSQL.
 - `GET /health/ready` executes `SELECT 1` and returns HTTP 200 only while PostgreSQL is reachable. A missing or failed readiness check returns HTTP 503.
 
-CI builds the production JavaScript and runs the migration runner against its PostgreSQL 16 service. This verifies migrations in an isolated CI database, not against a production database.
+CI builds the production JavaScript and runs the migration runner against its PostgreSQL 19 service. This verifies migrations in an isolated CI database, not against a production database.

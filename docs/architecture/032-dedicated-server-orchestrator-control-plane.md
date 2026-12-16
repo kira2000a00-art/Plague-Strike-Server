@@ -4,15 +4,16 @@
 
 This is a private control-plane adapter for a trusted hosting orchestrator. It records and manages Dedicated Server instances after an external provider has created them. It does not call a cloud API, create VMs, build images, install Unreal Server binaries, assign public IPs, or terminate provider resources.
 
-The route is opt-in. It is composed only when both SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET are present. The two values are optional as a pair for backward-compatible deployment; if one is supplied without the other, configuration fails. The secret must contain at least 32 UTF-8 bytes and the key ID must be unique from matchmaker and per-server keys.
+The route is opt-in. It is composed only when both SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET are present. The two values are optional as a pair for backward-compatible deployment; if one is supplied without the other, configuration fails. The secret must contain at least 32 UTF-8 bytes and the key ID must be unique from the matchmaker key.
 
 The orchestrator principal receives only:
 - server:register
 - server:maintenance
 - server:drain
 - server:terminate
+- server:credential:rotate
 
-It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server (admission:redeem). All calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
+It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server process credential (admission workload identity). Orchestrator and matchmaker calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
 
 ## Endpoints
 
@@ -24,17 +25,37 @@ Request:
 
 ~~~json
 {
+  "registrationRequestId": "30000000-0000-4000-8000-000000000003",
   "providerServerId": "provider-instance-1001",
   "region": "europe",
   "buildId": "psz-0.1.0",
   "gamePort": 7777,
-  "maxPlayers": 16
+  "maxPlayers": 16,
+  "heartbeatToken": "pszsrv_<43-character-base64url-secret>",
+  "admissionCredential": "pszproc_<43-character-base64url-secret>"
 }
 ~~~
 
-The API validates the strict request schema, creates a UUID registry identity, generates a random 256-bit heartbeat bearer token, and stores only its SHA-256 digest. The raw heartbeat token is returned once in the 201 response with Cache-Control: no-store. The orchestrator must securely deliver it to the correct Dedicated Server process secret store. The endpoint does not accept a client-supplied serverInstanceId.
+Before the first call, the orchestrator generates and durably stores a UUID registrationRequestId plus independent random 256-bit heartbeatToken and admissionCredential values. It sends these values with the immutable provider server fields and must retain them until registration is conclusively complete. The API validates the strict request schema, creates the UUID registry identity on first use, and stores only the request UUID and SHA-256 credential digests. The initial process generation is 1. The raw credentials are returned with Cache-Control: no-store and must be securely delivered to the correct Dedicated Server process secret store; they have different purposes and must not be reused.
 
-A providerServerId uniqueness conflict or database failure fails closed; no fake instance is returned.
+Registration is idempotent across a lost response: retrying with the exact same registrationRequestId, providerServerId, server fields and credentials returns the same serverInstanceId and credentials (201 on creation, 200 on exact retry). A reused providerServerId or registrationRequestId with any different field or credential returns 409 REGISTRATION_CONFLICT. The API never returns a different secret for an existing registration. The orchestrator must persist its candidate secrets before the first request; if it loses those local values, the API cannot recover raw secrets from their stored hashes.
+
+### Rotate the active process admission credential
+
+POST /internal/servers/{serverInstanceId}/rotate-admission-credential
+
+The caller needs `server:credential:rotate`. The orchestrator generates a cryptographically random `pszproc_` candidate credential and retains it securely before sending this exact JSON body:
+
+~~~json
+{
+  "expectedProcessGeneration": 1,
+  "admissionCredential": "pszproc_<43-character-base64url-secret>"
+}
+~~~
+
+The API locks the server row and requires the supplied expected generation to match the current generation. A fresh rotation is allowed only for `provisioning` or `offline` instances with zero connected players and no unexpired allocations or reservations. It increments `process_generation` and stores only the candidate's SHA-256 digest in the same transaction. The response returns the candidate credential and new generation with Cache-Control: no-store. If the response is lost, the orchestrator retries with a fresh service-request nonce but the same expected generation and candidate; the API returns the same result without incrementing the generation again. A different candidate or stale generation returns 409. The prior credential is invalidated immediately; the independent heartbeat bearer is unchanged, while the per-generation heartbeat sequence resets to zero so the replacement process can start at sequence 1. Terminated instances cannot be re-enrolled.
+
+The orchestrator must deliver the candidate only to the intended replacement process through its secret-delivery mechanism. This API does not itself generate the candidate, restart the process or deliver secrets to a provider. The credential is used by the private player-grant redemption handler. The handler resolves its active generation, and the PostgreSQL consumption transaction locks the server row and compares that generation atomically before consuming the reservation. Match allocations and admission reservations retain the generation they were created for. Heartbeat requests also include the process generation and are rejected after rotation if they come from the previous process.
 
 ### Trigger stale-server reconciliation
 
@@ -64,7 +85,7 @@ The registry transition and a `terminate_server` provider operation are committe
 
 ## Reservation/termination race protection
 
-Reservation creation locks the assigned server_instances row, verifies that it remains allocated, in_match or draining with a fresh heartbeat, and locks/verifies the exact unexpired match allocation. The requested reservation expiry cannot exceed the allocation expiry. It then creates or reuses the idempotent reservation within the same transaction.
+Reservation creation locks the assigned server_instances row, verifies that it remains allocated, in_match or draining with a fresh heartbeat, and locks/verifies the exact unexpired match allocation. The requested reservation expiry cannot exceed the allocation expiry. On allocated or in_match servers it may create or reuse the idempotent reservation. On a draining server it may only recover an already-existing, matching, unexpired reservation after a lost response; it must not create a new reservation. This lets a player complete an already-started admission while preventing new admissions during drain.
 
 The lock order means:
 - if reservation issuance wins first, termination sees the live reservation and returns 409 SERVER_STILL_IN_USE;
@@ -74,7 +95,9 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 
 ## Status and error behavior
 
-- 201: server registered; raw heartbeat credential returned once.
+- 201: new server registration committed; raw heartbeat and process admission credentials returned with no-store.
+- 200: exact registration retry recovered the same server identity and caller-retained credentials.
+- 409 REGISTRATION_CONFLICT: provider server ID or registration request UUID already belongs to a different registration payload.
 - 200: stale sweep completed, server drained, or provider termination already confirmed by the outbox.
 - 202: provider termination durably queued; operation ID is returned for tracking.
 - 503 `PROVIDER_TERMINATION_REQUIRES_OPERATOR`: provider termination exhausted its retry policy and requires an explicit operator retry.
@@ -118,8 +141,8 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 ## Deployment requirements not yet completed
 
 - Select and integrate a hosting provider API and implement `DedicatedServerProviderAdapter.terminateServer` with provider-side idempotency/reconciliation.
-- Store the orchestrator HMAC key and each returned heartbeat token in a secret manager.
-- Provision Dedicated Server images/builds and securely inject server identity and heartbeat token.
+- Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
+- Provision Dedicated Server images/builds and securely inject server identity, heartbeat token and the active process admission credential.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
 - Run the outbox worker under an external supervisor/scheduler and monitor pending, expired-lease and dead-letter counts.
 - Implement heartbeat and graceful drain in the Unreal Dedicated Server process.

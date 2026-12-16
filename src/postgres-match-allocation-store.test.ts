@@ -21,6 +21,11 @@ test(
     });
 
     try {
+      const admissionMigration = await readFile(
+        new URL("../migrations/001_admission_store.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(admissionMigration);
       const migration = await readFile(
         new URL("../migrations/004_match_allocations.sql", import.meta.url),
         "utf8",
@@ -31,6 +36,16 @@ test(
         "utf8",
       );
       await pool.query(serverMigration);
+      const processCredentialMigration = await readFile(
+        new URL("../migrations/022_server_process_credentials.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processCredentialMigration);
+      const processGenerationMigration = await readFile(
+        new URL("../migrations/023_bind_admission_to_server_process_generation.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(processGenerationMigration);
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
       const serverIds = Array.from({ length: 12 }, () => randomUUID());
@@ -46,9 +61,9 @@ test(
         await pool.query(
           "INSERT INTO server_instances " +
           "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
-          "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
+          "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
           "VALUES ($1, $2, 'europe', $3, 7777, $4, $5, 0, " +
-          "clock_timestamp() - ($6 * INTERVAL '1 second'), $7)",
+          "clock_timestamp() - ($6 * INTERVAL '1 second'), $7, 1)",
           [serverInstanceId, "provider-server-" + serverSeed, buildId, maxPlayers, status,
             heartbeatAgeSeconds, String(serverSeed).padStart(64, "0")],
         );
@@ -63,6 +78,7 @@ test(
           accountId: "psz-account-1",
           matchId: "match-1",
           serverInstanceId: serverIds[0]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         };
         assert.deepEqual(await store.createAllocation(command), { status: "created" });
@@ -75,11 +91,13 @@ test(
           allocationRequestId: command.allocationRequestId,
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: 1,
         });
         assert.deepEqual(await store.findActiveAllocationWithBuild(command.accountId), {
           allocationRequestId: command.allocationRequestId,
           matchId: command.matchId,
           serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: 1,
           buildId: "test-build",
         });
       });
@@ -90,6 +108,7 @@ test(
           accountId: "psz-account-1",
           matchId: "match-other",
           serverInstanceId: serverIds[1]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
 
@@ -98,6 +117,7 @@ test(
           accountId: "psz-account-1",
           matchId: "match-2",
           serverInstanceId: serverIds[1]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -109,6 +129,7 @@ test(
             accountId: "psz-account-concurrent",
             matchId: "match-concurrent-a",
             serverInstanceId: serverIds[3]!,
+            serverProcessGeneration: 1,
             expiresAtSeconds: now + 120,
           }),
           store.createAllocation({
@@ -116,6 +137,7 @@ test(
             accountId: "psz-account-concurrent",
             matchId: "match-concurrent-b",
             serverInstanceId: serverIds[4]!,
+            serverProcessGeneration: 1,
             expiresAtSeconds: now + 120,
           }),
         ]);
@@ -136,14 +158,21 @@ test(
           accountId: "psz-account-1",
           matchId: "match-3",
           serverInstanceId: serverIds[2]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "created" });
-        assert.equal((await store.findActiveAllocation("psz-account-1"))?.matchId, "match-3");
+        assert.deepEqual(await store.findActiveAllocation("psz-account-1"), {
+          allocationRequestId: "allocation-request-3",
+          matchId: "match-3",
+          serverInstanceId: serverIds[2]!,
+          serverProcessGeneration: 1,
+        });
         assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-request-4",
           accountId: "psz-account-retry",
           matchId: "match-retry",
           serverInstanceId: serverIds[0]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "created" });
         await pool.query(
@@ -154,6 +183,7 @@ test(
           allocationRequestId: "allocation-request-3",
           matchId: "match-3",
           serverInstanceId: serverIds[2],
+          serverProcessGeneration: 1,
         });
       });
 
@@ -165,6 +195,7 @@ test(
             accountId: "capacity-account-" + index,
             matchId: "capacity-match",
             serverInstanceId: serverId,
+            serverProcessGeneration: 1,
             expiresAtSeconds: now + 120,
           }),
         ));
@@ -174,6 +205,7 @@ test(
           accountId: "capacity-account-overflow",
           matchId: "capacity-match",
           serverInstanceId: serverId,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
         assert.deepEqual(await store.createAllocation({
@@ -181,6 +213,7 @@ test(
           accountId: "capacity-account-other-match",
           matchId: "different-match",
           serverInstanceId: serverId,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -267,6 +300,7 @@ test(
           accountId: "psz-account-occupied",
           matchId: "match-occupied",
           serverInstanceId: serverIds[8]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -277,6 +311,7 @@ test(
           accountId: "psz-account-expired",
           matchId: "match-expired",
           serverInstanceId: serverIds[9]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now - 10,
         }), { status: "allocation_conflict" });
       });
@@ -291,6 +326,7 @@ test(
           accountId: "psz-account-offline",
           matchId: "match-offline",
           serverInstanceId: serverIds[5]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
         assert.equal(await store.findActiveAllocation("psz-account-offline"), null);
@@ -305,6 +341,7 @@ test(
           accountId: "psz-account-stale",
           matchId: "match-stale",
           serverInstanceId: serverIds[6]!,
+          serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
         assert.equal(await store.findActiveAllocation("psz-account-stale"), null);

@@ -10,25 +10,49 @@ export type DedicatedServerStatus =
   | "draining" | "unhealthy" | "offline" | "terminated";
 
 export interface ProvisionDedicatedServerCommand {
+  /** Stable UUID generated and persisted by the orchestrator before its first request. */
+  registrationRequestId: string;
   providerServerId: string;
   region: DedicatedServerRegion;
   buildId: string;
   gamePort: number;
   maxPlayers: number;
+  /** Generated and retained by the orchestrator so a lost response can be recovered. */
+  heartbeatToken: string;
+  /** Generated and retained by the orchestrator so a lost response can be recovered. */
+  admissionCredential: string;
 }
 
 export interface ProvisionedDedicatedServer {
   serverInstanceId: string;
   heartbeatToken: string;
-  status: "provisioning";
+  admissionCredential: string;
+  processGeneration: number;
+  status: DedicatedServerStatus;
+  registration: "created" | "replayed";
+}
+
+export interface RotateAdmissionCredentialCommand {
+  /** Generation the orchestrator observed before beginning this rotation. */
+  expectedProcessGeneration: number;
+  /** Generated and retained by the orchestrator so a retry can return the same secret. */
+  admissionCredential: string;
+}
+
+export interface RotatedAdmissionCredential {
+  serverInstanceId: string;
+  admissionCredential: string;
+  processGeneration: number;
 }
 
 export type HeartbeatResult =
   | { status: "accepted"; serverInstanceId: string; serverStatus: DedicatedServerStatus }
   | { status: "replayed" }
+  | { status: "stale_process" }
   | { status: "not_found" };
 
 export interface DedicatedServerHeartbeat {
+  processGeneration: number;
   sequence: number;
   status: "starting" | "ready" | "draining" | "unhealthy";
   currentPlayers: number;
@@ -38,6 +62,8 @@ const REGIONS: readonly DedicatedServerRegion[] = [
   "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
 ];
 const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
+const ADMISSION_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
+const SERVER_INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
 function hashToken(token: string): string {
@@ -70,6 +96,10 @@ async function ensureProviderTerminationOperation(
 
 function validateProvisionCommand(command: ProvisionDedicatedServerCommand): void {
   if (!command || typeof command !== "object" ||
+      typeof command.registrationRequestId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(command.registrationRequestId) ||
+      typeof command.heartbeatToken !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(command.heartbeatToken) ||
+      typeof command.admissionCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential) ||
       typeof command.providerServerId !== "string" ||
       !IDENTIFIER_PATTERN.test(command.providerServerId) ||
       !REGIONS.includes(command.region) ||
@@ -81,9 +111,11 @@ function validateProvisionCommand(command: ProvisionDedicatedServerCommand): voi
   }
 }
 
-function validateHeartbeat(token: string, heartbeat: DedicatedServerHeartbeat): void {
+function validateHeartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): void {
   if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
+      typeof processCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(processCredential) ||
       !heartbeat || typeof heartbeat !== "object" ||
+      !Number.isSafeInteger(heartbeat.processGeneration) || heartbeat.processGeneration < 1 ||
       !Number.isSafeInteger(heartbeat.sequence) || heartbeat.sequence < 0 ||
       !["starting", "ready", "draining", "unhealthy"].includes(heartbeat.status) ||
       !Number.isSafeInteger(heartbeat.currentPlayers) || heartbeat.currentPlayers < 0) {
@@ -97,27 +129,225 @@ export class PostgresDedicatedServerRegistry {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
   }
 
-  /** Trusted control-plane only. The raw token is returned once; only its digest is stored. */
-  async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer> {
+  /**
+   * Trusted control-plane only. The orchestrator persists its request ID and
+   * candidate secrets before sending them. A retry with the same complete
+   * command recovers the original server identity and credentials.
+   */
+  async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer | "registration_conflict"> {
     validateProvisionCommand(command);
     const serverInstanceId = randomUUID();
-    const heartbeatToken = `pszsrv_${randomBytes(32).toString("base64url")}`;
-    await this.pool.query(
-      "INSERT INTO server_instances " +
-      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash) " +
-      "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-      [serverInstanceId, command.providerServerId, command.region, command.buildId,
-        command.gamePort, command.maxPlayers, hashToken(heartbeatToken)],
+    const heartbeatHash = hashToken(command.heartbeatToken);
+    const admissionHash = hashToken(command.admissionCredential);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const inserted = await client.query<{ server_instance_id: string }>(
+        "INSERT INTO server_instances " +
+        "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_hash, " +
+        "process_generation, admission_credential_hash, admission_credential_issued_at, registration_request_id) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 1, $8, clock_timestamp(), $9::uuid) " +
+        "ON CONFLICT DO NOTHING RETURNING server_instance_id",
+        [serverInstanceId, command.providerServerId, command.region, command.buildId,
+          command.gamePort, command.maxPlayers, heartbeatHash, admissionHash, command.registrationRequestId],
+      );
+      if (inserted.rowCount === 1) {
+        await client.query("COMMIT");
+        return {
+          serverInstanceId,
+          heartbeatToken: command.heartbeatToken,
+          admissionCredential: command.admissionCredential,
+          processGeneration: 1,
+          status: "provisioning",
+          registration: "created",
+        };
+      }
+
+      // A collision may be on provider_server_id or registration_request_id.
+      // Lock the matching record and return secrets only if every immutable
+      // registration input matches this exact retry.
+      const existing = await client.query<{
+        server_instance_id: string;
+        provider_server_id: string;
+        region: DedicatedServerRegion;
+        build_id: string;
+        game_port: number;
+        max_players: number;
+        heartbeat_token_hash: string;
+        admission_credential_hash: string | null;
+        process_generation: string;
+        status: DedicatedServerStatus;
+        registration_request_id: string | null;
+      }>(
+        "SELECT server_instance_id, provider_server_id, region, build_id, game_port, max_players, " +
+        "heartbeat_token_hash, admission_credential_hash, process_generation, status, registration_request_id " +
+        "FROM server_instances WHERE provider_server_id = $1 OR registration_request_id = $2::uuid FOR UPDATE",
+        [command.providerServerId, command.registrationRequestId],
+      );
+      const row = existing.rows[0];
+      const exactRetry = existing.rowCount === 1 && row !== undefined &&
+        row.provider_server_id === command.providerServerId &&
+        row.registration_request_id === command.registrationRequestId &&
+        row.region === command.region &&
+        row.build_id === command.buildId &&
+        row.game_port === command.gamePort &&
+        row.max_players === command.maxPlayers &&
+        row.heartbeat_token_hash === heartbeatHash &&
+        row.admission_credential_hash === admissionHash &&
+        Number(row.process_generation) === 1 &&
+        row.status !== "terminated";
+      if (!exactRetry) {
+        await client.query("COMMIT");
+        return "registration_conflict";
+      }
+      await client.query("COMMIT");
+      return {
+        serverInstanceId: row.server_instance_id,
+        heartbeatToken: command.heartbeatToken,
+        admissionCredential: command.admissionCredential,
+        processGeneration: 1,
+        status: row.status,
+        registration: "replayed",
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Rotate only an inactive server process. The orchestrator generates and
+   * retains the candidate secret and supplies the observed generation. A
+   * retry with the same candidate and expected generation returns the same
+   * result without incrementing again; a different candidate conflicts.
+   *
+   * The server must be provisioning or offline, report zero players, and
+   * have no unexpired allocations or reservations.
+   */
+  async rotateAdmissionCredential(
+    serverInstanceId: string,
+    command: RotateAdmissionCredentialCommand,
+  ): Promise<RotatedAdmissionCredential | "not_found" | "terminated" | "busy" | "generation_conflict"> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
+        !command || typeof command !== "object" ||
+        !Number.isSafeInteger(command.expectedProcessGeneration) ||
+        command.expectedProcessGeneration < 0 ||
+        typeof command.admissionCredential !== "string" ||
+        !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential)) {
+      throw new TypeError("Invalid process credential rotation command.");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{
+        status: string;
+        process_generation: string;
+        admission_credential_hash: string | null;
+        current_players: number;
+      }>(
+        "SELECT status, process_generation, admission_credential_hash, current_players " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      if (server.status === "terminated") {
+        await client.query("COMMIT");
+        return "terminated";
+      }
+
+      const currentGeneration = Number(server.process_generation);
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
+          currentGeneration >= Number.MAX_SAFE_INTEGER) {
+        throw new Error("Server process generation is invalid or exhausted.");
+      }
+      const candidateHash = hashToken(command.admissionCredential);
+
+      // A lost HTTP response can be retried with a fresh service nonce but
+      // the same candidate secret and expected generation.
+      if (currentGeneration === command.expectedProcessGeneration + 1 &&
+          server.admission_credential_hash === candidateHash) {
+        await client.query("COMMIT");
+        return {
+          serverInstanceId,
+          admissionCredential: command.admissionCredential,
+          processGeneration: currentGeneration,
+        };
+      }
+
+      if (currentGeneration !== command.expectedProcessGeneration) {
+        await client.query("COMMIT");
+        return "generation_conflict";
+      }
+      if ((server.status !== "provisioning" && server.status !== "offline") ||
+          server.current_players !== 0) {
+        await client.query("COMMIT");
+        return "busy";
+      }
+
+      const usage = await client.query<{ active_allocations: number; active_reservations: number }>(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
+        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations",
+        [serverInstanceId],
+      );
+      const counts = usage.rows[0];
+      if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0) {
+        await client.query("COMMIT");
+        return "busy";
+      }
+
+      const processGeneration = currentGeneration + 1;
+      await client.query(
+        "UPDATE server_instances SET process_generation = $2, admission_credential_hash = $3, " +
+        "heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverInstanceId, processGeneration, candidateHash],
+      );
+      await client.query("COMMIT");
+      return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Authenticate the currently enrolled Dedicated Server process credential.
+   * Only the active digest for this instance can resolve a generation.
+   */
+  async authenticateAdmissionCredential(serverInstanceId: string, credential: string): Promise<number | null> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
+        typeof credential !== "string" || !/^pszproc_[A-Za-z0-9_-]{43}$/.test(credential)) {
+      return null;
+    }
+    const result = await this.pool.query<{ process_generation: string }>(
+      "SELECT process_generation FROM server_instances " +
+      "WHERE server_instance_id = $1::uuid AND admission_credential_hash = $2 " +
+      "AND status <> 'terminated'",
+      [serverInstanceId, hashToken(credential)],
     );
-    return { serverInstanceId, heartbeatToken, status: "provisioning" };
+    const value = result.rows[0]?.process_generation;
+    if (value === undefined) return null;
+    const generation = Number(value);
+    return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
   }
 
   /**
    * Monotonic sequence numbers reject replay across API instances. Heartbeats
    * cannot change provisioned identity, region, build, port or capacity.
    */
-  async heartbeat(token: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
-    validateHeartbeat(token, heartbeat);
+  async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
+    validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -125,16 +355,22 @@ export class PostgresDedicatedServerRegistry {
         server_instance_id: string;
         status: DedicatedServerStatus;
         heartbeat_sequence: string;
+        process_generation: string;
         max_players: number;
       }>(
-        "SELECT server_instance_id, status, heartbeat_sequence, max_players " +
-        "FROM server_instances WHERE heartbeat_token_hash = $1 AND status <> 'terminated' FOR UPDATE",
-        [hashToken(token)],
+        "SELECT server_instance_id, status, heartbeat_sequence, process_generation, max_players " +
+        "FROM server_instances WHERE heartbeat_token_hash = $1 AND admission_credential_hash = $2 " +
+        "AND status <> 'terminated' FOR UPDATE",
+        [hashToken(token), hashToken(processCredential)],
       );
       const server = selected.rows[0];
       if (!server) {
         await client.query("COMMIT");
         return { status: "not_found" };
+      }
+      if (heartbeat.processGeneration !== Number(server.process_generation)) {
+        await client.query("COMMIT");
+        return { status: "stale_process" };
       }
       if (heartbeat.sequence <= Number(server.heartbeat_sequence)) {
         await client.query("COMMIT");
@@ -253,7 +489,7 @@ export class PostgresDedicatedServerRegistry {
       }
       await client.query(
         "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
-        "updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
+        "admission_credential_hash = NULL, updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );
       const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);

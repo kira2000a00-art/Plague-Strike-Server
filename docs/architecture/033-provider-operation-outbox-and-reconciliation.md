@@ -96,4 +96,4 @@ The API route only persists and exposes queue state; it does not start a worker.
 
 ## Verification
 
-PostgreSQL integration tests exercise concurrent claims, lease expiry/reclaim, stale lease rejection, completion, bounded dead-lettering and explicit operator retry. Unit tests verify adapter invocation, stable idempotency key forwarding, retry backoff and suppression of raw provider errors. CI against disposable PostgreSQL 16 does not prove behavior against a real hosting provider.
+PostgreSQL integration tests exercise concurrent claims, lease expiry/reclaim, stale lease rejection, completion, bounded dead-lettering and explicit operator retry. Unit tests verify adapter invocation, stable idempotency key forwarding, retry backoff and suppression of raw provider errors. CI against disposable PostgreSQL 19 does not prove behavior against a real hosting provider.

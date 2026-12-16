@@ -9,27 +9,30 @@ The registry is a control-plane record, not a hosting provider, fleet manager, f
 ## Provisioning trust boundary
 
 - Only trusted backend/orchestration code may call PostgresDedicatedServerRegistry.provision.
-- Provisioning requires a provider-owned server ID, configured region/build, game port and maximum player capacity.
-- The backend generates a random 256-bit heartbeat bearer credential.
-- The raw credential is returned once. PostgreSQL stores only its SHA-256 digest.
-- The credential belongs in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response.
+- Provisioning requires a provider-owned server ID, configured region/build, game port and maximum player capacity, plus a stable orchestrator-generated registration request UUID.
+- Before the first request, the orchestrator generates and durably retains the registration request UUID and two independent random 256-bit credentials: a heartbeat bearer and an admission workload credential for process generation 1.
+- The exact same request ID, immutable server fields and candidate credentials must be reused after a timeout or lost response. PostgreSQL stores only the request UUID and SHA-256 credential digests; it never stores either raw credential.
+- A matching retry returns the original server UUID and the same caller-retained credentials. Reusing either the provider server ID or registration request UUID with different fields/credentials is a conflict; it never silently rebinds an existing record.
+- The heartbeat credential is exclusively for heartbeat reporting. The admission credential is a separate process-scoped workload identity and must never be reused as the heartbeat credential.
+- The credentials belong in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response. The admission credential authenticates only its enrolled process generation; the API stores its digest and exposes the current generation to the admission transaction.
 - The optional private orchestrator API exposes POST /internal/servers/register after the hosting provider has created an instance. It records the provider-owned instance; it does not create cloud infrastructure.
 - The route is disabled unless the isolated SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET pair is configured. That principal receives only server lifecycle permissions, separate from matchmaker and Dedicated Server credentials.
 
 ## Heartbeat HTTP route
 
-The runtime registers `POST /internal/servers/heartbeat`. It requires `Authorization: Bearer pszsrv_<random-token>`, accepts only JSON containing `sequence`, `status`, and `currentPlayers`, rejects browser Origin headers, and relies on the API's HTTPS-only router. The raw bearer token is SHA-256 hashed by the registry and compared with the stored digest. Responses do not reveal whether another server instance exists.
+The runtime registers `POST /internal/servers/heartbeat`. It requires both `Authorization: Bearer pszsrv_<random-token>` and `x-psz-process-credential: pszproc_<random-token>`. The JSON body contains `processGeneration`, `sequence`, `status`, and `currentPlayers`. Browser Origin headers are rejected, and the API relies on the HTTPS-only router. The registry hashes both bearer credentials and requires both stored digests to match the same server row. Responses do not reveal whether another server instance exists.
 
-The bearer token is a high-entropy per-instance credential; store it only in the Dedicated Server secret environment. Rotation/revocation is currently performed by replacing the registry credential through trusted control-plane/database operations; an automated rotation endpoint is not implemented.
+The heartbeat bearer is a high-entropy per-instance credential; store it only in the Dedicated Server secret environment. The separate admission credential is scoped to a monotonically increasing process generation and is required for both admission redemption and heartbeat. Trusted orchestrators can rotate it through `POST /internal/servers/{serverInstanceId}/rotate-admission-credential`; the generation increment and digest replacement are atomic. The previous raw admission credential no longer matches the active digest. The heartbeat credential itself is not changed, but the previous process can no longer heartbeat because the handler requires the current admission credential and generation; a request using the old credential is rejected as unauthenticated (401). Match allocations and admission reservations persist the generation, and grant redemption locks the server row and compares the generation again before consumption.
 
 ## Heartbeat contract
 
 The process reports only:
-- strictly increasing per-instance sequence number;
+- current `processGeneration` assigned by the trusted orchestrator;
+- strictly increasing sequence number within the current process generation;
 - lifecycle observation: starting, ready, draining or unhealthy;
 - current player count.
 
-The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A sequence not greater than the last accepted sequence is rejected as replay.
+The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A heartbeat is accepted only when both credential digests match the same registry row and its `processGeneration` equals the current generation in the locked registry row. A request with the current credential but a mismatched generation receives HTTP 409 (`HEARTBEAT_STALE_PROCESS`); a replaced process still holding its old credential is rejected as unauthenticated (401). The generation comparison and heartbeat update run under the same server-row lock used by credential rotation: an in-flight heartbeat can commit before rotation, or it is rejected after rotation. A sequence not greater than the last accepted sequence in the current process generation is rejected as replay. A successful credential rotation resets the sequence to zero while incrementing the process generation, so the replacement process starts at sequence 1. An idempotent rotation retry does not reset a sequence already reported by the replacement process.
 
 The registry preserves allocator-owned allocated, in_match and draining states when a server sends an ordinary starting or ready heartbeat. An offline server cannot return directly to ready: it must report starting first, then ready. This prevents a stale instance from silently re-entering the allocation pool. It accepts draining and unhealthy so the process can report that it should no longer receive matches.
 
@@ -55,7 +58,7 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Database and operations
 
-- Migrations: migrations/014_dedicated_server_registry.sql and migrations/016_provider_operation_outbox.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql and migrations/024_idempotent_server_registration.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
@@ -63,4 +66,4 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Validation status
 
-PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 16 service only; it will not prove production deployment or Unreal integration.
+PostgreSQL integration tests must exercise provisioning, token digest storage, heartbeat acceptance, sequence replay rejection, capacity bounds, allocator-owned state preservation and stale transition. Passing CI will prove the code against the disposable PostgreSQL 19 service only; it will not prove production deployment or Unreal integration.

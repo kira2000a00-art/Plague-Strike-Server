@@ -97,7 +97,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `src/jose-admission.test.ts`: cryptographic sign/verify, wrong-key, protected-type, audience, and issuer/lifetime tests using ephemeral test keys.
 - `docs/architecture/002-admission-backend-contract.md`: admission trust boundaries and atomic store contract.
 - `docs/architecture/003-jose-admission-grants.md`: JOSE profile, key format, algorithm, and remaining security work.
-- `.github/workflows/ci.yml`: automated TypeScript and unit tests, including integration tests against a disposable PostgreSQL 16 service.
+- `.github/workflows/ci.yml`: automated TypeScript and unit tests, including integration tests against a disposable PostgreSQL 19 service.
 
 ## Security rules
 
@@ -145,4 +145,4 @@ Before implementing the Steam-to-`PSServer` mapper, capture and review a real, a
 
 ## Verification status
 
-Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The file-backed store provides durable local-volume persistence for self-hosted deployments. It is not suitable for ephemeral/serverless filesystems unless a persistent volume is mounted. The PostgreSQL admission adapter is tested against a disposable CI database; no production database host or credentials have been configured.
+Files committed to GitHub are not equivalent to a successful local build. Type-checking and tests must pass in GitHub Actions or another Node.js environment before the code is marked verified. The file-backed store provides durable local-volume persistence for self-hosted deployments. It is not suitable for ephemeral/serverless filesystems unless a persistent volume is mounted. The PostgreSQL admission adapter is tested against a disposable PostgreSQL 19 CI database; no production database host or credentials have been configured.

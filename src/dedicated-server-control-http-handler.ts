@@ -4,6 +4,7 @@ import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
   ProvisionDedicatedServerCommand,
+  RotateAdmissionCredentialCommand,
 } from "./dedicated-server-registry.js";
 import type { createServiceRequestAuthenticator } from "./service-request-auth.js";
 
@@ -63,7 +64,11 @@ function parseJson(body: Uint8Array): unknown | null {
 function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "buildId,gamePort,maxPlayers,providerServerId,region" ||
+  if (Object.keys(record).sort().join(",") !== "admissionCredential,buildId,gamePort,heartbeatToken,maxPlayers,providerServerId,region,registrationRequestId" ||
+      typeof record.registrationRequestId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.registrationRequestId) ||
+      typeof record.heartbeatToken !== "string" || !/^pszsrv_[A-Za-z0-9_-]{43}$/.test(record.heartbeatToken) ||
+      typeof record.admissionCredential !== "string" || !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
       typeof record.providerServerId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,256}$/.test(record.providerServerId) ||
       typeof record.region !== "string" || !REGIONS.has(record.region as DedicatedServerRegion) ||
@@ -73,6 +78,19 @@ function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | nu
     return null;
   }
   return record as unknown as ProvisionDedicatedServerCommand;
+}
+
+function parseCredentialRotation(value: unknown): RotateAdmissionCredentialCommand | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).sort().join(",") !== "admissionCredential,expectedProcessGeneration" ||
+      typeof record.admissionCredential !== "string" ||
+      !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
+      !Number.isSafeInteger(record.expectedProcessGeneration) ||
+      (record.expectedProcessGeneration as number) < 0) {
+    return null;
+  }
+  return record as unknown as RotateAdmissionCredentialCommand;
 }
 
 function serviceAuthError(status: string): Response {
@@ -91,7 +109,7 @@ function serviceAuthError(status: string): Response {
  */
 export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
-  registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated">;
+  registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
   staleAfterSeconds: number;
@@ -130,7 +148,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "retry_operation" | "operation_summary" | "worker_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -152,11 +170,14 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         permission = "server:maintenance";
         action = "retry_operation";
       } else {
-        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate)$/.exec(route);
+        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
         if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
         serverInstanceId = serverMatch[1]!;
-        action = serverMatch[2] as "drain" | "terminate";
-        permission = action === "drain" ? "server:drain" : "server:terminate";
+        action = serverMatch[2] === "rotate-admission-credential"
+          ? "rotate_credential"
+          : serverMatch[2] as "drain" | "terminate";
+        permission = action === "drain" ? "server:drain"
+          : action === "terminate" ? "server:terminate" : "server:credential:rotate";
       }
     }
 
@@ -178,7 +199,24 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         const command = parseRegistration(parsed);
         if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         const provisioned = await dependencies.registry.provision(command);
-        return json(provisioned, 201);
+        if (provisioned === "registration_conflict") return json({ error: "REGISTRATION_CONFLICT" }, 409);
+        const { registration, ...response } = provisioned;
+        return json(response, registration === "created" ? 201 : 200);
+      }
+      if (action === "rotate_credential") {
+        const command = parseCredentialRotation(parsed);
+        if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        const result = await dependencies.registry.rotateAdmissionCredential(serverInstanceId!, command);
+        if (result === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
+        if (result === "terminated") return json({ error: "SERVER_TERMINATED" }, 409);
+        if (result === "busy") return json({ error: "SERVER_PROCESS_MUST_BE_INACTIVE" }, 409);
+        if (result === "generation_conflict") return json({ error: "SERVER_PROCESS_GENERATION_CONFLICT" }, 409);
+        return json({
+          status: "credential_rotated",
+          serverInstanceId: result.serverInstanceId,
+          processGeneration: result.processGeneration,
+          admissionCredential: result.admissionCredential,
+        }, 200);
       }
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       if (action === "operation_summary") {

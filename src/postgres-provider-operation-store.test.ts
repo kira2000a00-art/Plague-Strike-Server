@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -28,12 +28,16 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
 
     async function enqueueTermination(label: string): Promise<string> {
       const server = await registry.provision({
+        registrationRequestId: randomUUID(),
         providerServerId: "provider-outbox-" + label + "-" + randomUUID(),
         region: "europe",
         buildId: "psz-test",
         gamePort: 27015,
         maxPlayers: 16,
+        heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
+        admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
       });
+      if (typeof server === "string") throw new Error("Server registration conflicted unexpectedly.");
       serverIds.push(server.serverInstanceId);
       assert.equal(await registry.markDraining(server.serverInstanceId), "draining");
       const result = await registry.markTerminated(server.serverInstanceId);
