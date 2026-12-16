@@ -9,6 +9,7 @@ import { PostgresServerRegistrationStore } from "./postgres-server-registration-
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { FakeDedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
 import { processProviderProvisioningBatch } from "./provider-provisioning-worker.js";
+import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const spec = {
@@ -254,7 +255,7 @@ test("lease expiry during provider create preserves uncertainty and next worker 
 
     const oldWorker = processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(),
-      operationId, limit: 1, leaseSeconds: 15, operationTimeoutMs: 1_000,
+      operationId, limit: 1, leaseSeconds: 70, operationTimeoutMs: 60_000,
     });
     await createEntered;
     const beforeExpiry = await pool.query<{ resource_may_exist: boolean; locked_by: string }>(
@@ -277,6 +278,34 @@ test("lease expiry during provider create preserves uncertainty and next worker 
     );
     assert.equal(afterOldWorker.rows[0]?.provider_server_id, null);
     assert.equal(afterOldWorker.rows[0]?.resource_may_exist, true);
+
+    // A dead-lettered ambiguous resource must still consume the fleet slot.
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter' WHERE operation_id = $1",
+      [operationId],
+    );
+    const ticketIds: string[] = [];
+    for (let index = 0; index < 10; index += 1) {
+      const ticketId = randomUUID();
+      ticketIds.push(ticketId);
+      await pool.query(
+        "INSERT INTO matchmaking_tickets (ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, $4, 'mutation-wars', $5, clock_timestamp() + INTERVAL '1 hour')",
+        [ticketId, "lease-expiry-capacity-" + ticketId, randomUUID(), spec.region, spec.buildId],
+      );
+    }
+    const planner = new PostgresCapacityPlanner(pool, {
+      region: spec.region, buildId: spec.buildId, spec,
+      maxServersGlobal: 1, maxServersPerRegion: 1, heartbeatMaxAgeSeconds: 30,
+    });
+    const capacity = await planner.planOne();
+    assert.equal(capacity.status, "fleet_limit_reached",
+      "resource_may_exist must keep an ambiguous dead-letter VPS counted against capacity");
+    await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'pending', available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
 
     const recovered = await processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(),
