@@ -6,6 +6,7 @@ import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
 import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-match-store.js";
 import { PostgresMatchAllocationStore } from "../dist/postgres-match-allocation-store.js";
+import { PostgresAdmissionStore } from "../dist/postgres-admission-store.js";
 import { PostgresServiceRequestNonceStore } from "../dist/postgres-service-request-nonce-store.js";
 import { PostgresMobileAuthChallengeStore } from "../dist/postgres-mobile-auth-challenge-store.js";
 import { PostgresSessionRateLimiter } from "../dist/postgres-session-rate-limiter.js";
@@ -188,6 +189,7 @@ async function main() {
   let serverInstanceId = null;
   let heartbeatToken = null;
   let admissionCredential = null;
+  let admissionFixture = null;
   const registrationEncryptionKey = randomBytes(32);
   const database = new URL(adminUrl);
   const databaseName = database.pathname.replace(/^\//, "");
@@ -588,6 +590,57 @@ async function main() {
         if (allocation.status !== "allocated") fail("Matchmaking worker could not atomically allocate the full match to a ready server.");
         if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
           fail("Matchmaking worker could not complete the allocation with its live lease.");
+        }
+
+        // Exercise reservation creation and one-time grant redemption through
+        // the restricted API role, against the real allocation created above.
+        const apiPool = createRolePool("psz_ci_api");
+        try {
+          const api = new PostgresAdmissionStore(apiPool);
+          const player = match.players[0];
+          const allocationRequestId = player.allocationRequestId;
+          const generationResult = await apiPool.query(
+            "SELECT process_generation FROM server_instances WHERE server_instance_id = $1::uuid",
+            [allocation.serverInstanceId],
+          );
+          const processGeneration = Number(generationResult.rows[0]?.process_generation);
+          if (!Number.isSafeInteger(processGeneration) || processGeneration < 1) {
+            fail("API role could not read the allocated server process generation.");
+          }
+          const reservationId = createUuid();
+          const grantId = createUuid();
+          const expiresAtSeconds = Math.min(
+            match.allocationExpiresAtSeconds,
+            Math.floor(Date.now() / 1000) + 60,
+          );
+          const createdReservation = await api.createOrGetReservation({
+            reservationId,
+            allocationRequestId,
+            accountId: player.accountId,
+            matchId: match.matchId,
+            serverInstanceId: allocation.serverInstanceId,
+            serverProcessGeneration: processGeneration,
+            expiresAtSeconds,
+          }, randomBytes(32).toString("hex"), "ci-protected-admission-grant");
+          if (createdReservation.status !== "created") {
+            fail("API role could not persist a reservation for a live match allocation.");
+          }
+          const consumeCommand = {
+            grantId,
+            accountId: player.accountId,
+            matchId: match.matchId,
+            serverInstanceId: allocation.serverInstanceId,
+            serverProcessGeneration: processGeneration,
+            reservationId,
+            grantExpiresAtSeconds: expiresAtSeconds,
+            nowSeconds: Math.floor(Date.now() / 1000),
+          };
+          const consumed = await api.consumeGrant(consumeCommand);
+          if (consumed.status !== "consumed") fail("API role could not atomically consume an admission grant.");
+          const replay = await api.consumeGrant(consumeCommand);
+          if (replay.status !== "already_consumed") fail("API role did not reject a replayed admission grant.");
+        } finally {
+          await apiPool.end();
         }
 
         const store = new PostgresProviderProvisioningStore(pool);
