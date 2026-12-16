@@ -45,7 +45,11 @@ A source audit found three transaction-owning stores that swallowed rollback err
 
 They now preserve the original operation error while passing a rollback failure to `client.release(error)`, allowing node-postgres to discard the suspect client instead of returning it to the reusable pool. Normal successful rollback still releases the client normally.
 
-This is a code change awaiting CI and dedicated fault-injection tests. It is not yet marked verified.
+A follow-up review found a second transaction path in `PostgresMatchmakingTicketStore.cancel()` that had not been updated by the initial change. It now uses the same discard-on-rollback-failure behavior.
+
+Two isolated unit tests were added for cancellation: one verifies the original query error is preserved and the client is discarded when rollback fails; the other verifies a client is normally released after a successful rollback.
+
+These tests do not yet inject failures into the match lifecycle and recovery stores, and they do not prove behavior against a real network disconnect during COMMIT.
 
 ## Required next work
 
