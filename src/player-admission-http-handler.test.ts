@@ -76,7 +76,7 @@ test("issues a grant using only the authenticated PSZ account and preferred link
   });
   assert.ok(calls.includes("identity:psz-account-1:steam"));
   assert.ok(calls.includes("allocation:psz-account-1"));
-  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"steam\\"")));
+  assert.ok(calls.some(call => call.startsWith("issue:" + JSON.stringify({ accountId: "psz-account-1", provider: "steam", providerSubject: "76561198000000001" }) + ":")));
   assert.ok(calls.some(call => call.includes('"allocationRequestId":"allocation-request-1"')));
   assert.equal(calls.some(call => call.includes(":apple")), false);
 });
@@ -96,7 +96,7 @@ test("issues admission to an Apple-only account without requiring a SteamID", as
   assert.equal(response.status, 200);
   assert.ok(calls.includes("identity:psz-account-1:steam"));
   assert.ok(calls.includes("identity:psz-account-1:apple"));
-  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"apple\\",\\"providerSubject\\":\\"apple-subject-123\\"}")));
+  assert.ok(calls.some(call => call.startsWith("issue:" + JSON.stringify({ accountId: "psz-account-1", provider: "apple", providerSubject: "apple-subject-123" }) + ":")));
   assert.equal(calls.some(call => call.includes(":google")), false);
 });
 
@@ -114,7 +114,7 @@ test("issues admission to a Google-only account after Steam and Apple lookups fa
   const response = await handler(request());
   assert.equal(response.status, 200);
   assert.ok(calls.includes("identity:psz-account-1:google"));
-  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"google\\",\\"providerSubject\\":\\"google-subject-456\\"}")));
+  assert.ok(calls.some(call => call.startsWith("issue:" + JSON.stringify({ accountId: "psz-account-1", provider: "google", providerSubject: "google-subject-456" }) + ":")));
 });
 
 test("rejects unauthenticated requests before reading identity or allocation", async () => {
