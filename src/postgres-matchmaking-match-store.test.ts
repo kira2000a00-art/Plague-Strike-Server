@@ -172,14 +172,43 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         workerId: workerA, limit: 1, leaseSeconds: 30,
       });
       assert.equal(secondClaim.length, 1);
-      assert.equal(await matches.failAllocation({
+      let losePermanentFailureAcknowledgement = true;
+      const permanentFailureFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && losePermanentFailureAcknowledgement) {
+                losePermanentFailureAcknowledgement = false;
+                throw new Error("simulated lost permanent failure COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const permanentFailureFaultStore = new PostgresMatchmakingMatchStore(permanentFailureFaultPool);
+      const permanentFailure = {
         matchId: secondClaim[0]!.matchId,
         leaseToken: secondClaim[0]!.leaseToken,
         retryable: false,
         maxAttempts: 12,
         retryDelaySeconds: 5,
         errorCode: "allocation_conflict",
-      }), "failed");
+      };
+      await assert.rejects(
+        permanentFailureFaultStore.failAllocation(permanentFailure),
+        /simulated lost permanent failure COMMIT acknowledgement/,
+      );
+      assert.equal(await matches.failAllocation(permanentFailure), "failed");
+      assert.equal(await matches.failAllocation(permanentFailure), "failed");
+      const permanentFailureCount = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+        [secondClaim[0]!.matchId],
+      );
+      assert.equal(permanentFailureCount.rows[0]?.count, "1");
       const failedMatch = await pool.query<{ status: string }>(
         "SELECT status FROM matchmaking_matches WHERE match_id = $1",
         [secondClaim[0]!.matchId],
