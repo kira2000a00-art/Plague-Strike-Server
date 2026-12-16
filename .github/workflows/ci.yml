@@ -91,6 +91,31 @@ jobs:
             echo "provisioning worker systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
+          for worker in server-registration-worker server-process-bootstrap-worker matchmaking-worker; do
+            case "$worker" in
+              server-registration-worker) user=psz-server-registration-worker ;;
+              server-process-bootstrap-worker) user=psz-server-process-bootstrap-worker ;;
+              matchmaking-worker) user=psz-matchmaking-worker ;;
+            esac
+            if ! getent passwd "$user" >/dev/null; then
+              sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+            fi
+            sudo install -o root -g root -m 0640 /dev/null "/etc/plague-strike/$worker.env"
+          done
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+          for credential in \
+            /etc/plague-strike/credentials/provider-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/server-registration-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/server-registration-worker/SERVER_ORCHESTRATOR_SERVICE_SECRET \
+            /etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/matchmaking-worker/DATABASE_URL; do
+            sudo install -D -o root -g root -m 0600 /dev/null "$credential"
+          done
+          for unit in psz-provider-worker psz-server-registration-worker psz-server-process-bootstrap-worker psz-matchmaking-worker; do
+            sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/$unit.service" "/etc/systemd/system/$unit.service"
+            sudo systemd-analyze verify "/etc/systemd/system/$unit.service"
+          done
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
