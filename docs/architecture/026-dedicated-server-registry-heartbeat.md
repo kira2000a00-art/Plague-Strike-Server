@@ -58,11 +58,11 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Database and operations
 
-- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql and migrations/024_idempotent_server_registration.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql, migrations/024_idempotent_server_registration.sql and migrations/025_server_registration_outbox.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
-- No production DB, provider credentials, hosting account, scheduler, alerting or UE dedicated-server process is configured.
+- The orchestrator-side encrypted registration queue and retry worker are implemented in code, but no production DB, provider credentials, hosting account, scheduler, alerting or UE dedicated-server process is configured.
 
 ## Validation status
 
