@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
   ),
   CONSTRAINT provider_provisioning_registration_consistency CHECK (
     (status IN ('registration_pending', 'completed') AND registration_request_id IS NOT NULL)
-    OR (status NOT IN ('registration_pending', 'completed'))
+    OR (status IN ('pending', 'resource_created', 'cancelled') AND registration_request_id IS NULL)
+    OR status = 'dead_letter'
   )
 );
 
