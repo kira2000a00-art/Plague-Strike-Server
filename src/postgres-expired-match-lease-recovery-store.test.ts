@@ -391,6 +391,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
         const waiting = await admin.query<{ count: number }>(
           "SELECT COUNT(*)::int AS count FROM pg_locks " +
           "WHERE locktype = 'advisory' AND NOT granted " +
+          "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
           "AND classid = ((hashtextextended($1, 0) >> 32) & 4294967295)::oid " +
           "AND objid = (hashtextextended($1, 0) & 4294967295)::oid AND objsubid = 1",
           ["match:" + concurrentMatchId],
