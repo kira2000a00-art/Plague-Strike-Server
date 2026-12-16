@@ -6,11 +6,13 @@ const envPath = new URL("../ops/systemd/provider-worker.env.example", import.met
 const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.url);
 const apiUnitPath = new URL("../ops/systemd/psz-api.service", import.meta.url);
 const apiEnvPath = new URL("../ops/systemd/api.env.example", import.meta.url);
+const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
+const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
@@ -127,5 +129,23 @@ forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable Postgr
 forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
   "API example must not contain populated provider or database credentials");
 forbidLine(apiUnit, /^ExecStart=.*(?:tsx|src\/)/m, "API production unit must run compiled JavaScript, not TypeScript source");
+
+
+// The API release switch is distinct from the provider-worker switch and waits for
+// application readiness (not merely a running systemd process).
+for (const [expression, message] of [
+  [/^ROOT="\/opt\/plague-strike-api"$/m, "API switch must use its own release root"],
+  [/^SERVICE="psz-api\.service"$/m, "API switch must target only the API unit"],
+  [/^LOCK="\/run\/lock\/psz-api-deploy\.lock"$/m, "API deployments must have a separate lock"],
+  [/^HEALTH_URL="http:\/\/127\.0\.0\.1:8080\/health\/ready"$/m, "API switch must probe the local readiness endpoint"],
+  [/^flock -n 9/m, "API release switch must serialize concurrent deployments"],
+  [/^\s*mv -Tf /m, "API release switch must atomically replace the active symlink"],
+  [/wait_until_ready/m, "API release switch must wait for application readiness"],
+  [/attempting rollback/i, "API release switch must attempt rollback after readiness failure"],
+  [/^RELEASE_ID="\$1"$/m, "API release switch must consume a validated release identifier"],
+  [/dist\/server\.js/m, "API release switch must validate the compiled API entry point"],
+]) requireLine(apiReleaseSwitch, expression, message);
+forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
+forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
 
 console.log("API and provider worker deployment-template checks passed.");
