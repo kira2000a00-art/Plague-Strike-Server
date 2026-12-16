@@ -238,6 +238,58 @@ export class PostgresServerRegistrationStore {
     return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
   }
 
+  /**
+   * Returns credentials only to the trusted process-bootstrap worker after
+   * registration has completed and only for the exact active server generation.
+   * Never expose this result through an HTTP response or log it.
+   */
+  async getBootstrapMaterial(input: {
+    registrationRequestId: string;
+    serverInstanceId: string;
+    processGeneration: number;
+  }): Promise<{
+    providerServerId: string;
+    serverInstanceId: string;
+    processGeneration: number;
+    heartbeatToken: string;
+    admissionCredential: string;
+  } | null> {
+    if (!UUID.test(input.registrationRequestId) || !UUID.test(input.serverInstanceId) ||
+        !Number.isSafeInteger(input.processGeneration) || input.processGeneration < 1) {
+      throw new TypeError("Invalid process bootstrap material request.");
+    }
+    const result = await this.pool.query<{
+      provider_server_id: string;
+      server_instance_id: string;
+      process_generation: string;
+      heartbeat_token_ciphertext: string;
+      admission_credential_ciphertext: string;
+    }>(
+      "SELECT registration.provider_server_id, server.server_instance_id, server.process_generation, " +
+      "registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
+      "FROM server_registration_outbox AS registration " +
+      "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
+      "WHERE registration.registration_request_id = $1::uuid " +
+      "AND registration.server_instance_id = $2::uuid AND registration.status = 'completed' " +
+      "AND server.provider_server_id = registration.provider_server_id " +
+      "AND server.process_generation = $3 AND server.status <> 'terminated'",
+      [input.registrationRequestId, input.serverInstanceId, input.processGeneration],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      providerServerId: row.provider_server_id,
+      serverInstanceId: row.server_instance_id,
+      processGeneration: Number(row.process_generation),
+      heartbeatToken: await this.protector.open(
+        row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
+      ),
+      admissionCredential: await this.protector.open(
+        row.admission_credential_ciphertext, `server-registration:${input.registrationRequestId}:admission`,
+      ),
+    };
+  }
+
   async getResult(registrationRequestId: string): Promise<{
     status: "pending" | "processing" | "completed" | "dead_letter";
     serverInstanceId: string | null;

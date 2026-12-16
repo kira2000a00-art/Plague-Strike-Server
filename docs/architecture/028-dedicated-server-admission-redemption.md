@@ -101,7 +101,7 @@ CI against disposable PostgreSQL 19 does not prove production secret delivery, T
 
 ## Remaining work
 
-- Integrate the process credential into the Unreal Dedicated Server's private admission client and secure secret injection.
-- Integrate the orchestrator-generated candidate credential with provider secret delivery and controlled process restart; the current backend route does not itself deliver secrets to a provider or UE process.
+- The provider-neutral secret delivery/start/readiness workflow is implemented in `docs/architecture/036-dedicated-server-process-bootstrap.md`; it uses the existing encrypted registration outbox and a trusted adapter contract.
+- A concrete provider secret-manager adapter and the Unreal Dedicated Server's private admission/heartbeat client are not included yet. The current backend route does not itself deliver secrets to a provider or UE process.
 - Verify the lifecycle with a real server process, including restart, stale process and concurrent join tests.
 - Configure production TLS/private networking, monitoring, audit retention and secret rotation/revocation.

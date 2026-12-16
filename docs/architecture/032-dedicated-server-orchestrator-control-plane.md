@@ -59,7 +59,7 @@ The worker requires:
 
 Run the compiled worker with `npm run worker:server-registration`. Migrations are still applied separately by the deployment process; the worker does not auto-migrate.
 
-This queue begins after the hosting provider has created the resource. Provider create/provision API integration, durable recovery of a provider-create response lost before enqueue, secret-manager delivery to the actual Dedicated Server process, and provider/DB reconciliation remain separate work. Do not claim those are implemented by this registration outbox.
+This queue begins after the hosting provider has created the resource. Provider create/provision API integration and recovery of a provider-create response lost before enqueue are handled by the separate provisioning workflow in document 035. Provider-neutral secret-delivery orchestration and process readiness are handled by document 036. A concrete provider secret-manager adapter, actual Dedicated Server process delivery and Unreal Engine startup remain provider-specific work; do not claim they are implemented by this registration outbox.
 
 ### Rotate the active process admission credential
 
