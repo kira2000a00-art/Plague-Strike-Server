@@ -157,6 +157,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       expectedCredentials.admissionCredential,
       { processGeneration: 1, sequence: 2, status: "ready", currentPlayers: 0 },
     )).status, "accepted");
+    await makeAvailable(pool, bootstrapOperationId);
 
     const ready = await processServerProcessBootstrapBatch({
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
