@@ -1,6 +1,6 @@
 import type { PostgresProviderProvisioningStore, ClaimedProvisioningOperation } from "./postgres-provider-provisioning-store.js";
 import type { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
-import type { DedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
+import type { DedicatedServerProvisioningProvider, ProviderServerResource } from "./dedicated-server-provisioning-provider.js";
 import { ProviderProvisioningError, validateProviderResource } from "./dedicated-server-provisioning-provider.js";
 
 function retryDelay(attempt: number): number {
@@ -46,7 +46,7 @@ async function processOne(input: {
       if (!lookup || typeof lookup !== "object") {
         throw new ProviderProvisioningError("provider_lookup_invalid", false);
       }
-      let resource;
+      let resource: ProviderServerResource;
       switch ((lookup as { status?: unknown }).status) {
         case "found": {
           const foundResource = (lookup as { resource?: unknown }).resource;
