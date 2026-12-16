@@ -100,7 +100,7 @@ export class PostgresProviderProvisioningStore {
       status: "pending" | "resource_created" | "registration_pending";
       provider_server_id: string | null; provider_metadata: Record<string, string> | null;
       registration_request_id: string | null; server_instance_id: string | null;
-      attempts: number; locked_by: string;
+      failure_attempts: number; locked_by: string;
     }>(
       "WITH candidates AS (" +
       " SELECT operation_id FROM provider_provisioning_operations " +
@@ -115,7 +115,7 @@ export class PostgresProviderProvisioningStore {
       " FROM candidates WHERE operation.operation_id = candidates.operation_id " +
       " RETURNING operation.operation_id, operation.idempotency_key, operation.immutable_spec, operation.status, " +
       " operation.provider_server_id, operation.provider_metadata, operation.registration_request_id, " +
-      " operation.server_instance_id, operation.attempts, operation.locked_by",
+      " operation.server_instance_id, operation.failure_attempts, operation.locked_by",
       [limit, leaseSeconds, options.workerId, options.operationId ?? null],
     );
     return result.rows.map(row => ({
@@ -127,7 +127,7 @@ export class PostgresProviderProvisioningStore {
       providerMetadata: row.provider_metadata,
       registrationRequestId: row.registration_request_id,
       serverInstanceId: row.server_instance_id,
-      attempt: row.attempts,
+      attempt: row.failure_attempts + 1,
       leaseToken: row.locked_by,
     }));
   }
@@ -227,8 +227,9 @@ export class PostgresProviderProvisioningStore {
       throw new TypeError("maxAttempts must be from 1 to 100.");
     }
     const result = await this.pool.query<{ status: "dead_letter" | "pending" | "resource_created" | "registration_pending" }>(
-      "UPDATE provider_provisioning_operations SET status = CASE WHEN $5::boolean = false OR attempts >= $4 " +
-      "THEN 'dead_letter' ELSE status END, available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
+      "UPDATE provider_provisioning_operations SET status = CASE WHEN $5::boolean = false OR failure_attempts + 1 >= $4 " +
+      "THEN 'dead_letter' ELSE status END, failure_attempts = failure_attempts + 1, " +
+      "available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
       "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = $6, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
       "AND status IN ('pending', 'resource_created', 'registration_pending') RETURNING status",
@@ -244,7 +245,7 @@ export class PostgresProviderProvisioningStore {
     const result = await this.pool.query(
       "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
       "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
-      "attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
+      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() "+
       "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
       [operationId],
     );
