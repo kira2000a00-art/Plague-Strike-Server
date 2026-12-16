@@ -22,7 +22,7 @@ function fakePool(options: {
   const client = {
     query: async (query: string) => {
       const sql = query.trim().toUpperCase();
-      calls.push(sql);
+      calls.push(sql.startsWith("SELECT") ? "SELECT" : sql);
       if (sql === "BEGIN" && options.beginError) throw options.beginError;
       if (sql.startsWith("SELECT") && options.selectError) throw options.selectError;
       if (sql === "ROLLBACK" && options.rollbackError) throw options.rollbackError;
