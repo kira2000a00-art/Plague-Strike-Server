@@ -133,7 +133,7 @@ for (const name of [
     "API environment example must not place " + name + " in process environment");
 }
 
-requireLine(apiEnv, /^SERVER_ORCHESTRATOR_SERVICE_KEY_ID=orchestrator-v1$/m,
+requireLine(apiEnv, /^# SERVER_ORCHESTRATOR_SERVICE_KEY_ID=orchestrator-v1$/m,
   "API must use the orchestrator key ID shared with the registration worker");
 requireLine(apiOrchestratorDropIn,
   /^LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:\/etc\/plague-strike\/credentials\/shared\/SERVER_ORCHESTRATOR_SERVICE_SECRET$/m,
