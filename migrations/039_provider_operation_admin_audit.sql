@@ -1,11 +1,4 @@
 -- Keep operator-triggered provider termination retries bounded and attributable.
--- Preserve the lifetime claim counter while allowing an operator-approved retry window.
-ALTER TABLE provider_operations
-  ADD COLUMN IF NOT EXISTS failure_attempts INTEGER NOT NULL DEFAULT 0
-  CHECK (failure_attempts >= 0);
-
-UPDATE provider_operations SET failure_attempts = attempts;
-
 ALTER TABLE provider_operations
   ADD COLUMN IF NOT EXISTS manual_retry_count INTEGER NOT NULL DEFAULT 0
   CHECK (manual_retry_count >= 0 AND manual_retry_count <= 3);
