@@ -59,7 +59,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       registry.provision(concurrentCommand),
       registry.provision(concurrentCommand),
     ]);
-    if (concurrentResults.some(result => typeof result === "string")) {
+    if (typeof concurrentResults[0] === "string" || typeof concurrentResults[1] === "string") {
       throw new Error("Concurrent exact registration requests must both resolve.");
     }
     assert.equal(concurrentResults[0].serverInstanceId, concurrentResults[1].serverInstanceId);
