@@ -33,9 +33,9 @@ Request:
 }
 ~~~
 
-The API validates the strict request schema, creates a UUID registry identity, generates independent random 256-bit heartbeat and admission workload credentials, and stores only their SHA-256 digests. The initial process generation is 1. Both raw credentials are returned once in the 201 response with Cache-Control: no-store. The orchestrator must securely deliver them to the correct Dedicated Server process secret store; they have different purposes and must not be reused. The endpoint does not accept a client-supplied serverInstanceId.
+Before the first call, the orchestrator generates and durably stores a UUID registrationRequestId plus independent random 256-bit heartbeatToken and admissionCredential values. It sends these values with the immutable provider server fields and must retain them until registration is conclusively complete. The API validates the strict request schema, creates the UUID registry identity on first use, and stores only the request UUID and SHA-256 credential digests. The initial process generation is 1. The raw credentials are returned with Cache-Control: no-store and must be securely delivered to the correct Dedicated Server process secret store; they have different purposes and must not be reused.
 
-A providerServerId uniqueness conflict or database failure fails closed; no fake instance is returned.
+Registration is idempotent across a lost response: retrying with the exact same registrationRequestId, providerServerId, server fields and credentials returns the same serverInstanceId and credentials (201 on creation, 200 on exact retry). A reused providerServerId or registrationRequestId with any different field or credential returns 409 REGISTRATION_CONFLICT. The API never returns a different secret for an existing registration. The orchestrator must persist its candidate secrets before the first request; if it loses those local values, the API cannot recover raw secrets from their stored hashes.
 
 ### Rotate the active process admission credential
 
@@ -92,7 +92,9 @@ Existing match allocations on a draining server remain resolvable, but no new ma
 
 ## Status and error behavior
 
-- 201: server registered; raw heartbeat and process admission credentials returned once.
+- 201: new server registration committed; raw heartbeat and process admission credentials returned with no-store.
+- 200: exact registration retry recovered the same server identity and caller-retained credentials.
+- 409 REGISTRATION_CONFLICT: provider server ID or registration request UUID already belongs to a different registration payload.
 - 200: stale sweep completed, server drained, or provider termination already confirmed by the outbox.
 - 202: provider termination durably queued; operation ID is returned for tracking.
 - 503 `PROVIDER_TERMINATION_REQUIRES_OPERATOR`: provider termination exhausted its retry policy and requires an explicit operator retry.
