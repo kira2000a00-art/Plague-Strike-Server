@@ -142,7 +142,7 @@ test("admission reservation recovers when TCP drops after PostgreSQL confirms CO
     const uncertainStore = new PostgresAdmissionStore(proxiedPool);
     await assert.rejects(
       uncertainStore.createOrGetReservation(command, fingerprint, protectedGrantToken),
-      undefined,
+      error => error instanceof Error,
       "the client must receive a connection error after the server commits",
     );
     await Promise.race([
