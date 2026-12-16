@@ -131,7 +131,8 @@ npm test
 ## API deployment template
 
 - `ops/systemd/psz-api.service` and `ops/systemd/api.env.example`: hardened Linux systemd unit and placeholder-only environment example for the main API.
-- `docs/architecture/049-api-linux-systemd-deployment.md`: API host layout, reverse-proxy/TLS boundary, secrets, database migration separation, installation and operational limitations.
+- `docs/architecture/049-api-linux-systemd-deployment.md`: API host layout, reverse-proxy/TLS boundary, systemd credentials, database migration separation, installation and operational limitations.
+- `src/server-config.ts`: reads configured secrets from systemd's `CREDENTIALS_DIRECTORY` or an explicit absolute `*_FILE` path, rejecting duplicate sources.
 - `scripts/verify-provider-worker-deployment.mjs`: static checks for both API and provider-worker service templates; executed by the existing `npm run verify:deployment` CI step.
 
 The API template binds to loopback and expects TLS termination at a separately managed reverse proxy. It uses a separate release root from the provider worker. No API release-switch script is supplied or tested; do not use the provider-worker switch script for the API.
