@@ -95,16 +95,16 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
 GRANT INSERT ON TABLE public.accounts TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_platform_identities TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.account_identity_link_challenges TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_api;
 GRANT INSERT ON TABLE public.account_identity_audit_events TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.account_sessions TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_sessions TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.account_session_tokens TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.account_link_rate_limit_buckets TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.session_rate_limit_buckets TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.mobile_auth_challenges TO psz_runtime_api;
-GRANT INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.admission_reservations TO psz_runtime_api;
