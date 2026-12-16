@@ -9,6 +9,7 @@ User=psz-worker
 Group=psz-worker
 WorkingDirectory=/opt/plague-strike/current
 Environment=NODE_ENV=production
+UnsetEnvironment=PSZ_TEST_PROVIDER_ADAPTER_ROOT
 EnvironmentFile=/etc/plague-strike/provider-worker.env
 ExecStart=/usr/bin/node /opt/plague-strike/current/dist/provider-operation-worker-main.js
 Restart=on-failure
