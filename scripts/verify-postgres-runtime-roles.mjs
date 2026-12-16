@@ -7,6 +7,7 @@ import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-tic
 import { PostgresMatchmakingMatchStore } from "../dist/postgres-matchmaking-match-store.js";
 import { PostgresMatchAllocationStore } from "../dist/postgres-match-allocation-store.js";
 import { PostgresAdmissionStore } from "../dist/postgres-admission-store.js";
+import { PostgresMatchLifecycleStore } from "../dist/postgres-match-lifecycle-store.js";
 import { PostgresServiceRequestNonceStore } from "../dist/postgres-service-request-nonce-store.js";
 import { PostgresMobileAuthChallengeStore } from "../dist/postgres-mobile-auth-challenge-store.js";
 import { PostgresSessionRateLimiter } from "../dist/postgres-session-rate-limiter.js";
@@ -189,6 +190,8 @@ async function main() {
   let serverInstanceId = null;
   let heartbeatToken = null;
   let admissionCredential = null;
+  let lifecycleHeartbeatToken = null;
+  let lifecycleProcessCredential = null;
   let admissionFixture = null;
   const registrationEncryptionKey = randomBytes(32);
   const database = new URL(adminUrl);
@@ -563,6 +566,8 @@ async function main() {
         if (heartbeat.status !== "accepted" || heartbeat.serverStatus !== "ready") {
           fail("API role could not make a matchmaking capacity server ready.");
         }
+        lifecycleHeartbeatToken = matchServer.heartbeatToken;
+        lifecycleProcessCredential = matchServer.admissionCredential;
       }
 
       if (role.login === "psz_ci_matchmaking") {
@@ -639,6 +644,43 @@ async function main() {
           if (consumed.status !== "consumed") fail("API role could not atomically consume an admission grant.");
           const replay = await api.consumeGrant(consumeCommand);
           if (replay.status !== "already_consumed") fail("API role did not reject a replayed admission grant.");
+
+          if (!lifecycleHeartbeatToken || !lifecycleProcessCredential) {
+            fail("Match lifecycle server credentials were not captured.");
+          }
+          const lifecycle = new PostgresMatchLifecycleStore(apiPool, 30);
+          const started = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 1, event: "started" },
+          );
+          if (started.status !== "accepted" || started.event !== "started" || started.idempotent) {
+            fail("API role could not start the allocated match lifecycle.");
+          }
+          const renewed = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 2, event: "renew" },
+          );
+          if (renewed.status !== "accepted" || renewed.event !== "renewed" || renewed.idempotent) {
+            fail("API role could not renew all ten match allocations.");
+          }
+          const completed = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 3, event: "completed", outcome: "team_0_win" },
+          );
+          if (completed.status !== "accepted" || completed.event !== "completed" || completed.idempotent) {
+            fail("API role could not atomically complete the match and release its allocations.");
+          }
+          const completionRetry = await lifecycle.recordLifecycleEvent(
+            lifecycleHeartbeatToken,
+            lifecycleProcessCredential,
+            { matchId: match.matchId, processGeneration, sequence: 3, event: "completed", outcome: "team_0_win" },
+          );
+          if (completionRetry.status !== "accepted" || completionRetry.event !== "completed" || !completionRetry.idempotent) {
+            fail("API role could not safely recognize an idempotent match completion retry.");
+          }
         } finally {
           await apiPool.end();
         }
