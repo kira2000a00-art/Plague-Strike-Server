@@ -429,8 +429,8 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     // three writers; expiry must win over a completion that arrives too late.
     const concurrentServerId = randomUUID();
     const concurrentMatchId = randomUUID();
-    const concurrentHeartbeatToken = "pszsrv_" + "G".repeat(43);
-    const concurrentProcessCredential = "pszproc_" + "H".repeat(43);
+    const concurrentHeartbeatToken = "pszsrv_" + "J".repeat(43);
+    const concurrentProcessCredential = "pszproc_" + "K".repeat(43);
     await pool.query(
       "INSERT INTO server_instances " +
       "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
@@ -474,6 +474,15 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
         [allocationId, accountId, concurrentMatchId, concurrentServerId],
       );
     }
+
+    // Keep this concurrency scenario deterministic with the persistent
+    // recovery cursor: the target must be the only eligible expired match,
+    // so both bounded invocations select it (the second after cursor wrap).
+    await pool.query(
+      "UPDATE matchmaking_matches SET status = 'failed' " +
+      "WHERE match_id <> $1::uuid AND status IN ('allocated', 'in_progress')",
+      [concurrentMatchId],
+    );
 
     const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
     // Acquire the barrier before starting any contender, then wait until all
