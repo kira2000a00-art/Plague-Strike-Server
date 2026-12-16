@@ -265,3 +265,40 @@ test("match formation rolls back when BEGIN outcome is uncertain", async () => {
   assert.equal(rollbackCalls, 1);
   assert.equal(releasedWith, undefined);
 });
+
+
+test("worker advisory lock destroys the connection when acquire or release acknowledgement is uncertain", async () => {
+  const acquireError = new Error("simulated uncertain advisory lock acquisition");
+  let acquireReleasedWith: Error | undefined;
+  const acquireStore = new PostgresMatchmakingMatchStore({
+    connect: async () => ({
+      query: async () => { throw acquireError; },
+      release: (error?: Error) => { acquireReleasedWith = error; },
+    }),
+  } as unknown as Pool);
+  await assert.rejects(
+    acquireStore.acquireWorkerLock(randomUUID()),
+    error => error === acquireError,
+  );
+  assert.equal(acquireReleasedWith, acquireError);
+
+  const releaseError = new Error("simulated uncertain advisory lock release");
+  let releaseCalls = 0;
+  let releaseReleasedWith: Error | undefined;
+  const releaseStore = new PostgresMatchmakingMatchStore({
+    connect: async () => ({
+      query: async (sql: string) => {
+        if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }], rowCount: 1 };
+        if (sql.includes("pg_advisory_unlock")) throw releaseError;
+        throw new Error("Unexpected SQL in worker lock release test: " + sql);
+      },
+      release: (error?: Error) => { releaseCalls += 1; releaseReleasedWith = error; },
+    }),
+  } as unknown as Pool);
+  const releaseLock = await releaseStore.acquireWorkerLock(randomUUID());
+  await assert.rejects(releaseLock(), error => error === releaseError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releaseReleasedWith, releaseError);
+  await releaseLock();
+  assert.equal(releaseCalls, 1);
+});
