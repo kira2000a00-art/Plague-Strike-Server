@@ -36,6 +36,17 @@ This is not by itself proof of a production defect: appropriate values depend on
 - The capacity planner uses a global advisory transaction lock to serialize fleet-cap decisions. This preserves its quota invariant but is a deliberate concurrency bottleneck that must be measured rather than removed casually.
 - These observations are code review findings, not a proof of race-freedom under arbitrary load.
 
+## Transaction rollback failure handling follow-up
+
+A source audit found three transaction-owning stores that swallowed rollback errors and then called `client.release()` without an error:
+- `src/postgres-match-lifecycle-store.ts`
+- `src/postgres-matchmaking-ticket-store.ts`
+- `src/postgres-expired-match-lease-recovery-store.ts`
+
+They now preserve the original operation error while passing a rollback failure to `client.release(error)`, allowing node-postgres to discard the suspect client instead of returning it to the reusable pool. Normal successful rollback still releases the client normally.
+
+This is a code change awaiting CI and dedicated fault-injection tests. It is not yet marked verified.
+
 ## Required next work
 
 1. Define a deployment-level connection budget from the planned API/worker replica counts and the PostgreSQL server's actual connection capacity.
