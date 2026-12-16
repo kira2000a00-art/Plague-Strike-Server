@@ -81,3 +81,15 @@ test("rejects a writable or symbolic-link trusted root", async () => {
     rmSync(f.base, { recursive: true, force: true });
   }
 });
+
+test("rejects adapter files and directories owned by an unexpected UID", async () => {
+  const f = fixture();
+  try {
+    await assert.rejects(
+      assertTrustedProviderAdapterPath(f.file, { trustedRoot: f.root, ownerUid: ownerUid + 1 }),
+      /ownership or permissions are unsafe/,
+    );
+  } finally {
+    rmSync(f.base, { recursive: true, force: true });
+  }
+});
