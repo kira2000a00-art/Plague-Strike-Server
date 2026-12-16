@@ -76,6 +76,11 @@ export function createServerRegistrationHttpApi(config: {
       } catch {
         throw new ServerRegistrationError("registration_transport_error", true);
       }
+      const cacheDirectives = (response.headers.get("cache-control") ?? "").toLowerCase().split(",").map(value => value.trim());
+      if (!cacheDirectives.includes("no-store")) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new ServerRegistrationError("registration_cache_policy_invalid", false);
+      }
       if (response.status !== 200 && response.status !== 201) {
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
