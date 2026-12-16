@@ -223,7 +223,9 @@ export class PostgresMatchmakingMatchStore {
       if (recoveredRows.rows.length > 0) {
         const recovered = await this.loadClaimedMatches(client, recoveredRows.rows);
         await client.query(
-          "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid AND claim_request_id <> $2::uuid",
+          "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid " +
+          "AND claim_request_id NOT IN (SELECT claim_request_id FROM matchmaking_match_claim_requests " +
+          "WHERE worker_id = $1::uuid ORDER BY created_at DESC, claim_request_id DESC LIMIT 2)",
           [input.workerId, input.claimRequestId],
         );
         await client.query("COMMIT");
@@ -274,7 +276,9 @@ export class PostgresMatchmakingMatchStore {
       );
       const matches = await this.loadClaimedMatches(client, claimed.rows);
       await client.query(
-        "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid AND claim_request_id <> $2::uuid",
+        "DELETE FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid " +
+          "AND claim_request_id NOT IN (SELECT claim_request_id FROM matchmaking_match_claim_requests " +
+          "WHERE worker_id = $1::uuid ORDER BY created_at DESC, claim_request_id DESC LIMIT 2)",
         [input.workerId, input.claimRequestId],
       );
       await client.query("COMMIT");
