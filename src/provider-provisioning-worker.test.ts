@@ -252,8 +252,9 @@ test("registration dead-letter retry is fenced by the owning provisioning lease"
     registrationRequestId = queued.command.registrationRequestId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET status = 'registration_pending', provider_server_id = $2, " +
-      "registration_request_id = $3::uuid WHERE operation_id = $1",
-      [operationId, "lease-fence-provider-" + operationId, registrationRequestId],
+      "provider_metadata = $4::jsonb, registration_request_id = $3::uuid WHERE operation_id = $1",
+      [operationId, "lease-fence-provider-" + operationId, registrationRequestId,
+        JSON.stringify({ psz_operation_id: operationId, psz_managed_by: "plague-strike" })],
     );
     await pool.query(
       "UPDATE server_registration_outbox SET status = 'dead_letter' WHERE registration_request_id = $1",
