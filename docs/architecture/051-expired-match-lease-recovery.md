@@ -39,6 +39,6 @@ The maintenance command is not a scheduler. Production must explicitly configure
 
 ## Concurrency regression coverage
 
-The PostgreSQL integration suite races two bounded recovery invocations against a late authenticated `completed` event for the same expired match. The expected invariant is one recovery transition, no partial allocation/ticket release, no persisted result for the expired match, and preservation of the last reported player count. The late completion may be rejected as `match_conflict` or `server_not_ready`, depending on which transaction obtains the per-match advisory lock first.
+The PostgreSQL integration suite first acquires the target match's transaction advisory lock from a dedicated connection. It then starts two bounded recovery invocations and a late authenticated `completed` event, and polls `pg_locks` until all three transactions are confirmed waiting on that exact advisory lock. Only then does it release the barrier. This establishes actual lock contention rather than relying on asynchronous scheduling. The expected invariant is one recovery transition, no partial allocation/ticket release, no persisted result for the expired match, and preservation of the last reported player count. The late completion may be rejected as `match_conflict` or `server_not_ready`, depending on which transaction acquires the lock first after the barrier is released.
 
 This is a backend database regression test, not evidence of live process termination or UE Dedicated Server behavior.
