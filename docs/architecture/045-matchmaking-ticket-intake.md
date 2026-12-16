@@ -38,6 +38,8 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
+Only `mutation-wars` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+
 Responses:
 - `201 created`: a new ticket was persisted.
 - `200 existing`: exact retry of the same account/request ID and queue parameters; returns the original ticket.
