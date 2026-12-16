@@ -16,7 +16,10 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       connectionString: databaseUrl, max: 6, options: "-c search_path=" + schema,
     });
     try {
-      for (const migrationName of ["013_session_rate_limits.sql", "028_matchmaking_tickets.sql"]) {
+      for (const migrationName of [
+        "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
+      ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
       }
@@ -66,14 +69,31 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(afterCancel.status, "created");
       assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
 
+      const matchId = randomUUID();
       await pool.query(
-        "UPDATE matchmaking_tickets SET status = 'matched', match_id = 'match-test' WHERE account_id = $1 AND status = 'waiting'",
-        [command.accountId],
+        "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
+        "VALUES ($1, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
+        [matchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players (match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1, $2, $3, 'allocation-match-test', 0, 0)",
+        [matchId, afterCancel.ticket.ticketId, command.accountId],
+      );
+      await pool.query(
+        "UPDATE matchmaking_tickets SET status = 'matched', match_id = $2 WHERE ticket_id = $1",
+        [afterCancel.ticket.ticketId, matchId],
       );
       assert.equal(await store.cancel(command.accountId), "not_waiting");
       const matched = await store.findCurrent(command.accountId);
       assert.equal(matched?.status, "matched");
-      assert.equal(matched?.matchId, "match-test");
+      assert.equal(matched?.matchId, matchId);
+      assert.deepEqual(await store.enqueue({ ...command, requestId: "queue-during-match" }), {
+        status: "already_in_match", matchId, matchStatus: "allocation_pending",
+      });
+      await pool.query("UPDATE matchmaking_matches SET status = 'failed' WHERE match_id = $1", [matchId]);
+      await pool.query("UPDATE matchmaking_tickets SET status = 'expired' WHERE ticket_id = $1", [afterCancel.ticket.ticketId]);
+      assert.equal((await store.enqueue({ ...command, requestId: "queue-after-match-failure" })).status, "created");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
