@@ -1,6 +1,6 @@
 # PostgreSQL admission store
 
-**Status:** SQL migration, \`pg\` adapter, and real PostgreSQL concurrency tests added. CI uses a disposable PostgreSQL 16 service. This is not a production database deployment.
+**Status:** SQL migration, \`pg\` adapter, and real PostgreSQL concurrency tests added. CI uses a disposable PostgreSQL 19 service. This is not a production database deployment.
 
 ## Selected implementation
 
@@ -30,7 +30,7 @@ The unique \`jti\` constraint prevents a ticket from being accepted twice across
 
 ## Tests
 
-GitHub Actions starts an ephemeral PostgreSQL 16 service. The integration test creates an isolated random schema and verifies:
+GitHub Actions starts an ephemeral PostgreSQL 19 service. The integration test creates an isolated random schema and verifies:
 
 - two concurrent attempts against the same reservation: exactly one succeeds;
 - a previously consumed \`jti\` cannot consume a different reservation, and the second reservation remains \`reserved\` after rollback;
