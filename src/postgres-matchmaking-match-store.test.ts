@@ -115,7 +115,15 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [claimed.matchId],
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
-      assert.equal((await matches.claimPendingMatches({ workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 })).length, 0);
+      const emptyClaimRequestId = randomUUID();
+      assert.equal((await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 10, leaseSeconds: 30,
+      })).length, 0);
+      const emptyRequestRecord = await pool.query(
+        "SELECT 1 FROM matchmaking_match_claim_requests WHERE claim_request_id = $1",
+        [emptyClaimRequestId],
+      );
+      assert.equal(emptyRequestRecord.rows.length, 0);
 
       await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
