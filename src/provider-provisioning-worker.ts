@@ -76,6 +76,7 @@ async function processOne(input: {
       await requireCurrentLease();
       const resource = await provider.inspectServer(operation.providerServerId, signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
+      await requireCurrentLease();
       const registration = await registrations.enqueue({
         providerServerId: resource.providerServerId,
         region: operation.spec.region,
@@ -96,6 +97,7 @@ async function processOne(input: {
 
     if (operation.phase === "registration_pending") {
       if (!operation.registrationRequestId) throw new ProviderProvisioningError("registration_request_missing", false);
+      await requireCurrentLease();
       const result = await registrations.getResult(operation.registrationRequestId);
       if (!result) throw new ProviderProvisioningError("registration_request_not_found", false);
       if (result.status === "completed" && result.serverInstanceId) {
@@ -107,7 +109,10 @@ async function processOne(input: {
         return completed ? "completed" : "lease_lost";
       }
       if (result.status === "dead_letter") {
-        const requeued = await registrations.retryDeadLetter(operation.registrationRequestId);
+        const requeued = await registrations.retryDeadLetter(operation.registrationRequestId, {
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+        });
         if (requeued !== "requeued") {
           throw new ProviderProvisioningError("registration_dead_letter", false);
         }
