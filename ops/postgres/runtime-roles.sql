@@ -114,6 +114,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
+  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
 
 -- API: public account/session/authentication and player admission surfaces,
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
