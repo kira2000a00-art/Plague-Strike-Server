@@ -38,26 +38,98 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
 
   async recoverExpired(limit = 100): Promise<ExpiredMatchLeaseRecoveryResult> {
     validateLimit(limit);
-    const candidates = await this.pool.query<{ match_id: string; server_instance_id: string | null }>(
-      "SELECT match_id, server_instance_id FROM matchmaking_matches " +
-      "WHERE (status = 'in_progress' AND lease_expires_at <= clock_timestamp()) " +
-      "OR (status = 'allocated' AND allocation_expires_at <= clock_timestamp()) " +
-      "ORDER BY COALESCE(lease_expires_at, allocation_expires_at), match_id LIMIT $1",
-      [limit],
-    );
+    const candidates = await this.claimExpiredCandidates(limit);
     const result: ExpiredMatchLeaseRecoveryResult = {
-      examined: candidates.rows.length,
+      examined: candidates.length,
       recovered: 0,
       skipped: 0,
       inconsistent: 0,
     };
-    for (const candidate of candidates.rows) {
+    for (const candidate of candidates) {
       const outcome = await this.recoverOne(candidate.match_id, candidate.server_instance_id);
       if (outcome === "recovered") result.recovered += 1;
       else if (outcome === "skipped") result.skipped += 1;
       else result.inconsistent += 1;
     }
     return result;
+  }
+
+  /**
+   * Claims a bounded, monotonic scan window. The global transaction advisory
+   * lock serializes cursor advancement across API/maintenance processes. The
+   * cursor is committed before per-match work: a crashed batch is revisited
+   * after the scan wraps, while persistent inconsistent rows cannot pin the
+   * scan at the beginning on every invocation.
+   */
+  private async claimExpiredCandidates(limit: number): Promise<Array<{
+    match_id: string;
+    server_instance_id: string | null;
+  }>> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["psz:expired-match-recovery-cursor"],
+      );
+      const cursor = await client.query<{ last_scan_id: string }>(
+        "SELECT last_scan_id FROM expired_match_recovery_cursor WHERE singleton = TRUE FOR UPDATE",
+      );
+      if (cursor.rowCount !== 1) {
+        throw new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
+      }
+      let lastScanId = BigInt(cursor.rows[0]!.last_scan_id);
+      let candidates = await this.selectExpiredCandidates(client, lastScanId, limit);
+      if (candidates.length === 0 && lastScanId !== 0n) {
+        lastScanId = 0n;
+        candidates = await this.selectExpiredCandidates(client, lastScanId, limit);
+      }
+      const nextScanId = candidates.length > 0
+        ? candidates[candidates.length - 1]!.recovery_scan_id
+        : lastScanId;
+      if (nextScanId !== BigInt(cursor.rows[0]!.last_scan_id)) {
+        await client.query(
+          "UPDATE expired_match_recovery_cursor SET last_scan_id = $1, updated_at = clock_timestamp() " +
+          "WHERE singleton = TRUE",
+          [nextScanId.toString()],
+        );
+      }
+      await client.query("COMMIT");
+      return candidates.map(({ match_id, server_instance_id }) => ({ match_id, server_instance_id }));
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async selectExpiredCandidates(
+    client: import("pg").PoolClient,
+    afterScanId: bigint,
+    limit: number,
+  ): Promise<Array<{
+    match_id: string;
+    server_instance_id: string | null;
+    recovery_scan_id: bigint;
+  }>> {
+    const result = await client.query<{
+      match_id: string;
+      server_instance_id: string | null;
+      recovery_scan_id: string;
+    }>(
+      "SELECT match_id, server_instance_id, recovery_scan_id FROM matchmaking_matches " +
+      "WHERE recovery_scan_id > $1 AND (" +
+      "(status = 'in_progress' AND lease_expires_at <= clock_timestamp()) OR " +
+      "(status = 'allocated' AND allocation_expires_at <= clock_timestamp())) " +
+      "ORDER BY recovery_scan_id LIMIT $2",
+      [afterScanId.toString(), limit],
+    );
+    return result.rows.map(row => ({
+      ...row,
+      recovery_scan_id: BigInt(row.recovery_scan_id),
+    }));
+  }
   }
 
   private async recoverOne(
