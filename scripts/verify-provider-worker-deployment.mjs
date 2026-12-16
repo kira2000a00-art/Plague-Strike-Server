@@ -228,10 +228,11 @@ const auxiliaryWorkers = [
 for (const worker of auxiliaryWorkers) {
   const workerUnit = await readFile(new URL("../ops/systemd/" + worker.unit, import.meta.url), "utf8");
   const workerEnv = await readFile(new URL("../ops/systemd/" + worker.env, import.meta.url), "utf8");
+  const unitLines = workerUnit.split(/\\r?\\n/);
   requireLine(workerUnit, /^Type=simple$/m, worker.unit + " must use Type=simple");
   requireLine(workerUnit, new RegExp("^User=" + worker.user + "$", "m"), worker.unit + " must use its dedicated user");
   requireLine(workerUnit, new RegExp("^Group=" + worker.user + "$", "m"), worker.unit + " must use its dedicated group");
-  requireLine(workerUnit, new RegExp("^ExecStart=/usr/bin/node /opt/plague-strike/current/dist/" + worker.entry.replaceAll(".", "\\\\.") + "$", "m"),
+  assert.ok(unitLines.includes("ExecStart=/usr/bin/node /opt/plague-strike/current/dist/" + worker.entry),
     worker.unit + " must execute its compiled entry point");
   requireLine(workerUnit, /^Restart=on-failure$/m, worker.unit + " must restart after failure");
   requireLine(workerUnit, /^KillSignal=SIGTERM$/m, worker.unit + " must support graceful shutdown");
@@ -240,7 +241,7 @@ for (const worker of auxiliaryWorkers) {
   requireLine(workerUnit, /^ProtectSystem=strict$/m, worker.unit + " must use a read-only host filesystem");
   requireLine(workerUnit, /^ProtectHome=true$/m, worker.unit + " must protect home directories");
   for (const credential of worker.credentials) {
-    requireLine(workerUnit, new RegExp("^LoadCredential=" + credential.replaceAll("/", "\\\\/") + "$", "m"),
+    assert.ok(unitLines.includes("LoadCredential=" + credential),
       worker.unit + " must load " + credential.split(":")[0] + " as a credential");
     const credentialName = credential.split(":")[0];
     forbidLine(workerEnv, new RegExp("^" + credentialName + "=", "m"),
@@ -249,4 +250,5 @@ for (const worker of auxiliaryWorkers) {
   requireLine(workerEnv, /^DATABASE_SSL=true$/m, worker.env + " must explicitly enable PostgreSQL TLS");
   forbidLine(workerEnv, /^DATABASE_URL=/m, worker.env + " must not contain database credentials");
 }
-\nconsole.log("API and backend worker deployment-template checks passed.");
+
+console.log("API and backend worker deployment-template checks passed.");
