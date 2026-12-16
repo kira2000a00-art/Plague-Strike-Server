@@ -115,6 +115,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     }
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       transactionOpen = true;
@@ -186,11 +187,15 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       return { status: "unlinked" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -204,6 +209,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
   }): Promise<CompleteAccountLinkResult> {
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
 
     try {
       await client.query("BEGIN");
@@ -258,11 +264,15 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       return { status: "linked" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
