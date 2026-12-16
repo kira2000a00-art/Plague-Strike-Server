@@ -16,10 +16,12 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
     const pool = new Pool({ connectionString: databaseUrl, max: 8, options: "-c search_path=" + schema });
     try {
       for (const name of [
-        "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql", "042_idempotent_match_claim_requests.sql",
-        "043_bounded_match_claim_request_retention.sql",
+        "001_admission_store.sql", "004_match_allocations.sql", "013_session_rate_limits.sql",
+        "014_dedicated_server_registry.sql", "022_server_process_credentials.sql",
+        "023_bind_admission_to_server_process_generation.sql", "028_matchmaking_tickets.sql",
+        "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
+        "042_idempotent_match_claim_requests.sql", "043_bounded_match_claim_request_retention.sql",
+        "044_idempotent_match_allocation_failure_outcomes.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
@@ -36,6 +38,25 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
           buildId: group.buildId ?? "psz-0.1.0",
         });
         assert.equal(result.status, "created");
+      }
+
+      async function seedAllocations(
+        claimedMatch: {
+          matchId: string;
+          allocationExpiresAtSeconds: number;
+          players: Array<{ accountId: string; allocationRequestId: string }>;
+        },
+        serverInstanceId: string,
+      ) {
+        for (const player of claimedMatch.players) {
+          await pool.query(
+            "INSERT INTO match_allocations " +
+            "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+            "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
+            [player.allocationRequestId, player.accountId, claimedMatch.matchId, serverInstanceId,
+              claimedMatch.allocationExpiresAtSeconds],
+          );
+        }
       }
 
       for (let i = 0; i < 9; i += 1) await addTicket();
@@ -94,10 +115,42 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(claimed.players.length, 10);
       assert.ok(claimed.allocationExpiresAtSeconds > Math.floor(Date.now() / 1000));
 
-      assert.equal(await matches.failAllocation({
+      const retryableFailure = {
         matchId: claimed.matchId, leaseToken: claimed.leaseToken,
         retryable: true, maxAttempts: 12, retryDelaySeconds: 5, errorCode: "no_server_capacity",
-      }), "retry_scheduled");
+      };
+      let loseFailureCommitAcknowledgement = true;
+      const failureFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && loseFailureCommitAcknowledgement) {
+                loseFailureCommitAcknowledgement = false;
+                throw new Error("simulated lost failure COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const failureFaultStore = new PostgresMatchmakingMatchStore(failureFaultPool);
+      await assert.rejects(
+        failureFaultStore.failAllocation(retryableFailure),
+        /simulated lost failure COMMIT acknowledgement/,
+      );
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
+      const failureRecords = await pool.query<{ count: string; outcome: string; error_code: string }>(
+        "SELECT count(*)::text AS count, min(outcome) AS outcome, min(error_code) AS error_code " +
+        "FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+        [claimed.matchId],
+      );
+      assert.deepEqual(failureRecords.rows[0], {
+        count: "1", outcome: "retry_scheduled", error_code: "no_server_capacity",
+      });
 
       await pool.query(
         "UPDATE matchmaking_matches SET available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
@@ -107,20 +160,60 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(retry.length, 1);
       assert.equal(retry[0]?.attempt, 2);
       assert.notEqual(retry[0]?.leaseToken, claimed.leaseToken);
+      // The old lease token still resolves to its original durable outcome
+      // after a later worker has reclaimed the match.
+      assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
       assert.equal(await matches.completeAllocation(claimed.matchId, claimed.leaseToken, randomUUID()), false);
 
       const serverId = randomUUID();
       await pool.query(
         "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
-        "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
+        "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'allocated', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
       );
+      await seedAllocations(claimed, serverId);
+      let loseCompletionAcknowledgement = true;
+      const completionFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && loseCompletionAcknowledgement) {
+                loseCompletionAcknowledgement = false;
+                throw new Error("simulated lost match completion acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const completionFaultStore = new PostgresMatchmakingMatchStore(completionFaultPool);
+      await assert.rejects(
+        completionFaultStore.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        /simulated lost match completion acknowledgement/,
+      );
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, randomUUID()), false);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
         [claimed.matchId],
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
+      await pool.query(
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - interval '60 seconds' " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
+      await pool.query(
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp(), process_generation = 2 " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
       const emptyClaimRequestId = randomUUID();
       assert.equal((await matches.claimPendingMatches({
         workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 10, leaseSeconds: 30,
@@ -141,8 +234,31 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 1, leaseSeconds: 30,
       });
       assert.equal(emptyRetryClaim.length, 1);
+      const serverId2 = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, 'test-provider-server-2', 'europe', 'psz-0.1.0', 7778, 10, 'allocated', 1, clock_timestamp(), $2, 1)",
+        [serverId2, "b".repeat(64)],
+      );
+      await seedAllocations(emptyRetryClaim[0]!, serverId2);
+      await pool.query(
+        "UPDATE server_instances SET process_generation = 2 WHERE server_instance_id = $1::uuid",
+        [serverId2],
+      );
       assert.equal(await matches.completeAllocation(
-        emptyRetryClaim[0]!.matchId, emptyRetryClaim[0]!.leaseToken, serverId,
+        emptyRetryClaim[0]!.matchId, emptyRetryClaim[0]!.leaseToken, serverId2,
+      ), false);
+      const stillPending = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [emptyRetryClaim[0]!.matchId],
+      );
+      assert.equal(stillPending.rows[0]?.status, "allocation_pending");
+      await pool.query(
+        "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1::uuid",
+        [serverId2],
+      );
+      assert.equal(await matches.completeAllocation(
+        emptyRetryClaim[0]!.matchId, emptyRetryClaim[0]!.leaseToken, serverId2,
       ), true);
 
       for (let i = 0; i < 10; i += 1) await addTicket();
@@ -208,14 +324,46 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(reclaimed.length, 1);
       assert.equal(reclaimed[0]?.attempt, 2);
       assert.equal(secondClaim.length, 1);
-      assert.equal(await matches.failAllocation({
+      const permanentFailure = {
         matchId: reclaimed[0]!.matchId,
         leaseToken: reclaimed[0]!.leaseToken,
         retryable: false,
         maxAttempts: 12,
         retryDelaySeconds: 5,
         errorCode: "allocation_conflict",
-      }), "failed");
+      };
+      let losePermanentFailureAcknowledgement = true;
+      const permanentFailureFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT" && losePermanentFailureAcknowledgement) {
+                losePermanentFailureAcknowledgement = false;
+                throw new Error("simulated lost permanent failure COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const permanentFailureFaultStore = new PostgresMatchmakingMatchStore(permanentFailureFaultPool);
+      await assert.rejects(
+        permanentFailureFaultStore.failAllocation(permanentFailure),
+        /simulated lost permanent failure COMMIT acknowledgement/,
+      );
+      assert.equal(await matches.failAllocation(permanentFailure), "failed");
+      assert.equal(await matches.failAllocation(permanentFailure), "failed");
+      const permanentFailureRecords = await pool.query<{ count: string; outcome: string; error_code: string }>(
+        "SELECT count(*)::text AS count, min(outcome) AS outcome, min(error_code) AS error_code " +
+        "FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+        [reclaimed[0]!.matchId],
+      );
+      assert.deepEqual(permanentFailureRecords.rows[0], {
+        count: "1", outcome: "failed", error_code: "allocation_conflict",
+      });
       const failedMatch = await pool.query<{ status: string }>(
         "SELECT status FROM matchmaking_matches WHERE match_id = $1",
         [secondClaim[0]!.matchId],

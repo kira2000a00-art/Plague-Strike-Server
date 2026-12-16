@@ -72,9 +72,11 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
 
     const client: PoolClient = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
+      // BEGIN may have reached PostgreSQL even if its acknowledgement is lost.
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // A match ID is a one-server capability. Serialize all allocators for
       // this match before taking account and server locks.
@@ -210,12 +212,18 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        }
       }
       if (isUniqueViolation(error)) return { status: "allocation_conflict" };
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -231,9 +239,11 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
 
     const client: PoolClient = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
+      // BEGIN may have reached PostgreSQL even if its acknowledgement is lost.
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Lock match before account/server so every player in one match is
       // constrained to the same Dedicated Server.
@@ -241,6 +251,49 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + command.matchId],
       );
+
+      // Recover the result when the previous INSERT+COMMIT succeeded but its
+      // acknowledgement was lost. Reuse is allowed only for the exact same
+      // immutable allocation command and while that allocation remains active.
+      const existingRequest = await client.query<{
+        account_id: string;
+        match_id: string;
+        server_instance_id: string;
+        server_process_generation: string;
+        current_server_process_generation: string;
+        server_status: string;
+        heartbeat_fresh: boolean;
+        status: string;
+        active: boolean;
+        expires_at_seconds: string;
+      }>(
+        "SELECT allocation.account_id, allocation.match_id, allocation.server_instance_id, " +
+        "allocation.server_process_generation, server.process_generation AS current_server_process_generation, " +
+        "server.status AS server_status, " +
+        "(server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh, " +
+        "allocation.status, (allocation.expires_at > clock_timestamp()) AS active, " +
+        "EXTRACT(EPOCH FROM allocation.expires_at)::bigint::text AS expires_at_seconds " +
+        "FROM match_allocations AS allocation " +
+        "JOIN server_instances AS server ON server.server_instance_id::text = allocation.server_instance_id " +
+        "WHERE allocation.allocation_request_id = $1 FOR UPDATE OF allocation, server",
+        [command.allocationRequestId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const prior = existingRequest.rows[0];
+      if (prior) {
+        const exactRetry = prior.account_id === command.accountId &&
+          prior.match_id === command.matchId &&
+          prior.server_instance_id === command.serverInstanceId &&
+          Number(prior.server_process_generation) === command.serverProcessGeneration &&
+          Number(prior.current_server_process_generation) === command.serverProcessGeneration &&
+          ["allocated", "in_match", "draining"].includes(prior.server_status) &&
+          prior.heartbeat_fresh === true &&
+          prior.status === "allocated" && prior.active === true &&
+          prior.expires_at_seconds === String(command.expiresAtSeconds);
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return exactRetry ? { status: "created" } : { status: "allocation_conflict" };
+      }
+
       const existingMatch = await client.query<{ server_instance_id: string; server_process_generation: string }>(
         "SELECT server_instance_id, server_process_generation FROM match_allocations WHERE match_id = $1 LIMIT 1",
         [command.matchId],
@@ -371,12 +424,18 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       return { status: "created" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        }
       }
       if (isUniqueViolation(error)) return { status: "allocation_conflict" };
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 

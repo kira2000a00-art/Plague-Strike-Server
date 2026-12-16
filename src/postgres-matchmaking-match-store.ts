@@ -22,7 +22,15 @@ export type MatchAllocationFailureResult = "retry_scheduled" | "failed" | "lease
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class PostgresMatchmakingMatchStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly serverHeartbeatMaxAgeSeconds = 30,
+  ) {
+    if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
+        serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 300) {
+      throw new TypeError("Server heartbeat age must be between 5 and 300 seconds.");
+    }
+  }
 
   /** Form only complete Mutation Wars 5v5 matches; no other playlist is implicitly enabled. */
   async formReadyMatches(limit = 10): Promise<number> {
@@ -337,15 +345,95 @@ export class PostgresMatchmakingMatchStore {
     if (!UUID.test(matchId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
       throw new TypeError("Invalid match allocation completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
-      "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
-      [matchId, leaseToken, serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    let transactionOpen = false;
+    let releaseError: Error | undefined;
+    try {
+      // Use the same lock order as lifecycle processing: match advisory lock,
+      // server row, then match row. This prevents a process-generation change
+      // from racing the allocation completion decision.
+      transactionOpen = true;
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + matchId],
+      );
+      const server = await client.query<{
+        process_generation: string;
+        status: string;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT process_generation, status, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const match = await client.query<{
+        status: string;
+        lease_owned: boolean;
+        lease_active: boolean;
+        same_server: boolean;
+      }>(
+        "SELECT status, (lease_token = $2::uuid) AS lease_owned, " +
+        "(locked_until > clock_timestamp()) AS lease_active, " +
+        "(server_instance_id = $3::uuid) AS same_server " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
+        [matchId, leaseToken, serverInstanceId],
+      );
+      const serverRow = server.rows[0];
+      const matchRow = match.rows[0];
+      if (!serverRow || !matchRow || serverRow.heartbeat_fresh !== true ||
+          !["allocated", "in_match", "draining"].includes(serverRow.status)) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return false;
+      }
+
+      const allocations = await client.query<{ active_count: number }>(
+        "SELECT COUNT(*)::int AS active_count FROM match_allocations " +
+        "WHERE match_id = $1::uuid::text AND server_instance_id = $2::uuid::text " +
+        "AND server_process_generation = $3::bigint AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp()",
+        [matchId, serverInstanceId, serverRow.process_generation],
+      );
+      if (allocations.rows[0]?.active_count !== 10) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return false;
+      }
+
+      if (matchRow.status === "allocation_pending" && matchRow.lease_owned && matchRow.lease_active) {
+        const updated = await client.query(
+          "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
+          "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+          "last_error_code = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
+          "AND locked_until > clock_timestamp()",
+          [matchId, leaseToken, serverInstanceId],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return updated.rowCount === 1;
+      }
+
+      const replayed = matchRow.status === "allocated" && matchRow.same_server;
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return replayed;
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Match completion rollback failed.");
+        }
+      }
+      throw error;
+    } finally {
+      client.release(releaseError);
+    }
   }
 
   async failAllocation(input: {
@@ -356,11 +444,13 @@ export class PostgresMatchmakingMatchStore {
         !Number.isSafeInteger(input.maxAttempts) || input.maxAttempts < 1 || input.maxAttempts > 100 ||
         !Number.isSafeInteger(input.retryDelaySeconds) || input.retryDelaySeconds < 1 || input.retryDelaySeconds > 3600 ||
         !/^[a-z0-9_]{1,64}$/.test(input.errorCode)) throw new TypeError("Invalid match allocation failure.");
+
     const client = await this.pool.connect();
-    let open = false;
+    let transactionOpen = false;
     let releaseError: Error | undefined;
     try {
-      open = true;
+      // Treat BEGIN as potentially successful even if its acknowledgement is lost.
+      transactionOpen = true;
       await client.query("BEGIN");
       const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
         "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
@@ -370,38 +460,62 @@ export class PostgresMatchmakingMatchStore {
       );
       const row = current.rows[0];
       if (!row) {
-        await client.query("COMMIT"); open = false; return "lease_lost";
+        const prior = await client.query<{ outcome: MatchAllocationFailureResult }>(
+          "SELECT outcome FROM matchmaking_match_allocation_failures " +
+          "WHERE match_id = $1::uuid AND lease_token = $2::uuid",
+          [input.matchId, input.leaseToken],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return prior.rows[0]?.outcome ?? "lease_lost";
       }
+
       const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
+      const outcome: "retry_scheduled" | "failed" = canRetry ? "retry_scheduled" : "failed";
       if (canRetry) {
-        await client.query(
+        const changed = await client.query(
           "UPDATE matchmaking_matches SET available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
           "worker_id = NULL, lease_token = NULL, locked_until = NULL, last_error_code = $4, updated_at = clock_timestamp() " +
           "WHERE match_id = $1::uuid AND lease_token = $2::uuid",
           [input.matchId, input.leaseToken, input.retryDelaySeconds, input.errorCode],
         );
-        await client.query("COMMIT"); open = false; return "retry_scheduled";
+        if (changed.rowCount !== 1) throw new Error("Match allocation retry lost its lease while locked.");
+      } else {
+        const changed = await client.query(
+          "UPDATE matchmaking_matches SET status = 'failed', worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+          "last_error_code = $3, updated_at = clock_timestamp() WHERE match_id = $1::uuid AND lease_token = $2::uuid",
+          [input.matchId, input.leaseToken, input.errorCode],
+        );
+        if (changed.rowCount !== 1) throw new Error("Match allocation failure lost its lease while locked.");
+        await client.query(
+          "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = $1 AND status = 'matched'",
+          [input.matchId],
+        );
       }
+
       await client.query(
-        "UPDATE matchmaking_matches SET status = 'failed', worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-        "last_error_code = $3, updated_at = clock_timestamp() WHERE match_id = $1::uuid AND lease_token = $2::uuid",
-        [input.matchId, input.leaseToken, input.errorCode],
+        "INSERT INTO matchmaking_match_allocation_failures (match_id, lease_token, outcome, error_code) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4)",
+        [input.matchId, input.leaseToken, outcome, input.errorCode],
       );
-      await client.query(
-        "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
-        "WHERE match_id = $1 AND status = 'matched'",
-        [input.matchId],
-      );
-      await client.query("COMMIT"); open = false; return "failed";
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return outcome;
     } catch (error) {
-      if (open) {
-        await client.query("ROLLBACK").catch(rollbackError => {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
           releaseError = rollbackError instanceof Error
             ? rollbackError
-            : new Error("PostgreSQL transaction rollback failed.");
-        });
+            : new Error("Match allocation failure rollback failed.");
+        }
       }
       throw error;
-    } finally { client.release(releaseError); }
+    } finally {
+      client.release(releaseError);
+    }
   }
 }
