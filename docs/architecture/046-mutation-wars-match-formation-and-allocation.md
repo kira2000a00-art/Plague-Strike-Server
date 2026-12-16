@@ -31,7 +31,9 @@ The formation lock prevents concurrent matcher workers from forming duplicate ma
 
 The worker claims `allocation_pending` matches with a lease and stable roster request IDs, then calls the existing `PostgresMatchAllocationStore.allocateMatch()` trusted backend method. The allocator atomically selects one ready, fresh-heartbeat Dedicated Server in the exact region/build and allocates all ten players to that one server, requiring capacity for ten.
 
-The match stores a fixed 15-minute allocation deadline. Retries reuse the same match ID, player roster, allocation request IDs and expiry timestamp. The allocator's exact-retry behavior therefore recovers a successful database allocation if the worker loses its acknowledgement before marking the match allocated.
+The match stores a fixed 15-minute allocation/admission deadline. This is not the gameplay match duration. Retries reuse the same match ID, player roster, allocation request IDs and expiry timestamp. The allocator's exact-retry behavior therefore recovers a successful database allocation if the worker loses its acknowledgement before marking the match allocated.
+
+There is not yet a trusted match-start/match-end signal, active-allocation renewal, result persistence or reconnect lifecycle. Consequently, this 15-minute allocation expiry is only a bootstrap/admission window; it must not be treated as a complete live-match lifecycle. The account requeue guard currently blocks while the match is pending allocation or while its allocation window is unexpired. Before enabling this worker for live production matches, a follow-up stage must implement server-authenticated match start/end, allocation renewal or explicit release, and disconnect/reconnect policy.
 
 - No ready server capacity is retryable with bounded backoff.
 - Unexpected allocator/storage failures are retried with the same stable match identity.
