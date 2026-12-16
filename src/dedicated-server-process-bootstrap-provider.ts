@@ -74,7 +74,7 @@ export class FakeDedicatedServerProcessBootstrapProvider implements DedicatedSer
     const key = `${input.serverInstanceId}:${input.processGeneration}`;
     const existing = this.credentials.get(key);
     if (existing) {
-      if (existing.operationId !== input.operationId ||
+      if (existing.operationId !== input.operationId || existing.providerServerId !== input.providerServerId ||
           existing.heartbeatToken !== input.heartbeatToken ||
           existing.admissionCredential !== input.admissionCredential) {
         throw new ProcessBootstrapProviderError("bootstrap_secret_conflict", false);
