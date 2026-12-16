@@ -623,6 +623,7 @@ async function main() {
         if (formed !== 1) fail("Matchmaking worker could not form one complete Mutation Wars 5v5 match.");
         const claimedMatches = await matchStore.claimPendingMatches({
           workerId: createUuid(),
+          claimRequestId: createUuid(),
           limit: 1,
           leaseSeconds: 120,
         });
