@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
+import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import {
   inspectMaintenance,
   runMaintenance,
@@ -135,6 +136,11 @@ const admin = new Pool({ connectionString: adminUrl, max: 2, connectionTimeoutMi
 
 function quoteLiteral(value) {
   return "'" + value.replaceAll("'", "''") + "'";
+}
+
+function createUuid() {
+  const hex = randomBytes(16).toString("hex");
+  return hex.replace(/^(\\w{8})(\\w{4})(\\w{4})(\\w{4})(\\w{12})$/, "$1-$2-$3-$4-$5");
 }
 
 function fail(message) {
@@ -316,6 +322,18 @@ async function main() {
         if (auditRows.rows[0]?.operation_rows !== 1 || auditRows.rows[0]?.provisioning_rows !== 1) {
           fail("API runtime role could not insert identity-backed audit rows.");
         }
+      }
+
+      if (role.login === "psz_ci_api") {
+        await new PostgresProviderWorkerRegistry(pool).getSummary();
+      }
+
+      if (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration") {
+        const registry = new PostgresProviderWorkerRegistry(pool);
+        const workerId = createUuid();
+        await registry.start(workerId);
+        await registry.heartbeat(workerId, "healthy");
+        await registry.stop(workerId);
       }
 
       if (role.login === "psz_ci_maintenance") {
