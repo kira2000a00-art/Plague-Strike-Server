@@ -134,6 +134,33 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       retryDelaySeconds: 1,
     }), "dead_letter");
     await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [shutdownLease.registrationRequestId]);
+
+    const crashItem = await store.enqueue({ ...input, providerServerId: providerServerId + "-crash-recovery" });
+    assert.equal(crashItem.status, "queued");
+    const crashedLease = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.providerServerId === providerServerId + "-crash-recovery");
+    assert.ok(crashedLease);
+    await pool.query(
+      "UPDATE server_registration_outbox SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE registration_request_id = $1",
+      [crashedLease.registrationRequestId],
+    );
+    const recoveredLease = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.registrationRequestId === crashedLease.registrationRequestId);
+    assert.ok(recoveredLease);
+    assert.notEqual(recoveredLease.leaseToken, crashedLease.leaseToken);
+    assert.equal(await store.release(crashedLease.registrationRequestId, crashedLease.leaseToken), false,
+      "a crashed worker's stale lease must not release a newer claim");
+    assert.equal(await store.complete(crashedLease.registrationRequestId, crashedLease.leaseToken, randomUUID()), false,
+      "a crashed worker's stale lease must not complete a newer claim");
+    assert.equal(recoveredLease.attempt, 2);
+    assert.equal(await store.fail({
+      registrationRequestId: recoveredLease.registrationRequestId,
+      leaseToken: recoveredLease.leaseToken,
+      errorCode: "test_cleanup",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [crashedLease.registrationRequestId]);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
