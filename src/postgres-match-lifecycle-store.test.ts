@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import test from "node:test";
+import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
+
+test("PostgreSQL match lifecycle starts and renews all ten player leases atomically", {
+  skip: !databaseUrl,
+}, async () => {
+  const schema = "psz_match_lifecycle_test_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  await admin.query('CREATE SCHEMA "' + schema + '"');
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 4,
+    options: "-c search_path=" + schema,
+  });
+  try {
+    for (const name of [
+      "001_admission_store.sql",
+      "004_match_allocations.sql",
+      "013_session_rate_limits.sql",
+      "014_dedicated_server_registry.sql",
+      "022_server_process_credentials.sql",
+      "023_bind_admission_to_server_process_generation.sql",
+      "028_matchmaking_tickets.sql",
+      "029_matchmaking_match_formation.sql",
+      "030_trusted_match_lifecycle_start_and_lease.sql",
+    ]) {
+      await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+
+    const store = new PostgresMatchLifecycleStore(pool, 30);
+    const serverId = randomUUID();
+    const matchId = randomUUID();
+    const heartbeatToken = "pszsrv_" + "A".repeat(43);
+    const processCredential = "pszproc_" + "B".repeat(43);
+
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7777, 10, 0, 'allocated', 0, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [serverId, "provider-" + serverId, hash(heartbeatToken), hash(processCredential)],
+    );
+
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() + interval '15 minutes', $2::uuid, clock_timestamp())",
+      [matchId, serverId],
+    );
+
+    const accounts = Array.from({ length: 10 }, (_, index) => "account-" + index);
+    for (let index = 0; index < accounts.length; index += 1) {
+      const ticketId = randomUUID();
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accounts[index], "request-" + index, matchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [matchId, ticketId, accounts[index], "allocation-" + index,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4, 1, 'allocated', clock_timestamp() + interval '60 seconds')",
+        ["allocation-" + index, accounts[index], matchId, serverId],
+      );
+    }
+
+    const started = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "started", processGeneration: 1, sequence: 0,
+    });
+    assert.equal(started.status, "accepted");
+    if (started.status !== "accepted") throw new Error("Expected match start to be accepted.");
+    assert.equal(started.event, "started");
+    assert.equal(started.idempotent, false);
+
+    const matchState = await pool.query<{ status: string; lifecycle_sequence: string }>(
+      "SELECT status, lifecycle_sequence FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(matchState.rows[0]?.status, "in_progress");
+    assert.equal(matchState.rows[0]?.lifecycle_sequence, "0");
+
+    const serverState = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    assert.equal(serverState.rows[0]?.status, "in_match");
+
+    const afterStart = await pool.query<{ allocation_count: number; earliest_expiry: Date }>(
+      "SELECT COUNT(*)::int AS allocation_count, MIN(expires_at) AS earliest_expiry " +
+      "FROM match_allocations WHERE match_id = $1 AND status = 'allocated'",
+      [matchId],
+    );
+    assert.equal(afterStart.rows[0]?.allocation_count, 10);
+    assert.ok(afterStart.rows[0]!.earliest_expiry.getTime() > Date.now() + 90_000);
+
+    const retry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "started", processGeneration: 1, sequence: 0,
+    });
+    assert.equal(retry.status, "accepted");
+    if (retry.status === "accepted") assert.equal(retry.idempotent, true);
+
+    const renewed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 1,
+    });
+    assert.equal(renewed.status, "accepted");
+    if (renewed.status === "accepted") {
+      assert.equal(renewed.event, "renewed");
+      assert.equal(renewed.idempotent, false);
+    }
+
+    const renewRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 1,
+    });
+    assert.equal(renewRetry.status, "accepted");
+    if (renewRetry.status === "accepted") assert.equal(renewRetry.idempotent, true);
+
+    const replay = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 0,
+    });
+    assert.deepEqual(replay, { status: "replayed" });
+
+    const stale = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 2, sequence: 2,
+    });
+    assert.deepEqual(stale, { status: "stale_process" });
+  } finally {
+    await pool.end();
+    await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin.end();
+  }
+});
