@@ -80,7 +80,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `docs/architecture/046-mutation-wars-match-formation-and-allocation.md`: fixed Mutation Wars 5v5 formation policy, durable allocation handoff, retry/lease recovery and remaining limits.
 - `migrations/005_account_platform_identities.sql`: original canonical account-to-provider identity table; migration 018 later extends this shared table for Apple/Google account-login identities.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
-- `docs/architecture/008-trusted-player-and-match-resolution.md`: original trusted identity/admission contract with current Steam-only runtime status; later allocation and lifecycle implementation is documented in 029–032.
+- `docs/architecture/008-trusted-player-and-match-resolution.md`: original trusted identity/admission contract; player-facing grants now support linked Steam/Apple/Google/EOS identities, while the separate private service-to-service proof resolver remains limited to its configured Steam/EOS verifiers.
 - `docs/architecture/007-authenticated-reservation-issue-gateway.md`: private reservation route, signed service request, Steam proof verification, and deployment boundaries.
 - `docs/architecture/027-reservation-issuance-runtime-integration.md`: runtime wiring, required deployment secrets, exact request contract, and remaining Dedicated Server redemption work.
 - `docs/architecture/028-dedicated-server-admission-redemption.md`: per-server HMAC identities, server-bound grant verification, one-time PostgreSQL consumption, and deployment requirements.

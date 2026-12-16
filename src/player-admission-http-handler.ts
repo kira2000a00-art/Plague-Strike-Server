@@ -1,6 +1,6 @@
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
+import type { AdmissionIdentityProvider, AuthenticatedPlayerIdentity } from "./admission.js";
 import type { TrustedMatchAllocation, ReservationIssueResult } from "./reservation-issuer.js";
-import type { SupportedPlatformProvider } from "./trusted-reservation-command.js";
 
 export interface PlayerAdmissionAllocation extends TrustedMatchAllocation {
   buildId: string;
@@ -17,11 +17,13 @@ export interface PlayerAdmissionRateLimit {
 export interface PlayerAdmissionIdentityStore {
   findIdentityForAccount(
     accountId: string,
-    provider: SupportedPlatformProvider,
-  ): Promise<{ provider: SupportedPlatformProvider; providerSubject: string } | null>;
+    provider: AdmissionIdentityProvider,
+  ): Promise<{ provider: AdmissionIdentityProvider; providerSubject: string } | null>;
 }
 
+const IDENTITY_PREFERENCE: readonly AdmissionIdentityProvider[] = ["steam", "apple", "google", "eos"];
 const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+const SUBJECT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 const BUILD_PATTERN = /^[A-Za-z0-9._+-]{1,128}$/;
 const MAX_BODY_BYTES = 4096;
 
@@ -103,7 +105,8 @@ async function readBody(request: Request): Promise<unknown> {
 
 /**
  * Player-facing grant issuance. Account identity comes only from the PSZ session;
- * the linked Steam subject and active allocation are read from trusted storage.
+ * a linked platform identity and active allocation are read from trusted storage.
+ * Steam is preferred when linked, followed by Apple, Google and EOS.
  */
 export function createPlayerAdmissionHttpHandler(dependencies: {
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
@@ -114,7 +117,7 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
   allocations: { findActiveAllocationWithBuild(accountId: string): Promise<PlayerAdmissionAllocation | null> };
   issuer: {
     issue(
-      identity: { accountId: string; provider: SupportedPlatformProvider; providerSubject: string },
+      identity: AuthenticatedPlayerIdentity,
       allocation: TrustedMatchAllocation,
     ): Promise<ReservationIssueResult>;
   };
@@ -176,19 +179,28 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
     }
 
     try {
-      const linkedIdentity = await dependencies.identities.findIdentityForAccount(session.accountId, "steam");
-      if (!linkedIdentity || linkedIdentity.provider !== "steam") {
-        return json({ error: "STEAM_IDENTITY_REQUIRED" }, 409);
+      let linkedIdentity: AuthenticatedPlayerIdentity | null = null;
+      for (const provider of IDENTITY_PREFERENCE) {
+        const candidate = await dependencies.identities.findIdentityForAccount(session.accountId, provider);
+        if (candidate && candidate.provider === provider &&
+            SUBJECT_PATTERN.test(candidate.providerSubject)) {
+          linkedIdentity = {
+            accountId: session.accountId,
+            provider: candidate.provider,
+            providerSubject: candidate.providerSubject,
+          };
+          break;
+        }
       }
+      if (!linkedIdentity) {
+        return json({ error: "PLATFORM_IDENTITY_REQUIRED" }, 409);
+      }
+
       const allocation = await dependencies.allocations.findActiveAllocationWithBuild(session.accountId);
       if (!allocation || allocation.buildId !== body.buildId) {
         return json({ error: "ALLOCATION_UNAVAILABLE_OR_BUILD_MISMATCH" }, 409);
       }
-      const result = await dependencies.issuer.issue({
-        accountId: session.accountId,
-        provider: linkedIdentity.provider,
-        providerSubject: linkedIdentity.providerSubject,
-      }, allocation);
+      const result = await dependencies.issuer.issue(linkedIdentity, allocation);
       if (result.status === "allocation_request_conflict") {
         return json({ error: "ADMISSION_REQUEST_CONFLICT" }, 409);
       }
