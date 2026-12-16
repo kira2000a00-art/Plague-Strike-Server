@@ -112,6 +112,36 @@ export class PostgresMatchmakingMatchStore {
     }
   }
 
+  async acquireWorkerLock(workerId: string): Promise<() => Promise<void>> {
+    if (!UUID.test(workerId)) throw new TypeError("Invalid matchmaking worker ID.");
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
+        ["matchmaking-worker-owner:" + workerId],
+      );
+      if (result.rows[0]?.acquired !== true) {
+        throw new Error("A matchmaking worker with this stable ID is already running.");
+      }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        try {
+          await client.query(
+            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+            ["matchmaking-worker-owner:" + workerId],
+          );
+        } finally {
+          client.release();
+        }
+      };
+    } catch (error) {
+      client.release();
+      throw error;
+    }
+  }
+
   async claimPendingMatches(input: { workerId: string; claimRequestId: string; limit: number; leaseSeconds: number }): Promise<ClaimedMatchmakingMatch[]> {
     if (!UUID.test(input.workerId) || !UUID.test(input.claimRequestId) || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100 ||
         !Number.isSafeInteger(input.leaseSeconds) || input.leaseSeconds < 10 || input.leaseSeconds > 900) {
@@ -126,6 +156,10 @@ export class PostgresMatchmakingMatchStore {
       // Serialize retries of one logical claim request. A committed request is
       // immutable: retries may recover its still-live leases, but never claim
       // additional matches or increment attempts again.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["matchmaking-worker-claim:" + input.workerId],
+      );
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match-request:" + input.claimRequestId],
@@ -150,6 +184,28 @@ export class PostgresMatchmakingMatchStore {
           [input.claimRequestId, input.workerId],
         );
         const recovered = await this.loadClaimedMatches(client, priorClaims.rows);
+        await client.query("COMMIT");
+        open = false;
+        return recovered;
+      }
+
+      // Recover unfinished leases from an earlier process incarnation of this worker.
+      const recoveredRows = await client.query<{
+        match_id: string; region: MatchmakingRegion; build_id: string;
+        allocation_expires_at: Date; attempts: number; lease_token: string;
+      }>(
+        "WITH candidates AS (" +
+        " SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
+        " AND worker_id = $1::uuid AND lease_token IS NOT NULL " +
+        " ORDER BY created_at, match_id LIMIT $2 FOR UPDATE SKIP LOCKED" +
+        ") UPDATE matchmaking_matches AS target SET claim_request_id = $3::uuid, " +
+        " lease_token = gen_random_uuid(), locked_until = clock_timestamp() + ($4 * INTERVAL '1 second'), " +
+        " updated_at = clock_timestamp() FROM candidates WHERE target.match_id = candidates.match_id " +
+        "RETURNING target.match_id, target.region, target.build_id, target.allocation_expires_at, target.attempts, target.lease_token",
+        [input.workerId, input.limit, input.claimRequestId, input.leaseSeconds],
+      );
+      if (recoveredRows.rows.length > 0) {
+        const recovered = await this.loadClaimedMatches(client, recoveredRows.rows);
         await client.query("COMMIT");
         open = false;
         return recovered;
