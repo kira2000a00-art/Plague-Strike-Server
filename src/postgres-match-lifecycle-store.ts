@@ -106,7 +106,7 @@ export class PostgresMatchLifecycleStore {
         return { status: "stale_process" };
       }
       if (!server.heartbeat_fresh ||
-          !["allocated", "in_match", "draining", "ready"].includes(server.status)) {
+          !["allocated", "in_match", "draining", "unhealthy", "ready"].includes(server.status)) {
         await client.query("COMMIT");
         transactionOpen = false;
         return { status: "server_not_ready" };
