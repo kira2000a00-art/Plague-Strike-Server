@@ -34,7 +34,7 @@ Firewall policy should allow public HTTPS to the reverse proxy and the minimum a
 
 ## Secret handling
 
-The API unit uses systemd `LoadCredential=` for required secret material. systemd copies each root-owned source file into a per-service credential directory and exposes its path through `CREDENTIALS_DIRECTORY`. The application reads credential files named after the corresponding environment variable. It also supports an explicit absolute `<NAME>_FILE` path for non-systemd deployments. Supplying the same value through more than one source is rejected.
+The API unit uses systemd `LoadCredential=` for required secret material (available since systemd v247; verify the target host version). systemd copies each root-owned source file into a per-service credential directory and exposes its path through `CREDENTIALS_DIRECTORY`. The application reads credential files named after the corresponding environment variable. It also supports an explicit absolute `<NAME>_FILE` path for non-systemd deployments. Supplying the same value through more than one source is rejected.
 
 The required credential files are:
 
