@@ -18,10 +18,17 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql",
+        "030_trusted_match_lifecycle_start_and_lease.sql", "033_matchmaking_roster_account_lookup.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
+      const rosterIndex = await pool.query<{ exists: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() " +
+        "AND tablename = 'matchmaking_match_players' " +
+        "AND indexname = 'matchmaking_match_players_account_match_idx') AS exists",
+      );
+      assert.equal(rosterIndex.rows[0]?.exists, true, "active-match account lookups require the account/match index");
+
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
