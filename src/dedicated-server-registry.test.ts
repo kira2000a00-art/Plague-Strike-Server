@@ -23,13 +23,28 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     })));
     await runMigrations(pool, migrations, "up");
 
-    const provisioned = await registry.provision({
+    const registrationCommand = {
+      registrationRequestId: randomUUID(),
       providerServerId,
-      region: "europe",
+      region: "europe" as const,
       buildId: "psz-0.1.0",
       gamePort: 27015,
       maxPlayers: 16,
-    });
+      heartbeatToken: "pszsrv_" + "R".repeat(43),
+      admissionCredential: "pszproc_" + "S".repeat(43),
+    };
+    const provisioned = await registry.provision(registrationCommand);
+    assert.equal(provisioned.registration, "created");
+    const recoveredRegistration = await registry.provision(registrationCommand);
+    assert.equal(recoveredRegistration.registration, "replayed");
+    assert.deepEqual(recoveredRegistration, { ...provisioned, registration: "replayed" });
+    assert.equal(recoveredRegistration.serverInstanceId, provisioned.serverInstanceId);
+    assert.equal(recoveredRegistration.heartbeatToken, provisioned.heartbeatToken);
+    assert.equal(recoveredRegistration.admissionCredential, provisioned.admissionCredential);
+    await assert.rejects(
+      registry.provision({ ...registrationCommand, admissionCredential: "pszproc_" + "T".repeat(43) }),
+      /conflicts with an existing provider instance or request ID/,
+    );
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
     assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
@@ -45,6 +60,11 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(stored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
     assert.notEqual(stored.rows[0]?.admission_credential_hash, provisioned.admissionCredential);
     assert.equal(stored.rows[0]?.process_generation, "1");
+    const registrationRecord = await pool.query<{ registration_request_id: string }>(
+      "SELECT registration_request_id FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(registrationRecord.rows[0]?.registration_request_id, registrationCommand.registrationRequestId);
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
 
     await pool.query(
