@@ -159,7 +159,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(failedMatch.rows[0]?.status, "failed");
       const releasedTickets = await pool.query<{ status: string; match_id: string | null }>(
-        "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE 'match-account-%' AND status = 'expired'",
+        "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL " +
+        "AND account_id LIKE 'match-account-%' AND account_id <> 'match-account-expired' AND status = 'expired'",
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
