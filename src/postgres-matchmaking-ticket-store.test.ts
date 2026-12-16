@@ -67,6 +67,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(await store.findCurrent(command.accountId), null);
       const afterCancel = await store.enqueue({ ...command, requestId: "request-after-cancel" });
       assert.equal(afterCancel.status, "created");
+      if (afterCancel.status !== "created") throw new Error("Expected a new ticket after cancellation.");
       assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
 
       const matchId = randomUUID();
