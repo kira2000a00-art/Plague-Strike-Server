@@ -23,7 +23,7 @@ const roles = [
     group: "psz_runtime_api",
     allow: {
       accounts: ["INSERT"],
-      account_platform_identities: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      account_platform_identities: ["SELECT", "INSERT", "DELETE"],
       account_identity_link_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       account_identity_unlink_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       account_identity_audit_events: ["INSERT"],
@@ -194,6 +194,13 @@ async function main() {
     if (!m || m.current_user !== "psz_migrator" || m.rolsuper || m.rolcreatedb || m.rolcreaterole || !m.can_create) {
       fail("Migration role must own the migrated schema objects, have public CREATE, and have no superuser/CREATEDB/CREATEROLE attributes.");
     }
+    for (const group of groups) {
+      const membership = await migrator.query(
+        "SELECT pg_has_role(current_user, $1, 'MEMBER') AS member",
+        [group],
+      );
+      if (membership.rows[0].member) fail("Migration role must not inherit runtime role " + group + ".");
+    }
     await migrator.query("CREATE TABLE public.psz_migrator_ddl_probe (id integer PRIMARY KEY)");
     await migrator.query("DROP TABLE public.psz_migrator_ddl_probe");
   } finally {
@@ -225,6 +232,17 @@ async function main() {
         if (membership.rows[0].member !== expected) {
           fail(role.login + " has unexpected membership in " + group + ".");
         }
+      }
+
+      const inheritedRoles = await pool.query(
+        "SELECT rolname FROM pg_roles WHERE rolname <> current_user " +
+        "AND pg_has_role(current_user, oid, 'MEMBER') ORDER BY rolname",
+      );
+      const unexpectedMemberships = inheritedRoles.rows
+        .map(row => row.rolname)
+        .filter(name => name !== role.group);
+      if (unexpectedMemberships.length !== 0) {
+        fail(role.login + " inherits unexpected roles: " + unexpectedMemberships.join(", "));
       }
 
       for (const table of tables) {
