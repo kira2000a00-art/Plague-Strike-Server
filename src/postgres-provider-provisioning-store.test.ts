@@ -7,7 +7,7 @@ import { PostgresProviderProvisioningStore } from "./postgres-provider-provision
 
 const databaseUrl = process.env.DATABASE_URL;
 
-test("PostgreSQL provisioning intent recovers after COMMIT acknowledgement loss", { skip: !databaseUrl }, async () => {
+test("PostgreSQL provisioning intent recovers after a successful INSERT result is lost at the application wrapper", { skip: !databaseUrl }, async () => {
   const schema = "psz_provider_commit_ack_test_" + randomUUID().replaceAll("-", "");
   const admin = new Pool({ connectionString: databaseUrl, max: 2 });
   await admin.query('CREATE SCHEMA "' + schema + '" ');
@@ -41,7 +41,7 @@ test("PostgreSQL provisioning intent recovers after COMMIT acknowledgement loss"
             if (typeof args[0] === "string" &&
                 args[0].startsWith("INSERT INTO provider_provisioning_operations") && loseAcknowledgement) {
               loseAcknowledgement = false;
-              throw new Error("simulated lost provisioning intent commit acknowledgement");
+              throw new Error("simulated application-level provisioning INSERT result loss");
             }
             return result;
           };
