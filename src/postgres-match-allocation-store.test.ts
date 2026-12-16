@@ -166,7 +166,6 @@ test(
           matchId: "match-3",
           serverInstanceId: serverIds[2]!,
           serverProcessGeneration: 1,
-          serverProcessGeneration: 1,
         });
         assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-request-4",
