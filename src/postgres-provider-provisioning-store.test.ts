@@ -1,8 +1,80 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
 import test from "node:test";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test("PostgreSQL provisioning intent recovers after COMMIT acknowledgement loss", { skip: !databaseUrl }, async () => {
+  const schema = "psz_provider_commit_ack_test_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  await admin.query('CREATE SCHEMA "' + schema + '" ');
+  const pool = new Pool({ connectionString: databaseUrl, max: 2, options: "-c search_path=" + schema });
+  try {
+    for (const name of [
+      "014_dedicated_server_registry.sql",
+      "024_idempotent_server_registration.sql",
+      "025_server_registration_outbox.sql",
+      "026_provider_provisioning_operations.sql",
+      "038_provider_provisioning_resource_outcome.sql",
+    ]) {
+      await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+
+    const idempotencyKey = randomUUID();
+    const spec = {
+      region: "europe" as const,
+      buildId: "psz-0.1.0",
+      gamePort: 27015,
+      maxPlayers: 10,
+      machineType: "trusted-small",
+      imageId: "trusted-image",
+    };
+    let loseAcknowledgement = true;
+    const uncertainPool = new Proxy(pool, {
+      get(target, property) {
+        if (property === "query") {
+          return async (...args: unknown[]) => {
+            const result = await target.query(args[0] as never, args[1] as never);
+            if (typeof args[0] === "string" &&
+                args[0].startsWith("INSERT INTO provider_provisioning_operations") && loseAcknowledgement) {
+              loseAcknowledgement = false;
+              throw new Error("simulated lost provisioning intent commit acknowledgement");
+            }
+            return result;
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Pool;
+
+    const uncertainStore = new PostgresProviderProvisioningStore(uncertainPool);
+    await assert.rejects(
+      uncertainStore.createIntent({ idempotencyKey, spec }),
+      /simulated lost provisioning intent commit acknowledgement/,
+    );
+
+    const store = new PostgresProviderProvisioningStore(pool);
+    const retry = await store.createIntent({ idempotencyKey, spec });
+    assert.equal(retry.status, "existing");
+    if (retry.status === "existing") {
+      assert.equal(retry.intent.idempotencyKey, idempotencyKey);
+      assert.deepEqual(retry.intent.spec, spec);
+    }
+    const rows = await pool.query(
+      "SELECT count(*)::int AS count FROM provider_provisioning_operations WHERE idempotency_key = $1::uuid",
+      [idempotencyKey],
+    );
+    assert.equal(rows.rows[0]?.count, 1);
+  } finally {
+    await pool.end();
+    await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin.end();
+  }
+});
 
 test("provider provisioning manual retry discards its client when rollback fails", async () => {
   const operationError = new Error("simulated provisioning audit query failure");
