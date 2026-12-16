@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseServerEnvironment } from "./server-config.js";
 
 const key = "x".repeat(40);
@@ -182,4 +185,69 @@ test("accepts optional Apple and Google ID-token audiences and rejects malformed
   assert.equal(config.googleIdTokenAudience, "psz-android-client-id.apps.googleusercontent.com");
   env.APPLE_ID_TOKEN_AUDIENCE = "bad audience";
   assert.throws(() => parseServerEnvironment(env), /APPLE_ID_TOKEN_AUDIENCE/);
+});
+
+
+test("loads sensitive API settings from the systemd credential directory", () => {
+  const env = validEnv();
+  const directory = mkdtempSync(join(tmpdir(), "psz-api-credentials-"));
+  const credentialNames = [
+    "DATABASE_URL",
+    "STEAM_PUBLISHER_API_KEY",
+    "SESSION_BINDING_PEPPER",
+    "CSRF_SECRET",
+    "STEAM_RATE_LIMIT_PEPPER",
+    "SESSION_RATE_LIMIT_PEPPER",
+    "ACCOUNT_LINK_RATE_LIMIT_PEPPER",
+    "ADMISSION_GRANT_PRIVATE_KEY_PEM",
+    "ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64",
+    "MATCHMAKER_SERVICE_SECRET",
+  ] as const;
+  try {
+    for (const name of credentialNames) {
+      const value = env[name];
+      assert.equal(typeof value, "string");
+      writeFileSync(join(directory, name), value!, { mode: 0o600 });
+      delete env[name];
+    }
+    env.CREDENTIALS_DIRECTORY = directory;
+    const config = parseServerEnvironment(env);
+    assert.equal(config.databaseUrl, "postgresql://psz:secret@db.example.test:5432/psz");
+    assert.equal(config.steamPublisherApiKey, "steam-publisher-key");
+    assert.equal(config.sessionBindingPepper, key);
+    assert.equal(config.csrfSecret, key);
+    assert.equal(config.matchmakerServiceSecret, key);
+    assert.equal(config.admissionGrantPrivateKeyPem, admissionPrivateKey);
+    assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("rejects duplicate direct and systemd credential sources for the same secret", () => {
+  const env = validEnv();
+  const directory = mkdtempSync(join(tmpdir(), "psz-api-credentials-"));
+  try {
+    writeFileSync(join(directory, "DATABASE_URL"), "postgresql://other:secret@db.example.test:5432/psz");
+    env.CREDENTIALS_DIRECTORY = directory;
+    assert.throws(() => parseServerEnvironment(env), /DATABASE_URL must be supplied by exactly one source/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("supports an explicit absolute credential file path and rejects relative paths", () => {
+  const env = validEnv();
+  const directory = mkdtempSync(join(tmpdir(), "psz-api-credentials-"));
+  const file = join(directory, "database-url");
+  try {
+    writeFileSync(file, "postgresql://file-user:secret@db.example.test:5432/psz");
+    delete env.DATABASE_URL;
+    env.DATABASE_URL_FILE = file;
+    assert.equal(parseServerEnvironment(env).databaseUrl, "postgresql://file-user:secret@db.example.test:5432/psz");
+    env.DATABASE_URL_FILE = "relative/database-url";
+    assert.throws(() => parseServerEnvironment(env), /DATABASE_URL_FILE must be an absolute path/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
