@@ -151,6 +151,29 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
 
+    // Even an offline server cannot rotate while a live allocation remains.
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline', current_players = 0 WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    await pool.query(
+      "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+      "VALUES ('registry-rotation-live-allocation', 'registry-rotation-account', 'registry-rotation-match', $1, 2, to_timestamp($2))",
+      [serverInstanceId, Math.floor(Date.now() / 1000) + 120],
+    );
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 2,
+      admissionCredential: "pszproc_" + "G".repeat(43),
+    }), "busy", "an offline server with an unexpired allocation must not rotate");
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE allocation_request_id = 'registry-rotation-live-allocation'",
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'ready' WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
