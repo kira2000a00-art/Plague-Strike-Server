@@ -116,6 +116,33 @@ test("current ticket and cancellation are scoped to the authenticated account", 
   assert.ok(calls.includes("cancel:" + account));
 });
 
+test("rejects a new queue ticket while the authenticated account has an active match", async () => {
+  const handler = createMatchmakingTicketHttpHandler({
+    authenticate: async () => cookieSession,
+    verifyCsrf: async () => true,
+    rateLimit: { consume: async () => true },
+    allowedOrigins: ["https://game.example"],
+    store: {
+      enqueue: async () => ({
+        status: "already_in_match" as const,
+        matchId: "11111111-1111-4111-8111-111111111111",
+        matchStatus: "allocation_pending" as const,
+      }),
+      findCurrent: async () => null,
+      cancel: async () => "not_found" as const,
+    },
+  });
+  const response = await handler(createRequest({
+    requestId: "request-new", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+  }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), {
+    error: "MATCH_ALREADY_ASSIGNED",
+    matchId: "11111111-1111-4111-8111-111111111111",
+    matchStatus: "allocation_pending",
+  });
+});
+
 test("returns method-not-allowed for a known route with the wrong method", async () => {
   const { handler, calls } = harness();
   const response = await handler(new Request("https://api.example/v1/matchmaking/tickets/current", {
