@@ -38,6 +38,8 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
+Only `mutation-wars` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+
 Responses:
 - `201 created`: a new ticket was persisted.
 - `200 existing`: exact retry of the same account/request ID and queue parameters; returns the original ticket.
@@ -77,6 +79,8 @@ Migration 028 creates `matchmaking_tickets` with:
 The store uses a PostgreSQL transaction and account-scoped advisory lock before expiring an old ticket, checking the idempotency key, and inserting a new ticket. Cancellation takes the same account lock and row lock so it cannot race a new enqueue for that account.
 
 The default ticket lifetime is 180 seconds. The store constructor accepts only 30–900 seconds. The server, not the client, determines expiry using the PostgreSQL clock.
+
+An account cannot create another queue ticket while its formed match remains `allocation_pending` or has an unexpired `allocated` assignment. The API returns `409 MATCH_ALREADY_ASSIGNED` with the match ID and current allocation state. A failed match expires its tickets, allowing the account to queue again. This guard prevents a player from entering another queue while the existing match is being allocated or its admission allocation is still active.
 
 No ticket-history retention or cleanup job is configured in this stage. Old cancelled/expired/matched rows are retained so account/request idempotency history is not silently discarded; production retention and deletion policy must be decided before sustained operation. A matched ticket is a queue-state record, not proof that a match is still live; a future match lifecycle must own its completion transition.
 

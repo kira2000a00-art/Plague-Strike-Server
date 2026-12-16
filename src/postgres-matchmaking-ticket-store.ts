@@ -29,6 +29,7 @@ export interface MatchmakingTicket {
 export type EnqueueMatchmakingTicketResult =
   | { status: "created" | "existing"; ticket: MatchmakingTicket }
   | { status: "already_queued"; ticket: MatchmakingTicket }
+  | { status: "already_in_match"; matchId: string; matchStatus: "allocation_pending" | "allocated" }
   | { status: "request_conflict" };
 
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -106,6 +107,25 @@ export class PostgresMatchmakingTicketStore {
         return same
           ? { status: "existing", ticket: mapTicket(previous) }
           : { status: "request_conflict" };
+      }
+      const assignedMatch = await client.query<{
+        match_id: string; status: "allocation_pending" | "allocated";
+      }>(
+        "SELECT m.match_id, m.status FROM matchmaking_match_players AS player " +
+        "INNER JOIN matchmaking_matches AS m ON m.match_id = player.match_id " +
+        "WHERE player.account_id = $1 AND m.status IN ('allocation_pending', 'allocated') " +
+        "AND m.allocation_expires_at > clock_timestamp() " +
+        "ORDER BY m.created_at DESC LIMIT 1",
+        [command.accountId],
+      );
+      if (assignedMatch.rows[0]) {
+        await client.query("COMMIT");
+        open = false;
+        return {
+          status: "already_in_match",
+          matchId: assignedMatch.rows[0].match_id,
+          matchStatus: assignedMatch.rows[0].status,
+        };
       }
       const active = await client.query<{
         ticket_id: string; request_id: string; account_id: string; region: MatchmakingRegion;

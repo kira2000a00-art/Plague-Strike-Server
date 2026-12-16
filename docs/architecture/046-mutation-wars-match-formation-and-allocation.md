@@ -1,0 +1,76 @@
+# 046 — Mutation Wars 5v5 match formation and allocation worker
+
+## Scope
+
+This stage adds the first trusted match-formation policy to the durable queue:
+- Only the exact playlist ID `mutation-wars` is eligible.
+- A match requires exactly ten distinct accounts.
+- Tickets must have the same region, build ID and playlist.
+- Team assignment is randomized with a cryptographically secure shuffle, then split into two teams of five with slots 0–4.
+- No skill/MMR, latency scoring, party grouping, region fallback, queue priority or other playlist is inferred or implemented.
+
+This is the backend representation of the currently selected Mutation Wars 5v5 queue rule. It is not a claim that UE gameplay or team semantics have been implemented.
+
+## Durable formation transaction
+
+Migration 029 adds:
+- `matchmaking_matches`: match state, immutable queue identity, allocation expiry, retry/lease fields and final server assignment.
+- `matchmaking_match_players`: immutable ten-player roster, stable per-player allocation request IDs and team/slot assignment.
+
+`PostgresMatchmakingMatchStore.formReadyMatches()`:
+1. Takes a PostgreSQL transaction-scoped advisory lock so only one formation transaction runs at a time across worker instances.
+2. Finds eligible queue groups with at least ten unexpired waiting tickets.
+3. Locks the oldest ten tickets using `FOR UPDATE SKIP LOCKED`.
+4. Creates the match and ten roster rows.
+5. Marks exactly those ten tickets `matched` and binds their match ID in the same transaction.
+6. Rolls back the entire formation if any of the ten ticket state changes unexpectedly.
+
+The formation lock prevents concurrent matcher workers from forming duplicate matches from the same queue. Ticket cancellation locks the ticket row; if formation wins the row lock, cancellation observes the matched state and cannot cancel the formed match.
+
+## Allocation handoff and recovery
+
+The worker claims `allocation_pending` matches with a lease and stable roster request IDs, then calls the existing `PostgresMatchAllocationStore.allocateMatch()` trusted backend method. The allocator atomically selects one ready, fresh-heartbeat Dedicated Server in the exact region/build and allocates all ten players to that one server, requiring capacity for ten.
+
+The match stores a fixed 15-minute allocation/admission deadline. This is not the gameplay match duration. Retries reuse the same match ID, player roster, allocation request IDs and expiry timestamp. The allocator's exact-retry behavior therefore recovers a successful database allocation if the worker loses its acknowledgement before marking the match allocated.
+
+There is not yet a trusted match-start/match-end signal, active-allocation renewal, result persistence or reconnect lifecycle. Consequently, this 15-minute allocation expiry is only a bootstrap/admission window; it must not be treated as a complete live-match lifecycle. The account requeue guard currently blocks while the match is pending allocation or while its allocation window is unexpired. Before enabling this worker for live production matches, a follow-up stage must implement server-authenticated match start/end, allocation renewal or explicit release, and disconnect/reconnect policy.
+
+- No ready server capacity is retryable with bounded backoff.
+- Unexpected allocator/storage failures are retried with the same stable match identity.
+- A permanent allocation conflict or exhausted retry/deadline window marks the match failed and expires its matched tickets so those accounts can queue again.
+- Lease tokens fence stale workers. A worker whose lease expired cannot finalize or fail a match after another worker has claimed it.
+- An abandoned allocation-pending match whose lease expires beyond its allocation deadline is failed and its tickets are expired during a later claim cycle.
+
+Exact allocation retries remain valid while the assigned server is draining, because draining prevents new assignments but must not invalidate a previously committed match reservation. This does not permit new allocations on a draining server.
+
+## Worker
+
+Start after compiling:
+
+`npm run build`
+`npm run worker:matchmaking`
+
+Required environment:
+- `DATABASE_URL`
+- `DATABASE_SSL` (`true` or `false`)
+
+Optional:
+- `DATABASE_SSL_CA` (only with `DATABASE_SSL=true`)
+- `MATCHMAKING_PG_POOL_MAX` (default 5, range 1–30)
+- `MATCHMAKING_HEARTBEAT_MAX_AGE_SECONDS` (default 30, range 5–3600)
+- `MATCHMAKING_POLL_INTERVAL_MS` (default 1000, range 250–60000)
+- `MATCHMAKING_BATCH_SIZE` (default 10, range 1–100)
+- `MATCHMAKING_LEASE_SECONDS` (default 60, range 10–900)
+- `MATCHMAKING_MAX_ATTEMPTS` (default 12, range 1–100)
+
+The worker requires a PostgreSQL role with only the required access to queue, match, roster, server registry and allocation tables. It does not need provider credentials, provider adapter code, production signing keys or cloud account access. Database role provisioning/grants are deployment work and are not created by this migration.
+
+## Not included
+
+- Other playlists, parties, MMR/skill, ping measurement or region fallback.
+- Match completion, result persistence, reconnect/rejoin, team switching or player disconnect lifecycle.
+- A public match/server address response or UE client travel.
+- A concrete provider, cloud resources, production secrets, deployment, paid resources or billing.
+- UE 5.8 client / Linux Dedicated Server runtime tests. These require the user's development PC and a real built server binary.
+
+CI tests use disposable PostgreSQL and fake allocator responses. They verify transactional formation, exact ten-player roster, 5+5 team composition, queue eligibility, concurrent claim fencing, retry behavior and the existing allocator's exact-retry behavior during drain. They do not establish a live online match.

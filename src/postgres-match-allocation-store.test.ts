@@ -233,6 +233,10 @@ test(
         if (result.status !== "allocated") return;
         assert.equal(result.serverInstanceId, serverIds[10]);
         assert.equal(result.allocations.length, 3);
+        await pool.query(
+          "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
+          [result.serverInstanceId],
+        );
         const retry = await store.allocateMatch({
           matchId: "batch-match-1",
           region: "europe",

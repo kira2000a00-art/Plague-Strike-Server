@@ -115,7 +115,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
             row.server_instance_id === first.server_instance_id &&
             row.server_process_generation === row.process_generation &&
             row.status === "allocated" && row.is_active === true &&
-            (row.server_status === "allocated" || row.server_status === "in_match") &&
+            (row.server_status === "allocated" || row.server_status === "in_match" || row.server_status === "draining") &&
             row.heartbeat_fresh === true &&
             row.expires_at_seconds === String(expiresAtSeconds));
         await client.query("COMMIT");

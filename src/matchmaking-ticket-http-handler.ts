@@ -136,6 +136,9 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
           typeof record.buildId !== "string" || !BUILD.test(record.buildId)) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
+      if (record.playlist !== "mutation-wars") {
+        return json({ error: "UNSUPPORTED_PLAYLIST" }, 400);
+      }
       const command: EnqueueMatchmakingTicketCommand = {
         accountId: session.accountId,
         requestId: record.requestId,
@@ -144,9 +147,18 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
         buildId: record.buildId,
       };
       const result = await dependencies.store.enqueue(command);
-      if (result.status === "request_conflict") return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
-      if (result.status === "already_queued") return json({ status: "already_queued", ticket: result.ticket }, 409);
-      return json({ status: result.status, ticket: result.ticket }, result.status === "created" ? 201 : 200);
+      switch (result.status) {
+        case "request_conflict":
+          return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+        case "already_queued":
+          return json({ status: "already_queued", ticket: result.ticket }, 409);
+        case "already_in_match":
+          return json({ error: "MATCH_ALREADY_ASSIGNED", matchId: result.matchId, matchStatus: result.matchStatus }, 409);
+        case "created":
+          return json({ status: "created", ticket: result.ticket }, 201);
+        case "existing":
+          return json({ status: "existing", ticket: result.ticket }, 200);
+      }
     } catch {
       return json({ error: "MATCHMAKING_UNAVAILABLE" }, 503);
     }
