@@ -7,3 +7,5 @@ The matchmaking_match_claim_requests table records the request ID and owning wor
 The PostgreSQL integration test simulates a lost application-level COMMIT acknowledgement after the database commit. It verifies recovery of the same lease token, unchanged attempt count, rejection of cross-worker reuse, and no resurrection after expiry/reclaim. This is not a raw TCP disconnect test or a database crash test.
 
 Request rows are retained as durable idempotency records. A bounded retention/cleanup policy is intentionally not introduced here because deleting a request record would permit a delayed retry to be interpreted as a new claim.
+
+Migration 042 follows the existing migration sequence on the stacked PR #59 base.
