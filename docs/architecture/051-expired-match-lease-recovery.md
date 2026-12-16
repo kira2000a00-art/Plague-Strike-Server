@@ -44,3 +44,9 @@ The maintenance command is not a scheduler. Production must explicitly configure
 - The server registry refuses process-credential rotation and provider termination while any `allocated` or `in_progress` match still references that server, even if allocation timestamps have expired. A late `ready` heartbeat also cannot make the server allocatable while an in-progress match remains unresolved. Recovery must first atomically fail an expired allocated or in-progress match; only then can the orchestrator complete its independent provider-stop checks, reconcile the player count to zero and rotate the process credential or terminate the server.
 - This does not implement disconnect/reconnect, player migration, match resume, UE travel, provider process termination, or automatic server restart.
 - It is backend code tested against disposable PostgreSQL 19 only. No UE 5.8 Linux process, real provider, production database or live outage has been tested.
+
+## Concurrency regression coverage
+
+The PostgreSQL integration suite first acquires the target match's transaction advisory lock from a dedicated connection. It then starts two bounded recovery invocations and a late authenticated `completed` event, and polls `pg_locks` until all three transactions are confirmed waiting on that exact advisory lock. Only then does it release the barrier. This establishes actual lock contention rather than relying on asynchronous scheduling. The expected invariant is one recovery transition, no partial allocation/ticket release, no persisted result for the expired match, and preservation of the last reported player count. The late completion may be rejected as `match_conflict` or `server_not_ready`, depending on which transaction acquires the lock first after the barrier is released.
+
+This is a backend database regression test, not evidence of live process termination or UE Dedicated Server behavior.
