@@ -136,6 +136,9 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
           typeof record.buildId !== "string" || !BUILD.test(record.buildId)) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
+      if (record.playlist !== "mutation-wars") {
+        return json({ error: "UNSUPPORTED_PLAYLIST" }, 400);
+      }
       const command: EnqueueMatchmakingTicketCommand = {
         accountId: session.accountId,
         requestId: record.requestId,
