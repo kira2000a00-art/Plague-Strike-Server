@@ -180,10 +180,16 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     assert.equal(claimA.length + claimB.length, 1, "concurrent workers must not claim the same intent");
     const firstLease = claimA[0] ?? claimB[0];
     assert.ok(firstLease);
+    assert.equal(await provisioning.ownsLease({
+      operationId: currentOperationId, leaseToken: firstLease.leaseToken,
+    }), true, "the current worker must be able to verify its active lease");
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [currentOperationId],
     );
+    assert.equal(await provisioning.ownsLease({
+      operationId: currentOperationId, leaseToken: firstLease.leaseToken,
+    }), false, "an expired lease must be rejected before provider I/O");
     const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
