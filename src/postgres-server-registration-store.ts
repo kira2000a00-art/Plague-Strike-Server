@@ -84,6 +84,7 @@ export class PostgresServerRegistrationStore {
       command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
@@ -131,10 +132,14 @@ export class PostgresServerRegistrationStore {
       await client.query("COMMIT");
       return { status: "existing", command: recovered };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client.query("ROLLBACK").catch(rollbackError => {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("PostgreSQL transaction rollback failed.");
+      });
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
