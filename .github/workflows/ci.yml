@@ -49,6 +49,7 @@ jobs:
       - name: Verify Linux provider worker deployment and release switch
         run: |
           npm run verify:deployment
+          npm run test:deployment
           bash -n scripts/switch-provider-worker-release.sh
 
       - name: Install locked dependencies
