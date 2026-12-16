@@ -75,6 +75,40 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.deepEqual(await store.findCurrent(command.accountId), afterCancel.ticket);
       assert.equal(await store.cancel("psz-account-never-queued", "request-missing"), "not_found");
 
+      // Simulate a lost application acknowledgement after PostgreSQL has
+      // committed cancellation. Retrying the same request ID must recover the
+      // committed result without touching another ticket.
+      const ackLossAccount = "psz-account-cancel-ack-loss";
+      const ackLossTicket = await store.enqueue({
+        ...command, accountId: ackLossAccount, requestId: "cancel-ack-loss",
+      });
+      assert.equal(ackLossTicket.status, "created");
+      let loseCommitAcknowledgement = true;
+      const ackLossPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (...args: Parameters<typeof client.query>) => {
+              const result = await client.query(...args);
+              const sql = typeof args[0] === "string" ? args[0].trim().toUpperCase() : "";
+              if (sql === "COMMIT" && loseCommitAcknowledgement) {
+                loseCommitAcknowledgement = false;
+                throw new Error("simulated lost cancellation COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const ackLossStore = new PostgresMatchmakingTicketStore(ackLossPool);
+      await assert.rejects(
+        ackLossStore.cancel(ackLossAccount, "cancel-ack-loss"),
+        /simulated lost cancellation COMMIT acknowledgement/,
+      );
+      assert.equal(await store.cancel(ackLossAccount, "cancel-ack-loss"), "cancelled");
+      assert.equal(await store.findCurrent(ackLossAccount), null);
+
       const matchId = randomUUID();
       const serverInstanceId = randomUUID();
       await pool.query(
