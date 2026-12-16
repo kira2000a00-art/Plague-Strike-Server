@@ -236,6 +236,22 @@ export class PostgresServerRegistrationStore {
     return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
   }
 
+  async getResult(registrationRequestId: string): Promise<{
+    status: "pending" | "processing" | "completed" | "dead_letter";
+    serverInstanceId: string | null;
+  } | null> {
+    if (!UUID.test(registrationRequestId)) throw new TypeError("Invalid registration request ID.");
+    const result = await this.pool.query<{
+      status: "pending" | "processing" | "completed" | "dead_letter";
+      server_instance_id: string | null;
+    }>(
+      "SELECT status, server_instance_id FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    const row = result.rows[0];
+    return row ? { status: row.status, serverInstanceId: row.server_instance_id } : null;
+  }
+
   async getSummary(): Promise<ServerRegistrationSummary> {
     const result = await this.pool.query<{
       pending: number; processing: number; completed: number; dead_letter: number;
