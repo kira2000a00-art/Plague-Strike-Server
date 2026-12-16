@@ -217,7 +217,7 @@ test("loads sensitive API settings from the systemd credential directory", () =>
     assert.equal(config.sessionBindingPepper, key);
     assert.equal(config.csrfSecret, key);
     assert.equal(config.matchmakerServiceSecret, key);
-    assert.equal(config.admissionGrantPrivateKeyPem, admissionPrivateKey);
+    assert.equal(config.admissionGrantPrivateKeyPem, admissionPrivateKey.trim());
     assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
   } finally {
     rmSync(directory, { recursive: true, force: true });
