@@ -345,7 +345,17 @@ export class PostgresMatchmakingMatchStore {
       "AND locked_until > clock_timestamp()",
       [matchId, leaseToken, serverInstanceId],
     );
-    return result.rowCount === 1;
+    if (result.rowCount === 1) return true;
+
+    // If the UPDATE committed but its acknowledgement was lost, a retry no
+    // longer owns a live lease. Recover success only when this exact match is
+    // already allocated to the same server; never bless a different server.
+    const existing = await this.pool.query<{ status: string; server_instance_id: string | null }>(
+      "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    return existing.rows[0]?.status === "allocated" &&
+      existing.rows[0]?.server_instance_id === serverInstanceId;
   }
 
   async failAllocation(input: {
@@ -356,11 +366,13 @@ export class PostgresMatchmakingMatchStore {
         !Number.isSafeInteger(input.maxAttempts) || input.maxAttempts < 1 || input.maxAttempts > 100 ||
         !Number.isSafeInteger(input.retryDelaySeconds) || input.retryDelaySeconds < 1 || input.retryDelaySeconds > 3600 ||
         !/^[a-z0-9_]{1,64}$/.test(input.errorCode)) throw new TypeError("Invalid match allocation failure.");
+
     const client = await this.pool.connect();
-    let open = false;
+    let transactionOpen = false;
     let releaseError: Error | undefined;
     try {
-      open = true;
+      // Treat BEGIN as potentially successful even if its acknowledgement is lost.
+      transactionOpen = true;
       await client.query("BEGIN");
       const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
         "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
@@ -370,38 +382,62 @@ export class PostgresMatchmakingMatchStore {
       );
       const row = current.rows[0];
       if (!row) {
-        await client.query("COMMIT"); open = false; return "lease_lost";
+        const prior = await client.query<{ outcome: MatchAllocationFailureResult }>(
+          "SELECT outcome FROM matchmaking_match_allocation_failures " +
+          "WHERE match_id = $1::uuid AND lease_token = $2::uuid",
+          [input.matchId, input.leaseToken],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return prior.rows[0]?.outcome ?? "lease_lost";
       }
+
       const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
+      const outcome: "retry_scheduled" | "failed" = canRetry ? "retry_scheduled" : "failed";
       if (canRetry) {
-        await client.query(
+        const changed = await client.query(
           "UPDATE matchmaking_matches SET available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
           "worker_id = NULL, lease_token = NULL, locked_until = NULL, last_error_code = $4, updated_at = clock_timestamp() " +
           "WHERE match_id = $1::uuid AND lease_token = $2::uuid",
           [input.matchId, input.leaseToken, input.retryDelaySeconds, input.errorCode],
         );
-        await client.query("COMMIT"); open = false; return "retry_scheduled";
+        if (changed.rowCount !== 1) throw new Error("Match allocation retry lost its lease while locked.");
+      } else {
+        const changed = await client.query(
+          "UPDATE matchmaking_matches SET status = 'failed', worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+          "last_error_code = $3, updated_at = clock_timestamp() WHERE match_id = $1::uuid AND lease_token = $2::uuid",
+          [input.matchId, input.leaseToken, input.errorCode],
+        );
+        if (changed.rowCount !== 1) throw new Error("Match allocation failure lost its lease while locked.");
+        await client.query(
+          "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = $1 AND status = 'matched'",
+          [input.matchId],
+        );
       }
+
       await client.query(
-        "UPDATE matchmaking_matches SET status = 'failed', worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-        "last_error_code = $3, updated_at = clock_timestamp() WHERE match_id = $1::uuid AND lease_token = $2::uuid",
-        [input.matchId, input.leaseToken, input.errorCode],
+        "INSERT INTO matchmaking_match_allocation_failures (match_id, lease_token, outcome, error_code) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4)",
+        [input.matchId, input.leaseToken, outcome, input.errorCode],
       );
-      await client.query(
-        "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
-        "WHERE match_id = $1 AND status = 'matched'",
-        [input.matchId],
-      );
-      await client.query("COMMIT"); open = false; return "failed";
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return outcome;
     } catch (error) {
-      if (open) {
-        await client.query("ROLLBACK").catch(rollbackError => {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
           releaseError = rollbackError instanceof Error
             ? rollbackError
-            : new Error("PostgreSQL transaction rollback failed.");
-        });
+            : new Error("Match allocation failure rollback failed.");
+        }
       }
       throw error;
-    } finally { client.release(releaseError); }
+    } finally {
+      client.release(releaseError);
+    }
   }
 }
