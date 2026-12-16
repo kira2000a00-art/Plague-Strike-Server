@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { access, appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -104,12 +104,16 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
     await runMigrations(pool, migrations, "up");
 
     const server = await registry.provision({
+      registrationRequestId: randomUUID(),
       providerServerId: "provider-worker-process-" + randomUUID(),
       region: "europe",
       buildId: "psz-test",
       gamePort: 27015,
       maxPlayers: 16,
+      heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
+      admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
     });
+    if (typeof server === "string") throw new Error("Server registration conflicted unexpectedly.");
     serverIds.push(server.serverInstanceId);
     assert.equal(await registry.markDraining(server.serverInstanceId), "draining");
     const termination = await registry.markTerminated(server.serverInstanceId);
