@@ -67,7 +67,11 @@ jobs:
             MATCHMAKER_SERVICE_SECRET; do
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET
+          sudo install -d -o root -g root -m 0755 /etc/systemd/system/psz-api.service.d
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service.d/20-server-orchestrator.conf.example" /etc/systemd/system/psz-api.service.d/20-server-orchestrator.conf
           if sudo systemd-analyze verify /etc/systemd/system/psz-api.service; then
             echo "systemd-analyze verify passed"
           else
@@ -111,7 +115,7 @@ jobs:
           for credential in \
             /etc/plague-strike/credentials/provider-worker/DATABASE_URL \
             /etc/plague-strike/credentials/server-registration-worker/DATABASE_URL \
-            /etc/plague-strike/credentials/server-registration-worker/SERVER_ORCHESTRATOR_SERVICE_SECRET \
+            /etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET \
             /etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL \
             /etc/plague-strike/credentials/matchmaking-worker/DATABASE_URL; do
             sudo install -D -o root -g root -m 0600 /dev/null "$credential"
