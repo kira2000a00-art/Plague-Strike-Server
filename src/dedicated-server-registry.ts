@@ -227,7 +227,7 @@ export class PostgresDedicatedServerRegistry {
       const processGeneration = currentGeneration + 1;
       await client.query(
         "UPDATE server_instances SET process_generation = $2, admission_credential_hash = $3, " +
-        "admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
+        "heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
         "WHERE server_instance_id = $1::uuid",
         [serverInstanceId, processGeneration, candidateHash],
       );
