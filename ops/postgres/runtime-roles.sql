@@ -131,7 +131,7 @@ GRANT SELECT, INSERT ON TABLE public.provider_provisioning_operations TO psz_run
 
 -- Provider termination worker.
 GRANT SELECT, UPDATE ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
-GRANT INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_provider_operation_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_provider_operation_worker;
 
 -- Provider provisioning worker creates and advances registration-outbox work.
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
