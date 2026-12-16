@@ -252,7 +252,7 @@ test("manual provisioning dead-letter retries are audited, bounded, and preserve
 
     for (let retry = 1; retry <= 3; retry += 1) {
       assert.equal(await provisioning.retryDeadLetter(operationId, actor), "requeued");
-      const state = await pool.query<{
+      const operationStateResult = await pool.query<{
         status: string; attempts: number; failure_attempts: number; manual_retry_count: number;
         idempotency_key: string; resource_may_exist?: boolean;
       }>(
@@ -261,7 +261,7 @@ test("manual provisioning dead-letter retries are audited, bounded, and preserve
         "FROM provider_provisioning_operations WHERE operation_id = $1",
         [operationId],
       );
-      assert.equal(state.rows[0]?.status, "pending");
+      assert.equal(operationStateResult.rows[0]?.status, "pending");
       assert.equal(state.rows[0]?.attempts, 42, "total worker claims must remain monotonic");
       assert.equal(state.rows[0]?.failure_attempts, 0, "a manual recovery starts a fresh automatic retry window");
       assert.equal(state.rows[0]?.manual_retry_count, retry);
