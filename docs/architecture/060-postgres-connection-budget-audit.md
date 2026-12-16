@@ -80,3 +80,12 @@ CI passed for the earlier commit `b91e6c1`, before this wider set of edits. The 
 - PgBouncer decision and compatibility tests: not done.
 - Production connection saturation test: not done.
 - No runtime code or production infrastructure was changed by this audit note.
+
+
+## Additional rollback fault-injection coverage
+
+Added isolated tests to `postgres-capacity-planner.test.ts` and `postgres-server-registration-store.test.ts`. Each suite now tests both:
+- a normal rollback, where the client is released without an error;
+- a failed rollback, where the original operation error is preserved and the client is released with the rollback error so node-postgres discards it.
+
+These tests use deterministic fake pool clients. They verify application error handling and release semantics, not real TCP disconnects or PostgreSQL server crash behavior. CI for these new tests is pending.
