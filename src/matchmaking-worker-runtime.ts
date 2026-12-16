@@ -36,9 +36,9 @@ export async function runMatchmakingWorker(input: {
   validate(input.config);
   const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\n"));
   const releaseWorkerLock = await input.store.acquireWorkerLock(input.config.workerId);
-  log({ event: "matchmaking_worker_started", workerId: input.config.workerId });
   let failures = 0;
   try {
+    log({ event: "matchmaking_worker_started", workerId: input.config.workerId });
     while (!input.signal.aborted) {
       try {
         const batch = await processMatchmakingBatch({
