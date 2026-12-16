@@ -99,6 +99,7 @@ for (const [expression, message] of [
 for (const [expression, message] of [
   [/^HOST=127\.0\.0\.1$/m, "API example must bind to loopback by default"],
   [/^PORT=8080$/m, "API example must use the documented local listener port"],
+  [/^DATABASE_SSL=true$/m, "API example must explicitly enable PostgreSQL TLS"],
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
   [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
