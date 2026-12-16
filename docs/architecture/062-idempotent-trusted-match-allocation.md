@@ -15,3 +15,5 @@ The test simulates application-level acknowledgement loss after a successful dat
 `PostgresMatchmakingMatchStore.completeAllocation()` also recovers a lost application acknowledgement. If its lease-fenced UPDATE affects no row, it reads the match state and returns success only if the match is already `allocated` to the same server instance. A stale completion for another server remains rejected.
 
 The PostgreSQL integration test simulates acknowledgement loss after the completion UPDATE has committed, verifies that retry returns success for the same server, and verifies that a different server is rejected.
+
+The matchmaking worker retries `completeAllocation()` once when its first acknowledgement is uncertain. Because completion is now idempotent for the same server, a committed completion is counted as allocated rather than incorrectly reported as a lost lease. If the retry also fails, the existing failure/retry path remains in effect.
