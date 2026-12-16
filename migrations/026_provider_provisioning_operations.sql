@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS provider_provisioning_operations (
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'resource_created', 'registration_pending', 'completed', 'dead_letter', 'cancelled')),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  failure_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failure_attempts >= 0),
   available_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   worker_id UUID,
   locked_by UUID,
