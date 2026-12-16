@@ -25,7 +25,9 @@ function makeHandler(overrides: Record<string, unknown> = {}) {
     identities: {
       findIdentityForAccount: async (accountId: string, provider: string) => {
         calls.push("identity:" + accountId + ":" + provider);
-        return { provider: "steam", providerSubject: "76561198000000001" };
+        return provider === "steam"
+          ? { provider: "steam" as const, providerSubject: "76561198000000001" }
+          : null;
       },
     },
     allocations: {
@@ -63,7 +65,7 @@ function request(body = { buildId: allocation.buildId, protocolVersion: 1 }, hea
   });
 }
 
-test("issues a grant using only the authenticated PSZ account and stored Steam identity/allocation", async () => {
+test("issues a grant using only the authenticated PSZ account and preferred linked Steam identity/allocation", async () => {
   const { handler, calls } = makeHandler();
   const response = await handler(request());
   assert.equal(response.status, 200);
@@ -74,8 +76,45 @@ test("issues a grant using only the authenticated PSZ account and stored Steam i
   });
   assert.ok(calls.includes("identity:psz-account-1:steam"));
   assert.ok(calls.includes("allocation:psz-account-1"));
-  assert.ok(calls.some(call => call.startsWith("issue:{\"accountId\":\"psz-account-1\",\"provider\":\"steam\"")));
+  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"steam\\"")));
   assert.ok(calls.some(call => call.includes('"allocationRequestId":"allocation-request-1"')));
+  assert.equal(calls.some(call => call.includes(":apple")), false);
+});
+
+test("issues admission to an Apple-only account without requiring a SteamID", async () => {
+  const { handler, calls } = makeHandler({
+    identities: {
+      findIdentityForAccount: async (accountId: string, provider: string) => {
+        calls.push("identity:" + accountId + ":" + provider);
+        return provider === "apple"
+          ? { provider: "apple" as const, providerSubject: "apple-subject-123" }
+          : null;
+      },
+    },
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.ok(calls.includes("identity:psz-account-1:steam"));
+  assert.ok(calls.includes("identity:psz-account-1:apple"));
+  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"apple\\",\\"providerSubject\\":\\"apple-subject-123\\"}")));
+  assert.equal(calls.some(call => call.includes(":google")), false);
+});
+
+test("issues admission to a Google-only account after Steam and Apple lookups fail", async () => {
+  const { handler, calls } = makeHandler({
+    identities: {
+      findIdentityForAccount: async (accountId: string, provider: string) => {
+        calls.push("identity:" + accountId + ":" + provider);
+        return provider === "google"
+          ? { provider: "google" as const, providerSubject: "google-subject-456" }
+          : null;
+      },
+    },
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.ok(calls.includes("identity:psz-account-1:google"));
+  assert.ok(calls.some(call => call.startsWith("issue:{\\"accountId\\":\\"psz-account-1\\",\\"provider\\":\\"google\\",\\"providerSubject\\":\\"google-subject-456\\"}")));
 });
 
 test("rejects unauthenticated requests before reading identity or allocation", async () => {
@@ -132,11 +171,14 @@ test("rejects build and protocol mismatches before signing", async () => {
   assert.equal(protocolCalls.some(call => call.startsWith("issue:")), false);
 });
 
-test("fails closed when no linked Steam identity or active allocation exists", async () => {
+test("fails closed when no linked admission identity or active allocation exists", async () => {
   const { handler: identityHandler } = makeHandler({
     identities: { findIdentityForAccount: async () => null },
   });
-  assert.equal((await identityHandler(request())).status, 409);
+  const identityResponse = await identityHandler(request());
+  assert.equal(identityResponse.status, 409);
+  assert.deepEqual(await identityResponse.json(), { error: "PLATFORM_IDENTITY_REQUIRED" });
+
   const { handler: allocationHandler } = makeHandler({
     allocations: { findActiveAllocationWithBuild: async () => null },
   });
