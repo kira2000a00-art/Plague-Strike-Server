@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { AdmissionIdentityProvider } from "./admission.js";
 import type {
   PlayerAccountIdentityStore,
   SupportedPlatformProvider,
@@ -6,6 +7,7 @@ import type {
 
 const SUBJECT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+const ADMISSION_PROVIDERS = new Set<AdmissionIdentityProvider>(["steam", "eos", "apple", "google"]);
 
 /** Read-only resolver; identity linking is a separate authenticated workflow. */
 export class PostgresPlayerAccountIdentityStore implements PlayerAccountIdentityStore {
@@ -27,12 +29,12 @@ export class PostgresPlayerAccountIdentityStore implements PlayerAccountIdentity
     return typeof accountId === "string" && ACCOUNT_PATTERN.test(accountId) ? accountId : null;
   }
 
-  /** Returns an already-linked identity for a canonical PSZ account; never creates or links one. */
+  /** Returns an already-linked admission identity; never creates or links one. */
   async findIdentityForAccount(
     accountId: string,
-    provider: SupportedPlatformProvider,
-  ): Promise<{ provider: SupportedPlatformProvider; providerSubject: string } | null> {
-    if (!ACCOUNT_PATTERN.test(accountId) || (provider !== "steam" && provider !== "eos")) {
+    provider: AdmissionIdentityProvider,
+  ): Promise<{ provider: AdmissionIdentityProvider; providerSubject: string } | null> {
+    if (!ACCOUNT_PATTERN.test(accountId) || !ADMISSION_PROVIDERS.has(provider)) {
       throw new TypeError("Invalid canonical account identity lookup.");
     }
     const result = await this.pool.query<{ provider_subject: string }>(
