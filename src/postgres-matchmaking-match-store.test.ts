@@ -38,7 +38,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
 
       for (let i = 0; i < 9; i += 1) await addTicket();
       for (let i = 0; i < 10; i += 1) await addTicket({ playlist: "biohazard" });
-      for (let i = 0; i < 9; i += 1) await addTicket({ buildId: "psz-0.2.0" });
+      for (let i = 0; i < 9; i += 1) await addTicket({ buildId: "psz-0.2.0", region: "asia" });
       await addTicket({ buildId: "psz-0.2.0" });
       assert.equal(await matches.formReadyMatches(), 0);
 
