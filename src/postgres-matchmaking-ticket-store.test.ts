@@ -172,3 +172,24 @@ test("matchmaking cancellation reuses a client after a successful rollback", asy
   assert.equal(releasedWith, undefined,
     "a client may return to the pool after rollback succeeds");
 });
+
+test("matchmaking ticket store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in matchmaking BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresMatchmakingTicketStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.enqueue({
+    accountId: "begin-matchmaking-account", requestId: "begin-request",
+    region: "europe", playlist: "mutation-wars", buildId: "begin-build",
+  }), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
