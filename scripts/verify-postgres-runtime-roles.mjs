@@ -1,5 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
+import {
+  inspectMaintenance,
+  runMaintenance,
+  inspectDedicatedServerMaintenance,
+  runDedicatedServerMaintenance,
+  inspectExpiredMatchLeaseRecovery,
+  runExpiredMatchLeaseRecovery,
+} from "../dist/postgres-maintenance.js";
 
 const adminUrl = process.env.PSZ_PRIVILEGE_TEST_ADMIN_URL?.trim();
 const rolePassword = process.env.PSZ_CI_ROLE_PASSWORD?.trim();
@@ -311,8 +319,16 @@ async function main() {
       }
 
       if (role.login === "psz_ci_maintenance") {
-        await pool.query("DELETE FROM public.service_request_nonces WHERE false");
-        await pool.query("UPDATE public.expired_match_recovery_cursor SET updated_at = updated_at WHERE false");
+        await inspectMaintenance(pool);
+        await runMaintenance(pool, { batchSize: 1, maxBatchesPerTask: 1 });
+        await inspectDedicatedServerMaintenance(pool, 3600, 3600);
+        await runDedicatedServerMaintenance(pool, {
+          staleAfterSeconds: 3600,
+          provisioningTimeoutSeconds: 3600,
+          limit: 1,
+        });
+        await inspectExpiredMatchLeaseRecovery(pool, 1);
+        await runExpiredMatchLeaseRecovery(pool, 1);
       }
       process.stdout.write(`PASS ${role.login}: exact table grants, no DDL/ownership/sequence access.\n`);
     } finally {
