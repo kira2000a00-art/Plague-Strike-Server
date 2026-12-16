@@ -40,3 +40,5 @@ The runtime-role SQL and verifier are changed together so the deployed worker pr
 CI container note: the PostgreSQL 19 service and backup/restore utility image are pulled from the public Amazon ECR mirror `public.ecr.aws/docker/library/postgres:19` to avoid depending on Docker Hub authentication/rate limits.
 
 The PostgreSQL match-formation integration test that exercises claim-request compaction applies both migrations `042_idempotent_match_claim_requests.sql` and `043_bounded_match_claim_request_retention.sql` to its isolated schema. Applying only migration 042 would leave the original `ON DELETE RESTRICT` foreign key in place and would not represent the current production schema after migration 043.
+
+The retention test must verify that, after a newer non-empty claim batch is accepted, only the latest request row for that worker remains while unfinished matches remain discoverable by `worker_id` for restart recovery.
