@@ -467,3 +467,32 @@ test("admission grant consumption normally releases its client after rollback", 
   assert.equal(releaseCalls, 1);
   assert.equal(releasedWith, undefined);
 });
+
+test("admission stale-process early-return rollback is retried before client reuse", async () => {
+  const rollbackError = new Error("first admission rollback attempt failed");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) {
+        return { rows: [{ process_generation: "2", status: "allocated" }], rowCount: 1 };
+      }
+      if (sql === "ROLLBACK") {
+        rollbackCalls += 1;
+        if (rollbackCalls === 1) throw rollbackError;
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error("Unexpected SQL in admission early-return test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "early-return-grant", reservationId: "early-return-reservation", accountId: "early-return-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === rollbackError);
+  assert.equal(rollbackCalls, 2);
+  assert.equal(releasedWith, undefined);
+});
