@@ -34,8 +34,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     let transactionOpen = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Serialize reservation issuance with server drain/termination and allocation writes.
       const server = await client.query<{ status: string; heartbeat_fresh: boolean; process_generation: string }>(
@@ -144,8 +144,8 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     let releaseError: Error | undefined;
 
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Lock the authoritative server row first. Credential rotation takes the
       // same lock, so a stale process cannot race a successful redemption.
