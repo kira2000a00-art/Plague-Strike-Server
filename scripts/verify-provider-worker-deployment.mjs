@@ -105,6 +105,7 @@ for (const [expression, message] of [
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
   [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
+  [/^MATCHMAKER_SERVICE_KEY_ID=matchmaker-v1$/m, "API example must declare the required matchmaker service key ID"],
 ]) requireLine(apiEnv, expression, message);
 
 for (const name of [
