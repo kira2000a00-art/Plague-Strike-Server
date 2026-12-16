@@ -178,14 +178,14 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
           permission = "server:maintenance";
           action = "retry_provisioning";
         } else {
-        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
-        if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
-        serverInstanceId = serverMatch[1]!;
-        action = serverMatch[2] === "rotate-admission-credential"
-          ? "rotate_credential"
-          : serverMatch[2] as "drain" | "terminate";
-        permission = action === "drain" ? "server:drain"
-          : action === "terminate" ? "server:terminate" : "server:credential:rotate";
+          const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
+          if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+          serverInstanceId = serverMatch[1]!;
+          action = serverMatch[2] === "rotate-admission-credential"
+            ? "rotate_credential"
+            : serverMatch[2] as "drain" | "terminate";
+          permission = action === "drain" ? "server:drain"
+            : action === "terminate" ? "server:terminate" : "server:credential:rotate";
         }
       }
     }
