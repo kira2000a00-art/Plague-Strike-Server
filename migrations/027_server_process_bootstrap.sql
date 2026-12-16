@@ -1,13 +1,13 @@
 -- Durable process bootstrap handoff. Raw credentials remain encrypted in server_registration_outbox.
 CREATE TABLE IF NOT EXISTS server_process_bootstrap_operations (
   operation_id UUID PRIMARY KEY,
-  provisioning_operation_id UUID NOT NULL
+  provisioning_operation_id UUID NOT NULL UNIQUE
     REFERENCES provider_provisioning_operations(operation_id) ON DELETE RESTRICT,
-  registration_request_id UUID NOT NULL
+  registration_request_id UUID NOT NULL UNIQUE
     REFERENCES server_registration_outbox(registration_request_id) ON DELETE RESTRICT,
-  server_instance_id UUID NOT NULL
+  server_instance_id UUID NOT NULL UNIQUE
     REFERENCES server_instances(server_instance_id) ON DELETE RESTRICT,
-  provider_server_id TEXT NOT NULL CHECK (length(provider_server_id) BETWEEN 1 AND 256),
+  provider_server_id TEXT NOT NULL UNIQUE CHECK (length(provider_server_id) BETWEEN 1 AND 256),
   process_generation BIGINT NOT NULL CHECK (process_generation >= 1),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'secrets_delivered', 'start_requested', 'ready', 'dead_letter')),
@@ -25,8 +25,6 @@ CREATE TABLE IF NOT EXISTS server_process_bootstrap_operations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   ready_at TIMESTAMPTZ,
-  CONSTRAINT server_process_bootstrap_provisioning_generation_unique UNIQUE (provisioning_operation_id, process_generation),
-  CONSTRAINT server_process_bootstrap_server_generation_unique UNIQUE (server_instance_id, process_generation),
   CONSTRAINT server_process_bootstrap_lease_consistency CHECK (
     (worker_id IS NULL AND locked_by IS NULL AND locked_until IS NULL)
     OR (worker_id IS NOT NULL AND locked_by IS NOT NULL AND locked_until IS NOT NULL)
