@@ -121,7 +121,7 @@ test(
           connect: async () => {
             const client = await pool.connect();
             return {
-              query: async (queryText: string, values?: unknown[]) => {
+              query: async (queryText: string, values?: (string | number)[]) => {
                 const result = await client.query(queryText, values);
                 if (queryText.trim().toUpperCase() === "COMMIT" && loseAcknowledgement) {
                   loseAcknowledgement = false;
