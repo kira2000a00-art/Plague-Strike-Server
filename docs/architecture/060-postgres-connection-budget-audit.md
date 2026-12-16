@@ -89,3 +89,12 @@ Added isolated tests to `postgres-capacity-planner.test.ts` and `postgres-server
 - a failed rollback, where the original operation error is preserved and the client is released with the rollback error so node-postgres discards it.
 
 These tests use deterministic fake pool clients. They verify application error handling and release semantics, not real TCP disconnects or PostgreSQL server crash behavior. CI for these new tests is pending.
+
+
+## Match completion versus expired-lease recovery race
+
+The existing PostgreSQL integration test in `postgres-expired-match-lease-recovery-store.test.ts` already runs `recoverExpired(10)` concurrently with a trusted server `completed` lifecycle event for the same expired match. It asserts that completion is rejected, recovery transitions the match to failed, all ten allocations and tickets are expired, reservations are reconciled, and no match result is written. This closes the previously noted integration-test gap for the expired-lease case.
+
+The test is an integration scenario against PostgreSQL in CI, not a proof for every possible interleaving or network failure. The per-match advisory lock and shared lock order remain the mechanism under test.
+
+Additional isolated fault-injection tests now cover match lifecycle rollback failure and successful rollback release behavior.
