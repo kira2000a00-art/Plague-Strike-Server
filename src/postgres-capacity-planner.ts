@@ -52,8 +52,8 @@ export class PostgresCapacityPlanner {
     let open = false;
     let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       // A global transaction lock serializes all planner instances and regions,
       // so concurrent matchmaking workers cannot overshoot the fleet caps.
       await client.query(
