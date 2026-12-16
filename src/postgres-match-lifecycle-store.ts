@@ -133,15 +133,23 @@ export class PostgresMatchLifecycleStore {
       const currentSequence = Number(match.lifecycle_sequence);
       if (command.sequence === currentSequence && match.last_lifecycle_event === command.event) {
         const expectedStatus = "in_progress";
-        const active = await client.query<{ allocation_count: number; lease_expires_at: Date | null }>(
-          "SELECT COUNT(*)::int AS allocation_count, MIN(expires_at) AS lease_expires_at " +
-          "FROM match_allocations WHERE match_id = $1 AND server_instance_id = $2 " +
-          "AND server_process_generation = $3 AND status = 'allocated' " +
-          "AND expires_at > clock_timestamp()",
+        const active = await client.query<{
+          allocation_count: number;
+          roster_allocation_count: number;
+          lease_expires_at: Date | null;
+        }>(
+          "SELECT COUNT(*)::int AS allocation_count, " +
+          "COUNT(player.account_id)::int AS roster_allocation_count, MIN(allocation.expires_at) AS lease_expires_at " +
+          "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
+          "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
+          "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+          "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
+          "AND allocation.expires_at > clock_timestamp()",
           [command.matchId, serverInstanceId, command.processGeneration],
         );
         const row = active.rows[0];
-        if (match.status === expectedStatus && row?.allocation_count === 10 && row.lease_expires_at) {
+        if (match.status === expectedStatus && row?.allocation_count === 10 &&
+            row.roster_allocation_count === 10 && row.lease_expires_at) {
           await client.query("COMMIT");
           transactionOpen = false;
           return {
@@ -177,13 +185,20 @@ export class PostgresMatchLifecycleStore {
         return { status: "match_conflict" };
       }
 
-      const allocations = await client.query<{ allocation_count: number }>(
-        "SELECT COUNT(*)::int AS allocation_count FROM match_allocations " +
-        "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
-        "AND status = 'allocated' AND expires_at > clock_timestamp()",
+      const allocations = await client.query<{
+        allocation_count: number;
+        roster_allocation_count: number;
+      }>(
+        "SELECT COUNT(*)::int AS allocation_count, COUNT(player.account_id)::int AS roster_allocation_count " +
+        "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
+        "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
+        "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+        "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
+        "AND allocation.expires_at > clock_timestamp()",
         [command.matchId, serverInstanceId, command.processGeneration],
       );
-      if (allocations.rows[0]?.allocation_count !== 10) {
+      if (allocations.rows[0]?.allocation_count !== 10 ||
+          allocations.rows[0]?.roster_allocation_count !== 10) {
         await client.query("COMMIT");
         transactionOpen = false;
         return { status: "match_conflict" };
