@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
+import { readConfigValue, requiredConfigValue } from "./worker-config-value.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import type { DedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -13,9 +14,7 @@ interface AdapterModule {
 }
 
 function required(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error("Missing required environment variable: " + name);
-  return value;
+  return requiredConfigValue(process.env, name);
 }
 
 function integer(name: string, fallback: number, min: number, max: number): number {
@@ -63,7 +62,7 @@ async function main(): Promise<void> {
     }
     const sslRaw = required("DATABASE_SSL").toLowerCase();
     if (sslRaw !== "true" && sslRaw !== "false") throw new Error("DATABASE_SSL must be explicitly true or false.");
-    const ca = process.env.DATABASE_SSL_CA?.trim();
+    const ca = readConfigValue(process.env, "DATABASE_SSL_CA")?.trim();
     if (ca && sslRaw !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
     const key = encryptionKey(required("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
     const provider = await loadProvider(required("SERVER_PROCESS_BOOTSTRAP_ADAPTER_MODULE"), abort.signal);
