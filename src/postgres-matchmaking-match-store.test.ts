@@ -20,7 +20,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "014_dedicated_server_registry.sql", "022_server_process_credentials.sql",
         "023_bind_admission_to_server_process_generation.sql", "028_matchmaking_tickets.sql",
         "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
-        "033_idempotent_match_allocation_failure_outcomes.sql", "042_idempotent_match_claim_requests.sql",
+        "044_idempotent_match_allocation_failure_outcomes.sql", "042_idempotent_match_claim_requests.sql",
         "043_bounded_match_claim_request_retention.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
