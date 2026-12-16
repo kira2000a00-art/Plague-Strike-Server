@@ -9,9 +9,10 @@ The registry is a control-plane record, not a hosting provider, fleet manager, f
 ## Provisioning trust boundary
 
 - Only trusted backend/orchestration code may call PostgresDedicatedServerRegistry.provision.
-- Provisioning requires a provider-owned server ID, configured region/build, game port and maximum player capacity.
-- The backend generates two independent random 256-bit credentials: a heartbeat bearer and an admission workload credential for process generation 1.
-- Each raw credential is returned once. PostgreSQL stores only their SHA-256 digests.
+- Provisioning requires a provider-owned server ID, configured region/build, game port and maximum player capacity, plus a stable orchestrator-generated registration request UUID.
+- Before the first request, the orchestrator generates and durably retains the registration request UUID and two independent random 256-bit credentials: a heartbeat bearer and an admission workload credential for process generation 1.
+- The exact same request ID, immutable server fields and candidate credentials must be reused after a timeout or lost response. PostgreSQL stores only the request UUID and SHA-256 credential digests; it never stores either raw credential.
+- A matching retry returns the original server UUID and the same caller-retained credentials. Reusing either the provider server ID or registration request UUID with different fields/credentials is a conflict; it never silently rebinds an existing record.
 - The heartbeat credential is exclusively for heartbeat reporting. The admission credential is a separate process-scoped workload identity and must never be reused as the heartbeat credential.
 - The credentials belong in the dedicated-server process secret store/environment, never in a client build, public repository, logs or community browser response. The admission credential authenticates only its enrolled process generation; the API stores its digest and exposes the current generation to the admission transaction.
 - The optional private orchestrator API exposes POST /internal/servers/register after the hosting provider has created an instance. It records the provider-owned instance; it does not create cloud infrastructure.
@@ -57,7 +58,7 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 ## Database and operations
 
-- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql and migrations/023_bind_admission_to_server_process_generation.sql.
+- Migrations: migrations/014_dedicated_server_registry.sql, migrations/016_provider_operation_outbox.sql, migrations/022_server_process_credentials.sql, migrations/023_bind_admission_to_server_process_generation.sql and migrations/024_idempotent_server_registration.sql.
 - Apply through the existing explicit migration runner: npm run migrate -- plan, then after review npm run migrate -- up.
 - API startup does not auto-apply migrations.
 - Registry rows are intentionally not included in automatic cleanup. They are operational/audit records and require a separately approved retention policy.
