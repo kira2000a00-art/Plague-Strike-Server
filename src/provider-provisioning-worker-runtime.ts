@@ -45,6 +45,7 @@ export async function runProviderProvisioningWorker(input: {
           limit: config.batchSize,
           leaseSeconds: config.leaseSeconds,
           operationTimeoutMs: config.operationTimeoutMs,
+          maxAttempts: config.maxAttempts,
           signal: input.signal,
         });
         failures = 0;
