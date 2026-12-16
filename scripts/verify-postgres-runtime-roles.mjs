@@ -11,6 +11,7 @@ import { PostgresAccountLinkRateLimiter } from "../dist/postgres-account-link-ra
 
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
+import { PostgresProviderOperationStore } from "../dist/postgres-provider-operation-store.js";
 import { PostgresServerRegistrationStore } from "../dist/postgres-server-registration-store.js";
 import { PostgresDedicatedServerRegistry } from "../dist/dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "../dist/postgres-server-process-bootstrap-store.js";
@@ -177,6 +178,7 @@ async function expectPermissionDenied(pool, sql, label) {
 
 async function main() {
   let provisioningIntent = null;
+  let providerTerminationOperationId = null;
   let provisioningOperationId = null;
   let providerServerId = null;
   let registrationRequestId = null;
@@ -440,6 +442,29 @@ async function main() {
         if (!(await steamLimiter.consume(request))) fail("API role could not use the Steam auth rate limiter.");
       }
 
+      if (role.login === "psz_ci_api") {
+        const registry = new PostgresDedicatedServerRegistry(pool);
+        const server = await registry.provision({
+          registrationRequestId: createUuid(),
+          providerServerId: "ci-termination-" + createUuid(),
+          region: "europe",
+          buildId: "ci-role-probe",
+          gamePort: 27017,
+          maxPlayers: 10,
+          heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
+          admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+        });
+        if (server === "registration_conflict") fail("API role could not provision a termination test server.");
+        if (await registry.markDraining(server.serverInstanceId) !== "draining") {
+          fail("API role could not drain a termination test server.");
+        }
+        const termination = await registry.markTerminated(server.serverInstanceId);
+        if (typeof termination === "string" || termination.status !== "termination_queued") {
+          fail("API role could not enqueue a provider termination operation.");
+        }
+        providerTerminationOperationId = termination.operationId;
+      }
+
       if (role.login === "psz_ci_matchmaking") {
         const store = new PostgresProviderProvisioningStore(pool);
         const created = await store.createIntent({
@@ -515,6 +540,17 @@ async function main() {
         await registry.start(workerId);
         await registry.heartbeat(workerId, "healthy");
         await registry.stop(workerId);
+      }
+
+      if (role.login === "psz_ci_provider_ops") {
+        if (!providerTerminationOperationId) fail("API termination operation fixture was not created.");
+        const store = new PostgresProviderOperationStore(pool);
+        const claimed = await store.claim({ workerId: createUuid(), limit: 1, leaseSeconds: 120 });
+        const operation = claimed.find(item => item.operationId === providerTerminationOperationId);
+        if (!operation) fail("Provider-operation worker could not claim the termination operation.");
+        if (!(await store.complete(operation.operationId, operation.leaseToken))) {
+          fail("Provider-operation worker could not complete its fenced termination operation.");
+        }
       }
 
       if (role.login === "psz_ci_registration") {
