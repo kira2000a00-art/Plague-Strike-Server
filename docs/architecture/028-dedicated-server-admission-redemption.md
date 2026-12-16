@@ -79,7 +79,7 @@ Responses include `Cache-Control: no-store` and do not return the signed token.
 - `022_server_process_credentials.sql` adds process generation and active admission credential digest to the server registry.
 - `023_bind_admission_to_server_process_generation.sql` records the generation on match allocations and admission reservations.
 
-Existing rows receive generation 0 and are not eligible for newly issued process-bound grants. New server provisioning starts at generation 1. A legacy server can be enrolled by trusted orchestrator rotation before being returned to matchmaking.
+Existing rows receive generation 0 and are not eligible for newly issued process-bound grants. New server provisioning starts at generation 1. A legacy generation-0 server can be enrolled through the trusted orchestrator rotation endpoint only after it is offline, reports zero players, and has no live allocations or reservations.
 
 ## Test coverage
 
