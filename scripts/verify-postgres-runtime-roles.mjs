@@ -78,7 +78,7 @@ const roles = [
     group: "psz_runtime_provider_operation_worker",
     allow: {
       provider_operations: ["SELECT", "UPDATE"],
-      provider_worker_instances: ["INSERT", "UPDATE"],
+      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
   {
