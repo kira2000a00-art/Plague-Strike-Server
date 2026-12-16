@@ -27,7 +27,8 @@
 ### 2. Complete the minimum match lifecycle
 - [x] Persist formed match records and immutable roster from trusted matchmaking decisions.
 - [x] Accept a process-credential-authenticated match-start event and atomically convert the initial admission window into a 120-second rolling lease across all ten player allocations.
-- [ ] Connect periodic lease renewal to the real Linux Dedicated Server process and test expiry/watchdog behavior.
+- [x] Implement a reusable Dedicated Server lifecycle agent with authenticated heartbeat, match start/renew/completion calls, serialized lifecycle sequences and a control-plane watchdog (backend library; CI-verified).
+- [ ] Connect the agent to the real Linux UE 5.8 Dedicated Server process and test expiry/watchdog behavior.
 - [x] Persist a bounded server-authenticated match outcome; cancel unredeemed grants and atomically release all ten allocations. Reuse requires a subsequent fresh zero-player heartbeat and no active reservations.
 - [ ] Implement disconnect/reconnect and recovery semantics.
 - [ ] Return a trusted public server address/travel payload and integrate UE travel.
@@ -58,4 +59,4 @@
 
 ## Immediate next task
 
-Continue the minimum match lifecycle around the Mutation Wars 5v5 formation/allocation path: connect the real Dedicated Server heartbeat/lease watchdog, then define and test disconnect/reconnect and crash-recovery behavior. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
+Integrate the CI-verified lifecycle agent into the real Linux UE 5.8 Dedicated Server host adapter once that target exists; then test process restart/credential rotation, disconnect/reconnect and crash-recovery behavior. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
