@@ -124,6 +124,29 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 
 The maintenance role has table-level `UPDATE` on the eight cleanup tables even though the cleanup implementation does not modify their rows. PostgreSQL requires `UPDATE` privilege for the `SELECT ... FOR UPDATE SKIP LOCKED` candidate-locking query used by the bounded delete batches. This is an explicit privilege trade-off to preserve non-blocking concurrent cleanup; a future hardened design could move deletion into a narrowly scoped `SECURITY DEFINER` function and remove these direct DML grants.
 
+## Runtime login roles and systemd credential binding
+
+The SQL file creates capability/group roles only; production login identities and passwords must be provisioned separately. Create one LOGIN role per process, with a unique secret generated and stored by the deployment secret manager. Example for the API (repeat the same pattern for each mapping below):
+
+```sql
+CREATE ROLE psz_api_login
+  LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+  PASSWORD '<unique-secret-from-secret-manager>';
+GRANT psz_runtime_api TO psz_api_login;
+```
+
+| Process | LOGIN role | Group role | systemd `DATABASE_URL` credential |
+|---|---|---|---|
+| API | `psz_api_login` | `psz_runtime_api` | `/etc/plague-strike/credentials/DATABASE_URL` |
+| Matchmaking | `psz_matchmaking_login` | `psz_runtime_matchmaking_worker` | `/etc/plague-strike/credentials/matchmaking-worker/DATABASE_URL` |
+| Provider-operation worker | `psz_provider_operation_login` | `psz_runtime_provider_operation_worker` | `/etc/plague-strike/credentials/provider-worker/DATABASE_URL` |
+| Provider-provisioning worker | `psz_provisioning_login` | `psz_runtime_provisioning_worker` | `/etc/plague-strike/credentials/provisioning-worker/DATABASE_URL` |
+| Server-registration worker | `psz_server_registration_login` | `psz_runtime_server_registration_worker` | `/etc/plague-strike/credentials/server-registration-worker/DATABASE_URL` |
+| Process-bootstrap worker | `psz_process_bootstrap_login` | `psz_runtime_process_bootstrap_worker` | `/etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL` |
+| Maintenance CLI | `psz_maintenance_login` | `psz_runtime_maintenance` | Separate maintenance-only credential; no systemd unit/path is defined yet |
+
+The `psz_migrator` LOGIN role is reserved for the deployment/migration job. Do not place its `DATABASE_URL` in any application or worker unit. Do not reuse the PostgreSQL CI bootstrap/superuser identity for runtime services. Each login must be a member of exactly its one corresponding runtime group; do not grant direct table privileges or membership in unrelated roles. Each process credential must contain a connection URL authenticated as its own LOGIN role.
+
 ## Migration identity and non-table privileges
 
 The migration runner:
