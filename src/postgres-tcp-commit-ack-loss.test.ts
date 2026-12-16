@@ -86,10 +86,11 @@ test("admission reservation recovers when TCP drops after PostgreSQL confirms CO
     proxy.listen(0, "127.0.0.1", resolve);
   });
   const address = proxy.address() as AddressInfo;
+  const proxiedDatabaseUrl = new URL(databaseUrl!);
+  proxiedDatabaseUrl.hostname = "127.0.0.1";
+  proxiedDatabaseUrl.port = String(address.port);
   const proxiedPool = new Pool({
-    connectionString: databaseUrl,
-    host: "127.0.0.1",
-    port: address.port,
+    connectionString: proxiedDatabaseUrl.toString(),
     max: 1,
     options: "-c search_path=" + schema,
   });
