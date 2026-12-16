@@ -238,12 +238,13 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + command.matchId],
       );
-      const existingMatch = await client.query<{ server_instance_id: string }>(
-        "SELECT server_instance_id FROM match_allocations WHERE match_id = $1 LIMIT 1",
+      const existingMatch = await client.query<{ server_instance_id: string; server_process_generation: string }>(
+        "SELECT server_instance_id, server_process_generation FROM match_allocations WHERE match_id = $1 LIMIT 1",
         [command.matchId],
       );
       if (existingMatch.rows[0] &&
-          existingMatch.rows[0].server_instance_id !== command.serverInstanceId) {
+          (existingMatch.rows[0].server_instance_id !== command.serverInstanceId ||
+           Number(existingMatch.rows[0].server_process_generation) !== command.serverProcessGeneration)) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "allocation_conflict" };
@@ -411,6 +412,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       "ON server.server_instance_id::text = allocation.server_instance_id " +
       "WHERE allocation.account_id = $1 AND allocation.status = 'allocated' " +
       "AND allocation.expires_at > clock_timestamp() " +
+      "AND allocation.server_process_generation = server.process_generation " +
       "AND server.status IN ('allocated', 'in_match', 'draining') " +
       "AND server.last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second') " +
       "ORDER BY allocation.created_at DESC LIMIT 1",
