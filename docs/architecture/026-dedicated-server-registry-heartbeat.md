@@ -27,11 +27,11 @@ The heartbeat bearer is a high-entropy per-instance credential; store it only in
 
 The process reports only:
 - current `processGeneration` assigned by the trusted orchestrator;
-- strictly increasing per-instance sequence number;
+- strictly increasing sequence number within the current process generation;
 - lifecycle observation: starting, ready, draining or unhealthy;
 - current player count.
 
-The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A heartbeat is accepted only when both credential digests match the same registry row and its `processGeneration` equals the current generation in the locked registry row. A replaced process receives HTTP 409 (`HEARTBEAT_STALE_PROCESS`) even though the independent heartbeat bearer remains unchanged. The generation comparison and heartbeat update run under the same server-row lock used by credential rotation: an in-flight heartbeat can commit before rotation, or it is rejected after rotation. A sequence not greater than the last accepted sequence is rejected as replay.
+The server cannot alter its provider identity, region, build, game port or maximum capacity through heartbeat. Player count is bounded by provisioned capacity. A heartbeat is accepted only when both credential digests match the same registry row and its `processGeneration` equals the current generation in the locked registry row. A replaced process receives HTTP 409 (`HEARTBEAT_STALE_PROCESS`) even though the independent heartbeat bearer remains unchanged. The generation comparison and heartbeat update run under the same server-row lock used by credential rotation: an in-flight heartbeat can commit before rotation, or it is rejected after rotation. A sequence not greater than the last accepted sequence in the current process generation is rejected as replay. A successful credential rotation resets the sequence to zero while incrementing the process generation, so the replacement process starts at sequence 1. An idempotent rotation retry does not reset a sequence already reported by the replacement process.
 
 The registry preserves allocator-owned allocated, in_match and draining states when a server sends an ordinary starting or ready heartbeat. An offline server cannot return directly to ready: it must report starting first, then ready. This prevents a stale instance from silently re-entering the allocation pool. It accepts draining and unhealthy so the process can report that it should no longer receive matches.
 
