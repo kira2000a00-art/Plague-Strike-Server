@@ -15,3 +15,6 @@ The worker uses the durable operation UUID as the provider idempotency key. This
 ## Validation boundary
 
 The fake provider tests validate worker branching only. They do not establish that any real provider's lookup is authoritative, that absence is strongly consistent, or that its idempotency implementation is atomic. No production provider adapter is currently selected or validated.
+
+
+At runtime, the worker validates the lookup response rather than relying only on the TypeScript interface. Unknown statuses, non-object responses, and malformed `found` resources fail closed and never authorize create. Only the exact `confirmed_absent` status reaches the create call.
