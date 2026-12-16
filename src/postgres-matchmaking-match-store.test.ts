@@ -201,22 +201,36 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(sameGroupMatches.rows[0]?.count, "1");
 
-      // Bound one formation batch per queue per worker cycle; subsequent
-      // cycles continue draining the same busy queue without one region
-      // monopolizing every group slot in a batch.
+      // Divide a multi-match batch fairly between two busy region/build
+      // queues instead of allowing the oldest queue to monopolize the batch.
       for (let i = 0; i < 20; i += 1) {
         await addTicket({ region: "south_america", buildId: "psz-lock-d" });
+        await addTicket({ region: "africa", buildId: "psz-lock-e" });
       }
-      assert.equal(await matches.formReadyMatches(10), 1);
-      const afterFirstCycle = await pool.query<{ count: string }>(
-        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'south_america' AND build_id = 'psz-lock-d'",
+      assert.equal(await matches.formReadyMatches(2), 2);
+      const afterFirstCycle = await pool.query<{ region: string; build_id: string; count: string }>(
+        "SELECT region, build_id, COUNT(*)::text AS count FROM matchmaking_matches " +
+        "WHERE build_id IN ('psz-lock-d', 'psz-lock-e') GROUP BY region, build_id ORDER BY build_id",
       );
-      assert.equal(afterFirstCycle.rows[0]?.count, "1");
-      assert.equal(await matches.formReadyMatches(10), 1);
-      const afterSecondCycle = await pool.query<{ count: string }>(
-        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'south_america' AND build_id = 'psz-lock-d'",
+      assert.deepEqual(afterFirstCycle.rows, [
+        { region: "south_america", build_id: "psz-lock-d", count: "1" },
+        { region: "africa", build_id: "psz-lock-e", count: "1" },
+      ]);
+      assert.equal(await matches.formReadyMatches(2), 2);
+      const afterSecondCycle = await pool.query<{ build_id: string; count: string }>(
+        "SELECT build_id, COUNT(*)::text AS count FROM matchmaking_matches " +
+        "WHERE build_id IN ('psz-lock-d', 'psz-lock-e') GROUP BY build_id ORDER BY build_id",
       );
-      assert.equal(afterSecondCycle.rows[0]?.count, "2");
+      assert.deepEqual(afterSecondCycle.rows, [
+        { build_id: "psz-lock-d", count: "2" },
+        { build_id: "psz-lock-e", count: "2" },
+      ]);
+
+      // A single hot queue can use the full configured batch budget.
+      for (let i = 0; i < 30; i += 1) {
+        await addTicket({ region: "oceania", buildId: "psz-lock-f" });
+      }
+      assert.equal(await matches.formReadyMatches(10), 3);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
