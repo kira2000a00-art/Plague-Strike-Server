@@ -199,6 +199,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         const command = parseRegistration(parsed);
         if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         const provisioned = await dependencies.registry.provision(command);
+        if (provisioned === "registration_conflict") return json({ error: "REGISTRATION_CONFLICT" }, 409);
         const { registration, ...response } = provisioned;
         return json(response, registration === "created" ? 201 : 200);
       }
