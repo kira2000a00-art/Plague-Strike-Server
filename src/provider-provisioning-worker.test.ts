@@ -58,7 +58,7 @@ test("provider provisioning recovers a lost create response and completes regist
 
     provider.failAfterCreateOnce = true;
     const firstAttempt = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
     });
     assert.equal(firstAttempt.failed, 1);
     assert.equal(provider.resourceCount, 1);
@@ -68,7 +68,7 @@ test("provider provisioning recovers a lost create response and completes regist
     );
 
     const recovered = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
     });
     assert.equal(recovered.resourcesSaved, 1);
     assert.equal(provider.resourceCount, 1);
@@ -90,7 +90,7 @@ test("provider provisioning recovers a lost create response and completes regist
       [operationId],
     );
     const handoff = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
     });
     assert.equal(handoff.registrationsQueued, 1);
 
@@ -123,7 +123,7 @@ test("provider provisioning recovers a lost create response and completes regist
     ), true);
 
     const finalized = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
     });
     assert.equal(finalized.completed, 1);
     assert.equal(provider.resourceCount, 1);
@@ -185,7 +185,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       [operationId],
     );
     const result = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
     });
     assert.equal(result.failed, 1);
     const row = await pool.query<{ status: string; last_error_code: string }>(
