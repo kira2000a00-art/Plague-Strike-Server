@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
+import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
 import {
   inspectMaintenance,
   runMaintenance,
@@ -157,6 +158,7 @@ async function expectPermissionDenied(pool, sql, label) {
 }
 
 async function main() {
+  let provisioningIntent = null;
   const database = new URL(adminUrl);
   const databaseName = database.pathname.replace(/^\//, "");
   if (!databaseName) fail("Admin URL must identify a database.");
@@ -326,6 +328,46 @@ async function main() {
 
       if (role.login === "psz_ci_api") {
         await new PostgresProviderWorkerRegistry(pool).getSummary();
+      }
+
+      if (role.login === "psz_ci_matchmaking") {
+        const store = new PostgresProviderProvisioningStore(pool);
+        const created = await store.createIntent({
+          idempotencyKey: createUuid(),
+          spec: {
+            region: "europe",
+            buildId: "ci-role-probe",
+            gamePort: 27015,
+            maxPlayers: 10,
+            machineType: "ci-small",
+            imageId: "ci-image",
+          },
+        });
+        if (created.status !== "created") fail("Matchmaking role could not create a provisioning intent.");
+        provisioningIntent = created.intent;
+      }
+
+      if (role.login === "psz_ci_provisioning") {
+        if (!provisioningIntent) fail("Provisioning intent fixture was not created by the matchmaking role.");
+        const store = new PostgresProviderProvisioningStore(pool);
+        const claimed = await store.claim({
+          workerId: createUuid(),
+          operationId: provisioningIntent.operationId,
+          leaseSeconds: 120,
+        });
+        if (claimed.length !== 1) fail("Provisioning worker role could not claim its operation.");
+        const operation = claimed[0];
+        const marked = await store.markResourceMayExist({
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+        });
+        if (!marked) fail("Provisioning worker role could not persist the resource-may-exist marker.");
+        const deferred = await store.defer({
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+          delaySeconds: 60,
+        });
+        if (!deferred) fail("Provisioning worker role could not safely defer the claimed operation.");
       }
 
       if (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration") {
