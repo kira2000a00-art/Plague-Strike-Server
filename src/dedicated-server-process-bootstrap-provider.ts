@@ -1,5 +1,3 @@
-import { ProviderProvisioningError } from "./dedicated-server-provisioning-provider.js";
-
 export interface DedicatedServerProcessBootstrapProvider {
   deliverProcessCredentials(input: {
     idempotencyKey: string;
@@ -149,6 +147,6 @@ export function validateBootstrapReceipt(input: {
   if (!input.receipt || typeof input.receipt.receiptId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,256}$/.test(input.receipt.receiptId) ||
       input.receipt.processGeneration !== input.expectedGeneration) {
-    throw new ProviderProvisioningError("bootstrap_receipt_mismatch", false);
+    throw new ProcessBootstrapProviderError("bootstrap_receipt_mismatch", false);
   }
 }
