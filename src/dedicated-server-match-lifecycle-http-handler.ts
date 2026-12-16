@@ -50,12 +50,20 @@ function json(body: unknown, status: number): Response {
 function parseCommand(value: unknown): MatchLifecycleCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "event,matchId,processGeneration,sequence" ||
-      typeof record.matchId !== "string" || !MATCH_ID_PATTERN.test(record.matchId) ||
-      !["started", "renew"].includes(String(record.event)) ||
-      !Number.isSafeInteger(record.processGeneration) || (record.processGeneration as number) < 1 ||
-      !Number.isSafeInteger(record.sequence) || (record.sequence as number) < 0) return null;
-  return record as unknown as MatchLifecycleCommand;
+  const commonValid = typeof record.matchId === "string" && MATCH_ID_PATTERN.test(record.matchId) &&
+    Number.isSafeInteger(record.processGeneration) && (record.processGeneration as number) >= 1 &&
+    Number.isSafeInteger(record.sequence) && (record.sequence as number) >= 0;
+  if (!commonValid) return null;
+  if (record.event === "started" || record.event === "renew") {
+    if (Object.keys(record).sort().join(",") !== "event,matchId,processGeneration,sequence") return null;
+    return record as unknown as MatchLifecycleCommand;
+  }
+  if (record.event === "completed" &&
+      Object.keys(record).sort().join(",") === "event,matchId,outcome,processGeneration,sequence" &&
+      ["team_0_win", "team_1_win", "draw", "no_contest"].includes(String(record.outcome))) {
+    return record as unknown as MatchLifecycleCommand;
+  }
+  return null;
 }
 
 export function createDedicatedServerMatchLifecycleHttpHandler(dependencies: {
@@ -115,7 +123,8 @@ export function createDedicatedServerMatchLifecycleHttpHandler(dependencies: {
         return json({
           status: result.event,
           matchId: command.matchId,
-          leaseExpiresAt: result.leaseExpiresAt,
+          ...(result.leaseExpiresAt ? { leaseExpiresAt: result.leaseExpiresAt } : {}),
+          ...(result.outcome ? { outcome: result.outcome } : {}),
           idempotent: result.idempotent,
         }, 200);
     }

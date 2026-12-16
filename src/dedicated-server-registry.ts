@@ -382,11 +382,26 @@ export class PostgresDedicatedServerRegistry {
 
       const allocatorOwned =
         server.status === "allocated" || server.status === "in_match" || server.status === "draining";
-      const nextStatus =
+      let nextStatus =
         (allocatorOwned && (heartbeat.status === "starting" || heartbeat.status === "ready")) ||
         (server.status === "offline" && heartbeat.status === "ready")
           ? server.status
           : heartbeat.status;
+
+      // An allocator-owned server becomes reusable only after a fresh heartbeat
+      // confirms zero connected players and no live allocation remains.
+      if ((server.status === "allocated" || server.status === "in_match") &&
+          heartbeat.status === "ready" && heartbeat.currentPlayers === 0) {
+        const active = await client.query<{ allocations: number; reservations: number }>(
+          "SELECT " +
+          "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+          "AND status = 'allocated' AND expires_at > clock_timestamp()) AS allocations, " +
+          "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+          "AND status = 'reserved' AND expires_at > clock_timestamp()) AS reservations",
+          [server.server_instance_id],
+        );
+        if (active.rows[0]?.allocations === 0 && active.rows[0]?.reservations === 0) nextStatus = "ready";
+      }
 
       await client.query(
         "UPDATE server_instances SET status = $2, current_players = $3, " +

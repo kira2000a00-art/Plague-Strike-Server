@@ -17,7 +17,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`. Requeue is blocked during the initial allocation window and while an `in_progress` match has an unexpired rolling lease.
 - Player admission accepts an already-linked Steam, Apple, Google or EOS identity while always deriving the canonical PSZ account from the authenticated session: `src/player-admission-http-handler.ts`; contract: `docs/architecture/047-mobile-platform-match-admission.md`.
 - Mutation Wars 5v5 match formation and atomic allocation worker: `src/postgres-matchmaking-match-store.ts`, `src/matchmaking-worker.ts`, `src/matchmaking-worker-main.ts`; contract: `docs/architecture/046-mutation-wars-match-formation-and-allocation.md`.
-- Trusted Dedicated Server match start and rolling allocation lease renewal: `src/postgres-match-lifecycle-store.ts`, `src/dedicated-server-match-lifecycle-http-handler.ts`; contract: `docs/architecture/048-trusted-match-start-and-lease-renewal.md`.
+- Trusted Dedicated Server match start, rolling lease renewal, outcome persistence and atomic completion/release: `src/postgres-match-lifecycle-store.ts`, `src/dedicated-server-match-lifecycle-http-handler.ts`; contract: `docs/architecture/048-trusted-match-start-and-lease-renewal.md`.
 - Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
 - Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
@@ -40,7 +40,7 @@ Private HMAC-authenticated routes are composed only when the orchestrator servic
 Dedicated Server process endpoints:
 
 - `POST /internal/servers/heartbeat`
-- `POST /internal/matches/lifecycle` — Dedicated Server-authenticated match start and 120-second rolling allocation lease renewal.
+- `POST /internal/matches/lifecycle` — Dedicated Server-authenticated match start, 120-second rolling allocation lease renewal, and terminal outcome/completion with atomic allocation release.
 - Private admission grant redemption route, composed by `createDedicatedServerAdmissionHttpHandler`.
 
 Player matchmaking ticket routes (session-authenticated):
@@ -64,10 +64,11 @@ The public player admission issuance route is `POST /v1/admission/grant`. It use
 | `provider_provisioning_operations` | Durable provider create intents, immutable resource spec, recovery phase and registration handoff | 026 |
 | `server_process_bootstrap_operations` | Non-secret process credential delivery receipts, start receipts, generation and readiness phase | 027 |
 | `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028 |
-| `matchmaking_matches` | Formed Mutation Wars 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence | 029, 030 |
+| `matchmaking_matches` | Formed Mutation Wars 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence/completion | 029, 030, 031 |
 | `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
+| `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
 
-Migration 030 adds the `in_progress` match state and a rolling 120-second lease. The server process must renew the lease; the route does not implement match completion or release.
+Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, cancellation of still-reserved admission grants, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment. A server remains allocator-owned until a subsequent fresh heartbeat confirms zero players and no active allocations or reservations.
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
@@ -126,5 +127,5 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 - Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
 - Provider provisioning intent persistence, leased worker orchestration, resource lookup/create/inspect adapter contract, fake provider, and registration-outbox handoff are implemented in this branch. Migration 026 adds the durable intent table. No concrete provider SDK or provider account is included; the worker requires a trusted adapter module to be supplied explicitly.
 - A concrete provider secret-manager adapter, paid resources, production deployment and Unreal Engine Dedicated Server launch/join remain unimplemented and require separate approval. The process bootstrap orchestration is provider-neutral and tested only with a fake adapter.
-- Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. The trusted worker forms only Mutation Wars 5v5 matches from ten distinct, unexpired tickets with identical region/build; team slots are cryptographically shuffled and split 5+5. The worker hands the immutable roster to the existing atomic allocator with durable retries. No other playlist, parties, MMR/skill, latency scoring, region fallback, match completion/results, reconnect lifecycle or UE travel is implemented.
+- Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. The trusted worker forms only Mutation Wars 5v5 matches from ten distinct, unexpired tickets with identical region/build; team slots are cryptographically shuffled and split 5+5. The worker hands the immutable roster to the existing atomic allocator with durable retries. No other playlist, parties, MMR/skill, latency scoring, region fallback, disconnect/reconnect lifecycle or UE travel is implemented.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.

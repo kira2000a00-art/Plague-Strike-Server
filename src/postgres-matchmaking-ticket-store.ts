@@ -179,9 +179,15 @@ export class PostgresMatchmakingTicketStore {
       playlist: string; build_id: string; status: MatchmakingTicket["status"];
       match_id: string | null; created_at: Date; expires_at: Date;
     }>(
-      "SELECT ticket_id, request_id, account_id, region, playlist, build_id, status, match_id, created_at, expires_at " +
-      "FROM matchmaking_tickets WHERE account_id = $1 AND status IN ('waiting', 'matched') " +
-      "ORDER BY created_at DESC LIMIT 1",
+      "SELECT ticket.ticket_id, ticket.request_id, ticket.account_id, ticket.region, ticket.playlist, " +
+      "ticket.build_id, ticket.status, ticket.match_id, ticket.created_at, ticket.expires_at " +
+      "FROM matchmaking_tickets AS ticket WHERE ticket.account_id = $1 AND (" +
+      "ticket.status = 'waiting' OR (ticket.status = 'matched' AND EXISTS (" +
+      "SELECT 1 FROM matchmaking_matches AS match_record WHERE match_record.match_id = ticket.match_id::uuid " +
+      "AND ((match_record.status IN ('allocation_pending', 'allocated') " +
+      "AND match_record.allocation_expires_at > clock_timestamp()) " +
+      "OR (match_record.status = 'in_progress' AND match_record.lease_expires_at > clock_timestamp()))))) " +
+      "ORDER BY ticket.created_at DESC LIMIT 1",
       [accountId],
     );
     return result.rows[0] ? mapTicket(result.rows[0]) : null;

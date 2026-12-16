@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 
-export interface MatchLifecycleCommand {
+export type MatchOutcome = "team_0_win" | "team_1_win" | "draw" | "no_contest";
+
+interface MatchLifecycleBaseCommand {
   matchId: string;
-  event: "started" | "renew";
   processGeneration: number;
   sequence: number;
 }
+export type MatchLifecycleCommand =
+  | (MatchLifecycleBaseCommand & { event: "started" | "renew" })
+  | (MatchLifecycleBaseCommand & { event: "completed"; outcome: MatchOutcome });
 
 export type MatchLifecycleResult =
-  | { status: "accepted"; event: "started" | "renewed"; leaseExpiresAt: string; idempotent: boolean }
+  | { status: "accepted"; event: "started" | "renewed" | "completed"; leaseExpiresAt?: string; outcome?: MatchOutcome; idempotent: boolean }
   | { status: "server_not_found" | "stale_process" | "server_not_ready" | "match_not_found" | "match_conflict" | "replayed" };
 
 const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
@@ -45,7 +49,8 @@ export class PostgresMatchLifecycleStore {
         typeof processCredential !== "string" || !PROCESS_CREDENTIAL_PATTERN.test(processCredential) ||
         !command || typeof command !== "object" ||
         typeof command.matchId !== "string" || !MATCH_ID_PATTERN.test(command.matchId) ||
-        !["started", "renew"].includes(command.event) ||
+        !["started", "renew", "completed"].includes(command.event) ||
+        (command.event === "completed" && !["team_0_win", "team_1_win", "draw", "no_contest"].includes(command.outcome)) ||
         !Number.isSafeInteger(command.processGeneration) || command.processGeneration < 1 ||
         !Number.isSafeInteger(command.sequence) || command.sequence < 0) {
       throw new TypeError("Invalid Dedicated Server match lifecycle command.");
@@ -101,7 +106,7 @@ export class PostgresMatchLifecycleStore {
         return { status: "stale_process" };
       }
       if (!server.heartbeat_fresh ||
-          !["allocated", "in_match", "draining"].includes(server.status)) {
+          !["allocated", "in_match", "draining", "ready"].includes(server.status)) {
         await client.query("COMMIT");
         transactionOpen = false;
         return { status: "server_not_ready" };
@@ -113,8 +118,10 @@ export class PostgresMatchLifecycleStore {
         lifecycle_sequence: string;
         last_lifecycle_event: string | null;
         lease_expires_at: Date | null;
+        lease_active: boolean;
       }>(
-        "SELECT status, server_instance_id, lifecycle_sequence, last_lifecycle_event, lease_expires_at " +
+        "SELECT status, server_instance_id, lifecycle_sequence, last_lifecycle_event, lease_expires_at, " +
+        "(lease_expires_at > clock_timestamp()) AS lease_active " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
         [command.matchId],
       );
@@ -129,9 +136,44 @@ export class PostgresMatchLifecycleStore {
         transactionOpen = false;
         return { status: "match_conflict" };
       }
+      if (server.status === "ready" && match.status !== "completed") {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "server_not_ready" };
+      }
 
       const currentSequence = Number(match.lifecycle_sequence);
       if (command.sequence === currentSequence && match.last_lifecycle_event === command.event) {
+        if (command.event === "completed") {
+          const prior = await client.query<{ outcome: MatchOutcome }>(
+            "SELECT outcome FROM matchmaking_match_results WHERE match_id = $1::uuid " +
+            "AND server_instance_id = $2::uuid AND server_process_generation = $3",
+            [command.matchId, serverInstanceId, command.processGeneration],
+          );
+          const released = await client.query<{ allocation_count: number; total_allocation_count: number }>(
+            "SELECT COUNT(*)::int AS total_allocation_count, " +
+            "COUNT(*) FILTER (WHERE status = 'released' AND server_instance_id = $2 " +
+            "AND server_process_generation = $3)::int AS allocation_count " +
+            "FROM match_allocations WHERE match_id = $1::text",
+            [command.matchId, serverInstanceId, command.processGeneration],
+          );
+          const outstandingReservations = await client.query<{ count: number }>(
+            "SELECT COUNT(*)::int AS count FROM admission_reservations " +
+            "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
+            "AND status = 'reserved' AND expires_at > clock_timestamp()",
+            [command.matchId, serverInstanceId, command.processGeneration],
+          );
+          if (match.status === "completed" && prior.rows[0]?.outcome === command.outcome &&
+              released.rows[0]?.total_allocation_count === 10 && released.rows[0]?.allocation_count === 10 &&
+              outstandingReservations.rows[0]?.count === 0) {
+            await client.query("COMMIT");
+            transactionOpen = false;
+            return { status: "accepted", event: "completed", outcome: command.outcome, idempotent: true };
+          }
+          await client.query("COMMIT");
+          transactionOpen = false;
+          return { status: "match_conflict" };
+        }
         const expectedStatus = "in_progress";
         const active = await client.query<{
           allocation_count: number;
@@ -168,6 +210,71 @@ export class PostgresMatchLifecycleStore {
         transactionOpen = false;
         return { status: "replayed" };
       }
+      if (command.event === "completed") {
+        if (match.status !== "in_progress" || !match.lease_active) {
+          await client.query("COMMIT");
+          transactionOpen = false;
+          return { status: "match_conflict" };
+        }
+        const active = await client.query<{
+          total_allocation_count: number; allocation_count: number; roster_allocation_count: number;
+        }>(
+          "SELECT COUNT(*)::int AS total_allocation_count, " +
+          "COUNT(*) FILTER (WHERE allocation.server_instance_id = $2 AND allocation.server_process_generation = $3 " +
+          "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp())::int AS allocation_count, " +
+          "COUNT(player.account_id) FILTER (WHERE allocation.server_instance_id = $2 " +
+          "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
+          "AND allocation.expires_at > clock_timestamp())::int AS roster_allocation_count " +
+          "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
+          "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
+          "WHERE allocation.match_id = $1::text",
+          [command.matchId, serverInstanceId, command.processGeneration],
+        );
+        if (active.rows[0]?.total_allocation_count !== 10 ||
+            active.rows[0]?.allocation_count !== 10 || active.rows[0]?.roster_allocation_count !== 10) {
+          await client.query("COMMIT");
+          transactionOpen = false;
+          return { status: "match_conflict" };
+        }
+        const released = await client.query(
+          "UPDATE match_allocations SET status = 'released' " +
+          "WHERE match_id = $1::text AND server_instance_id = $2 AND server_process_generation = $3 " +
+          "AND status = 'allocated' AND expires_at > clock_timestamp()",
+          [command.matchId, serverInstanceId, command.processGeneration],
+        );
+        if (released.rowCount !== 10) throw new Error("The complete match allocation set could not be released.");
+        await client.query(
+          "UPDATE admission_reservations SET status = CASE WHEN expires_at <= clock_timestamp() " +
+          "THEN 'expired' ELSE 'cancelled' END, protected_grant_token = NULL " +
+          "WHERE match_id = $1 AND server_instance_id = $2 AND server_process_generation = $3 " +
+          "AND status = 'reserved'",
+          [command.matchId, serverInstanceId, command.processGeneration],
+        );
+        await client.query(
+          "INSERT INTO matchmaking_match_results " +
+          "(match_id, server_instance_id, server_process_generation, outcome, lifecycle_sequence) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, $5)",
+          [command.matchId, serverInstanceId, command.processGeneration, command.outcome, command.sequence],
+        );
+        await client.query(
+          "UPDATE matchmaking_matches SET status = 'completed', completed_at = clock_timestamp(), " +
+          "last_lifecycle_event = 'completed', lifecycle_sequence = $2, lease_expires_at = NULL, " +
+          "updated_at = clock_timestamp() WHERE match_id = $1::uuid",
+          [command.matchId, command.sequence],
+        );
+        if (server.status === "in_match") {
+          // Require a post-completion heartbeat before making this instance reusable.
+          await client.query(
+            "UPDATE server_instances SET status = 'allocated', updated_at = clock_timestamp() " +
+            "WHERE server_instance_id = $1::uuid AND status = 'in_match'",
+            [serverInstanceId],
+          );
+        }
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "accepted", event: "completed", outcome: command.outcome, idempotent: false };
+      }
+
       if ((command.event === "started" && match.status !== "allocated") ||
           (command.event === "renew" && match.status !== "in_progress")) {
         await client.query("COMMIT");

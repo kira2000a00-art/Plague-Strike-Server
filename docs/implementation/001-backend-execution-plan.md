@@ -9,7 +9,7 @@
 - Steam account linking is implemented and composed; EOS linking is not enabled in the runtime.
 - Player admission issuance is composed at `POST /v1/admission/grant`; Dedicated Server grant redemption is composed at its private route; match allocation is available through the private HMAC-authenticated `POST /internal/matches/allocate` endpoint.
 - Durable provider registration, provisioning reconciliation and Dedicated Server process bootstrap workers are implemented with provider-neutral contracts and fake-adapter tests; no real provider is integrated.
-- 30 SQL migrations exist on `main` at the current baseline; migrations 029–030 add formed-match/roster persistence and the first trusted start/rolling-lease lifecycle transition.
+- The proposed PR stack contains migrations 029–031 for formed-match/roster persistence, trusted start/rolling lease, terminal outcome persistence and atomic allocation release; these changes are not yet merged to `main`.
 - CI checks TypeScript, builds, runs tests against PostgreSQL 19, and verifies database backup/restore.
 - Trusted Dedicated Server match start and 120-second rolling allocation lease renewal are now represented by a private credential-authenticated backend route; this is CI/backend coverage only.
 - There is no production deployment, hosting-provider integration, live Dedicated Server, UE build, or end-to-end match test established by this repository.
@@ -28,7 +28,7 @@
 - [x] Persist formed match records and immutable roster from trusted matchmaking decisions.
 - [x] Accept a process-credential-authenticated match-start event and atomically convert the initial admission window into a 120-second rolling lease across all ten player allocations.
 - [ ] Connect periodic lease renewal to the real Linux Dedicated Server process and test expiry/watchdog behavior.
-- [ ] Persist trusted match completion and results; atomically release allocations and make the server reusable.
+- [x] Persist a bounded server-authenticated match outcome; cancel unredeemed grants and atomically release all ten allocations. Reuse requires a subsequent fresh zero-player heartbeat and no active reservations.
 - [ ] Implement disconnect/reconnect and recovery semantics.
 - [ ] Return a trusted public server address/travel payload and integrate UE travel.
 - Keep provider-specific hosting behind an adapter; no provider is selected yet.
@@ -58,4 +58,4 @@
 
 ## Immediate next task
 
-Complete the minimum match lifecycle around the newly implemented Mutation Wars 5v5 formation and allocation path: trusted server/player connection readiness, match start/end state, result persistence, disconnect/reconnect behavior, and safe cleanup/release of allocations. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
+Continue the minimum match lifecycle around the Mutation Wars 5v5 formation/allocation path: connect the real Dedicated Server heartbeat/lease watchdog, then define and test disconnect/reconnect and crash-recovery behavior. Do not add skill/MMR or latency-based balancing until product rules and measured client/server telemetry exist. Keep real hosting-provider integration and paid resources gated on the UE 5.8 Linux Dedicated Server prototype and a separate explicit decision.
