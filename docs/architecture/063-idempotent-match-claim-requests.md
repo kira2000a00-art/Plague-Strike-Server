@@ -29,3 +29,6 @@ Operational invariant: do not invoke `claimPendingMatches` concurrently for the 
 
 
 The worker's configured PostgreSQL pool minimum is two connections: one session remains pinned by the worker advisory lock, and at least one additional connection is required for claim and allocation transactions.
+
+
+The worker claim-request cleanup is performed in the same transaction as the new claim. If loading claimed match rosters or any later statement fails, rollback preserves the prior request row and its match references.
