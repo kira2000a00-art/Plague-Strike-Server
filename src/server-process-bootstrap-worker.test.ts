@@ -187,9 +187,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     assert.notEqual(ciphertext.rows[0]?.heartbeat, expectedCredentials.heartbeatToken);
     assert.notEqual(ciphertext.rows[0]?.admission, expectedCredentials.admissionCredential);
   } finally {
-    if (bootstrapOperationId) {
-      await pool.query("DELETE FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid", [bootstrapOperationId]).catch(() => undefined);
-    }
+    await pool.query("DELETE FROM server_process_bootstrap_operations WHERE provisioning_operation_id = $1::uuid", [provisioningOperationId]).catch(() => undefined);
     await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [provisioningOperationId]).catch(() => undefined);
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [providerServerId]).catch(() => undefined);
     if (serverInstanceId) {
