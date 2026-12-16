@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 
 const unitPath = new URL("../ops/systemd/psz-provider-worker.service", import.meta.url);
@@ -13,6 +14,10 @@ const releaseSwitch = await readFile(switchPath, "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
+
+// Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
+execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
+execFileSync("bash", ["-n"], { input: apiReleaseSwitch, encoding: "utf8" });
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
