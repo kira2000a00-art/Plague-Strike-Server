@@ -1,5 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
+import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
+import { PostgresSessionStore } from "../dist/postgres-session-store.js";
+import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
+import { PostgresServiceRequestNonceStore } from "../dist/postgres-service-request-nonce-store.js";
+import { PostgresMobileAuthChallengeStore } from "../dist/postgres-mobile-auth-challenge-store.js";
+import { PostgresSessionRateLimiter } from "../dist/postgres-session-rate-limiter.js";
+import { PostgresSteamAuthRateLimiter } from "../dist/postgres-steam-auth-rate-limiter.js";
+import { PostgresAccountLinkRateLimiter } from "../dist/postgres-account-link-rate-limiter.js";
+
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
 import {
@@ -327,6 +336,84 @@ async function main() {
 
       if (role.login === "psz_ci_api") {
         await new PostgresProviderWorkerRegistry(pool).getSummary();
+      }
+
+      if (role.login === "psz_ci_api") {
+        const accountId = "ci-role-" + createUuid();
+        const steamId = (10_000_000_000_000_000n + BigInt("0x" + randomBytes(8).toString("hex")) % 90_000_000_000_000_000n).toString();
+        const accountStore = new PostgresSteamAccountStore(pool);
+        const account = await accountStore.findOrCreateSteamAccount({
+          proposedAccountId: accountId,
+          steamId,
+        });
+        if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
+
+        const ticketStore = new PostgresMatchmakingTicketStore(pool, 180);
+        const ticket = await ticketStore.enqueue({
+          accountId,
+          requestId: "ci-" + createUuid(),
+          region: "europe",
+          playlist: "mutation_wars",
+          buildId: "ci-role-probe",
+        });
+        if (ticket.status !== "created") fail("API role could not enqueue a matchmaking ticket.");
+        if (!(await ticketStore.findCurrent(accountId))) fail("API role could not read its matchmaking ticket.");
+        if (await ticketStore.cancel(accountId) !== "cancelled") fail("API role could not cancel its matchmaking ticket.");
+
+        const now = new Date();
+        const sessionId = createUuid();
+        const tokenHash = randomBytes(32).toString("hex");
+        const sessionStore = new PostgresSessionStore(pool);
+        await sessionStore.create({
+          id: sessionId,
+          accountId,
+          tokenHash,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + 5 * 60_000),
+          absoluteExpiresAt: new Date(now.getTime() + 60 * 60_000),
+        });
+        if (!(await sessionStore.findActiveByTokenHash(tokenHash, now))) fail("API role could not read an active session.");
+        if (!(await sessionStore.revoke({ id: sessionId, tokenHash, now }))) fail("API role could not revoke a session.");
+
+        const nonceStore = new PostgresServiceRequestNonceStore(pool);
+        const nonce = createUuid();
+        const nonceExpiry = Math.floor(Date.now() / 1000) + 60;
+        if (!(await nonceStore.claim("ci-role-probe", nonce, nonceExpiry))) fail("API role could not claim a request nonce.");
+        if (await nonceStore.claim("ci-role-probe", nonce, nonceExpiry)) fail("API role accepted a replayed request nonce.");
+
+        const mobileStore = new PostgresMobileAuthChallengeStore(pool);
+        const mobileNonce = randomBytes(32).toString("base64url");
+        const mobileChallenge = await mobileStore.create("google", mobileNonce);
+        if (!(await mobileStore.findActive({ challengeId: mobileChallenge.challengeId, provider: "google" }))) {
+          fail("API role could not read an active mobile authentication challenge.");
+        }
+        if (!(await mobileStore.consume({
+          challengeId: mobileChallenge.challengeId,
+          provider: "google",
+          nonce: mobileNonce,
+        }))) fail("API role could not consume a mobile authentication challenge.");
+
+        const request = new Request("https://psz-ci.invalid/");
+        const pepper = "ci-runtime-role-probe-pepper-32-bytes";
+        const accountLinkLimiter = new PostgresAccountLinkRateLimiter(pool, {
+          getTrustedClientKey: () => "ci-runtime-role-client",
+          clientKeyHashPepper: pepper,
+        });
+        if (!(await accountLinkLimiter.consume({ accountId, action: "start", request }))) {
+          fail("API role could not use the account-link rate limiter.");
+        }
+        const sessionLimiter = new PostgresSessionRateLimiter(pool, {
+          getTrustedClientKey: () => "ci-runtime-role-client",
+          clientKeyHashPepper: pepper,
+        });
+        if (!(await sessionLimiter.consume({ accountId, action: "matchmaking", request }))) {
+          fail("API role could not use the session rate limiter.");
+        }
+        const steamLimiter = new PostgresSteamAuthRateLimiter(pool, {
+          getTrustedClientKey: () => "ci-runtime-role-client",
+          clientKeyHashPepper: pepper,
+        });
+        if (!(await steamLimiter.consume(request))) fail("API role could not use the Steam auth rate limiter.");
       }
 
       if (role.login === "psz_ci_matchmaking") {
