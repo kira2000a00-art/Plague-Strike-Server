@@ -5,6 +5,38 @@ import { ServerRegistrationError } from "./server-registration-worker.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > 8192)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ServerRegistrationError("registration_invalid_response", true);
+  }
+  if (!response.body) throw new ServerRegistrationError("registration_invalid_response", true);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 8192) {
+        await reader.cancel().catch(() => undefined);
+        throw new ServerRegistrationError("registration_invalid_response", true);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof ServerRegistrationError) throw error;
+    throw new ServerRegistrationError("registration_invalid_response", true);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { throw new ServerRegistrationError("registration_invalid_response", true); }
+}
+
 export function createServerRegistrationHttpApi(config: {
   apiOrigin: string;
   keyId: string;
@@ -45,6 +77,7 @@ export function createServerRegistrationHttpApi(config: {
         throw new ServerRegistrationError("registration_transport_error", true);
       }
       if (response.status !== 200 && response.status !== 201) {
+        await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
           throw new ServerRegistrationError("registration_conflict", false);
         }
@@ -53,10 +86,7 @@ export function createServerRegistrationHttpApi(config: {
         }
         throw new ServerRegistrationError("registration_rejected", false);
       }
-      let payload: unknown;
-      try { payload = await response.json(); } catch {
-        throw new ServerRegistrationError("registration_invalid_response", true);
-      }
+      const payload = await readBoundedJson(response);
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         throw new ServerRegistrationError("registration_invalid_response", true);
       }
