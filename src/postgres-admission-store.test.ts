@@ -422,3 +422,48 @@ test(
     }
   },
 );
+
+test("admission grant consumption discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated admission query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in admission test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "fault-grant", reservationId: "fault-reservation", accountId: "fault-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === operationError);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("admission grant consumption normally releases its client after rollback", async () => {
+  const operationError = new Error("simulated admission query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in admission test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "fault-grant", reservationId: "fault-reservation", accountId: "fault-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
