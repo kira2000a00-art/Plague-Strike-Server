@@ -4,6 +4,7 @@ import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
   ProvisionDedicatedServerCommand,
+  RotateAdmissionCredentialCommand,
 } from "./dedicated-server-registry.js";
 import type { createServiceRequestAuthenticator } from "./service-request-auth.js";
 
@@ -73,6 +74,19 @@ function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | nu
     return null;
   }
   return record as unknown as ProvisionDedicatedServerCommand;
+}
+
+function parseCredentialRotation(value: unknown): RotateAdmissionCredentialCommand | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).sort().join(",") !== "admissionCredential,expectedProcessGeneration" ||
+      typeof record.admissionCredential !== "string" ||
+      !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
+      !Number.isSafeInteger(record.expectedProcessGeneration) ||
+      (record.expectedProcessGeneration as number) < 1) {
+    return null;
+  }
+  return record as unknown as RotateAdmissionCredentialCommand;
 }
 
 function serviceAuthError(status: string): Response {
@@ -183,6 +197,21 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         const provisioned = await dependencies.registry.provision(command);
         return json(provisioned, 201);
       }
+      if (action === "rotate_credential") {
+        const command = parseCredentialRotation(parsed);
+        if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        const result = await dependencies.registry.rotateAdmissionCredential(serverInstanceId!, command);
+        if (result === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
+        if (result === "terminated") return json({ error: "SERVER_TERMINATED" }, 409);
+        if (result === "busy") return json({ error: "SERVER_PROCESS_MUST_BE_INACTIVE" }, 409);
+        if (result === "generation_conflict") return json({ error: "SERVER_PROCESS_GENERATION_CONFLICT" }, 409);
+        return json({
+          status: "credential_rotated",
+          serverInstanceId: result.serverInstanceId,
+          processGeneration: result.processGeneration,
+          admissionCredential: result.admissionCredential,
+        }, 200);
+      }
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       if (action === "operation_summary") {
         return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
@@ -203,17 +232,6 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
           limit: 1000,
         });
         return json({ status: "completed", markedOffline }, 200);
-      }
-      if (action === "rotate_credential") {
-        const result = await dependencies.registry.rotateAdmissionCredential(serverInstanceId!);
-        if (result === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
-        if (result === "terminated") return json({ error: "SERVER_TERMINATED" }, 409);
-        return json({
-          status: "credential_rotated",
-          serverInstanceId: result.serverInstanceId,
-          processGeneration: result.processGeneration,
-          admissionCredential: result.admissionCredential,
-        }, 200);
       }
       if (action === "drain") {
         const result = await dependencies.registry.markDraining(serverInstanceId!);
