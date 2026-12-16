@@ -75,6 +75,22 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+          if ! getent passwd psz-provisioning-worker >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-provisioning-worker
+          fi
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/provisioning-worker
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/provisioning-worker.env
+          for credential in DATABASE_URL SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64; do
+            sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/provisioning-worker/$credential"
+          done
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-provisioning-worker.service" /etc/systemd/system/psz-provisioning-worker.service
+          if sudo systemd-analyze verify /etc/systemd/system/psz-provisioning-worker.service; then
+            echo "provisioning worker systemd-analyze verify passed"
+          else
+            verify_status=$?
+            echo "provisioning worker systemd-analyze verify failed with exit status $verify_status"
+            exit "$verify_status"
+          fi
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
