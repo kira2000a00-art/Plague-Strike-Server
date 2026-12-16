@@ -524,3 +524,46 @@ test("reservation creation early-return rollback failure is retried before clien
   assert.equal(rollbackCalls, 2);
   assert.equal(releasedWith, undefined);
 });
+
+test("admission store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in BEGIN failure test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "begin-failure-grant", reservationId: "begin-failure-reservation",
+    accountId: "begin-failure-account", matchId: randomUUID(), serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1, grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("admission store destroys client when BEGIN and cleanup ROLLBACK both fail", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  const rollbackError = new Error("simulated cleanup rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in BEGIN cleanup test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "begin-failure-grant-2", reservationId: "begin-failure-reservation-2",
+    accountId: "begin-failure-account-2", matchId: randomUUID(), serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1, grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === beginError);
+  assert.equal(releasedWith, rollbackError);
+});
