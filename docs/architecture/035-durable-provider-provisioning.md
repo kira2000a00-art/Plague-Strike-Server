@@ -27,11 +27,11 @@ The provider-neutral adapter must expose:
 - createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal }): creates or returns the same resource for repeated use of that key;
 - inspectServer(providerServerId, signal): returns authoritative resource identity, metadata and state.
 
-At least one reliable recovery mechanism is mandatory:
-- provider-native idempotent create keyed by the stable operation UUID; or
-- provider resource lookup by an immutable, unique PSZ operation tag/metadata field.
+Both mechanisms are mandatory for an unattended production adapter:
+- provider-native idempotent create keyed by the stable operation UUID. This is required to protect against overlapping requests when a worker lease expires while an earlier provider request is still in flight;
+- authoritative lookup by the immutable, unique PSZ operation tag/metadata field. This is required to recover resources after a lost response and after the provider's idempotency-key retention window.
 
-Production adapters should implement both when the provider supports them. If neither can be guaranteed, that provider is not safe for unattended provisioning and must not be enabled.
+The lookup adapter may return null only when it can authoritatively establish that no matching resource exists. Timeouts, rate limits, eventual-consistency gaps and generic 404/5xx responses must be surfaced as retryable/unknown errors, never converted to null. If the provider cannot guarantee both idempotent create and authoritative lookup, it is not safe for unattended provisioning and must not be enabled.
 
 The adapter must reject ambiguous duplicate matches, foreign resources, metadata mismatches and unsupported resource states. It must not treat arbitrary 404/timeout/5xx responses as proof that no resource exists. Provider API errors are reduced to bounded machine-readable codes; raw responses, credentials and secrets are not written to logs or PostgreSQL.
 
@@ -69,7 +69,7 @@ Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock
 
 The provisioning worker must not create server_instances directly. It must use the existing registration API/outbox contract. The registration request remains responsible for issuing and protecting heartbeat and process admission credentials.
 
-The handoff is at-least-once, not exactly-once. Correctness comes from stable operation IDs, provider idempotency/lookup, immutable metadata validation, and the existing registration outbox's unique providerServerId behavior.
+The worker's registration enqueue is replayable: the unique providerServerId and immutable registration metadata return the original request and the original encrypted credentials. The handoff is at-least-once, not exactly-once. Correctness comes from stable operation IDs, provider idempotency/lookup, immutable metadata validation, and the existing registration outbox's unique providerServerId behavior.
 
 The system must never infer that a provider resource was deleted because a local operation timed out. Resource deletion is the existing provider termination workflow, with its own idempotency and reconciliation.
 
@@ -99,7 +99,7 @@ The repository test suite uses disposable PostgreSQL 19 and `FakeDedicatedServer
 - The worker uses the dedicated `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` to enqueue registration credentials; it does not send those credentials to the provider or VM.
 - This stage does not deliver heartbeat or process admission credentials to a VM.
 - No shell commands, arbitrary startup scripts, public SSH ingress, or provider user-data secrets are accepted from clients.
-- Resource type, image/build, region, ports and capacity are server-side allowlisted configuration.
+- Resource type and image are currently represented by validated immutable identifiers, but provider-specific allowlists and the trusted caller that chooses those values are not yet wired into matchmaking/API. A concrete adapter must enforce its server-side image, machine type, region, port and capacity allowlists before production.
 - No provider account, cloud resource, paid plan, deployment, billing or real secret is authorized by this document.
 - A later stage must implement secret-manager delivery, boot-time secret retrieval, process identity validation, heartbeat, graceful shutdown and real Linux Dedicated Server startup/join tests.
 
