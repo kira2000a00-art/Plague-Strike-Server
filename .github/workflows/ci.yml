@@ -157,14 +157,14 @@ jobs:
       - name: Dump PostgreSQL 16 with PostgreSQL 19 tools and restore into PostgreSQL 19
         env:
           BACKUP_DIR: ${{ runner.temp }}/psz-cross-major-backup
-          EXPECTED_MIGRATIONS: ${{ hashFiles('migrations/*.sql') != '' && '25' || '0' }}
         run: |
           mkdir -p "$BACKUP_DIR"
+          expected_migrations="$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l | tr -d '[:space:]')"
           docker run --rm --network host \
             -e SOURCE_DATABASE_URL="$SOURCE_DATABASE_URL" \
             -e RESTORE_DATABASE_URL="$RESTORE_DATABASE_URL" \
             -e BACKUP_DIR=/backup \
-            -e EXPECTED_MIGRATIONS="$EXPECTED_MIGRATIONS" \
+            -e EXPECTED_MIGRATIONS="$expected_migrations" \
             -v "$BACKUP_DIR:/backup" \
             postgres:19 bash -euo pipefail -c '
               pg_dump --version
