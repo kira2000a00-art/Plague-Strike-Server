@@ -300,15 +300,14 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
 
     // This low-ID row is initially not expired. The scan will pass its ID
     // while processing later expired rows; it becomes expired only afterward.
-    const starvationServerId = randomUUID();
-    const starvationMatchId = randomUUID();
+    const lateExpiryServerId = randomUUID();
     await pool.query(
       "INSERT INTO server_instances " +
       "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
       "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
-      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8206, 10, 0, 'allocated', 1, " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8206, 10, 0, 'offline', 1, " +
       "clock_timestamp(), $3, 1, $4)",
-      [starvationServerId, "provider-" + starvationServerId,
+      [lateExpiryServerId, "provider-late-expiry-" + lateExpiryServerId,
         hash("pszsrv_" + "G".repeat(43)), hash("pszproc_" + "H".repeat(43))],
     );
     const lateExpiryMatchId = randomUUID();
@@ -317,7 +316,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
       "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() + interval '10 minutes', $2::uuid, clock_timestamp())",
-      [lateExpiryMatchId, starvationServerId],
+      [lateExpiryMatchId, lateExpiryServerId],
     );
 
     // More than one batch of permanently inconsistent old records must not
@@ -338,6 +337,17 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "FROM inserted_servers",
     );
 
+    const starvationServerId = randomUUID();
+    const starvationMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8206, 10, 0, 'allocated', 1, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [starvationServerId, "provider-" + starvationServerId,
+        hash("pszsrv_" + "H".repeat(43)), hash("pszproc_" + "I".repeat(43))],
+    );
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
