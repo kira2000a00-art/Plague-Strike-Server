@@ -20,6 +20,14 @@ For a consistent expired match, one transaction:
 
 The transaction is idempotent under retries and concurrent maintenance invocations. A candidate completed by the server before recovery obtains the advisory lock is skipped after the state recheck.
 
+## Bounded candidate scanning
+
+Migration 032 adds a monotonic identity-backed `recovery_scan_id` to each match and a singleton persistent cursor. A short claim transaction takes a dedicated global advisory lock, reads and advances the cursor within a fixed `scan_ceiling_id` high-water mark, and commits a bounded keyset page before the per-match recovery transactions begin. This serializes page claims across API/maintenance processes without holding a global lock while individual matches are reconciled.
+
+The scan orders by the immutable increasing identity, not by mutable expiry timestamps. An inconsistent row is counted and left unchanged, but it no longer pins every later invocation to the same first page. The ceiling is captured at the start of each sweep. Rows inserted later are excluded from that sweep, so a continuous stream of new expired rows cannot prevent it from reaching its end. When no candidates remain below the ceiling, the cursor wraps to the beginning and captures a fresh ceiling, so matches that became expired behind the cursor and rows inserted during the prior sweep are eventually reconsidered. If a process crashes after claiming a page, those candidates are revisited on a later wrap; the cursor is a progress hint, not a destructive claim or a state transition. Per-match advisory locks and state/expiry rechecks remain the authority for recovery.
+
+This bounds each invocation's candidate work and guarantees sweep progress against a finite high-water mark, preventing persistent early inconsistent rows or continuous new arrivals from pinning the scan. It does not guarantee immediate recovery of a row inserted/expired behind the current cursor; it is revisited in a subsequent sweep.
+
 ## Operations
 
 The existing maintenance command now includes expired match allocations and leases in both modes:
