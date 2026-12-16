@@ -35,3 +35,6 @@ The worker claim-request cleanup is performed in the same transaction as the new
 
 
 The runtime-role SQL and verifier are changed together so the deployed worker principal has exactly the additional DELETE capability required by compaction; no broader table privileges are added.
+
+
+CI container note: the PostgreSQL 19 service and backup/restore utility image are pulled from the public Amazon ECR mirror `public.ecr.aws/docker/library/postgres:19` to avoid depending on Docker Hub authentication/rate limits.
