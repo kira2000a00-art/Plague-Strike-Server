@@ -106,6 +106,12 @@ The registration outbox stores AES-256-GCM ciphertext for the heartbeat and proc
 - Optional tuning: `SERVER_PROCESS_BOOTSTRAP_PG_POOL_MAX`, `SERVER_PROCESS_BOOTSTRAP_POLL_INTERVAL_MS`, `SERVER_PROCESS_BOOTSTRAP_BATCH_SIZE`, `SERVER_PROCESS_BOOTSTRAP_LEASE_SECONDS`, `SERVER_PROCESS_BOOTSTRAP_TIMEOUT_MS`, `SERVER_PROCESS_BOOTSTRAP_MAX_ATTEMPTS`.
 - The worker decrypts credentials only in memory and passes them to the trusted adapter. The bootstrap table stores only operation references and non-secret receipts.
 
+### Matchmaking worker
+
+- Required: `DATABASE_URL`, `DATABASE_SSL`.
+- Optional: `DATABASE_SSL_CA` (only with `DATABASE_SSL=true`), `MATCHMAKING_PG_POOL_MAX`, `MATCHMAKING_HEARTBEAT_MAX_AGE_SECONDS`, `MATCHMAKING_POLL_INTERVAL_MS`, `MATCHMAKING_BATCH_SIZE`, `MATCHMAKING_LEASE_SECONDS`, `MATCHMAKING_MAX_ATTEMPTS`.
+- The worker has no provider credentials or cloud adapter. It forms only Mutation Wars 5v5 matches and uses the backend's existing atomic allocation store.
+
 ### Provider termination worker
 
 See `src/provider-operation-worker-config.ts` for its complete required and optional environment variables. It uses `DATABASE_URL`, `DATABASE_SSL`, the provider adapter module path and bounded worker tuning.
