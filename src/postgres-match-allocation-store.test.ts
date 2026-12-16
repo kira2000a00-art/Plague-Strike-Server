@@ -148,6 +148,11 @@ test(
           ...command,
           expiresAtSeconds: command.expiresAtSeconds + 1,
         }), { status: "allocation_conflict" });
+        await pool.query(
+          "UPDATE server_instances SET process_generation = 2 WHERE server_instance_id = $1::uuid",
+          [command.serverInstanceId],
+        );
+        assert.deepEqual(await store.createAllocation(command), { status: "allocation_conflict" });
         const count = await pool.query<{ count: string }>(
           "SELECT count(*)::text AS count FROM match_allocations WHERE allocation_request_id = $1",
           [command.allocationRequestId],
