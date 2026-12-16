@@ -55,6 +55,17 @@ test("HTTP registration adapter signs the exact request and validates recovered 
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
 });
 
+test("HTTP registration adapter accepts the same credentials when the server has already advanced to ready", async () => {
+  const api = createServerRegistrationHttpApi({
+    apiOrigin: "https://api.example.test", keyId, secret,
+    fetcher: async () => Response.json({
+      serverInstanceId: serverId, processGeneration: 1, status: "ready",
+      heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential,
+    }, { status: 200 }),
+  });
+  assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
+});
+
 test("HTTP registration adapter rejects credential mismatch and classifies conflict as permanent", async () => {
   const mismatch = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test", keyId, secret,
