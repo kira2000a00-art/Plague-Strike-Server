@@ -47,11 +47,17 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(stored.rows[0]?.process_generation, "1");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
 
-    const rotatedCredential = await registry.rotateAdmissionCredential(serverInstanceId);
+    const rotationCommand = {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "D".repeat(43),
+    };
+    const rotatedCredential = await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand);
     assert.notEqual(rotatedCredential, "not_found");
     assert.notEqual(rotatedCredential, "terminated");
     if (typeof rotatedCredential === "string") throw new Error("Expected a rotated process credential.");
     assert.equal(rotatedCredential.processGeneration, 2);
+    assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
+      "retry after a lost response must return the same credential without advancing generation");
     assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string }>(
       "SELECT admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
@@ -62,6 +68,10 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(rotatedStored.rows[0]?.process_generation, "2");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "E".repeat(43),
+    }), "generation_conflict", "a different retry candidate must not rotate a second time");
 
     const staleCredentialHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, provisioned.admissionCredential, {
       processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
@@ -96,6 +106,10 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1",
       [serverInstanceId],
     );
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 2,
+      admissionCredential: "pszproc_" + "F".repeat(43),
+    }), "busy", "an allocated server must not have its process credential rotated");
     const preserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 2, status: "ready", currentPlayers: 4,
     });
