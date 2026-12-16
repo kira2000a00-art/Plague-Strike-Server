@@ -9,7 +9,7 @@ export interface AuthenticatedSessionRequest {
 export interface SessionRateLimit {
   consume(input: {
     accountId: string;
-    action: "extend" | "rotate" | "revoke" | "admission";
+    action: "extend" | "rotate" | "revoke" | "admission" | "matchmaking";
     request: Request;
   }): Promise<boolean>;
 }
