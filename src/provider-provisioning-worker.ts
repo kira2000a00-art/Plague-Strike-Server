@@ -36,6 +36,12 @@ async function processOne(input: {
         psz_operation_id: operation.operationId,
       };
       await requireCurrentLease();
+      // Persist uncertainty before lookup/create: after a lost response, an absent lookup is not proof.
+      const marked = await provisioning.markResourceMayExist({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+      });
+      if (!marked) return "lease_lost";
       const lookup = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (lookup.status === "indeterminate") {
         throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
