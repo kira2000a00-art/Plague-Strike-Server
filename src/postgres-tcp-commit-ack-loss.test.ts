@@ -94,6 +94,10 @@ test("admission reservation recovers when TCP drops after PostgreSQL confirms CO
     max: 1,
     options: "-c search_path=" + schema,
   });
+  // The proxy intentionally resets this connection after COMMIT. node-postgres
+  // may surface the resulting idle-client socket error through the Pool emitter.
+  // Observe it so the expected fault-injection does not become an uncaught error.
+  proxiedPool.on("error", () => {});
 
   try {
     for (const name of [
