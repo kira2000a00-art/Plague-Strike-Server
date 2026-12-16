@@ -50,6 +50,7 @@ export class PostgresCapacityPlanner {
   async planOne(): Promise<CapacityPlanResult> {
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -151,10 +152,16 @@ export class PostgresCapacityPlanner {
       return { status: "provisioning_intent_created", operationId, demandMatches, readyServers,
         warmingServers, inFlightIntents, fleetServers: fleetServers + 1 };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
