@@ -54,6 +54,8 @@ export class PostgresServerProcessBootstrapStore {
       "WHERE provisioning.status = 'completed' AND registration.status = 'completed' " +
       "AND provisioning.server_instance_id IS NOT NULL AND provisioning.provider_server_id IS NOT NULL " +
       "AND server.status = 'provisioning' AND server.process_generation >= 1 " +
+      "AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS existing " +
+      "WHERE existing.provisioning_operation_id = provisioning.operation_id) " +
       "ORDER BY provisioning.completed_at LIMIT $1 " +
       "ON CONFLICT (provisioning_operation_id) DO NOTHING",
       [limit],
