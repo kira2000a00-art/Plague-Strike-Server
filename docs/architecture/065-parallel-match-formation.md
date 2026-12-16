@@ -13,3 +13,7 @@ Migration 045 adds a partial covering index for the fixed Mutation Wars formatio
 ## Validation boundary
 
 The PostgreSQL integration test holds the first worker's selected ten ticket rows open while a second worker forms another match. Both transactions must succeed with disjoint ticket sets. This verifies concurrency correctness for this two-worker interleaving; it is not a throughput benchmark or evidence of 100k concurrent-user capacity.
+
+## Remaining serialization boundary
+
+The optional capacity planner is intentionally unchanged. When enabled, the matchmaking worker currently invokes planOne() once per batch, and the planner takes a global advisory transaction lock to enforce fleet-wide provisioning caps across regions. That lock is a separate, deliberate quota invariant and must not be removed without an atomic global quota-reservation design. CAPACITY_PLANNER_ENABLED defaults to false. Before enabling it at scale, move planning to a separately throttled worker or add a measured scheduling interval.
