@@ -260,6 +260,12 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       // after its leases have already been re-fenced by a newer request.
       for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
+      // Wall-clock values are deliberately misleading: retention must follow
+      // insertion order, not timestamps or UUID sort order.
+      await pool.query(
+        "UPDATE matchmaking_match_claim_requests SET created_at = TIMESTAMPTZ '2099-01-01 00:00:00+00' WHERE worker_id = $1::uuid",
+        [workerA],
+      );
       const boundedRequestId = randomUUID();
       const boundedClaim = await matches.claimPendingMatches({
         workerId: workerA, claimRequestId: boundedRequestId, limit: 1, leaseSeconds: 30,
