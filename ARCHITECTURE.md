@@ -45,9 +45,9 @@ Player matchmaking ticket routes (session-authenticated):
 - `GET /v1/matchmaking/tickets/current` — inspect the authenticated account's current ticket.
 - `POST /v1/matchmaking/tickets/current/cancel` — cancel a ticket only while it is waiting.
 
-The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts.
+The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts. The matchmaking ticket contract is specified in `docs/architecture/045-matchmaking-ticket-intake.md`.
 
-## Persistent PostgreSQL tables (Dedicated Server subsystem)
+## Persistent PostgreSQL tables
 
 | Table | Purpose | Migration |
 |---|---|---|
