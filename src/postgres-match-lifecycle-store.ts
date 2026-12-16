@@ -142,7 +142,7 @@ export class PostgresMatchLifecycleStore {
           "COUNT(player.account_id)::int AS roster_allocation_count, MIN(allocation.expires_at) AS lease_expires_at " +
           "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
           "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
-          "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+          "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $2 " +
           "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
           "AND allocation.expires_at > clock_timestamp()",
           [command.matchId, serverInstanceId, command.processGeneration],
@@ -192,7 +192,7 @@ export class PostgresMatchLifecycleStore {
         "SELECT COUNT(*)::int AS allocation_count, COUNT(player.account_id)::int AS roster_allocation_count " +
         "FROM match_allocations AS allocation LEFT JOIN matchmaking_match_players AS player " +
         "ON player.match_id = $1::uuid AND player.account_id = allocation.account_id " +
-        "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+        "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $2 " +
         "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
         "AND allocation.expires_at > clock_timestamp()",
         [command.matchId, serverInstanceId, command.processGeneration],
@@ -207,7 +207,7 @@ export class PostgresMatchLifecycleStore {
       const extended = await client.query<{ lease_expires_at: Date }>(
         "WITH lease AS (SELECT clock_timestamp() + interval '120 seconds' AS expires_at) " +
         "UPDATE match_allocations AS allocation SET expires_at = lease.expires_at FROM lease " +
-        "WHERE allocation.match_id = $1 AND allocation.server_instance_id = $2 " +
+        "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $2 " +
         "AND allocation.server_process_generation = $3 AND allocation.status = 'allocated' " +
         "AND allocation.expires_at > clock_timestamp() " +
         "RETURNING allocation.expires_at AS lease_expires_at",
