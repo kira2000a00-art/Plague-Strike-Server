@@ -101,3 +101,80 @@ jobs:
               psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
               echo "Backup archive restored and verified in disposable database."
             '
+
+  upgrade-16-to-19:
+    name: Verify PostgreSQL 16 to 19 backup migration
+    runs-on: ubuntu-latest
+    services:
+      postgres16:
+        image: postgres:16
+        env:
+          POSTGRES_USER: psz_test
+          POSTGRES_PASSWORD: psz_test_password
+          POSTGRES_DB: psz_source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U psz_test -d psz_source"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres19:
+        image: postgres:19
+        env:
+          POSTGRES_USER: psz_test
+          POSTGRES_PASSWORD: psz_test_password
+          POSTGRES_DB: psz_restore
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U psz_test -d psz_restore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SOURCE_DATABASE_URL: postgres://psz_test:psz_test_password@localhost:5432/psz_source
+      RESTORE_DATABASE_URL: postgres://psz_test:psz_test_password@localhost:5433/psz_restore
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Apply the complete schema to PostgreSQL 16
+        env:
+          DATABASE_URL: ${{ env.SOURCE_DATABASE_URL }}
+          DATABASE_SSL: "false"
+        run: npm run migrate -- up
+
+      - name: Dump PostgreSQL 16 with PostgreSQL 19 tools and restore into PostgreSQL 19
+        env:
+          BACKUP_DIR: ${{ runner.temp }}/psz-cross-major-backup
+          EXPECTED_MIGRATIONS: ${{ hashFiles('migrations/*.sql') != '' && '25' || '0' }}
+        run: |
+          mkdir -p "$BACKUP_DIR"
+          docker run --rm --network host \
+            -e SOURCE_DATABASE_URL="$SOURCE_DATABASE_URL" \
+            -e RESTORE_DATABASE_URL="$RESTORE_DATABASE_URL" \
+            -e BACKUP_DIR=/backup \
+            -e EXPECTED_MIGRATIONS="$EXPECTED_MIGRATIONS" \
+            -v "$BACKUP_DIR:/backup" \
+            postgres:19 bash -euo pipefail -c '
+              pg_dump --version
+              pg_restore --version
+              pg_dump --format=custom --no-owner --no-privileges --file="$BACKUP_DIR/from-postgresql-16.dump" "$SOURCE_DATABASE_URL"
+              pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+                --dbname="$RESTORE_DATABASE_URL" "$BACKUP_DIR/from-postgresql-16.dump"
+              restored_migrations="$(psql "$RESTORE_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
+                --command="SELECT count(*) FROM public.schema_migrations")"
+              test "$restored_migrations" = "$EXPECTED_MIGRATIONS"
+              psql "$RESTORE_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
+              echo "PostgreSQL 16 database dumped with PostgreSQL 19 tools and restored into PostgreSQL 19."
+            '
