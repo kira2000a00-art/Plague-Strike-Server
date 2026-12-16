@@ -281,6 +281,7 @@ export class PostgresProviderProvisioningStore {
     }
 
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const current = await client.query<{
@@ -333,10 +334,14 @@ export class PostgresProviderProvisioningStore {
       await client.query("COMMIT");
       return outcome;
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client.query("ROLLBACK").catch(rollbackError => {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("PostgreSQL transaction rollback failed.");
+      });
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
