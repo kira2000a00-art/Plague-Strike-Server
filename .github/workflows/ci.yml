@@ -92,6 +92,10 @@ jobs:
             exit "$verify_status"
           fi
           sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
+          if ! getent passwd psz-worker >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-worker
+          fi
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/provider-worker.env
           for worker in server-registration-worker server-process-bootstrap-worker matchmaking-worker; do
             case "$worker" in
               server-registration-worker) user=psz-server-registration-worker ;;
