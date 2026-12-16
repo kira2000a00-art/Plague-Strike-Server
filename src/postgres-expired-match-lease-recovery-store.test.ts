@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresExpiredMatchLeaseRecoveryStore } from "./postgres-expired-match-lease-recovery-store.js";
+import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -296,6 +297,115 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "AND account_id LIKE 'prestart-account-%' GROUP BY status",
     );
     assert.deepEqual(prestartTickets.rows, [{ status: "expired", count: 10 }]);
+
+    // Compete two maintenance invocations with a late server completion for
+    // the same expired match. The per-match advisory lock must serialize all
+    // three writers; expiry must win over a completion that arrives too late.
+    const concurrentServerId = randomUUID();
+    const concurrentMatchId = randomUUID();
+    const concurrentHeartbeatToken = "pszsrv_" + "G".repeat(43);
+    const concurrentProcessCredential = "pszproc_" + "H".repeat(43);
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7780, 10, 7, 'in_match', 8, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [concurrentServerId, "provider-" + concurrentServerId,
+        hash(concurrentHeartbeatToken), hash(concurrentProcessCredential)],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
+      "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'in_progress', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
+      "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
+      [concurrentMatchId, concurrentServerId],
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const accountId = "concurrent-account-" + index;
+      const ticketId = randomUUID();
+      const allocationId = "concurrent-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "concurrent-request-" + index, concurrentMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [concurrentMatchId, ticketId, accountId, allocationId,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        [allocationId, accountId, concurrentMatchId, concurrentServerId],
+      );
+    }
+
+    const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
+    const [recoveryA, recoveryB, lateCompletion] = await Promise.all([
+      recovery.recoverExpired(10),
+      recovery.recoverExpired(10),
+      lifecycle.recordLifecycleEvent(concurrentHeartbeatToken, concurrentProcessCredential, {
+        matchId: concurrentMatchId,
+        event: "completed",
+        outcome: "team_0_win",
+        processGeneration: 1,
+        sequence: 2,
+      }),
+    ]);
+    assert.equal(recoveryA.recovered + recoveryB.recovered, 1,
+      "exactly one concurrent recovery invocation must perform the transition");
+    assert.equal(recoveryA.examined + recoveryB.examined >= 1, true);
+    assert.equal(recoveryA.examined + recoveryB.examined <= 2, true);
+    assert.equal(recoveryA.skipped + recoveryB.skipped +
+      recoveryA.recovered + recoveryB.recovered,
+    recoveryA.examined + recoveryB.examined,
+    "every selected candidate must be either recovered or skipped");
+    assert.equal(recoveryA.inconsistent + recoveryB.inconsistent, 0);
+    assert.ok(
+      lateCompletion.status === "match_conflict" || lateCompletion.status === "server_not_ready",
+      "a late completion must not manufacture a result after the lease expires",
+    );
+
+    const concurrentMatch = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [concurrentMatchId],
+    );
+    assert.deepEqual(concurrentMatch.rows[0], {
+      status: "failed",
+      last_error_code: "match_lease_expired",
+    });
+    const concurrentAllocations = await pool.query<{ status: string; count: number }>(
+      "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
+      "WHERE match_id = $1::text GROUP BY status",
+      [concurrentMatchId],
+    );
+    assert.deepEqual(concurrentAllocations.rows, [{ status: "expired", count: 10 }]);
+    const concurrentTickets = await pool.query<{ status: string; match_id: string | null; count: number }>(
+      "SELECT status, match_id, COUNT(*)::int AS count FROM matchmaking_tickets " +
+      "WHERE ticket_id IN (SELECT ticket_id FROM matchmaking_match_players WHERE match_id = $1::uuid) " +
+      "GROUP BY status, match_id",
+      [concurrentMatchId],
+    );
+    assert.deepEqual(concurrentTickets.rows, [{ status: "expired", match_id: null, count: 10 }]);
+    const concurrentServer = await pool.query<{ status: string; current_players: number }>(
+      "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
+      [concurrentServerId],
+    );
+    assert.deepEqual(concurrentServer.rows[0], { status: "offline", current_players: 7 });
+    const concurrentResults = await pool.query(
+      "SELECT 1 FROM matchmaking_match_results WHERE match_id = $1::uuid",
+      [concurrentMatchId],
+    );
+    assert.equal(concurrentResults.rowCount, 0, "expired match recovery must not persist a fabricated outcome");
 
 
   } finally {
