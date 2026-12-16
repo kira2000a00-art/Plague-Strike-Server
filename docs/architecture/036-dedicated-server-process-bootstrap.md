@@ -9,7 +9,7 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 ## Required ordering
 
 1. A provisioning operation and its registration outbox entry must both be completed.
-2. The bootstrap worker creates one durable initial-start operation for the provisioning operation, referencing the registration request, server instance, provider resource and currently enrolled process generation. Process credential rotation/restart after this initial bootstrap is a separate workflow.
+2. The bootstrap worker creates one durable initial-start operation for the provisioning operation, referencing the registration request, server instance, provider resource and currently enrolled process generation. It may do so while the registered server is `provisioning` or `offline`: if the stale-server sweep marks a never-started instance offline after the startup timeout, initial bootstrap must still recover it. Process credential rotation/restart after this initial bootstrap is a separate workflow.
 3. The worker decrypts heartbeat and process-admission credentials only in trusted process memory, using the existing dedicated registration encryption key. It retrieves them only for the exact completed registration and matching server/process generation.
 4. The provider adapter delivers both credentials to the target instance's protected secret store using an idempotency key derived from the bootstrap operation and generation. It returns only a non-secret receipt identifier.
 5. Only after secret delivery is durably acknowledged does the worker request process start, again with a stable idempotency key.
@@ -27,6 +27,8 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 ## Durable recovery
 
 Migration 027 stores operation identity, references, process generation, non-secret delivery/start receipts, phase, retry state and lease ownership. There is one initial bootstrap record per provisioning operation; later credential rotation and process restart require a separate generation-aware secret-delivery workflow. It never stores plaintext credentials.
+
+For provider-managed provisioning operations, credential rotation is fenced until the initial bootstrap operation reaches `ready`. This prevents the generation-1 credential encrypted in the registration outbox from being revoked before the bootstrap worker delivers it. The bootstrap material reader also compares the decrypted admission credential digest with the registry's currently active digest and fails closed instead of delivering a stale credential. After initial bootstrap, the orchestrator must retain each rotation candidate durably and use a generation-aware provider secret-delivery/restart workflow; the initial bootstrap operation is not reused for later generations.
 
 - `pending`: deliver credentials.
 - `secrets_delivered`: request process start.

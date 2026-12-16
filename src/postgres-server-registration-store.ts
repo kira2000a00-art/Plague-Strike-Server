@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
 import type { ReservationTokenProtector } from "./reservation-token-protector.js";
@@ -262,11 +262,12 @@ export class PostgresServerRegistrationStore {
       provider_server_id: string;
       server_instance_id: string;
       process_generation: string;
+      admission_credential_hash: string | null;
       heartbeat_token_ciphertext: string;
       admission_credential_ciphertext: string;
     }>(
       "SELECT registration.provider_server_id, server.server_instance_id, server.process_generation, " +
-      "registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
+      "server.admission_credential_hash, registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
       "FROM server_registration_outbox AS registration " +
       "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
       "WHERE registration.registration_request_id = $1::uuid " +
@@ -277,16 +278,23 @@ export class PostgresServerRegistrationStore {
     );
     const row = result.rows[0];
     if (!row) return null;
+    const heartbeatToken = await this.protector.open(
+      row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
+    );
+    const admissionCredential = await this.protector.open(
+      row.admission_credential_ciphertext, `server-registration:${input.registrationRequestId}:admission`,
+    );
+    // The encrypted outbox is the initial generation-1 payload. Never deliver
+    // it if the registry now expects a different credential digest.
+    if (!row.admission_credential_hash || createHash("sha256").update(admissionCredential, "utf8").digest("hex") !== row.admission_credential_hash) {
+      return null;
+    }
     return {
       providerServerId: row.provider_server_id,
       serverInstanceId: row.server_instance_id,
       processGeneration: Number(row.process_generation),
-      heartbeatToken: await this.protector.open(
-        row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
-      ),
-      admissionCredential: await this.protector.open(
-        row.admission_credential_ciphertext, `server-registration:${input.registrationRequestId}:admission`,
-      ),
+      heartbeatToken,
+      admissionCredential,
     };
   }
 

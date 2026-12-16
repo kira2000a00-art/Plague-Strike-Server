@@ -285,6 +285,21 @@ export class PostgresDedicatedServerRegistry {
         await client.query("COMMIT");
         return "generation_conflict";
       }
+      // Initial bootstrap can deliver only the generation-1 credential encrypted
+      // in the registration outbox. Rotating before bootstrap completes would
+      // revoke that credential while leaving the bootstrap payload unchanged.
+      const bootstrap = await client.query<{ managed: boolean; ready: boolean }>(
+        "SELECT " +
+        "EXISTS (SELECT 1 FROM provider_provisioning_operations WHERE server_instance_id = $1::uuid) AS managed, " +
+        "EXISTS (SELECT 1 FROM server_process_bootstrap_operations " +
+        "WHERE server_instance_id = $1::uuid AND process_generation = 1 AND status = 'ready') AS ready",
+        [serverInstanceId],
+      );
+      if (bootstrap.rows[0]?.managed === true && bootstrap.rows[0]?.ready !== true) {
+        await client.query("COMMIT");
+        return "busy";
+      }
+
       if ((server.status !== "provisioning" && server.status !== "offline") ||
           server.current_players !== 0) {
         await client.query("COMMIT");
