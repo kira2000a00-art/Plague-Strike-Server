@@ -14,7 +14,7 @@ const databaseUrl = process.env.DATABASE_URL;
 
 async function migrate(pool: Pool): Promise<void> {
   const names = (await readdir(new URL("../migrations/", import.meta.url)))
-    .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
+    .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
   const migrations = await Promise.all(names.map(async name => ({
     version: name.slice(0, name.indexOf("_")),
     name,
@@ -39,7 +39,6 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   const registry = new PostgresDedicatedServerRegistry(pool);
   const bootstrap = new PostgresServerProcessBootstrapStore(pool);
   const provider = new FakeDedicatedServerProcessBootstrapProvider();
-  const registrationRequestId = randomUUID();
   const providerServerId = "bootstrap-test-" + randomUUID();
   const provisioningOperationId = randomUUID();
   const idempotencyKey = randomUUID();
