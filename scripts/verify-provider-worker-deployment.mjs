@@ -170,7 +170,7 @@ for (const [expression, message] of [
   [/^Group=psz-provisioning-worker$/m, "provisioning worker must use its dedicated group"],
   [/^WorkingDirectory=\/opt\/plague-strike\/current$/m, "unexpected provisioning release directory"],
   [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\.env$/m, "unexpected provisioning environment file"],
-  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-provisioning-worker-main\\.js$/m, "unexpected provisioning worker entry point"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-provisioning-worker-main\.js$/m, "unexpected provisioning worker entry point"],
   [/^Restart=on-failure$/m, "provisioning worker must restart after failure"],
   [/^TimeoutStopSec=360s$/m, "provisioning worker shutdown ceiling must remain explicit"],
   [/^KillSignal=SIGTERM$/m, "provisioning worker must receive SIGTERM"],
