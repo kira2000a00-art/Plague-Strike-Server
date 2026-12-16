@@ -4,7 +4,7 @@
 
 This is the provider-neutral contract for creating official Dedicated Server resources. It closes the crash window between an external provider accepting a create request and the backend recording the returned provider resource ID.
 
-This stage does not select a vendor, call a real cloud API, provision a VM, deploy a worker, create paid resources, or configure billing. A deterministic fake provider is used for automated tests. A concrete provider adapter is not production-approved until it proves the idempotency and lookup contract below against that provider's API.
+This branch implements the provider-neutral PostgreSQL intent store, leased worker, adapter contract, deterministic fake provider and handoff to the existing registration outbox. It does not select a vendor, call a real cloud API, provision a VM, create paid resources or configure billing. A concrete provider adapter is not included and is not production-approved until it proves the idempotency and lookup contract below against that provider's API.
 
 Credential delivery into a Dedicated Server process and actual process startup are separate follow-up stages.
 
@@ -42,7 +42,7 @@ The provisioning table is independent from:
 - provider_operations (termination lifecycle);
 - server_registration_outbox (backend registration after a provider resource exists).
 
-Suggested lifecycle:
+Implemented lifecycle in migration 026 (`provider_provisioning_operations`):
 - pending: intent persisted, ready for reconciliation/create;
 - processing: held by a worker lease;
 - resource_created: provider resource ID and validated metadata persisted;
@@ -51,7 +51,7 @@ Suggested lifecycle:
 - dead_letter: bounded retries exhausted or a permanent conflict requires operator review;
 - cancelled: intent cancelled before a resource exists.
 
-Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock expiry. Acknowledge/fail operations require the current lease token and unexpired lease. Expired work is reclaimable. The operation UUID never changes across retries or operator requeue.
+Every claim uses FOR UPDATE SKIP LOCKED, a random lease token and database-clock expiry. The phase (`pending`, `resource_created`, `registration_pending`) is preserved separately from lease ownership so a reclaimed operation resumes at the correct boundary. Acknowledge/fail operations require the current lease token and unexpired lease. Expired work is reclaimable. The operation UUID never changes across retries or operator requeue. A unique caller-supplied idempotency UUID prevents duplicate intents; reusing it with a different immutable specification returns conflict.
 
 ## Crash recovery matrix
 
@@ -91,11 +91,13 @@ A fake provider must support deterministic fault injection at every external bou
 - retry backoff, dead-letter, explicit operator requeue;
 - bounded logs and error codes contain no raw provider response or secrets.
 
-CI uses disposable PostgreSQL 19 and a fake adapter. Passing CI does not certify a real provider adapter.
+The repository test suite uses disposable PostgreSQL 19 and `FakeDedicatedServerProvisioningProvider`. The fake supports a lost-create-response fault and ambiguous lookup simulation. Passing CI does not certify a real provider adapter.
 
 ## Security and operational boundaries
 
 - Provider credentials belong in a secret manager only when a provider is selected; they must never be committed or stored in the provisioning table.
+- The worker loads only an explicitly configured absolute path to trusted adapter code (`PROVIDER_WORKER_ADAPTER_MODULE`). It does not accept adapter code or executable configuration from clients.
+- The worker uses the dedicated `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` to enqueue registration credentials; it does not send those credentials to the provider or VM.
 - This stage does not deliver heartbeat or process admission credentials to a VM.
 - No shell commands, arbitrary startup scripts, public SSH ingress, or provider user-data secrets are accepted from clients.
 - Resource type, image/build, region, ports and capacity are server-side allowlisted configuration.
@@ -104,7 +106,7 @@ CI uses disposable PostgreSQL 19 and a fake adapter. Passing CI does not certify
 
 ## Production readiness gate
 
-A concrete adapter is not production-ready until:
+The fake adapter and PostgreSQL orchestration are implemented; no concrete provider adapter is included. A concrete adapter is not production-ready until:
 1. Provider documentation confirms idempotency or authoritative metadata lookup semantics.
 2. A disposable non-production provider account is explicitly authorized.
 3. Integration tests create, lose responses, rediscover, validate and clean up a resource without duplication.
