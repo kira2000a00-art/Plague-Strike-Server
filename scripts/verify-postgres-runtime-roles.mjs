@@ -12,7 +12,7 @@ import { PostgresAccountLinkRateLimiter } from "../dist/postgres-account-link-ra
 import { PostgresProviderWorkerRegistry } from "../dist/postgres-provider-worker-registry.js";
 import { PostgresProviderProvisioningStore } from "../dist/postgres-provider-provisioning-store.js";
 import { PostgresServerRegistrationStore } from "../dist/postgres-server-registration-store.js";
-import { DedicatedServerRegistry } from "../dist/dedicated-server-registry.js";
+import { PostgresDedicatedServerRegistry } from "../dist/dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "../dist/postgres-server-process-bootstrap-store.js";
 import {
   inspectMaintenance,
@@ -527,7 +527,7 @@ async function main() {
         });
         if (claimed.length !== 1) fail("Server-registration role could not claim and decrypt its registration request.");
 
-        const registry = new DedicatedServerRegistry(pool);
+        const registry = new PostgresDedicatedServerRegistry(pool);
         const provisioned = await registry.provision(claimed[0]);
         if (provisioned === "registration_conflict") fail("Server-registration role could not create its server instance.");
         serverInstanceId = provisioned.serverInstanceId;
@@ -591,7 +591,7 @@ async function main() {
 
         const apiPool = createRolePool("psz_ci_api");
         try {
-          const heartbeat = await new DedicatedServerRegistry(apiPool).heartbeat(
+          const heartbeat = await new PostgresDedicatedServerRegistry(apiPool).heartbeat(
             heartbeatToken,
             admissionCredential,
             {
