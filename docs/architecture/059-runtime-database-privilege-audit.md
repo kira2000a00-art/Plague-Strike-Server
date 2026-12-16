@@ -155,3 +155,9 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 - Keep the migration connection separate from every runtime connection.
 
 No production database, role, password, deployment, or live permission change was performed by this audit.
+
+## CI privilege-validation gap
+
+The current CI PostgreSQL service is initialized with `POSTGRES_USER=psz_test`, and the test process receives that same account in `DATABASE_URL`. The official PostgreSQL container initialization creates that configured bootstrap account as a superuser. Consequently, the current PostgreSQL integration suite validates SQL behavior and migrations, but it does not validate runtime least privilege: DML and DDL that should be denied to a worker role can still succeed under the test account.
+
+A follow-up CI change must keep a separate bootstrap/admin connection for disposable-database setup, create temporary login roles for each runtime identity, apply the checked-in role grants, and run privilege probes using actual connections authenticated as those logins. Do not replace the existing migration/integration test connection wholesale with one restricted role; the test suite spans several runtime domains and migration setup.
