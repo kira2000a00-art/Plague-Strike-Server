@@ -96,7 +96,7 @@ const roles = [
       server_registration_outbox: ["SELECT", "UPDATE"],
       server_instances: ["SELECT", "INSERT", "UPDATE"],
       provider_provisioning_operations: ["SELECT"],
-      provider_worker_instances: ["INSERT", "UPDATE"],
+      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
   {
