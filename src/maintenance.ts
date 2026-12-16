@@ -1,5 +1,12 @@
 import { Pool } from "pg";
-import { inspectDedicatedServerMaintenance, inspectMaintenance, runDedicatedServerMaintenance, runMaintenance } from "./postgres-maintenance.js";
+import {
+  inspectDedicatedServerMaintenance,
+  inspectExpiredMatchLeaseRecovery,
+  inspectMaintenance,
+  runDedicatedServerMaintenance,
+  runExpiredMatchLeaseRecovery,
+  runMaintenance,
+} from "./postgres-maintenance.js";
 
 async function main(): Promise<void> {
   const mode = process.argv[2];
@@ -41,18 +48,25 @@ async function main(): Promise<void> {
   try {
     const plan = await inspectMaintenance(pool);
     const serverPlan = await inspectDedicatedServerMaintenance(pool, heartbeatAge, provisioningTimeout);
+    const expiredMatches = await inspectExpiredMatchLeaseRecovery(pool, 1000);
     process.stdout.write("Maintenance retention plan (database clock):\n");
     for (const item of plan) {
       process.stdout.write(`- ${item.key}: ${item.eligibleRows} eligible; ${item.retention}. ${item.description}.\n`);
     }
     process.stdout.write(`- dedicated_servers: ${serverPlan.eligibleServers} stale; heartbeat timeout ${serverPlan.staleAfterSeconds}s; provisioning timeout ${serverPlan.provisioningTimeoutSeconds}s; rows will be marked offline, not deleted.\n`);
+    process.stdout.write(`- expired_matches: ${expiredMatches} eligible (pre-start allocation windows or in-progress leases); matches will fail closed, allocations and pending grants will be invalidated, and affected servers will be marked offline.\n`);
     if (mode === "--dry-run") {
       process.stdout.write("Dry run only: no rows were changed.\n");
       return;
     }
     const results = await runMaintenance(pool);
     const serverResult = await runDedicatedServerMaintenance(pool, { staleAfterSeconds: heartbeatAge, provisioningTimeoutSeconds: provisioningTimeout, limit: 1000 });
+    const matchRecovery = await runExpiredMatchLeaseRecovery(pool, 100);
     process.stdout.write(`- dedicated_servers: marked offline ${serverResult.markedOffline} stale instance(s).\n`);
+    process.stdout.write(`- expired_matches: examined ${matchRecovery.examined}, recovered ${matchRecovery.recovered}, skipped ${matchRecovery.skipped}, inconsistent ${matchRecovery.inconsistent}.\n`);
+    if (matchRecovery.inconsistent > 0) {
+      process.stderr.write("Warning: one or more expired matches have inconsistent server, generation, roster or allocation state and were left unchanged for operator review.\n");
+    }
     process.stdout.write("Applied bounded cleanup batches:\n");
     for (const item of results) {
       process.stdout.write(`- ${item.key}: deleted ${item.deletedRows} row(s) in ${item.batches} batch(es).\n`);

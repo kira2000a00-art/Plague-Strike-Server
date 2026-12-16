@@ -62,8 +62,8 @@ export class PostgresMatchLifecycleStore {
       await client.query("BEGIN");
       transactionOpen = true;
 
-      // Resolve the server identity without taking a row lock, then use the
-      // same match-before-server lock order as the match allocator.
+      // Resolve the server identity without taking a row lock, then acquire the
+      // per-match advisory lock, server row, and match row in that order.
       const identity = await client.query<{ server_instance_id: string }>(
         "SELECT server_instance_id FROM server_instances " +
         "WHERE heartbeat_token_hash = $1 AND admission_credential_hash = $2 " +

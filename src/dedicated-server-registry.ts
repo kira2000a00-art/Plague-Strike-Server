@@ -223,8 +223,9 @@ export class PostgresDedicatedServerRegistry {
    * retry with the same candidate and expected generation returns the same
    * result without incrementing again; a different candidate conflicts.
    *
-   * The server must be provisioning or offline, report zero players, and
-   * have no unexpired allocations or reservations.
+   * The server must be provisioning or offline, report zero players, have
+   * no unexpired allocations or reservations, and have no unresolved allocated or in-progress
+   * match. An expired lease must be reconciled before this process can be reused.
    */
   async rotateAdmissionCredential(
     serverInstanceId: string,
@@ -290,16 +291,23 @@ export class PostgresDedicatedServerRegistry {
         return "busy";
       }
 
-      const usage = await client.query<{ active_allocations: number; active_reservations: number }>(
+      const usage = await client.query<{
+        active_allocations: number;
+        active_reservations: number;
+        unresolved_matches: number;
+      }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
         "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
-        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations",
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
+        "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
+        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
         [serverInstanceId],
       );
       const counts = usage.rows[0];
-      if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0) {
+      if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0 ||
+          counts.unresolved_matches !== 0) {
         await client.query("COMMIT");
         return "busy";
       }
@@ -388,10 +396,25 @@ export class PostgresDedicatedServerRegistry {
           ? server.status
           : heartbeat.status;
 
+      // An expired allocated or in-progress match remains unresolved until the recovery
+      // transaction fails it. Do not let a late/restarted process heartbeat
+      // make this instance reusable while its old match still owns the server.
+      let hasUnresolvedMatch = false;
+      if (heartbeat.status === "ready") {
+        const unresolved = await client.query<{ active_match: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM matchmaking_matches " +
+          "WHERE server_instance_id = $1::uuid AND status IN ('allocated', 'in_progress')) AS active_match",
+          [server.server_instance_id],
+        );
+        hasUnresolvedMatch = unresolved.rows[0]?.active_match === true;
+        if (hasUnresolvedMatch && !allocatorOwned) nextStatus = "offline";
+      }
+
       // An allocator-owned server becomes reusable only after a fresh heartbeat
-      // confirms zero connected players and no live allocation remains.
+      // confirms zero connected players, no live allocation/reservation, and
+      // no unresolved allocated or in-progress match.
       if ((server.status === "allocated" || server.status === "in_match") &&
-          heartbeat.status === "ready" && heartbeat.currentPlayers === 0) {
+          heartbeat.status === "ready" && heartbeat.currentPlayers === 0 && !hasUnresolvedMatch) {
         const active = await client.query<{ allocations: number; reservations: number }>(
           "SELECT " +
           "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
@@ -488,17 +511,19 @@ export class PostgresDedicatedServerRegistry {
         "WHERE server_instance_id = $1 AND status = 'reserved' AND expires_at <= clock_timestamp()",
         [serverInstanceId],
       );
-      const usage = await client.query<{ active_allocations: number; active_reservations: number }>(
+      const usage = await client.query<{ active_allocations: number; active_reservations: number; unresolved_matches: number }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
         "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
-        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations",
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
+        "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
+        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
         [serverInstanceId],
       );
       const counts = usage.rows[0];
       if (server.current_players !== 0 || !counts ||
-          counts.active_allocations !== 0 || counts.active_reservations !== 0) {
+          counts.active_allocations !== 0 || counts.active_reservations !== 0 || counts.unresolved_matches !== 0) {
         await client.query("COMMIT");
         return "still_in_use";
       }

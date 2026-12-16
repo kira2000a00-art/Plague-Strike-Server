@@ -48,7 +48,7 @@ test(
       await pool.query(processGenerationMigration);
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 12 }, () => randomUUID());
+      const serverIds = Array.from({ length: 13 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(
         serverInstanceId: string,
@@ -71,6 +71,11 @@ test(
       await Promise.all(serverIds.slice(0, 10).map(id => seedServer(id)));
       await seedServer(serverIds[10]!, "ready", 0, "batch-build", 8);
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 4);
+      await seedServer(serverIds[12]!, "ready", 0, "guard-build", 4);
+      await pool.query(
+        "CREATE TABLE matchmaking_matches (" +
+        "match_id UUID PRIMARY KEY, server_instance_id UUID, status TEXT NOT NULL)",
+      );
 
       await t.test("creates and resolves a trusted allocation", async () => {
         const command = {
@@ -318,6 +323,30 @@ test(
           serverProcessGeneration: 1,
           expiresAtSeconds: now - 10,
         }), { status: "allocation_conflict" });
+      });
+
+      await t.test("refuses allocation on a server still referenced by an allocated or in-progress match", async () => {
+        await pool.query(
+          "INSERT INTO matchmaking_matches (match_id, server_instance_id, status) VALUES " +
+          "($1::uuid, $2::uuid, 'allocated'), ($3::uuid, $4::uuid, 'in_progress')",
+          [randomUUID(), serverIds[9], randomUUID(), serverIds[12]],
+        );
+        assert.deepEqual(await store.createAllocation({
+          allocationRequestId: "allocation-unresolved-match",
+          accountId: "psz-account-unresolved",
+          matchId: "match-unresolved",
+          serverInstanceId: serverIds[9]!,
+          serverProcessGeneration: 1,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: "guarded-batch-match",
+          region: "europe",
+          buildId: "guard-build",
+          accountIds: ["guard-account"],
+          allocationRequestIds: ["guard-request"],
+          expiresAtSeconds: now + 120,
+        }), { status: "no_server_capacity" });
       });
 
       await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {

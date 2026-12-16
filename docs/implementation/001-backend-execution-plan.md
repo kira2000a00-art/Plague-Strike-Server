@@ -30,12 +30,13 @@
 - [x] Implement a reusable Dedicated Server lifecycle agent with authenticated heartbeat, match start/renew/completion calls, serialized lifecycle sequences and a control-plane watchdog (backend library; CI-verified).
 - [ ] Connect the agent to the real Linux UE 5.8 Dedicated Server process and test expiry/watchdog behavior.
 - [x] Persist a bounded server-authenticated match outcome; cancel unredeemed grants and atomically release all ten allocations. Reuse requires a subsequent fresh zero-player heartbeat and no active reservations.
-- [ ] Implement disconnect/reconnect and recovery semantics.
+- [x] Reconcile expired rolling match leases fail-closed through bounded maintenance: expire allocations/tickets, invalidate pending grants, and mark the server offline without inventing a match result (backend CI-verified; external scheduling and live-process validation remain outstanding).
+- [ ] Implement disconnect/reconnect semantics and provider-confirmed process restart/credential rotation.
 - [ ] Return a trusted public server address/travel payload and integrate UE travel.
 - Keep provider-specific hosting behind an adapter; no provider is selected yet.
 
 ### 3. Add operational essentials
-- Scheduled cleanup and reconciliation workers for expired sessions, reservations, rate limits and stale server records.
+- Scheduled cleanup and reconciliation workers for expired sessions, reservations, rate limits, stale server records and expired match leases. The maintenance command remains externally scheduled; this repository does not configure a scheduler.
 - Structured logs, health/readiness, metrics, alerts, backup/restore runbook and spend limits.
 - Deploy only after secrets, database, TLS, migrations, monitoring and recovery have been tested.
 

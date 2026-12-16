@@ -59,6 +59,7 @@ A repeated exact completion is acknowledged only if the stored outcome matches a
 
 - The result currently stores the match outcome only. Round scores, per-player statistics, ranking/MMR changes, rewards and anti-cheat adjudication are not defined by this contract.
 - The Dedicated Server lifecycle route is backend code only; it is not yet called by the actual UE 5.8/Linux Dedicated Server process and has not been live-tested.
-- Disconnect/reconnect, crash recovery after lease expiry, public server address/travel payload and UE travel remain unimplemented.
+- Expired-lease crash recovery is implemented as a separate bounded maintenance reconciliation: it fails the match closed, expires allocations and tickets, invalidates pending grants and marks the assigned server offline without fabricating a result. It is not an automatic scheduler and has not been live-tested with a real server process.
+- Disconnect/reconnect, public server address/travel payload and UE travel remain unimplemented.
 - No provider, paid cloud resource, production secret, deployment or billing is selected.
 - Backend CI against disposable PostgreSQL 19 is not proof of live Dedicated Server, client, device or production-hosting behavior.
