@@ -12,7 +12,7 @@ provider adapter or production secret is supplied by this repository.
 | `psz-provider-worker.service` | `dist/provider-operation-worker-main.js` | `psz-worker` |
 | `psz-provisioning-worker.service` | `dist/provider-provisioning-worker-main.js` | `psz-provisioning-worker` |
 | `psz-server-registration-worker.service` | `dist/server-registration-worker-main.js` | `psz-server-registration-worker` |
-| `psz-server-process-bootstrap-worker.service` | `dist/server-process-bootstrap-worker-main.js` | `psz-server-process-bootstrap-worker` |
+| `psz-bootstrap-worker.service` | `dist/server-process-bootstrap-worker-main.js` | `psz-bootstrap-worker` |
 | `psz-matchmaking-worker.service` | `dist/matchmaking-worker-main.js` | `psz-matchmaking-worker` |
 
 There is exactly one checked-in provider-operation unit. Do not create a second
