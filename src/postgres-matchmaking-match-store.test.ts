@@ -255,9 +255,9 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(Number(expiredTicketCount.rows[0]?.count), 20);
 
-      // A newer non-empty batch supersedes the worker's previous idempotency
-      // key. Old request rows are pruned and historical match references are
-      // nulled by the FK action, keeping retention bounded per worker slot.
+      // Keep the two newest non-empty request IDs per worker. Retaining the
+      // immediately previous key lets a delayed retry return an empty result
+      // after its leases have already been re-fenced by a newer request.
       for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
       const boundedRequestId = randomUUID();
@@ -266,10 +266,13 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       });
       assert.equal(boundedClaim.length, 1);
       const retainedRequests = await pool.query<{ claim_request_id: string }>(
-        "SELECT claim_request_id FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid",
+        "SELECT claim_request_id FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid " +
+        "ORDER BY created_at DESC, claim_request_id DESC",
         [workerA],
       );
-      assert.deepEqual(retainedRequests.rows, [{ claim_request_id: boundedRequestId }]);
+      assert.equal(retainedRequests.rows.length, 2);
+      assert.equal(retainedRequests.rows[0]?.claim_request_id, boundedRequestId);
+      assert.ok(retainedRequests.rows.some(row => row.claim_request_id === restartedRequestId));
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
