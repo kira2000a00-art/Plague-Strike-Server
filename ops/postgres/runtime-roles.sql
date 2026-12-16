@@ -91,6 +91,28 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance;
 
+-- Runtime identities inherit no PUBLIC access to application objects. New
+-- migration-owned objects also default to no grants for PUBLIC or runtime roles.
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator IN SCHEMA public
+  REVOKE ALL ON TABLES FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator IN SCHEMA public
+  REVOKE ALL ON SEQUENCES FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator IN SCHEMA public
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+
 -- API: public account/session/authentication and player admission surfaces,
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
 GRANT INSERT ON TABLE public.accounts TO psz_runtime_api;
