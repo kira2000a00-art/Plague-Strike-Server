@@ -79,6 +79,11 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
 
       const workerA = randomUUID();
       const workerB = randomUUID();
+      const releaseWorkerLock = await matches.acquireWorkerLock(workerA);
+      await assert.rejects(matches.acquireWorkerLock(workerA), /already running/);
+      await releaseWorkerLock();
+      const releaseWorkerLockAgain = await matches.acquireWorkerLock(workerA);
+      await releaseWorkerLockAgain();
       const concurrent = await Promise.all([
         matches.claimPendingMatches({ workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
         matches.claimPendingMatches({ workerId: workerB, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
