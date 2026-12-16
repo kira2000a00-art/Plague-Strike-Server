@@ -73,7 +73,7 @@ export class PostgresMatchmakingMatchStore {
           );
         }
 
-        const ticketIds = candidates.rows.map(row => row.ticket_id);
+        const candidateTicketIds = candidates.rows.map(row => row.ticket_id);
         const tickets = await client.query<{
           ticket_id: string; account_id: string;
         }>(
@@ -81,7 +81,7 @@ export class PostgresMatchmakingMatchStore {
           "WHERE ticket_id = ANY($1::uuid[]) AND status = 'waiting' AND playlist = 'mutation-wars' " +
           "AND region = $2 AND build_id = $3 AND expires_at > clock_timestamp() " +
           "ORDER BY created_at, ticket_id FOR UPDATE",
-          [ticketIds, group.region, group.build_id],
+          [candidateTicketIds, group.region, group.build_id],
         );
         if (tickets.rows.length !== 10 || new Set(tickets.rows.map(row => row.account_id)).size !== 10) continue;
 
