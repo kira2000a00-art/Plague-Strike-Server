@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { assertTrustedProviderAdapterPath } from "./trusted-provider-adapter-path.js";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
@@ -16,7 +17,8 @@ interface ProviderAdapterModule {
 }
 
 async function loadProviderAdapter(modulePath: string, signal: AbortSignal): Promise<DedicatedServerProviderAdapter> {
-  const loaded = await import(pathToFileURL(modulePath).href) as ProviderAdapterModule;
+  const trustedPath = await assertTrustedProviderAdapterPath(modulePath);
+  const loaded = await import(pathToFileURL(trustedPath).href) as ProviderAdapterModule;
   if (typeof loaded.createDedicatedServerProviderAdapter !== "function") {
     throw new Error("Provider adapter module must export createDedicatedServerProviderAdapter().");
   }
