@@ -47,6 +47,11 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(stored.rows[0]?.process_generation, "1");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
 
+    await pool.query(
+      "UPDATE server_instances SET heartbeat_sequence = 17 WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+
     const rotationCommand = {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "D".repeat(43),
@@ -59,13 +64,14 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
       "retry after a lost response must return the same credential without advancing generation");
     assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
-    const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string }>(
-      "SELECT admission_credential_hash, process_generation FROM server_instances WHERE server_instance_id = $1",
+    const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string; heartbeat_sequence: string }>(
+      "SELECT admission_credential_hash, process_generation, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(rotatedCredential.admissionCredential).digest("hex"));
     assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
     assert.equal(rotatedStored.rows[0]?.process_generation, "2");
+    assert.equal(rotatedStored.rows[0]?.heartbeat_sequence, "0", "a new process generation starts a fresh heartbeat sequence");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
