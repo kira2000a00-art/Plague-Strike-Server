@@ -35,6 +35,23 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
     );
     assert.equal(allocationLookupIndex.rows[0]?.exists, true,
       "capacity planning must have an index for active allocations by match");
+    const inventoryIndexes = await pool.query<{ indexname: string }>(
+      "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() " +
+      "AND indexname = ANY($1::text[])",
+      [[
+        "server_instances_capacity_active_global_idx",
+        "server_instances_capacity_active_region_idx",
+        "server_instances_capacity_warming_idx",
+      ]],
+    );
+    assert.deepEqual(
+      inventoryIndexes.rows.map(row => row.indexname).sort(),
+      [
+        "server_instances_capacity_active_global_idx",
+        "server_instances_capacity_active_region_idx",
+        "server_instances_capacity_warming_idx",
+      ],
+    );
     for (let index = 0; index < 20; index += 1) {
       const ticketId = randomUUID();
       ticketIds.push(ticketId);
