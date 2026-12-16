@@ -72,7 +72,7 @@ test("HTTP registration adapter rejects credential mismatch and classifies confl
     fetcher: async () => Response.json({
       serverInstanceId: serverId, processGeneration: 1, status: "provisioning",
       heartbeatToken: "pszsrv_" + "X".repeat(43), admissionCredential: command.admissionCredential,
-    }, { status: 200 }),
+    }, { status: 200, headers: { "cache-control": "no-store" } }),
   });
   await assert.rejects(
     mismatch.registerServer(command, AbortSignal.timeout(5_000)),
@@ -80,7 +80,7 @@ test("HTTP registration adapter rejects credential mismatch and classifies confl
   );
   const conflict = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test", keyId, secret,
-    fetcher: async () => Response.json({ error: "REGISTRATION_CONFLICT" }, { status: 409 }),
+    fetcher: async () => Response.json({ error: "REGISTRATION_CONFLICT" }, { status: 409, headers: { "cache-control": "no-store" } }),
   });
   await assert.rejects(
     conflict.registerServer(command, AbortSignal.timeout(5_000)),
