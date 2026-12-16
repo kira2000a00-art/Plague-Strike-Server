@@ -41,4 +41,4 @@ CI container note: the PostgreSQL 19 service and backup/restore utility image ar
 
 The PostgreSQL match-formation integration test that exercises claim-request compaction applies both migrations `042_idempotent_match_claim_requests.sql` and `043_bounded_match_claim_request_retention.sql` to its isolated schema. Applying only migration 042 would leave the original `ON DELETE RESTRICT` foreign key in place and would not represent the current production schema after migration 043.
 
-The retention test must verify that, after a newer non-empty claim batch is accepted, only the latest request row for that worker remains while unfinished matches remain discoverable by `worker_id` for restart recovery.
+The retention test verifies that the two newest non-empty request rows remain for that worker. Keeping the immediately previous request ID allows a delayed retry after lease reassignment to be recognized and return no claims; older request IDs beyond this bounded window are not supported for arbitrary delayed external retries. Unfinished matches remain discoverable by `worker_id` for restart recovery.
