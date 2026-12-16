@@ -158,44 +158,46 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
   try {
     await migrate(pool);
     const intent = await provisioning.createIntent({ idempotencyKey, spec });
-    operationId = intent.intent.operationId;
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    const currentOperationId = intent.intent.operationId;
+    operationId = currentOperationId;
     const workerA = randomUUID();
     const [claimA, claimB] = await Promise.all([
-      provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30, operationId }),
-      provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }),
+      provisioning.claim({ workerId: workerA, limit: 1, leaseSeconds: 30, operationId: currentOperationId }),
+      provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }),
     ]);
     assert.equal(claimA.length + claimB.length, 1, "concurrent workers must not claim the same intent");
     const firstLease = claimA[0] ?? claimB[0];
     assert.ok(firstLease);
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
-      [operationId],
+      [currentOperationId],
     );
-    const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
+    const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
     assert.equal(await provisioning.recordResource({
-      operationId, leaseToken: firstLease.leaseToken,
+      operationId: currentOperationId, leaseToken: firstLease.leaseToken,
       providerServerId: "stale-provider-resource",
-      providerMetadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      providerMetadata: { psz_managed_by: "plague-strike", psz_operation_id: currentOperationId },
     }), false);
     await provider.createServer({
-      idempotencyKey: operationId, operationId, spec,
-      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      idempotencyKey: currentOperationId, operationId: currentOperationId, spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: currentOperationId },
       signal: new AbortController().signal,
     });
     provider.duplicateLookupResults = true;
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
-      [operationId],
+      [currentOperationId],
     );
     const result = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1,
     });
     assert.equal(result.failed, 1);
     const row = await pool.query<{ status: string; last_error_code: string }>(
       "SELECT status, last_error_code FROM provider_provisioning_operations WHERE operation_id = $1",
-      [operationId],
+      [currentOperationId],
     );
     assert.equal(row.rows[0]?.status, "dead_letter");
     assert.equal(row.rows[0]?.last_error_code, "provider_ambiguous_resource");
