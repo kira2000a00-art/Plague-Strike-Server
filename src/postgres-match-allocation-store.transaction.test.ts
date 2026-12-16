@@ -2,20 +2,22 @@ import assert from "node:assert/strict";
 import type { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
+import type { AllocateMatchCommand, CreateMatchAllocationCommand } from "./postgres-match-allocation-store.js";
 
 type Operation = "allocateMatch" | "createAllocation";
 
-function command(operation: Operation) {
-  if (operation === "allocateMatch") {
-    return {
-      matchId: "11111111-1111-4111-8111-111111111111",
-      region: "europe" as const,
-      buildId: "psz-0.1.0",
-      accountIds: ["account-1"],
-      allocationRequestIds: ["allocation-request-1"],
-      expiresAtSeconds: 1_900_000_000,
-    };
-  }
+function allocateMatchCommand(): AllocateMatchCommand {
+  return {
+    matchId: "11111111-1111-4111-8111-111111111111",
+    region: "europe",
+    buildId: "psz-0.1.0",
+    accountIds: ["account-1"],
+    allocationRequestIds: ["allocation-request-1"],
+    expiresAtSeconds: 1_900_000_000,
+  };
+}
+
+function createAllocationCommand(): CreateMatchAllocationCommand {
   return {
     allocationRequestId: "allocation-request-1",
     accountId: "account-1",
@@ -28,8 +30,8 @@ function command(operation: Operation) {
 
 function invoke(store: PostgresMatchAllocationStore, operation: Operation): Promise<unknown> {
   return operation === "allocateMatch"
-    ? store.allocateMatch(command("allocateMatch"))
-    : store.createAllocation(command("createAllocation"));
+    ? store.allocateMatch(allocateMatchCommand())
+    : store.createAllocation(createAllocationCommand());
 }
 
 function makeStore(query: (sql: string) => Promise<unknown>) {
