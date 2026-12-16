@@ -32,3 +32,6 @@ The worker's configured PostgreSQL pool minimum is two connections: one session 
 
 
 The worker claim-request cleanup is performed in the same transaction as the new claim. If loading claimed match rosters or any later statement fails, rollback preserves the prior request row and its match references.
+
+
+The runtime-role SQL and verifier are changed together so the deployed worker principal has exactly the additional DELETE capability required by compaction; no broader table privileges are added.
