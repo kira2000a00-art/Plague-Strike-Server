@@ -153,7 +153,7 @@ export class PostgresDedicatedServerRegistry {
     if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
         !command || typeof command !== "object" ||
         !Number.isSafeInteger(command.expectedProcessGeneration) ||
-        command.expectedProcessGeneration < 1 ||
+        command.expectedProcessGeneration < 0 ||
         typeof command.admissionCredential !== "string" ||
         !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential)) {
       throw new TypeError("Invalid process credential rotation command.");
@@ -182,7 +182,7 @@ export class PostgresDedicatedServerRegistry {
       }
 
       const currentGeneration = Number(server.process_generation);
-      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 1 ||
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
           currentGeneration >= Number.MAX_SAFE_INTEGER) {
         throw new Error("Server process generation is invalid or exhausted.");
       }
