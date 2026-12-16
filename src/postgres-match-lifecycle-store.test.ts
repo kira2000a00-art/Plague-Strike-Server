@@ -155,6 +155,14 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
+    const registry = new PostgresDedicatedServerRegistry(pool);
+    const unhealthyHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
+      processGeneration: 1, sequence: 1, status: "unhealthy", currentPlayers: 10,
+    });
+    assert.deepEqual(unhealthyHeartbeat, {
+      status: "accepted", serverInstanceId: serverId, serverStatus: "unhealthy",
+    }, "an unhealthy process must be removed from new-match eligibility");
+
     const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
     });
@@ -190,16 +198,15 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       status: "cancelled", protected_grant_token: null,
     }, "completion must invalidate every unredeemed grant before the server can be reused");
 
-    const allocatedServer = await pool.query<{ status: string }>(
+    const unhealthyServer = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverId],
     );
-    assert.equal(allocatedServer.rows[0]?.status, "allocated",
-      "completion must wait for a post-completion heartbeat before making the server reusable");
+    assert.equal(unhealthyServer.rows[0]?.status, "unhealthy",
+      "completing an existing match must not silently restore an unhealthy server to allocator eligibility");
 
-    const registry = new PostgresDedicatedServerRegistry(pool);
     const idleHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
-      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 0,
+      processGeneration: 1, sequence: 2, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(idleHeartbeat, {
       status: "accepted", serverInstanceId: serverId, serverStatus: "ready",
