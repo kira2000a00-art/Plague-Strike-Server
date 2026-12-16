@@ -27,7 +27,7 @@ function validate(config: CapacityPlannerConfig): void {
       !Number.isSafeInteger(config.spec.maxPlayers) || config.spec.maxPlayers < 10 || config.spec.maxPlayers > 256 ||
       !/^[A-Za-z0-9._:-]{1,128}$/.test(config.spec.machineType) ||
       !/^[A-Za-z0-9._:-]{1,128}$/.test(config.spec.imageId) ||
-      !Number.isSafeInteger(config.maxServersGlobal) || config.maxServersGlobal < 1 || config.maxServersGlobal > 1000 ||
+      !Number.isSafeInteger(config.maxServersGlobal) || config.maxServersGlobal < 1 || config.maxServersGlobal > 10_000 ||
       !Number.isSafeInteger(config.maxServersPerRegion) || config.maxServersPerRegion < 1 ||
       config.maxServersPerRegion > config.maxServersGlobal ||
       !Number.isSafeInteger(config.heartbeatMaxAgeSeconds) ||
