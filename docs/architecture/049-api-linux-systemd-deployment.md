@@ -10,7 +10,8 @@ The API unit is separate from the provider-operation worker unit. It uses a sepa
 
 - immutable API releases: `/opt/plague-strike-api/releases/<release-id>`
 - active API release symlink: `/opt/plague-strike-api/current`
-- environment file: `/etc/plague-strike/api.env`
+- non-secret environment file: `/etc/plague-strike/api.env`
+- root-owned credential source directory: `/etc/plague-strike/credentials/`
 - service identity: `psz-api:psz-api`
 - systemd unit: `psz-api.service`
 
@@ -31,19 +32,43 @@ Set `PUBLIC_ORIGIN` to the exact public HTTPS origin. Set `ALLOWED_ORIGINS` to t
 
 Firewall policy should allow public HTTPS to the reverse proxy and the minimum administrative access needed for operations. PostgreSQL should be reachable only from approved application/worker hosts or private network paths. Do not expose the database or Node loopback port to the public internet.
 
-## Environment and secrets
+## Secret handling
 
-Start from `ops/systemd/api.env.example`, but do not deploy its placeholders. The production environment file must be created by the operator or secret-management system and stored at `/etc/plague-strike/api.env`, owned by root and readable only by the `psz-api` group (for example, mode `0640`).
+The API unit uses systemd `LoadCredential=` for required secret material. systemd copies each root-owned source file into a per-service credential directory and exposes its path through `CREDENTIALS_DIRECTORY`. The application reads credential files named after the corresponding environment variable. It also supports an explicit absolute `<NAME>_FILE` path for non-systemd deployments. Supplying the same value through more than one source is rejected.
 
-Important requirements enforced by `src/server-config.ts` include:
+The required credential files are:
+
+- `DATABASE_URL`
+- `STEAM_PUBLISHER_API_KEY`
+- `SESSION_BINDING_PEPPER`
+- `CSRF_SECRET`
+- `STEAM_RATE_LIMIT_PEPPER`
+- `SESSION_RATE_LIMIT_PEPPER`
+- `ACCOUNT_LINK_RATE_LIMIT_PEPPER`
+- `ADMISSION_GRANT_PRIVATE_KEY_PEM`
+- `ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64`
+- `MATCHMAKER_SERVICE_SECRET`
+
+Create these source files under `/etc/plague-strike/credentials/`, owned by root and readable only by root (for example, mode `0600`). systemd's service manager reads the source files and makes credentials available to the service. Do not put these values in `api.env`, the application release directory, a client build, repository, issue, log or support attachment.
+
+The official systemd `systemd.exec(5)` documentation warns that environment variables are not suitable for secrets because they may be exposed through D-Bus and inherited by child processes; it recommends systemd credentials for sensitive material: [systemd.exec — Environment and credentials](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
+
+Optional credentials may be added through a reviewed systemd drop-in when required:
+- `DATABASE_SSL_CA` for a private PostgreSQL CA;
+- `SERVER_ORCHESTRATOR_SERVICE_SECRET` when the orchestrator service is enabled;
+- `DEDICATED_SERVER_SERVICE_KEYS_JSON` only if the legacy server-key configuration is explicitly required.
+
+For the optional orchestrator, set its non-secret `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` in `api.env` and load the secret under the exact credential name. Do not enable the orchestrator merely by creating the credential.
+
+The non-secret settings belong in `ops/systemd/api.env.example`. Important requirements enforced by `src/server-config.ts` include:
 - explicit `DATABASE_SSL=true|false`; production should use `true` with certificate verification;
 - exact HTTPS `PUBLIC_ORIGIN` and `ALLOWED_ORIGINS`;
-- strong independent session, CSRF and rate-limit secrets;
+- a numeric Steam AppID;
 - a PKCS#8 admission-grant signing key and a separate canonical Base64 32-byte token-encryption key;
-- a backend-only Steam Publisher API key and numeric Steam AppID;
+- strong independent session, CSRF and rate-limit secrets;
 - a strong matchmaker service secret and unique service key ID.
 
-Do not reuse one secret across unrelated purposes. Never put the Steam Publisher API key, admission signing key, database credentials or service secrets in a client build, repository, issue, log or support attachment. Optional Apple/Google audiences and orchestrator credentials must remain unset until their corresponding provider/service configuration has been reviewed.
+Do not reuse one secret across unrelated purposes. The Steam Publisher API key remains backend-only. Optional Apple/Google audiences and orchestrator configuration must remain unset until their corresponding provider/service configuration has been reviewed.
 
 ## Database and migrations
 
@@ -56,7 +81,7 @@ Apply migrations as a separate controlled release step using the migration-owner
 4. apply pending migrations only under an approved change window and backup/recovery procedure;
 5. confirm migration status is clean.
 
-The systemd unit does not run migrations automatically. Do not put migration-owner credentials in the API environment file.
+The systemd unit does not run migrations automatically. Do not put migration-owner credentials in the API environment file or API credential directory.
 
 ## Build and install
 
@@ -78,16 +103,17 @@ Create a dedicated system account and directories:
 sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-api
 sudo install -d -o root -g root -m 0755 /opt/plague-strike-api/releases
 sudo install -d -o root -g root -m 0755 /etc/plague-strike
+sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials
 ```
 
-Install each release as root-owned files. Install the populated environment file as root-owned and group-readable by `psz-api`; keep it out of the release directory. Install the unit:
+Install each release as root-owned files. Create the ten required credential source files in the credentials directory as root-owned files with restrictive permissions (for example, `0600`). Install the non-secret environment file at `/etc/plague-strike/api.env`, owned by root and readable by the service account (for example, `root:psz-api`, mode `0640`). Install the unit:
 
 ```sh
 sudo install -o root -g root -m 0644 ops/systemd/psz-api.service /etc/systemd/system/psz-api.service
 sudo systemctl daemon-reload
 ```
 
-Do not enable or start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
+The base unit requires all ten credential source files to exist. If an optional credential is needed, add it through a reviewed systemd drop-in and keep the source file root-owned. Do not start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
 
 ## Service behavior
 
@@ -118,6 +144,6 @@ Monitor process restarts, API error rates, database connectivity, request latenc
 
 ## Verification boundary
 
-The repository's deployment verifier checks the API unit and environment example for static consistency. GitHub Actions can run that check on the proposed files. Static checks do not prove that systemd accepts the unit on a target distribution, that file ownership/permissions are correct on a host, that a reverse proxy is secure, or that the API can connect to a real production database.
+The repository's deployment verifier checks the API unit, required credential declarations and non-secret environment example for static consistency. GitHub Actions can run that check on the proposed files. Static checks do not prove that systemd accepts the unit on a target distribution, that file ownership/permissions are correct on a host, that a reverse proxy is secure, or that the API can connect to a real production database.
 
 No VPS, DNS record, TLS certificate, firewall, production database, secret, provider account or live service is created by this template.
