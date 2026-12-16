@@ -1,3 +1,10 @@
+-- Extend the shared session limiter with a separate matchmaking bucket.
+ALTER TABLE session_rate_limit_buckets
+  DROP CONSTRAINT IF EXISTS session_rate_limit_buckets_action_check;
+ALTER TABLE session_rate_limit_buckets
+  ADD CONSTRAINT session_rate_limit_buckets_action_check
+  CHECK (action IN ('extend', 'rotate', 'revoke', 'admission', 'matchmaking'));
+
 -- Durable player matchmaking queue tickets.
 -- Tickets are created only through authenticated PSZ sessions. A trusted matcher
 -- may later claim waiting rows with SKIP LOCKED and bind them to a match.
