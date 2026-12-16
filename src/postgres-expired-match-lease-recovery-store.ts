@@ -149,6 +149,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     }
     const client = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       open = true;
@@ -294,10 +295,16 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       open = false;
       return "recovered";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
