@@ -40,10 +40,17 @@ RELEASE_DIR="$RELEASES/$RELEASE_ID"
   echo "Release is missing the compiled API entry point." >&2
   exit 1
 }
-[[ -f "$RELEASE_DIR/package.json" && -d "$RELEASE_DIR/node_modules/pg" ]] || {
-  echo "Release is missing package metadata or production dependencies." >&2
+[[ -f "$RELEASE_DIR/package.json" && -f "$RELEASE_DIR/package-lock.json" && \
+   -d "$RELEASE_DIR/node_modules/pg" && -d "$RELEASE_DIR/migrations" ]] || {
+  echo "Release is missing package metadata, production dependencies, or migration files." >&2
   exit 1
 }
+# Release trees must be self-contained: symlinks could make runtime code or dependencies
+# resolve outside the managed release and bypass the immutable-permissions policy.
+if find "$RELEASE_DIR" -type l -print -quit | grep -q .; then
+  echo "Release contains symlinks; install a self-contained release tree." >&2
+  exit 1
+fi
 
 install -d -o root -g root -m 0755 "$ROOT" "$RELEASES" "$(dirname "$LOCK")"
 RELEASE_REAL="$(realpath -e "$RELEASE_DIR")"
