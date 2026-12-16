@@ -47,11 +47,15 @@ export class PostgresMatchmakingMatchStore {
     );
 
     let formed = 0;
-    for (const group of groups.rows) {
-      if (formed >= limit) break;
+    for (let groupIndex = 0; groupIndex < groups.rows.length && formed < limit; groupIndex += 1) {
+      const group = groups.rows[groupIndex]!;
+      const groupsRemaining = groups.rows.length - groupIndex;
+      // Distribute the remaining batch budget across the remaining groups.
+      // A single busy region/build can still drain multiple matches per cycle.
+      const groupBudget = Math.max(1, Math.ceil((limit - formed) / groupsRemaining));
       const client: PoolClient = await this.pool.connect();
       let open = false;
-      let formedThisGroup = false;
+      let formedInGroup = 0;
       try {
         await client.query("BEGIN");
         open = true;
@@ -63,17 +67,18 @@ export class PostgresMatchmakingMatchStore {
           [lockKey],
         );
         if (lock.rows[0]?.acquired === true) {
-          const candidates = await client.query<{
-            ticket_id: string; account_id: string;
-          }>(
-            "SELECT ticket_id, account_id FROM matchmaking_tickets " +
-            "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
-            "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
-            [group.region, group.build_id],
-          );
+          while (formed + formedInGroup < limit && formedInGroup < groupBudget) {
+            const candidates = await client.query<{
+              ticket_id: string; account_id: string;
+            }>(
+              "SELECT ticket_id, account_id FROM matchmaking_tickets " +
+              "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
+              "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
+              [group.region, group.build_id],
+            );
+            if (candidates.rows.length !== 10 ||
+                new Set(candidates.rows.map(row => row.account_id)).size !== 10) break;
 
-          if (candidates.rows.length === 10 &&
-              new Set(candidates.rows.map(row => row.account_id)).size === 10) {
             // Match the lock order used by enqueue() and cancel() to avoid
             // deadlocks when queue intake races with match formation.
             const accountIds = candidates.rows.map(row => row.account_id).sort();
@@ -96,48 +101,47 @@ export class PostgresMatchmakingMatchStore {
               "ORDER BY created_at, ticket_id FOR UPDATE",
               [candidateTicketIds, group.region, group.build_id],
             );
+            if (tickets.rows.length !== 10 ||
+                new Set(tickets.rows.map(row => row.account_id)).size !== 10) break;
 
-            if (tickets.rows.length === 10 &&
-                new Set(tickets.rows.map(row => row.account_id)).size === 10) {
-              const matchId = randomUUID();
-              const expiry = await client.query<{ expires_at: Date }>(
-                "SELECT date_trunc('second', clock_timestamp() + interval '15 minutes') AS expires_at",
-              );
-              const inserted = await client.query(
-                "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
-                "VALUES ($1::uuid, 'mutation-wars', $2, $3, $4) ON CONFLICT DO NOTHING",
-                [matchId, group.region, group.build_id, expiry.rows[0]!.expires_at],
-              );
-              if (inserted.rowCount !== 1) throw new Error("Match ID collision.");
+            const matchId = randomUUID();
+            const expiry = await client.query<{ expires_at: Date }>(
+              "SELECT date_trunc('second', clock_timestamp() + interval '15 minutes') AS expires_at",
+            );
+            const inserted = await client.query(
+              "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
+              "VALUES ($1::uuid, 'mutation-wars', $2, $3, $4) ON CONFLICT DO NOTHING",
+              [matchId, group.region, group.build_id, expiry.rows[0]!.expires_at],
+            );
+            if (inserted.rowCount !== 1) throw new Error("Match ID collision.");
 
-              const shuffled = [...tickets.rows];
-              for (let index = shuffled.length - 1; index > 0; index -= 1) {
-                const swapIndex = randomInt(index + 1);
-                [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex]!, shuffled[index]!];
-              }
-              for (let index = 0; index < shuffled.length; index += 1) {
-                const ticket = shuffled[index]!;
-                await client.query(
-                  "INSERT INTO matchmaking_match_players (match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
-                  "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
-                  [matchId, ticket.ticket_id, ticket.account_id, randomUUID(), index < 5 ? 0 : 1, index < 5 ? index : index - 5],
-                );
-              }
-              const ticketIds = tickets.rows.map(row => row.ticket_id);
-              const changed = await client.query(
-                "UPDATE matchmaking_tickets SET status = 'matched', match_id = $1, updated_at = clock_timestamp() " +
-                "WHERE ticket_id = ANY($2::uuid[]) AND status = 'waiting' AND expires_at > clock_timestamp()",
-                [matchId, ticketIds],
-              );
-              if (changed.rowCount !== 10) throw new Error("Queue changed while forming match.");
-              formedThisGroup = true;
+            const shuffled = [...tickets.rows];
+            for (let index = shuffled.length - 1; index > 0; index -= 1) {
+              const swapIndex = randomInt(index + 1);
+              [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex]!, shuffled[index]!];
             }
+            for (let index = 0; index < shuffled.length; index += 1) {
+              const ticket = shuffled[index]!;
+              await client.query(
+                "INSERT INTO matchmaking_match_players (match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+                "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+                [matchId, ticket.ticket_id, ticket.account_id, randomUUID(), index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+              );
+            }
+            const ticketIds = tickets.rows.map(row => row.ticket_id);
+            const changed = await client.query(
+              "UPDATE matchmaking_tickets SET status = 'matched', match_id = $1, updated_at = clock_timestamp() " +
+              "WHERE ticket_id = ANY($2::uuid[]) AND status = 'waiting' AND expires_at > clock_timestamp()",
+              [matchId, ticketIds],
+            );
+            if (changed.rowCount !== 10) throw new Error("Queue changed while forming match.");
+            formedInGroup += 1;
           }
         }
 
         await client.query("COMMIT");
         open = false;
-        if (formedThisGroup) formed += 1;
+        formed += formedInGroup;
       } catch (error) {
         if (open) await client.query("ROLLBACK").catch(() => undefined);
         throw error;
