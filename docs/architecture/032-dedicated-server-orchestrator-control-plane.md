@@ -25,11 +25,14 @@ Request:
 
 ~~~json
 {
+  "registrationRequestId": "30000000-0000-4000-8000-000000000003",
   "providerServerId": "provider-instance-1001",
   "region": "europe",
   "buildId": "psz-0.1.0",
   "gamePort": 7777,
-  "maxPlayers": 16
+  "maxPlayers": 16,
+  "heartbeatToken": "pszsrv_<43-character-base64url-secret>",
+  "admissionCredential": "pszproc_<43-character-base64url-secret>"
 }
 ~~~
 
