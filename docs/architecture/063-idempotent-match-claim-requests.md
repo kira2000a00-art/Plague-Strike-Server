@@ -11,3 +11,5 @@ The PostgreSQL integration test simulates a lost application-level COMMIT acknow
 Non-empty request rows are retained as durable idempotency records. A bounded retention/cleanup policy is intentionally not introduced here because deleting a request record would permit a delayed retry to be interpreted as a new claim.
 
 Migration 042 follows the existing migration sequence on the stacked PR #59 base.
+
+The worker first locks eligible match rows with `FOR UPDATE SKIP LOCKED`. It inserts a durable claim-request record only when at least one match is selected, then writes the request ID and new lease tokens in the same transaction. Idle polling therefore performs no permanent idempotency-table writes. Durable records are still retained for non-empty batches until a separately designed bounded retry horizon can make cleanup safe.
