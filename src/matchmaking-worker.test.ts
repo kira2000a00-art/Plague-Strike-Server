@@ -39,7 +39,9 @@ function harness(allocation: { status: "allocated"; serverInstanceId: string } |
       assert.equal(command.accountIds.length, 10);
       assert.equal(command.allocationRequestIds.length, 10);
       assert.equal(command.expiresAtSeconds, match.allocationExpiresAtSeconds);
-      return allocation;
+      return allocation.status === "allocated"
+        ? { ...allocation, allocations: command.accountIds.map((accountId, index) => ({ accountId, allocationRequestId: command.allocationRequestIds[index]! })) }
+        : allocation;
     },
   };
   return { store, allocator, calls };
