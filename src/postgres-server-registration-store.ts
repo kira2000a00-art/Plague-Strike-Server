@@ -222,13 +222,24 @@ export class PostgresServerRegistrationStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(registrationRequestId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
-    if (!UUID.test(registrationRequestId)) throw new TypeError("Invalid registration request ID.");
+  async retryDeadLetter(registrationRequestId: string, provisioningLease?: {
+    operationId: string;
+    leaseToken: string;
+  }): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+    if (!UUID.test(registrationRequestId) ||
+        (provisioningLease !== undefined &&
+          (!UUID.test(provisioningLease.operationId) || !UUID.test(provisioningLease.leaseToken)))) {
+      throw new TypeError("Invalid registration retry request.");
+    }
     const updated = await this.pool.query(
       "UPDATE server_registration_outbox SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
       "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE registration_request_id = $1::uuid AND status = 'dead_letter'",
-      [registrationRequestId],
+      "WHERE registration_request_id = $1::uuid AND status = 'dead_letter' " +
+      "AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM provider_provisioning_operations AS operation " +
+      "WHERE operation.operation_id = $2::uuid AND operation.locked_by = $3::uuid " +
+      "AND operation.locked_until > clock_timestamp() AND operation.status = 'registration_pending' " +
+      "AND operation.registration_request_id = server_registration_outbox.registration_request_id))",
+      [registrationRequestId, provisioningLease?.operationId ?? null, provisioningLease?.leaseToken ?? null],
     );
     if (updated.rowCount === 1) return "requeued";
     const existing = await this.pool.query(
