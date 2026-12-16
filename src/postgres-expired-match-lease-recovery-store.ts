@@ -72,26 +72,34 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["psz:expired-match-recovery-cursor"],
       );
-      const cursor = await client.query<{ last_scan_id: string }>(
-        "SELECT last_scan_id FROM expired_match_recovery_cursor WHERE singleton = TRUE FOR UPDATE",
+      const cursor = await client.query<{ last_scan_id: string; scan_ceiling_id: string }>(
+        "SELECT last_scan_id, scan_ceiling_id FROM expired_match_recovery_cursor WHERE singleton = TRUE FOR UPDATE",
       );
       if (cursor.rowCount !== 1) {
         throw new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
       }
       let lastScanId = BigInt(cursor.rows[0]!.last_scan_id);
-      let candidates = await this.selectExpiredCandidates(client, lastScanId, limit);
-      if (candidates.length === 0 && lastScanId !== 0n) {
+      let scanCeilingId = BigInt(cursor.rows[0]!.scan_ceiling_id);
+      let candidates = await this.selectExpiredCandidates(client, lastScanId, scanCeilingId, limit);
+      if (candidates.length === 0) {
+        // Finish this finite sweep even when newer expired rows keep arriving.
+        // The next sweep takes a fresh high-water mark and revisits old IDs.
         lastScanId = 0n;
-        candidates = await this.selectExpiredCandidates(client, lastScanId, limit);
+        const ceiling = await client.query<{ max_scan_id: string }>(
+          "SELECT COALESCE(MAX(recovery_scan_id), 0)::text AS max_scan_id FROM matchmaking_matches",
+        );
+        scanCeilingId = BigInt(ceiling.rows[0]!.max_scan_id);
+        candidates = await this.selectExpiredCandidates(client, lastScanId, scanCeilingId, limit);
       }
       const nextScanId = candidates.length > 0
         ? candidates[candidates.length - 1]!.recovery_scan_id
-        : lastScanId;
-      if (nextScanId !== BigInt(cursor.rows[0]!.last_scan_id)) {
+        : 0n;
+      if (nextScanId !== BigInt(cursor.rows[0]!.last_scan_id) ||
+          scanCeilingId !== BigInt(cursor.rows[0]!.scan_ceiling_id)) {
         await client.query(
-          "UPDATE expired_match_recovery_cursor SET last_scan_id = $1, updated_at = clock_timestamp() " +
-          "WHERE singleton = TRUE",
-          [nextScanId.toString()],
+          "UPDATE expired_match_recovery_cursor SET last_scan_id = $1, scan_ceiling_id = $2, " +
+          "updated_at = clock_timestamp() WHERE singleton = TRUE",
+          [nextScanId.toString(), scanCeilingId.toString()],
         );
       }
       await client.query("COMMIT");
@@ -107,6 +115,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
   private async selectExpiredCandidates(
     client: import("pg").PoolClient,
     afterScanId: bigint,
+    throughScanId: bigint,
     limit: number,
   ): Promise<Array<{
     match_id: string;
@@ -119,11 +128,11 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       recovery_scan_id: string;
     }>(
       "SELECT match_id, server_instance_id, recovery_scan_id FROM matchmaking_matches " +
-      "WHERE recovery_scan_id > $1 AND (" +
+      "WHERE recovery_scan_id > $1 AND recovery_scan_id <= $2 AND (" +
       "(status = 'in_progress' AND lease_expires_at <= clock_timestamp()) OR " +
       "(status = 'allocated' AND allocation_expires_at <= clock_timestamp())) " +
-      "ORDER BY recovery_scan_id LIMIT $2",
-      [afterScanId.toString(), limit],
+      "ORDER BY recovery_scan_id LIMIT $3",
+      [afterScanId.toString(), throughScanId.toString(), limit],
     );
     return result.rows.map(row => ({
       ...row,
