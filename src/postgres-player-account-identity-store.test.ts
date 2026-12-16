@@ -23,6 +23,7 @@ test(
     try {
       for (const migrationName of [
         "005_account_platform_identities.sql",
+        "006_account_identity_linking.sql",
         "018_mobile_identity_providers.sql",
       ]) {
         const migration = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
