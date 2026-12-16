@@ -134,7 +134,7 @@ export class PostgresDedicatedServerRegistry {
    * candidate secrets before sending them. A retry with the same complete
    * command recovers the original server identity and credentials.
    */
-  async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer> {
+  async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer | "registration_conflict"> {
     validateProvisionCommand(command);
     const serverInstanceId = randomUUID();
     const heartbeatHash = hashToken(command.heartbeatToken);
@@ -198,7 +198,7 @@ export class PostgresDedicatedServerRegistry {
         row.status !== "terminated";
       if (!exactRetry) {
         await client.query("COMMIT");
-        throw new Error("Dedicated-server registration conflicts with an existing provider instance or request ID.");
+        return "registration_conflict";
       }
       await client.query("COMMIT");
       return {
