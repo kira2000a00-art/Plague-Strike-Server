@@ -1,4 +1,5 @@
--- Conservatively reserve capacity when a provider create may have succeeded without a persisted ID.
+-- Record whether a pending provider operation may already have an external resource.
+-- The worker marks this before lookup/create because earlier attempts may have lost their response.
 ALTER TABLE provider_provisioning_operations
   ADD COLUMN IF NOT EXISTS resource_may_exist BOOLEAN NOT NULL DEFAULT FALSE;
 
