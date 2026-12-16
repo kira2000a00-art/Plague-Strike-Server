@@ -60,14 +60,30 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
   allowedOrigins: readonly string[];
   store: Pick<PostgresMatchmakingTicketStore, "enqueue" | "findCurrent" | "cancel">;
 }) {
-  const origins = new Set(dependencies.allowedOrigins);
+  const origins = new Set<string>();
+  for (const value of dependencies.allowedOrigins) {
+    let parsed: URL;
+    try { parsed = new URL(value); } catch { throw new TypeError("Invalid matchmaking Origin allowlist."); }
+    if (parsed.protocol !== "https:" || parsed.origin !== value || parsed.pathname !== "/" ||
+        parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw new TypeError("Matchmaking Origins must be exact HTTPS origins.");
+    }
+    origins.add(parsed.origin);
+  }
+  if (origins.size === 0) throw new TypeError("At least one allowed HTTPS Origin is required.");
   return async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
-    const isCreate = url.pathname === "/v1/matchmaking/tickets" && request.method === "POST";
-    const isCurrent = url.pathname === "/v1/matchmaking/tickets/current" && request.method === "GET";
-    const isCancel = url.pathname === "/v1/matchmaking/tickets/current/cancel" && request.method === "POST";
-    if (!isCreate && !isCurrent && !isCancel) return json({ error: "NOT_FOUND" }, 404);
+    const route = url.pathname === "/v1/matchmaking/tickets" ? "create"
+      : url.pathname === "/v1/matchmaking/tickets/current" ? "current"
+      : url.pathname === "/v1/matchmaking/tickets/current/cancel" ? "cancel"
+      : null;
+    if (!route) return json({ error: "NOT_FOUND" }, 404);
+    const expectedMethod = route === "current" ? "GET" : "POST";
+    if (request.method !== expectedMethod) return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    const isCreate = route === "create";
+    const isCurrent = route === "current";
+    const isCancel = route === "cancel";
     if (request.headers.has("origin") && !origins.has(request.headers.get("origin")!)) {
       return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
     }
