@@ -4,7 +4,7 @@
 
 Audited the PostgreSQL query paths wired by the API and the five checked-in worker entry points at the PR head where this document was added. This is a source-code privilege inventory, not evidence about the permissions of any live database.
 
-The repository currently has no checked-in runtime-role provisioning SQL or `GRANT`/`REVOKE` policy. Separate systemd `DATABASE_URL` credential files therefore do not, by themselves, establish database least privilege.
+The branch now includes `ops/postgres/runtime-roles.sql`, which defines seven `NOLOGIN` runtime group roles and explicit table-level grants, plus a separate `psz_migrator` identity. `scripts/verify-postgres-runtime-roles.mjs` checks actual login connections, exact table privileges, role memberships, and negative DDL/ownership probes. This is a tested baseline policy, not evidence that production roles have been provisioned.
 
 The API currently constructs its stores from one shared `Pool`. Its database identity must cover every API route and the internal server-control routes wired in `postgres-api-runtime.ts`. Maintenance is a separate CLI process and must not reuse the API or worker role.
 
@@ -24,24 +24,24 @@ Use a separate schema-owner/migration identity for `npm run migrate -- up`. Neve
 
 ## Audited table-level access matrix
 
-The following is the minimum table-level DML surface implied by the currently wired code paths. `R` = SELECT, `I` = INSERT, `U` = UPDATE, `D` = DELETE. This is intentionally not a ready-to-run GRANT script: column-level restrictions, foreign-key behavior, table ownership, schema ownership, and migration default privileges still need executable verification against PostgreSQL 19.
+The following is the minimum table-level DML surface implied by the currently wired code paths. `R` = SELECT, `I` = INSERT, `U` = UPDATE, `D` = DELETE. The executable baseline is in `ops/postgres/runtime-roles.sql`. The matrix remains table-level: column-level restrictions and every production query path still require review.
 
 ### API
 
 | Table | DML | Reason |
 |---|---|---|
-| accounts | R, I | Steam and OIDC account creation/resolution |
+| accounts | I | Steam and OIDC account creation; resolution uses platform identity rows |
 | account_platform_identities | R, I, D | Identity lookup/link/unlink |
-| account_identity_link_challenges | R, I, U | Link challenge lifecycle |
-| account_identity_unlink_challenges | R, I, U | Unlink challenge lifecycle |
+| account_identity_link_challenges | R, I, U, D | Link challenge lifecycle and stale-challenge cleanup |
+| account_identity_unlink_challenges | R, I, U, D | Unlink challenge lifecycle and stale-challenge cleanup |
 | account_identity_audit_events | I | Identity-link audit |
-| account_sessions | R, I, U | Session lifecycle |
+| account_sessions | R, I, U, D | Session lifecycle and expired-session cleanup |
 | account_session_tokens | R, I, U | Session-token rotation/replay state |
-| account_link_rate_limit_buckets | I, U | Account-link rate limiter upsert |
-| session_rate_limit_buckets | I, U | Session rate limiter upsert |
-| steam_auth_rate_limit_buckets | I, U | Steam/mobile-auth rate limiter upsert |
-| mobile_auth_challenges | R, I, U | Mobile identity challenge lifecycle |
-| service_request_nonces | I, U | Signed internal-request replay protection |
+| account_link_rate_limit_buckets | R, I, U | Account-link rate limiter upsert |
+| session_rate_limit_buckets | R, I, U | Session rate limiter upsert |
+| steam_auth_rate_limit_buckets | R, I, U | Steam/mobile-auth rate limiter upsert |
+| mobile_auth_challenges | R, I, U, D | Mobile identity challenge lifecycle and expiry cleanup |
+| service_request_nonces | R, I, U | Signed internal-request replay protection upsert |
 | server_instances | R, I, U | Registration, heartbeat, allocation, admission and lifecycle |
 | match_allocations | R, I, U | Allocation issue/release and admission checks |
 | admission_reservations | R, I, U | Admission reservation lifecycle |
@@ -120,7 +120,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | matchmaking_tickets | R, U | Expire tickets belonging to recovered matches |
 | match_allocations | R, U | Expire allocations belonging to recovered matches |
 | admission_reservations | R, U | Expire/revoke affected reservations |
-| expired_match_recovery_cursor | R, I, U | Bounded recovery scan cursor |
+| expired_match_recovery_cursor | R, U | Bounded recovery scan cursor |
 
 ## Migration identity and non-table privileges
 
