@@ -1,0 +1,21 @@
+# Idempotent allocation operations and durable failure outcomes
+
+## Allocation request idempotency
+
+Each individual allocation is keyed by allocationRequestId. A retry returns success only when the existing row matches the same account, match, server instance, process generation, and expiry, and the allocation is still active. Reusing the key with any changed payload is a conflict. The transaction checks the key under row lock before creating a new allocation and rolls back/destroys an uncertain PostgreSQL client when transaction state cannot be safely recovered.
+
+The match-level allocateMatch operation also recognizes an exact replay of the complete roster and allocation expiry. It returns the same server assignment only while all existing allocations remain active, the server process generation still matches, and the server heartbeat remains fresh.
+
+## Match completion
+
+A completion retry is successful only if the match is already allocated to the same server instance. A stale completion for a different server remains rejected. The worker retries one time after an uncertain completion acknowledgement, using the same match, lease token, and server identity.
+
+## Durable failure outcomes
+
+Each failed lease attempt writes one row to matchmaking_match_allocation_failures keyed by (match_id, lease_token), in the same transaction as the lease transition and any terminal ticket expiration. If COMMIT succeeds but its acknowledgement is lost, a retry reads the original outcome instead of reporting lease_lost or writing a second outcome. The original error_code is retained. The matchmaking runtime role receives only SELECT and INSERT on this table; the runtime-role verifier checks those exact grants.
+
+The table intentionally keeps one record per failed lease attempt for the lifetime of the corresponding match record. Its primary key bounds duplicates per lease token, while the match retry limit bounds the number of outcomes per match. Any future archival/deletion policy must preserve the documented replay window before deleting these records.
+
+## Validation boundary
+
+CI uses disposable PostgreSQL 19 and integration tests that simulate application-level loss of a COMMIT acknowledgement after PostgreSQL has committed. This is not a raw TCP disconnect, database crash, real provider integration, production deployment, or load test.
