@@ -25,6 +25,13 @@ export interface ProvisionedDedicatedServer {
   status: "provisioning";
 }
 
+export interface RotateAdmissionCredentialCommand {
+  /** Generation the orchestrator observed before beginning this rotation. */
+  expectedProcessGeneration: number;
+  /** Generated and retained by the orchestrator so a retry can return the same secret. */
+  admissionCredential: string;
+}
+
 export interface RotatedAdmissionCredential {
   serverInstanceId: string;
   admissionCredential: string;
@@ -131,20 +138,37 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /**
-   * Rotate the process-scoped admission credential. The generation increment
-   * and digest replacement are atomic; the previous raw credential stops
-   * matching immediately. Heartbeat credentials are deliberately untouched.
+   * Rotate only an inactive server process. The orchestrator generates and
+   * retains the candidate secret and supplies the observed generation. A
+   * retry with the same candidate and expected generation returns the same
+   * result without incrementing again; a different candidate conflicts.
+   *
+   * The server must be provisioning or offline, report zero players, and
+   * have no unexpired allocations or reservations.
    */
-  async rotateAdmissionCredential(serverInstanceId: string): Promise<RotatedAdmissionCredential | "not_found" | "terminated"> {
-    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId)) {
-      throw new TypeError("Invalid server instance ID.");
+  async rotateAdmissionCredential(
+    serverInstanceId: string,
+    command: RotateAdmissionCredentialCommand,
+  ): Promise<RotatedAdmissionCredential | "not_found" | "terminated" | "busy" | "generation_conflict"> {
+    if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
+        !command || typeof command !== "object" ||
+        !Number.isSafeInteger(command.expectedProcessGeneration) ||
+        command.expectedProcessGeneration < 1 ||
+        typeof command.admissionCredential !== "string" ||
+        !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential)) {
+      throw new TypeError("Invalid process credential rotation command.");
     }
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const selected = await client.query<{ status: string; process_generation: string }>(
-        "SELECT status, process_generation FROM server_instances " +
-        "WHERE server_instance_id = $1::uuid FOR UPDATE",
+      const selected = await client.query<{
+        status: string;
+        process_generation: string;
+        admission_credential_hash: string | null;
+        current_players: number;
+      }>(
+        "SELECT status, process_generation, admission_credential_hash, current_players " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
         [serverInstanceId],
       );
       const server = selected.rows[0];
@@ -156,21 +180,59 @@ export class PostgresDedicatedServerRegistry {
         await client.query("COMMIT");
         return "terminated";
       }
+
       const currentGeneration = Number(server.process_generation);
-      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
+      const candidateHash = hashToken(command.admissionCredential);
+
+      // A lost HTTP response can be retried with a fresh service nonce but
+      // the same candidate secret and expected generation.
+      if (currentGeneration === command.expectedProcessGeneration + 1 &&
+          server.admission_credential_hash === candidateHash) {
+        await client.query("COMMIT");
+        return {
+          serverInstanceId,
+          admissionCredential: command.admissionCredential,
+          processGeneration: currentGeneration,
+        };
+      }
+
+      if (currentGeneration !== command.expectedProcessGeneration) {
+        await client.query("COMMIT");
+        return "generation_conflict";
+      }
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 1 ||
           currentGeneration >= Number.MAX_SAFE_INTEGER) {
         throw new Error("Server process generation is invalid or exhausted.");
       }
+      if ((server.status !== "provisioning" && server.status !== "offline") ||
+          server.current_players !== 0) {
+        await client.query("COMMIT");
+        return "busy";
+      }
+
+      const usage = await client.query<{ active_allocations: number; active_reservations: number }>(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
+        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations",
+        [serverInstanceId],
+      );
+      const counts = usage.rows[0];
+      if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0) {
+        await client.query("COMMIT");
+        return "busy";
+      }
+
       const processGeneration = currentGeneration + 1;
-      const admissionCredential = `pszproc_${randomBytes(32).toString("base64url")}`;
       await client.query(
         "UPDATE server_instances SET process_generation = $2, admission_credential_hash = $3, " +
         "admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
         "WHERE server_instance_id = $1::uuid",
-        [serverInstanceId, processGeneration, hashToken(admissionCredential)],
+        [serverInstanceId, processGeneration, candidateHash],
       );
       await client.query("COMMIT");
-      return { serverInstanceId, admissionCredential, processGeneration };
+      return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
