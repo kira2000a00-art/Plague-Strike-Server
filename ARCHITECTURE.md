@@ -1,0 +1,87 @@
+# Plague-Strike Server Architecture
+
+This file is the repository-level architecture index. Detailed behavior and contracts live in the linked documents and executable code. Update this index whenever an endpoint, persistent table, migration, worker command or required environment variable is added or removed. CI is configured to validate pull requests targeting both `main` and the staged `integration/stage-2-on-stage-1` branch.
+
+## Database platform
+
+- Target database major version: PostgreSQL 19.
+- Node.js driver: `pg` 8.23.x; exact dependency versions are locked in `package-lock.json`.
+- CI verifies the PostgreSQL server major version explicitly, runs the complete backend test suite, and performs a logical backup/restore drill using PostgreSQL 19 client tools.
+- A separate CI compatibility drill has verified a logical dump of the project schema on PostgreSQL 16 using PostgreSQL 19 `pg_dump` tools and restoration into PostgreSQL 19. This is a disposable test, not a production migration or production recovery guarantee.
+- Production provider compatibility, managed-database availability, TLS configuration, capacity, failover and operational recovery procedures must still be verified when a hosting provider is selected.
+
+## Service boundaries
+
+- Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
+- Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
+- Provider lifecycle outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
+- Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
+- Community server directory is separate from the official Dedicated Server fleet.
+
+## Dedicated Server control-plane endpoints
+
+Private HMAC-authenticated routes are composed only when the orchestrator service key pair is configured:
+
+- `POST /internal/servers/register`
+- `POST /internal/servers/sweep-stale`
+- `POST /internal/servers/{serverInstanceId}/drain`
+- `POST /internal/servers/{serverInstanceId}/terminate`
+- `POST /internal/servers/{serverInstanceId}/rotate-admission-credential`
+- `POST /internal/provider-operations/summary`
+- `POST /internal/provider-operations/{operationId}/retry`
+- `POST /internal/provider-workers/summary`
+
+Dedicated Server process endpoints:
+
+- `POST /internal/servers/heartbeat`
+- Private admission grant redemption route, composed by `createDedicatedServerAdmissionHttpHandler`.
+
+The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts.
+
+## Persistent PostgreSQL tables (Dedicated Server subsystem)
+
+| Table | Purpose | Migration |
+|---|---|---|
+| `server_instances` | Official Dedicated Server identity, lifecycle, heartbeat and credential digests | 014, 022, 023, 024 |
+| `match_allocations` | Match assignment and process-generation binding | See migration files defining this table and 023 |
+| `admission_reservations` | One-time player admission reservations | See migration files defining this table and 023 |
+| `provider_operations` | Durable provider termination outbox | 016 |
+| `provider_worker_instances` | Worker liveness and health | See migration file defining this table |
+| `server_registration_outbox` | Encrypted orchestrator registration requests, leases and retry state | 025 |
+
+The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
+
+## Worker commands
+
+- `npm run worker:provider-operations` — executes provider termination outbox work.
+- `npm run worker:server-registration` — retries backend registration using the stable request UUID and encrypted, caller-retained credentials.
+- `npm run maintenance -- --dry-run` / `--apply` — stale registry maintenance.
+- `npm run migrate -- plan` / `up` — explicit database migration workflow. Services and workers do not auto-migrate.
+
+## Environment variable inventory
+
+### API process
+
+- Database: `DATABASE_URL`, `DATABASE_SSL`, optional `DATABASE_SSL_CA`, `PG_POOL_MAX`.
+- HTTP/trusted proxy: `HOST`, `PORT`, `PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, `TRUSTED_PROXY_IPS`.
+- Account/auth: `STEAM_PUBLISHER_API_KEY`, `STEAM_APP_ID`, optional `APPLE_ID_TOKEN_AUDIENCE`, optional `GOOGLE_ID_TOKEN_AUDIENCE`, `SESSION_BINDING_PEPPER`, `CSRF_SECRET`, `STEAM_RATE_LIMIT_PEPPER`, `SESSION_RATE_LIMIT_PEPPER`, `ACCOUNT_LINK_RATE_LIMIT_PEPPER`.
+- Admission signing/protection: `ADMISSION_GRANT_PRIVATE_KEY_PEM`, `ADMISSION_GRANT_KEY_ID`, `ADMISSION_GRANT_ISSUER`, `ADMISSION_GRANT_AUDIENCE`, `ADMISSION_GRANT_LIFETIME_SECONDS`, `ADMISSION_PROTOCOL_VERSION`, `ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64`.
+- Service authentication: `MATCHMAKER_SERVICE_KEY_ID`, `MATCHMAKER_SERVICE_SECRET`, optional pair `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` and `SERVER_ORCHESTRATOR_SERVICE_SECRET`, `DEDICATED_SERVER_SERVICE_KEYS_JSON`.
+- Registry: `SERVER_HEARTBEAT_MAX_AGE_SECONDS`, `SERVER_PROVISIONING_TIMEOUT_SECONDS`.
+
+### Server registration worker
+
+- Required shared database: `DATABASE_URL`, `DATABASE_SSL`, optional `DATABASE_SSL_CA`.
+- API target and HMAC identity: `SERVER_REGISTRATION_API_ORIGIN`, `SERVER_ORCHESTRATOR_SERVICE_KEY_ID`, `SERVER_ORCHESTRATOR_SERVICE_SECRET`.
+- Dedicated at-rest encryption key: `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` (canonical Base64 encoding of exactly 32 random bytes; do not reuse another application key).
+- Optional worker tuning: `SERVER_REGISTRATION_PG_POOL_MAX`, `SERVER_REGISTRATION_POLL_INTERVAL_MS`, `SERVER_REGISTRATION_BATCH_SIZE`, `SERVER_REGISTRATION_LEASE_SECONDS`, `SERVER_REGISTRATION_TIMEOUT_MS`, `SERVER_REGISTRATION_MAX_ATTEMPTS`.
+
+### Provider termination worker
+
+See `src/provider-operation-worker-config.ts` for its complete required and optional environment variables. It uses `DATABASE_URL`, `DATABASE_SSL`, the provider adapter module path and bounded worker tuning.
+
+## Operational limits and unimplemented integrations
+
+- Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
+- Provider resource creation, discovery/reconciliation for a provider resource created before enqueue, actual provider secret-manager delivery, provider SDK integration and production scheduling remain unimplemented until a hosting provider is selected.
+- CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.
