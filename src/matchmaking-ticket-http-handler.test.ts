@@ -130,6 +130,22 @@ test("current ticket and cancellation are scoped to the authenticated account", 
   assert.ok(calls.includes("cancel:" + account + ":request-to-cancel"));
 });
 
+test("requires exactly one valid request ID to cancel a matchmaking ticket", async () => {
+  const { handler, calls } = harness();
+  const response = await handler(new Request("https://api.example/v1/matchmaking/tickets/current/cancel", {
+    method: "POST",
+    headers: {
+      origin: "https://game.example",
+      cookie: "__Host-psz_session=pszs_" + "a".repeat(43),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ requestId: "../other-ticket", accountId: account }),
+  }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.ok(!calls.some(call => call.startsWith("cancel:")));
+});
+
 test("rejects a new queue ticket while the authenticated account has an active match", async () => {
   const handler = createMatchmakingTicketHttpHandler({
     authenticate: async () => cookieSession,
