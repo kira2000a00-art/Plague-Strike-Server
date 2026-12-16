@@ -132,7 +132,7 @@ export class PostgresProviderProvisioningStore {
     }));
   }
 
-  /** Persist uncertainty before the external create call; stale leases cannot authorize provider I/O. */
+  /** Persist uncertainty before provider lookup/create; stale leases cannot authorize provider I/O. */
   async markResourceMayExist(input: { operationId: string; leaseToken: string }): Promise<boolean> {
     if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken)) {
       throw new TypeError("Invalid provider create attempt lease.");
