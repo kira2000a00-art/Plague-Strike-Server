@@ -251,6 +251,35 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + command.matchId],
       );
+
+      // Recover the result when the previous INSERT+COMMIT succeeded but its
+      // acknowledgement was lost. Reuse is allowed only for the exact same
+      // immutable allocation command and while that allocation remains active.
+      const existingRequest = await client.query<{
+        account_id: string;
+        match_id: string;
+        server_instance_id: string;
+        server_process_generation: string;
+        status: string;
+        active: boolean;
+      }>(
+        "SELECT account_id, match_id, server_instance_id, server_process_generation, status, " +
+        "(expires_at > clock_timestamp()) AS active " +
+        "FROM match_allocations WHERE allocation_request_id = $1 FOR UPDATE",
+        [command.allocationRequestId],
+      );
+      const prior = existingRequest.rows[0];
+      if (prior) {
+        const exactRetry = prior.account_id === command.accountId &&
+          prior.match_id === command.matchId &&
+          prior.server_instance_id === command.serverInstanceId &&
+          Number(prior.server_process_generation) === command.serverProcessGeneration &&
+          prior.status === "allocated" && prior.active === true;
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return exactRetry ? { status: "created" } : { status: "allocation_conflict" };
+      }
+
       const existingMatch = await client.query<{ server_instance_id: string; server_process_generation: string }>(
         "SELECT server_instance_id, server_process_generation FROM match_allocations WHERE match_id = $1 LIMIT 1",
         [command.matchId],
