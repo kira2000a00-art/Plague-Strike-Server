@@ -298,6 +298,17 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
     assert.deepEqual(prestartTickets.rows, [{ status: "expired", count: 10 }]);
 
+    // This low-ID row is initially not expired. The scan will pass its ID
+    // while processing later expired rows; it becomes expired only afterward.
+    const lateExpiryMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() + interval '10 minutes')",
+      [lateExpiryMatchId],
+    );
+
     // More than one batch of permanently inconsistent old records must not
     // pin every future recovery invocation to the same first 100 candidates.
     await pool.query(
@@ -375,38 +386,14 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       last_error_code: "allocation_window_expired",
     });
 
-    // A finite high-water mark must force a wrap even while newer expired
-    // records continue to arrive; otherwise an old row that expires behind
-    // the cursor can be starved indefinitely.
-    const lateExpiryMatchId = randomUUID();
-    await pool.query(
-      "INSERT INTO matchmaking_matches " +
-      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
-      "clock_timestamp() + interval '10 minutes')",
-      [lateExpiryMatchId],
-    );
-    // This row has a larger scan ID and keeps the first sweep moving.
-    const sweepTailMatchId = randomUUID();
-    await pool.query(
-      "INSERT INTO matchmaking_matches " +
-      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
-      "clock_timestamp() - interval '2 minutes')",
-      [sweepTailMatchId],
-    );
-    const firstSweep = await recovery.recoverExpired(1);
-    assert.deepEqual(firstSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
+    // The low-ID row became expired behind the cursor. A newly inserted
+    // expired row has an ID beyond the current sweep ceiling; it must not
+    // prevent the scan from wrapping back to the older row.
     await pool.query(
       "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
       "WHERE match_id = $1::uuid",
       [lateExpiryMatchId],
     );
-    const secondSweep = await recovery.recoverExpired(1);
-    assert.deepEqual(secondSweep, { examined: 1, recovered: 0, skipped: 0, inconsistent: 1 });
-
-    // A newly inserted expired row is beyond the sweep ceiling. It must not
-    // keep the cursor moving forever instead of wrapping to lateExpiryMatchId.
     const postCeilingMatchId = randomUUID();
     await pool.query(
       "INSERT INTO matchmaking_matches " +
