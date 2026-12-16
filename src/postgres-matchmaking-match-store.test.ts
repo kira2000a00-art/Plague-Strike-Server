@@ -213,6 +213,34 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A worker restart must not re-lease a match whose allocation window
+      // has expired; the normal expiry path must fail it and expire its tickets.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const expiredMatch = await pool.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' ORDER BY created_at DESC LIMIT 1",
+      );
+      const expiredMatchId = expiredMatch.rows[0]!.match_id;
+      await pool.query(
+        "UPDATE matchmaking_matches SET worker_id = $2::uuid, lease_token = $3::uuid, " +
+        "locked_until = clock_timestamp() - interval '1 second', " +
+        "allocation_expires_at = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+        [expiredMatchId, workerA, randomUUID()],
+      );
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30,
+      }), []);
+      const expiredState = await pool.query<{ status: string; worker_id: string | null; lease_token: string | null }>(
+        "SELECT status, worker_id, lease_token FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [expiredMatchId],
+      );
+      assert.deepEqual(expiredState.rows[0], { status: "failed", worker_id: null, lease_token: null });
+      const expiredTicketCount = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_tickets WHERE match_id IS NULL AND status = 'expired' " +
+        "AND account_id LIKE 'match-account-%'",
+      );
+      assert.equal(Number(expiredTicketCount.rows[0]?.count), 20);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
