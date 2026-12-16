@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { MatchmakingRegion } from "./postgres-matchmaking-ticket-store.js";
 
@@ -72,8 +72,13 @@ export class PostgresMatchmakingMatchStore {
         );
         if (inserted.rowCount !== 1) throw new Error("Match ID collision.");
 
-        for (let index = 0; index < tickets.rows.length; index += 1) {
-          const ticket = tickets.rows[index]!;
+        const shuffled = [...tickets.rows];
+        for (let index = shuffled.length - 1; index > 0; index -= 1) {
+          const swapIndex = randomInt(index + 1);
+          [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex]!, shuffled[index]!];
+        }
+        for (let index = 0; index < shuffled.length; index += 1) {
+          const ticket = shuffled[index]!;
           await client.query(
             "INSERT INTO matchmaking_match_players (match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
             "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
@@ -190,18 +195,17 @@ export class PostgresMatchmakingMatchStore {
     try {
       await client.query("BEGIN");
       open = true;
-      const current = await client.query<{ attempts: number; allocation_expires_at: Date }>(
-        "SELECT attempts, allocation_expires_at FROM matchmaking_matches " +
-        "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-        "AND locked_until > clock_timestamp() FOR UPDATE",
-        [input.matchId, input.leaseToken],
+      const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
+        "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+        "AND lease_token = $2::uuid AND locked_until > clock_timestamp() FOR UPDATE",
+        [input.matchId, input.leaseToken, input.retryDelaySeconds],
       );
       const row = current.rows[0];
       if (!row) {
         await client.query("COMMIT"); open = false; return "lease_lost";
       }
-      const canRetry = input.retryable && row.attempts < input.maxAttempts &&
-        new Date(row.allocation_expires_at).getTime() > Date.now() + input.retryDelaySeconds * 1000;
+      const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
       if (canRetry) {
         await client.query(
           "UPDATE matchmaking_matches SET available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
