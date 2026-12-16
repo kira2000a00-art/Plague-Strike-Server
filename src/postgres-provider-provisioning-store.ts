@@ -78,7 +78,11 @@ export class PostgresProviderProvisioningStore {
       [input.idempotencyKey],
     );
     const row = existing.rows[0];
-    if (!row || JSON.stringify(row.immutable_spec) !== JSON.stringify(input.spec)) return { status: "conflict" };
+    if (!row || row.immutable_spec.region !== input.spec.region || row.immutable_spec.buildId !== input.spec.buildId ||
+        row.immutable_spec.gamePort !== input.spec.gamePort || row.immutable_spec.maxPlayers !== input.spec.maxPlayers ||
+        row.immutable_spec.machineType !== input.spec.machineType || row.immutable_spec.imageId !== input.spec.imageId) {
+      return { status: "conflict" };
+    }
     return {
       status: "existing",
       intent: { operationId: row.operation_id, idempotencyKey: input.idempotencyKey, spec: row.immutable_spec },
