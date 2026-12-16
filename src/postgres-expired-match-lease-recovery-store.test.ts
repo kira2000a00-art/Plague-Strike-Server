@@ -424,7 +424,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
     assert.equal(cursorAfterWrap.rows[0]!.last_scan_id, lateScanId.rows[0]!.recovery_scan_id);
 
-// Compete two maintenance invocations with a late server completion for
+    // Compete two maintenance invocations with a late server completion for
     // the same expired match. The per-match advisory lock must serialize all
     // three writers; expiry must win over a completion that arrives too late.
     const concurrentServerId = randomUUID();
