@@ -57,8 +57,8 @@ async function main(): Promise<void> {
         machineType: required("CAPACITY_PLANNER_MACHINE_TYPE"),
         imageId: required("CAPACITY_PLANNER_IMAGE_ID"),
       },
-      maxServersGlobal: integer("CAPACITY_PLANNER_MAX_SERVERS_GLOBAL", 1, 1, 1000),
-      maxServersPerRegion: integer("CAPACITY_PLANNER_MAX_SERVERS_PER_REGION", 1, 1, 1000),
+      maxServersGlobal: integer("CAPACITY_PLANNER_MAX_SERVERS_GLOBAL", 1, 1, 10_000),
+      maxServersPerRegion: integer("CAPACITY_PLANNER_MAX_SERVERS_PER_REGION", 1, 1, 10_000),
       heartbeatMaxAgeSeconds,
     }) : undefined;
     await runMatchmakingWorker({
