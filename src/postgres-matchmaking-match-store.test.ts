@@ -116,11 +116,14 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
       assert.equal(await matches.failAllocation(retryableFailure), "retry_scheduled");
-      const failureRecordCount = await pool.query<{ count: string }>(
-        "SELECT count(*)::text AS count FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+      const failureRecords = await pool.query<{ count: string; outcome: string; error_code: string }>(
+        "SELECT count(*)::text AS count, min(outcome) AS outcome, min(error_code) AS error_code " +
+        "FROM matchmaking_match_allocation_failures WHERE match_id = $1",
         [claimed.matchId],
       );
-      assert.equal(failureRecordCount.rows[0]?.count, "1");
+      assert.deepEqual(failureRecords.rows[0], {
+        count: "1", outcome: "retry_scheduled", error_code: "no_server_capacity",
+      });
 
       await pool.query(
         "UPDATE matchmaking_matches SET available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
@@ -204,11 +207,14 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(await matches.failAllocation(permanentFailure), "failed");
       assert.equal(await matches.failAllocation(permanentFailure), "failed");
-      const permanentFailureCount = await pool.query<{ count: string }>(
-        "SELECT count(*)::text AS count FROM matchmaking_match_allocation_failures WHERE match_id = $1",
+      const permanentFailureRecords = await pool.query<{ count: string; outcome: string; error_code: string }>(
+        "SELECT count(*)::text AS count, min(outcome) AS outcome, min(error_code) AS error_code " +
+        "FROM matchmaking_match_allocation_failures WHERE match_id = $1",
         [secondClaim[0]!.matchId],
       );
-      assert.equal(permanentFailureCount.rows[0]?.count, "1");
+      assert.deepEqual(permanentFailureRecords.rows[0], {
+        count: "1", outcome: "failed", error_code: "allocation_conflict",
+      });
       const failedMatch = await pool.query<{ status: string }>(
         "SELECT status FROM matchmaking_matches WHERE match_id = $1",
         [secondClaim[0]!.matchId],
