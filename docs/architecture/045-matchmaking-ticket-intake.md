@@ -78,6 +78,8 @@ The store uses a PostgreSQL transaction and account-scoped advisory lock before 
 
 The default ticket lifetime is 180 seconds. The store constructor accepts only 30–900 seconds. The server, not the client, determines expiry using the PostgreSQL clock.
 
+No ticket-history retention or cleanup job is configured in this stage. Old cancelled/expired/matched rows are retained so account/request idempotency history is not silently discarded; production retention and deletion policy must be decided before sustained operation. A matched ticket is a queue-state record, not proof that a match is still live; a future match lifecycle must own its completion transition.
+
 The shared session rate limiter adds a separate `matchmaking` action with defaults of 10 requests/account/minute and 60 requests/trusted-client/minute. The client key must come from the existing trusted runtime/proxy resolver; raw client-supplied forwarding headers are not trusted by this module.
 
 ## Future matcher contract
