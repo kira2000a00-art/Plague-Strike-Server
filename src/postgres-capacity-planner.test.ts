@@ -29,6 +29,12 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
   const ticketIds: string[] = [];
   try {
     await migrate(pool);
+    const allocationLookupIndex = await pool.query<{ exists: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() " +
+      "AND indexname = 'match_allocations_active_match_lookup_idx') AS exists",
+    );
+    assert.equal(allocationLookupIndex.rows[0]?.exists, true,
+      "capacity planning must have an index for active allocations by match");
     for (let index = 0; index < 20; index += 1) {
       const ticketId = randomUUID();
       ticketIds.push(ticketId);
