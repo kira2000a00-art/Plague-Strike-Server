@@ -29,7 +29,7 @@ async function processOne(input: {
       let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (!resource) {
         resource = await provider.createServer({
-          idempotencyKey: operation.idempotencyKey,
+          idempotencyKey: operation.operationId,
           operationId: operation.operationId,
           spec: operation.spec,
           metadata,
