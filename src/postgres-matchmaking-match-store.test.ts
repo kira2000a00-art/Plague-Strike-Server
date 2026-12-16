@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
+import type { MatchmakingRegion } from "./postgres-matchmaking-ticket-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -25,7 +26,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
-      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string } = {}) {
+      async function addTicket(group: { playlist?: string; region?: MatchmakingRegion; buildId?: string } = {}) {
         serial += 1;
         const result = await tickets.enqueue({
           accountId: "match-account-" + serial,
