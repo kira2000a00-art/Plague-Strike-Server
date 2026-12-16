@@ -62,6 +62,16 @@ test("provider provisioning recovers a lost create response and completes regist
     });
     assert.equal(firstAttempt.failed, 1);
     assert.equal(provider.resourceCount, 1);
+    const idempotentReplay = await provider.createServer({
+      idempotencyKey: operationId,
+      operationId,
+      spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
+    assert.equal(provider.resourceCount, 1, "replaying create with the same operation UUID must not duplicate the VM");
+    assert.equal((await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal))?.providerServerId,
+      idempotentReplay.providerServerId);
     await pool.query(
       "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
