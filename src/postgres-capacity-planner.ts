@@ -119,13 +119,16 @@ export class PostgresCapacityPlanner {
         "AND operation.region = $1 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS region_intents, " +
-        "(SELECT COUNT(*)::int FROM provider_operations AS termination " +
-        "WHERE termination.operation_type = 'terminate_server' AND termination.status <> 'completed') AS global_terminations, " +
-        "(SELECT COUNT(*)::int FROM provider_operations AS termination " +
-        "INNER JOIN server_instances AS terminating_server " +
-        "ON terminating_server.server_instance_id = termination.server_instance_id " +
-        "WHERE termination.operation_type = 'terminate_server' AND termination.status <> 'completed' " +
-        "AND terminating_server.region = $1) AS region_terminations",
+        "(SELECT COUNT(*)::int FROM server_instances AS terminating_server " +
+        "WHERE terminating_server.status = 'terminated' AND NOT EXISTS (" +
+        "SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = terminating_server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed')) AS global_terminations, " +
+        "(SELECT COUNT(*)::int FROM server_instances AS terminating_server " +
+        "WHERE terminating_server.status = 'terminated' AND terminating_server.region = $1 AND NOT EXISTS (" +
+        "SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = terminating_server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed')) AS region_terminations",
         [this.config.region, this.config.buildId, this.config.heartbeatMaxAgeSeconds],
       );
       const row = inventory.rows[0]!;
