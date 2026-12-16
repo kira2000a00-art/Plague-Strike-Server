@@ -122,7 +122,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | admission_reservations | R, U | Expire/revoke affected reservations |
 | expired_match_recovery_cursor | R, U | Bounded recovery scan cursor |
 
-The maintenance role has only `SELECT` and `DELETE` on the eight cleanup tables. Bounded cleanup batches use a per-task `pg_try_advisory_xact_lock` and `DELETE`'s own row locks rather than `SELECT FOR UPDATE`; concurrent maintenance invocations skip a task whose advisory lock is held. This avoids granting `UPDATE` on retained authentication, session, nonce, and rate-limit rows solely for candidate locking. The CI role test runs two maintenance invocations concurrently.
+The maintenance role has only `SELECT` and `DELETE` on the eight cleanup tables. Bounded cleanup batches use a per-task `pg_try_advisory_xact_lock` and `DELETE`'s own row locks rather than `SELECT FOR UPDATE`; concurrent maintenance invocations skip a task whose advisory lock is held. This avoids granting `UPDATE` on retained authentication, session, nonce, and rate-limit rows solely for candidate locking. The CI role test holds a task lock from a separate maintenance connection, verifies that cleanup skips an expired row while locked, releases the lock, and verifies that cleanup then deletes the row.
 
 ## Runtime login roles and systemd credential binding
 
