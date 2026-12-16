@@ -192,7 +192,17 @@ export class PostgresMatchmakingMatchStore {
       "AND locked_until > clock_timestamp()",
       [matchId, leaseToken, serverInstanceId],
     );
-    return result.rowCount === 1;
+    if (result.rowCount === 1) return true;
+
+    // If the UPDATE committed but its acknowledgement was lost, a retry no
+    // longer owns a live lease. Recover success only when this exact match is
+    // already allocated to the same server; never bless a different server.
+    const existing = await this.pool.query<{ status: string; server_instance_id: string | null }>(
+      "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    return existing.rows[0]?.status === "allocated" &&
+      existing.rows[0]?.server_instance_id === serverInstanceId;
   }
 
   async failAllocation(input: {
