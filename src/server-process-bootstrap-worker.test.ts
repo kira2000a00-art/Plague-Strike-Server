@@ -141,6 +141,26 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     };
     assert.deepEqual(provider.getDeliveredCredentials(serverInstanceId, 1), expectedCredentials);
 
+    // The process first reports starting. An authenticated "ready" heartbeat
+    // still cannot expose it to matchmaking before the provider start receipt.
+    assert.equal((await registry.heartbeat(
+      expectedCredentials.heartbeatToken,
+      expectedCredentials.admissionCredential,
+      { processGeneration: 1, sequence: 1, status: "starting", currentPlayers: 0 },
+    )).status, "accepted");
+    const earlyReady = await registry.heartbeat(
+      expectedCredentials.heartbeatToken,
+      expectedCredentials.admissionCredential,
+      { processGeneration: 1, sequence: 2, status: "ready", currentPlayers: 0 },
+    );
+    assert.equal(earlyReady.status, "accepted");
+    assert.equal(earlyReady.serverStatus, "starting");
+    const earlyStatus = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(earlyStatus.rows[0]?.status, "starting");
+
     provider.loseStartResponseOnce = true;
     const lostStart = await processServerProcessBootstrapBatch({
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
@@ -162,12 +182,12 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     assert.equal((await registry.heartbeat(
       expectedCredentials.heartbeatToken,
       expectedCredentials.admissionCredential,
-      { processGeneration: 1, sequence: 1, status: "starting", currentPlayers: 0 },
+      { processGeneration: 1, sequence: 3, status: "starting", currentPlayers: 0 },
     )).status, "accepted");
     assert.equal((await registry.heartbeat(
       expectedCredentials.heartbeatToken,
       expectedCredentials.admissionCredential,
-      { processGeneration: 1, sequence: 2, status: "ready", currentPlayers: 0 },
+      { processGeneration: 1, sequence: 4, status: "ready", currentPlayers: 0 },
     )).status, "accepted");
     await makeAvailable(pool, bootstrapOperationId);
 

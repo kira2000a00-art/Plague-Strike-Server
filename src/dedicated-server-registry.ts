@@ -411,6 +411,26 @@ export class PostgresDedicatedServerRegistry {
           ? server.status
           : heartbeat.status;
 
+      // A provider-managed process cannot become allocatable from a heartbeat
+      // alone. The durable bootstrap worker must first persist the provider's
+      // accepted start receipt for this exact process generation. This closes
+      // the race where a process reports ready before startDedicatedServer's
+      // response has been durably recorded.
+      if (heartbeat.status === "ready" && !allocatorOwned && server.status !== "offline") {
+        const bootstrap = await client.query<{ managed: boolean; start_confirmed: boolean }>(
+          "SELECT " +
+          "EXISTS (SELECT 1 FROM provider_provisioning_operations " +
+          "WHERE server_instance_id = $1::uuid) AS managed, " +
+          "EXISTS (SELECT 1 FROM server_process_bootstrap_operations " +
+          "WHERE server_instance_id = $1::uuid AND process_generation = $2 " +
+          "AND status IN ('start_requested', 'ready') AND start_receipt IS NOT NULL) AS start_confirmed",
+          [server.server_instance_id, heartbeat.processGeneration],
+        );
+        if (bootstrap.rows[0]?.managed === true && bootstrap.rows[0]?.start_confirmed !== true) {
+          nextStatus = "starting";
+        }
+      }
+
       // An expired allocated or in-progress match remains unresolved until the recovery
       // transaction fails it. Do not let a late/restarted process heartbeat
       // make this instance reusable while its old match still owns the server.

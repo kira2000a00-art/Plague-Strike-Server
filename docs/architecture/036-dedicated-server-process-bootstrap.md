@@ -12,8 +12,9 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 2. The bootstrap worker creates one durable initial-start operation for the provisioning operation, referencing the registration request, server instance, provider resource and currently enrolled process generation. It may do so while the registered server is `provisioning` or `offline`: if the stale-server sweep marks a never-started instance offline after the startup timeout, initial bootstrap must still recover it. Process credential rotation/restart after this initial bootstrap is a separate workflow.
 3. The worker decrypts heartbeat and process-admission credentials only in trusted process memory, using the existing dedicated registration encryption key. It retrieves them only for the exact completed registration and matching server/process generation.
 4. The provider adapter delivers both credentials to the target instance's protected secret store using an idempotency key derived from the bootstrap operation and generation. It returns only a non-secret receipt identifier.
-5. Only after secret delivery is durably acknowledged does the worker request process start, again with a stable idempotency key.
-6. The worker polls provider process state. It marks bootstrap ready only when the provider reports the expected generation ready and the registry has received a fresh authenticated heartbeat with status `ready` for that same generation.
+5. Only after secret delivery is durably acknowledged does the worker request process start, again with a stable idempotency key. The worker persists the validated provider start receipt before the registry may promote a provider-managed server to `ready`.
+6. The registry accepts and records an authenticated `ready` heartbeat before the start receipt only as a heartbeat observation; it keeps the server in `starting`, so allocation cannot select it. After the exact-generation start receipt is persisted, a fresh authenticated `ready` heartbeat may promote the server to `ready`.
+7. The worker polls provider process state. It marks bootstrap ready only when the provider reports the expected generation ready and the registry has received a fresh authenticated heartbeat with status `ready` for that same generation.
 
 ## Secret handling
 
@@ -40,7 +41,7 @@ Claims use `FOR UPDATE SKIP LOCKED`, expiring leases and fencing tokens. Deliver
 
 ## Readiness criteria
 
-A provider process reporting ready is not sufficient by itself. The worker also requires the server registry row to have the expected `process_generation` and a fresh authenticated heartbeat. The registry may already have advanced from `ready` to `allocated`, `in_match` or `draining` if matchmaking or an operator action wins the race after the ready heartbeat; those allocator-owned states are accepted as proof that the server passed through ready. The heartbeat is authenticated with the independently provisioned heartbeat bearer and process admission credential. A stale or replaced process generation cannot complete bootstrap.
+A provider process reporting ready is not sufficient by itself. The registry requires the provider-managed bootstrap operation to contain a persisted start receipt for the exact `process_generation` before an authenticated `ready` heartbeat can promote the server to `ready`. An earlier ready heartbeat is accepted as telemetry but leaves the server `starting`, which is not allocatable. The worker also requires the provider to report the expected generation ready and the registry to have a fresh authenticated heartbeat. The registry may already have advanced from `ready` to `allocated`, `in_match` or `draining` if matchmaking or an operator action wins the race after the ready heartbeat; those allocator-owned states are accepted as proof that the server passed through ready. The heartbeat is authenticated with the independently provisioned heartbeat bearer and process admission credential. A stale or replaced process generation cannot complete bootstrap.
 
 ## Production boundaries
 

@@ -20,6 +20,31 @@ Provider-neutral credential-delivery orchestration and readiness gating are desc
 8. Hand the resource to the existing server-registration outbox. Its unique providerServerId and immutable metadata make enqueue replay idempotent. If the worker crashes after enqueue but before acknowledging provisioning, the next attempt gets the existing registration request rather than generating another set of credentials.
 9. Mark provisioning complete only after the registration outbox reports the corresponding registration as completed and returns the PSZ serverInstanceId.
 
+## Matchmaking capacity planner
+
+The matchmaking worker can optionally invoke `PostgresCapacityPlanner` after its allocation attempts. The planner is disabled unless `CAPACITY_PLANNER_ENABLED=true`. When enabled, its machine type, image ID, game port, max player count, region and build ID come only from trusted worker environment configuration; matchmaking ticket fields cannot select provider machine/image settings.
+
+Each planner pass:
+1. Takes one global PostgreSQL transaction advisory lock shared by all planner instances and regions.
+2. Counts unexpired waiting Mutation Wars tickets in complete groups of ten plus unexpired `allocation_pending` matches for the configured region/build.
+3. Counts fresh idle `ready` servers, servers still in `provisioning`/`starting`, and durable provisioning intents.
+4. Creates at most one new provisioning intent in the same transaction only when estimated demand exceeds ready/warming/in-flight capacity and both global and regional fleet caps allow it.
+5. Uses the existing provisioning worker/outbox/bootstrap pipeline; it never calls the provider directly.
+
+Required settings when enabled:
+- `CAPACITY_PLANNER_REGION`
+- `CAPACITY_PLANNER_BUILD_ID`
+- `CAPACITY_PLANNER_MACHINE_TYPE`
+- `CAPACITY_PLANNER_IMAGE_ID`
+- `CAPACITY_PLANNER_MAX_SERVERS_GLOBAL`
+- `CAPACITY_PLANNER_MAX_SERVERS_PER_REGION`
+
+Optional bounded settings:
+- `CAPACITY_PLANNER_GAME_PORT` (default 27015)
+- `CAPACITY_PLANNER_MAX_PLAYERS` (default 10; minimum 10)
+
+The fleet caps count non-terminated registered servers and outstanding provisioning intents, including dead-letter intents that may represent an existing provider resource. This is a hard resource-count ceiling, not a monetary budget: actual currency spend cannot be enforced until a concrete provider and trustworthy pricing/usage data are selected. The planner does not auto-terminate idle servers. Enabling it only writes durable intents; an independently configured provider worker and trusted provider adapter are still required to create resources. Production enablement requires explicit operator configuration and separate authorization for any paid provider account/resources.
+
 ## Provider adapter contract
 
 The provider-neutral adapter must expose:
@@ -99,7 +124,7 @@ The repository test suite uses disposable PostgreSQL 19 and `FakeDedicatedServer
 - The worker uses the dedicated `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` to enqueue registration credentials; it does not send those credentials to the provider or VM.
 - This stage does not deliver heartbeat or process admission credentials to a VM.
 - No shell commands, arbitrary startup scripts, public SSH ingress, or provider user-data secrets are accepted from clients.
-- Resource type and image are currently represented by validated immutable identifiers, but provider-specific allowlists and the trusted caller that chooses those values are not yet wired into matchmaking/API. A concrete adapter must enforce its server-side image, machine type, region, port and capacity allowlists before production.
+- Resource type and image are represented by validated immutable identifiers. When the optional capacity planner is enabled, its trusted worker configuration selects the region, build, image, machine type, port and capacity; ticket fields cannot select machine/image settings. Provider-specific allowlists and validation of these identifiers against an actual vendor catalog remain the responsibility of a concrete adapter before production.
 - No provider account, cloud resource, paid plan, deployment, billing or real secret is authorized by this document.
 - A later stage must implement secret-manager delivery, boot-time secret retrieval, process identity validation, heartbeat, graceful shutdown and real Linux Dedicated Server startup/join tests.
 

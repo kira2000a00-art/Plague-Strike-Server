@@ -1,6 +1,7 @@
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import type { ClaimedMatchmakingMatch } from "./postgres-matchmaking-match-store.js";
 import type { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
+import type { CapacityPlanResult } from "./postgres-capacity-planner.js";
 
 function retryDelay(attempt: number): number {
   return Math.min(60, 5 * (2 ** Math.min(Math.max(attempt - 1, 0), 4)));
@@ -14,7 +15,8 @@ export async function processMatchmakingBatch(input: {
   batchSize?: number;
   leaseSeconds?: number;
   maxAttempts?: number;
-}): Promise<{ formed: number; claimed: number; allocated: number; retryScheduled: number; failed: number; leaseLost: number }> {
+  capacityPlanner?: { planOne(): Promise<CapacityPlanResult> };
+}): Promise<{ formed: number; claimed: number; allocated: number; retryScheduled: number; failed: number; leaseLost: number; capacityPlan?: CapacityPlanResult }> {
   const batchSize = input.batchSize ?? 10;
   const leaseSeconds = input.leaseSeconds ?? 60;
   const maxAttempts = input.maxAttempts ?? 12;
@@ -76,5 +78,6 @@ export async function processMatchmakingBatch(input: {
       else result.leaseLost += 1;
     }
   }));
-  return result;
+  const capacityPlan = await input.capacityPlanner?.planOne();
+  return capacityPlan ? { ...result, capacityPlan } : result;
 }
