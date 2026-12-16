@@ -14,7 +14,8 @@ This file is the repository-level architecture index. Detailed behavior and cont
 
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
-- Provider lifecycle outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
+- Provider provisioning intent/reconciliation worker: defined by `docs/architecture/035-durable-provider-provisioning.md` (implementation pending in this branch).
+- Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
 - Community server directory is separate from the official Dedicated Server fleet.
 
@@ -83,5 +84,5 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 ## Operational limits and unimplemented integrations
 
 - Migration 025 and the registration worker make backend registration retries durable after the provider resource exists.
-- Provider resource creation, discovery/reconciliation for a provider resource created before enqueue, actual provider secret-manager delivery, provider SDK integration and production scheduling remain unimplemented until a hosting provider is selected.
+- Provider resource creation and crash reconciliation are specified in `docs/architecture/035-durable-provider-provisioning.md`; implementation and concrete provider adapters remain pending. Actual secret-manager delivery, provider SDK integration and production scheduling remain unimplemented until a hosting provider is selected.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.
