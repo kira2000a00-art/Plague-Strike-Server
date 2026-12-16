@@ -31,7 +31,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 | Table | DML | Reason |
 |---|---|---|
 | accounts | I + SELECT(account_id) | Steam and OIDC account creation; resolution uses platform identity rows |
-| account_platform_identities | R, I, D | Identity lookup/link/unlink |
+| account_platform_identities | R, I, D + UPDATE(provider_subject) | Identity lookup/link/unlink; the column-scoped UPDATE privilege is required for `SELECT ... FOR UPDATE` row locking during unlink and does not grant general table updates |
 | account_identity_link_challenges | R, I, U, D | Link challenge lifecycle and stale-challenge cleanup |
 | account_identity_unlink_challenges | R, I, U, D | Unlink challenge lifecycle and stale-challenge cleanup |
 | account_identity_audit_events | I | Identity-link audit |
