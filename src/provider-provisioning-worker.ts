@@ -18,6 +18,7 @@ async function processOne(input: {
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProvisioningProvider;
   signal: AbortSignal;
+  maxAttempts?: number;
 }): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "failed" | "lease_lost"> {
   const { operation, provisioning, registrations, provider, signal } = input;
   try {
@@ -107,6 +108,7 @@ async function processOne(input: {
       errorCode: signal.aborted ? "provider_timeout" : failure.code,
       retryable: signal.aborted ? true : failure.retryable,
       retryDelaySeconds: retryDelay(operation.attempt),
+      ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
     }).catch(() => "lease_lost" as const);
     return outcome === "lease_lost" ? "lease_lost" : "failed";
   }
@@ -132,6 +134,7 @@ export async function processProviderProvisioningBatch(input: {
   limit?: number;
   leaseSeconds?: number;
   operationTimeoutMs?: number;
+  maxAttempts?: number;
   signal?: AbortSignal;
 }): Promise<ProviderProvisioningBatchResult> {
   const timeoutMs = input.operationTimeoutMs ?? 60_000;
@@ -157,7 +160,7 @@ export async function processProviderProvisioningBatch(input: {
       : timeoutSignal;
     const outcome = await processOne({
       operation, provisioning: input.provisioning, registrations: input.registrations,
-      provider: input.provider, signal,
+      provider: input.provider, signal, maxAttempts: input.maxAttempts,
     });
     if (outcome === "resource_saved") result.resourcesSaved += 1;
     else if (outcome === "registration_queued") result.registrationsQueued += 1;
