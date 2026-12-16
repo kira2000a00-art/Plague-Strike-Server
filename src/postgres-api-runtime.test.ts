@@ -119,6 +119,13 @@ test("runtime registers the private reservation endpoint and rejects unauthentic
   }));
   assert.equal(redeem.status, 401);
   assert.deepEqual(await redeem.json(), { error: "PROCESS_AUTH_REQUIRED" });
+  const matchmaking = await runtime.application(new Request("https://api.example/v1/matchmaking/tickets", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://game.example" },
+    body: JSON.stringify({ requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0" }),
+  }));
+  assert.equal(matchmaking.status, 401);
+  assert.deepEqual(await matchmaking.json(), { error: "AUTHENTICATION_REQUIRED" });
   const allocation = await runtime.application(new Request("https://api.example/internal/matches/allocate", {
     method: "POST",
     headers: { "content-type": "application/json" },
