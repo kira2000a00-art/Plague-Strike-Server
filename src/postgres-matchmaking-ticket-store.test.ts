@@ -93,7 +93,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         status: "already_in_match", matchId, matchStatus: "allocation_pending",
       });
       await pool.query("UPDATE matchmaking_matches SET status = 'failed' WHERE match_id = $1", [matchId]);
-      await pool.query("UPDATE matchmaking_tickets SET status = 'expired' WHERE ticket_id = $1", [afterCancel.ticket.ticketId]);
+      await pool.query("UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL WHERE ticket_id = $1", [afterCancel.ticket.ticketId]);
       assert.equal((await store.enqueue({ ...command, requestId: "queue-after-match-failure" })).status, "created");
     } finally {
       await pool.end();
