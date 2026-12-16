@@ -145,7 +145,13 @@ test("admission reservation recovers when TCP drops after PostgreSQL confirms CO
       undefined,
       "the client must receive a connection error after the server commits",
     );
-    await dropped;
+    await Promise.race([
+      dropped,
+      new Promise<never>((_, reject) => setTimeout(
+        () => reject(new Error("TCP proxy did not observe PostgreSQL COMMIT within 5 seconds.")),
+        5_000,
+      )),
+    ]);
     assert.equal(dropCount, 1, "the proxy must cut exactly one connection after COMMIT");
 
     const persisted = await directPool.query(
