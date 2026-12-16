@@ -154,7 +154,8 @@ export async function inspectMaintenance(pool: Pool): Promise<MaintenancePlanIte
 
 /**
  * Deletes eligible rows in small independent transactions.
- * SKIP LOCKED allows multiple maintenance workers without waiting on each other.
+ * A per-task transaction advisory lock allows one worker to clean a task at a time;
+ * competing workers skip that task without acquiring UPDATE privileges on retained rows.
  * A hard batch ceiling bounds the amount of work per invocation.
  */
 export async function runMaintenance(
@@ -176,16 +177,22 @@ export async function runMaintenance(
     let batches = 0;
     while (batches < maxBatches) {
       const result = await pool.query(
-        `WITH victims AS (
-           SELECT ctid FROM ${task.table}
-           WHERE ${task.predicate}
+        `WITH task_lock AS MATERIALIZED (
+           SELECT pg_try_advisory_xact_lock(
+             hashtextextended('psz:maintenance:' || $2, 0)
+           ) AS acquired
+         ),
+         victims AS (
+           SELECT candidate.ctid
+           FROM ${task.table} AS candidate
+           CROSS JOIN task_lock
+           WHERE task_lock.acquired AND ${task.predicate}
            LIMIT $1
-           FOR UPDATE SKIP LOCKED
          )
          DELETE FROM ${task.table} AS target
          USING victims
          WHERE target.ctid = victims.ctid`,
-        [batchSize],
+        [batchSize, task.key],
       );
       const deleted = result.rowCount ?? 0;
       if (deleted === 0) break;
