@@ -80,6 +80,16 @@ test("rejects extra fields and invalid queue identifiers", async () => {
   assert.ok(!calls.some(call => call.startsWith("enqueue:")));
 });
 
+test("rejects playlists that do not have an implemented matcher", async () => {
+  const { handler, calls } = harness();
+  const response = await handler(createRequest({
+    requestId: "request-biohazard", region: "europe", playlist: "biohazard", buildId: "psz-0.1.0",
+  }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "UNSUPPORTED_PLAYLIST" });
+  assert.ok(!calls.some(call => call.startsWith("enqueue:")));
+});
+
 test("cookie requests require allowed Origin and CSRF before queue writes", async () => {
   const { handler, calls } = harness({ csrfValid: false });
   const response = await handler(createRequest({
