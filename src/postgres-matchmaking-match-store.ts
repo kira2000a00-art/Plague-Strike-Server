@@ -337,44 +337,89 @@ export class PostgresMatchmakingMatchStore {
     if (!UUID.test(matchId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
       throw new TypeError("Invalid match allocation completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE matchmaking_matches AS target SET status = 'allocated', server_instance_id = $3::uuid, " +
-      "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "FROM server_instances AS server " +
-      "WHERE target.match_id = $1::uuid AND target.status = 'allocation_pending' " +
-      "AND target.lease_token = $2::uuid AND target.locked_until > clock_timestamp() " +
-      "AND server.server_instance_id = $3::uuid " +
-      "AND (SELECT COUNT(*)::int FROM match_allocations AS allocation " +
-      "WHERE allocation.match_id = $1::text AND allocation.server_instance_id = $3::text " +
-      "AND allocation.server_process_generation = server.process_generation " +
-      "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp()) = 10",
-      [matchId, leaseToken, serverInstanceId],
-    );
-    if (result.rowCount === 1) return true;
+    const client = await this.pool.connect();
+    let transactionOpen = false;
+    let releaseError: Error | undefined;
+    try {
+      // Use the same lock order as lifecycle processing: match advisory lock,
+      // server row, then match row. This prevents a process-generation change
+      // from racing the allocation completion decision.
+      transactionOpen = true;
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + matchId],
+      );
+      const server = await client.query<{ process_generation: string; status: string }>(
+        "SELECT process_generation, status FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const match = await client.query<{
+        status: string;
+        lease_owned: boolean;
+        lease_active: boolean;
+        same_server: boolean;
+      }>(
+        "SELECT status, (lease_token = $2::uuid) AS lease_owned, " +
+        "(locked_until > clock_timestamp()) AS lease_active, " +
+        "(server_instance_id = $3::uuid) AS same_server " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
+        [matchId, leaseToken, serverInstanceId],
+      );
+      const serverRow = server.rows[0];
+      const matchRow = match.rows[0];
+      if (!serverRow || !matchRow ||
+          !["allocated", "in_match", "draining"].includes(serverRow.status)) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return false;
+      }
 
-    // A replay is valid only while the same server process generation still
-    // owns all ten active player allocations for this match.
-    const existing = await this.pool.query<{
-      status: string;
-      server_instance_id: string | null;
-      active_allocations: number;
-    }>(
-      "SELECT target.status, target.server_instance_id, " +
-      "COUNT(allocation.allocation_request_id)::int AS active_allocations " +
-      "FROM matchmaking_matches AS target " +
-      "JOIN server_instances AS server ON server.server_instance_id = target.server_instance_id " +
-      "LEFT JOIN match_allocations AS allocation ON allocation.match_id = target.match_id::text " +
-      "AND allocation.server_instance_id = target.server_instance_id::text " +
-      "AND allocation.server_process_generation = server.process_generation " +
-      "AND allocation.status = 'allocated' AND allocation.expires_at > clock_timestamp() " +
-      "WHERE target.match_id = $1::uuid " +
-      "GROUP BY target.status, target.server_instance_id, server.process_generation",
-      [matchId],
-    );
-    return existing.rows[0]?.status === "allocated" &&
-      existing.rows[0]?.server_instance_id === serverInstanceId &&
-      existing.rows[0]?.active_allocations === 10;
+      const allocations = await client.query<{ active_count: number }>(
+        "SELECT COUNT(*)::int AS active_count FROM match_allocations " +
+        "WHERE match_id = $1::uuid::text AND server_instance_id = $2::uuid::text " +
+        "AND server_process_generation = $3::bigint AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp()",
+        [matchId, serverInstanceId, serverRow.process_generation],
+      );
+      if (allocations.rows[0]?.active_count !== 10) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return false;
+      }
+
+      if (matchRow.status === "allocation_pending" && matchRow.lease_owned && matchRow.lease_active) {
+        const updated = await client.query(
+          "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
+          "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+          "last_error_code = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
+          "AND locked_until > clock_timestamp()",
+          [matchId, leaseToken, serverInstanceId],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return updated.rowCount === 1;
+      }
+
+      const replayed = matchRow.status === "allocated" && matchRow.same_server;
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return replayed;
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Match completion rollback failed.");
+        }
+      }
+      throw error;
+    } finally {
+      client.release(releaseError);
+    }
   }
 
   async failAllocation(input: {
