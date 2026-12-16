@@ -49,7 +49,20 @@ A follow-up review found a second transaction path in `PostgresMatchmakingTicket
 
 Two isolated unit tests were added for cancellation: one verifies the original query error is preserved and the client is discarded when rollback fails; the other verifies a client is normally released after a successful rollback.
 
-These tests do not yet inject failures into the match lifecycle and recovery stores, and they do not prove behavior against a real network disconnect during COMMIT.
+A broader transaction-client scan found the same rollback-failure release risk in additional paths. The handling was extended to:
+- admission reservation creation and grant consumption;
+- provider provisioning manual retry;
+- server registration enqueue;
+- matchmaking match allocation/worker failure transitions;
+- capacity planning;
+- account identity link/unlink;
+- expired-match recovery cursor claiming.
+
+Together with the earlier matchmaking ticket, match lifecycle, and per-match recovery changes, all identified transaction-owning store paths in this audit now pass a rollback failure to `client.release(error)` rather than silently returning the client to the pool.
+
+The isolated fault-injection tests currently cover matchmaking cancellation only. The remaining stores still need equivalent tests, and real connection loss during COMMIT remains a separate ambiguity requiring idempotent reconciliation rather than an automatic retry.
+
+CI passed for the earlier commit `b91e6c1`, before this wider set of edits. The current head still requires its own CI result.
 
 ## Required next work
 
