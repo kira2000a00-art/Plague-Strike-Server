@@ -37,6 +37,26 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         assert.equal(result.status, "created");
       }
 
+      const expiredTicket = await tickets.enqueue({
+        accountId: "match-account-expired",
+        requestId: "request-expired",
+        region: "europe",
+        playlist: "mutation-wars",
+        buildId: "psz-0.1.0",
+      });
+      assert.equal(expiredTicket.status, "created");
+      if (expiredTicket.status !== "created") throw new Error("Expected expired-ticket fixture.");
+      await pool.query(
+        "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() - interval '1 second' WHERE ticket_id = $1::uuid",
+        [expiredTicket.ticket.ticketId],
+      );
+      assert.equal(await matches.expireWaitingTickets(1), 1);
+      const expiredState = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_tickets WHERE ticket_id = $1::uuid",
+        [expiredTicket.ticket.ticketId],
+      );
+      assert.equal(expiredState.rows[0]?.status, "expired");
+
       for (let i = 0; i < 9; i += 1) await addTicket();
       for (let i = 0; i < 10; i += 1) await addTicket({ playlist: "biohazard" });
       for (let i = 0; i < 9; i += 1) await addTicket({ buildId: "psz-0.2.0", region: "asia" });
