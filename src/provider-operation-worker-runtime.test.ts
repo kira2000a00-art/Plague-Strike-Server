@@ -127,6 +127,7 @@ test("worker reports degraded health on cycle failure and recovers after a succe
       },
       async complete() { return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { return true; },
       async getSummary() { return summary(); },
     },
     provider: { async terminateServer() {} },
