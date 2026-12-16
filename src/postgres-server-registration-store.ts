@@ -271,6 +271,7 @@ export class PostgresServerRegistrationStore {
       "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
       "WHERE registration.registration_request_id = $1::uuid " +
       "AND registration.server_instance_id = $2::uuid AND registration.status = 'completed' " +
+      "AND server.provider_server_id = registration.provider_server_id " +
       "AND server.process_generation = $3 AND server.status <> 'terminated'",
       [input.registrationRequestId, input.serverInstanceId, input.processGeneration],
     );
