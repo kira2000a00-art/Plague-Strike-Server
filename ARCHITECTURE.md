@@ -15,6 +15,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Public account/session, Steam/mobile authentication and player admission API: `src/postgres-api-runtime.ts`, `src/server.ts`.
 - Official Dedicated Server registry and admission control plane: `src/dedicated-server-registry.ts`, `src/dedicated-server-control-http-handler.ts`.
 - Player matchmaking queue intake: `src/postgres-matchmaking-ticket-store.ts`, `src/matchmaking-ticket-http-handler.ts`; authenticated route composition: `src/postgres-api-runtime.ts`.
+- Player admission accepts an already-linked Steam, Apple, Google or EOS identity while always deriving the canonical PSZ account from the authenticated session: `src/player-admission-http-handler.ts`; contract: `docs/architecture/047-mobile-platform-match-admission.md`.
 - Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
 - Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
@@ -45,7 +46,7 @@ Player matchmaking ticket routes (session-authenticated):
 - `GET /v1/matchmaking/tickets/current` — inspect the authenticated account's current ticket.
 - `POST /v1/matchmaking/tickets/current/cancel` — cancel a ticket only while it is waiting.
 
-The public player admission issuance route is `POST /v1/admission/grant`. See `docs/architecture/028-dedicated-server-admission-redemption.md` and `docs/architecture/032-dedicated-server-orchestrator-control-plane.md` for exact request/authentication contracts. The matchmaking ticket contract is specified in `docs/architecture/045-matchmaking-ticket-intake.md`.
+The public player admission issuance route is `POST /v1/admission/grant`. It uses the authenticated PSZ account and an already-linked platform identity; see `docs/architecture/047-mobile-platform-match-admission.md`. The matchmaking ticket contract is specified in `docs/architecture/045-matchmaking-ticket-intake.md`.
 
 ## Persistent PostgreSQL tables
 
