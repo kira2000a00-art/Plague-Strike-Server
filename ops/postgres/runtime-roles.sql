@@ -156,6 +156,7 @@ GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.matchmaking_match_players TO psz_runtime_matchmaking_worker;
+GRANT SELECT, INSERT, DELETE ON TABLE public.matchmaking_match_claim_requests TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_matchmaking_worker;
 GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.provider_provisioning_operations TO psz_runtime_matchmaking_worker;

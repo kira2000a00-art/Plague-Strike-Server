@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import type { ClaimedMatchmakingMatch } from "./postgres-matchmaking-match-store.js";
 import type { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
@@ -27,9 +28,18 @@ export async function processMatchmakingBatch(input: {
   }
 
   const formed = await input.store.formReadyMatches(batchSize);
-  const matches = await input.store.claimPendingMatches({
-    workerId: input.workerId, limit: batchSize, leaseSeconds,
-  });
+  // One idempotency key per logical batch. Reuse it if the COMMIT
+  // acknowledgement is uncertain; never generate a fresh key for that retry.
+  const claimRequestId = randomUUID();
+  const claimInput = {
+    workerId: input.workerId, claimRequestId, limit: batchSize, leaseSeconds,
+  };
+  let matches: ClaimedMatchmakingMatch[];
+  try {
+    matches = await input.store.claimPendingMatches(claimInput);
+  } catch {
+    matches = await input.store.claimPendingMatches(claimInput);
+  }
   const result = {
     formed, claimed: matches.length, allocated: 0, retryScheduled: 0, failed: 0, leaseLost: 0,
   };

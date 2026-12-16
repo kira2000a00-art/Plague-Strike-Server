@@ -35,9 +35,10 @@ export async function runMatchmakingWorker(input: {
 }): Promise<void> {
   validate(input.config);
   const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\n"));
-  log({ event: "matchmaking_worker_started", workerId: input.config.workerId });
+  const releaseWorkerLock = await input.store.acquireWorkerLock(input.config.workerId);
   let failures = 0;
   try {
+    log({ event: "matchmaking_worker_started", workerId: input.config.workerId });
     while (!input.signal.aborted) {
       try {
         const batch = await processMatchmakingBatch({
@@ -63,6 +64,10 @@ export async function runMatchmakingWorker(input: {
       }
     }
   } finally {
-    log({ event: "matchmaking_worker_stopped", workerId: input.config.workerId });
+    try {
+      await releaseWorkerLock();
+    } finally {
+      log({ event: "matchmaking_worker_stopped", workerId: input.config.workerId });
+    }
   }
 }

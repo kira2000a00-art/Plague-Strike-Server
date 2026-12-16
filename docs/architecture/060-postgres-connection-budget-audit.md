@@ -7,7 +7,7 @@ This is a source-code configuration audit of the current PR #59 head. It is not 
 ## Verified implementation
 
 - The API creates one `pg.Pool` in `src/server.ts`. Its `max` comes from `PG_POOL_MAX`, default 10, bounded from 1 to 100 by `src/server-config.ts`.
-- The matchmaking worker creates its own pool in `src/matchmaking-worker-main.ts`. `MATCHMAKING_PG_POOL_MAX` defaults to 5 and is bounded from 1 to 30.
+- The matchmaking worker creates its own pool in `src/matchmaking-worker-main.ts`. `MATCHMAKING_PG_POOL_MAX` defaults to 5 and is bounded from 2 to 30 because one connection is pinned for the lifetime of the worker's session advisory lock; at least one additional connection is required for database work.
 - Provider operation, provider provisioning, server registration, and process bootstrap workers each construct their own pools in their respective `*-main.ts` entry points. Their pool maxima are independently configured, default to 5, and are bounded from 1 to 30.
 - These pools configure a 5-second connection timeout and 30-second idle timeout. The API and several worker entry points also configure TLS explicitly from environment configuration.
 - Each process closes its pool during its normal shutdown path.

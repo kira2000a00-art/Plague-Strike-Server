@@ -86,6 +86,7 @@ const roles = [
       matchmaking_tickets: ["SELECT", "UPDATE"],
       matchmaking_matches: ["SELECT", "INSERT", "UPDATE"],
       matchmaking_match_players: ["SELECT", "INSERT"],
+      matchmaking_match_claim_requests: ["SELECT", "INSERT", "DELETE"],
       match_allocations: ["SELECT", "INSERT", "UPDATE"],
       server_instances: ["SELECT", "UPDATE"],
       provider_provisioning_operations: ["SELECT", "INSERT"],
@@ -623,6 +624,7 @@ async function main() {
         if (formed !== 1) fail("Matchmaking worker could not form one complete Mutation Wars 5v5 match.");
         const claimedMatches = await matchStore.claimPendingMatches({
           workerId: createUuid(),
+          claimRequestId: createUuid(),
           limit: 1,
           leaseSeconds: 120,
         });

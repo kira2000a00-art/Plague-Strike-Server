@@ -18,7 +18,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql",
+        "030_trusted_match_lifecycle_start_and_lease.sql", "042_idempotent_match_claim_requests.sql",
+        "043_bounded_match_claim_request_retention.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
@@ -79,9 +80,14 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
 
       const workerA = randomUUID();
       const workerB = randomUUID();
+      const releaseWorkerLock = await matches.acquireWorkerLock(workerA);
+      await assert.rejects(matches.acquireWorkerLock(workerA), /already running/);
+      await releaseWorkerLock();
+      const releaseWorkerLockAgain = await matches.acquireWorkerLock(workerA);
+      await releaseWorkerLockAgain();
       const concurrent = await Promise.all([
-        matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 }),
-        matches.claimPendingMatches({ workerId: workerB, limit: 10, leaseSeconds: 30 }),
+        matches.claimPendingMatches({ workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
+        matches.claimPendingMatches({ workerId: workerB, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30 }),
       ]);
       assert.equal(concurrent.flat().length, 1);
       const claimed = concurrent.flat()[0]!;
@@ -97,7 +103,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "UPDATE matchmaking_matches SET available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
         [claimed.matchId],
       );
-      const retry = await matches.claimPendingMatches({ workerId: workerB, limit: 1, leaseSeconds: 30 });
+      const retry = await matches.claimPendingMatches({ workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30 });
       assert.equal(retry.length, 1);
       assert.equal(retry[0]?.attempt, 2);
       assert.notEqual(retry[0]?.leaseToken, claimed.leaseToken);
@@ -115,17 +121,96 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [claimed.matchId],
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
-      assert.equal((await matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 })).length, 0);
+      const emptyClaimRequestId = randomUUID();
+      assert.equal((await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 10, leaseSeconds: 30,
+      })).length, 0);
+      const emptyRequestRecord = await pool.query(
+        "SELECT 1 FROM matchmaking_match_claim_requests WHERE claim_request_id = $1",
+        [emptyClaimRequestId],
+      );
+      // Empty polls have no lease side effects and are intentionally not
+      // retained as permanent idempotency rows.
+      assert.equal(emptyRequestRecord.rows.length, 0);
 
-      await addTicket();
+      for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
+      // An empty poll is not persisted; the same request UUID can be reused
+      // only because the first call had no durable claim side effects.
+      const emptyRetryClaim = await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: emptyClaimRequestId, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(emptyRetryClaim.length, 1);
+      assert.equal(await matches.completeAllocation(
+        emptyRetryClaim[0]!.matchId, emptyRetryClaim[0]!.leaseToken, serverId,
+      ), true);
+
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const secondClaimRequestId = randomUUID();
+      const claimFaultPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.trim().toUpperCase() === "COMMIT") {
+                throw new Error("simulated lost claim COMMIT acknowledgement");
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const claimFaultStore = new PostgresMatchmakingMatchStore(claimFaultPool);
+      await assert.rejects(
+        claimFaultStore.claimPendingMatches({
+          workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+        }),
+        /simulated lost claim COMMIT acknowledgement/,
+      );
       const secondClaim = await matches.claimPendingMatches({
-        workerId: workerA, limit: 1, leaseSeconds: 30,
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
       });
       assert.equal(secondClaim.length, 1);
+      assert.equal(secondClaim[0]?.attempt, 1);
+      assert.equal((await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }))[0]?.leaseToken, secondClaim[0]?.leaseToken);
+      const restartedRequestId = randomUUID();
+      const restartedClaim = await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: restartedRequestId, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(restartedClaim.length, 1);
+      assert.equal(restartedClaim[0]?.matchId, secondClaim[0]?.matchId);
+      assert.notEqual(restartedClaim[0]?.leaseToken, secondClaim[0]?.leaseToken);
+      assert.equal(restartedClaim[0]?.attempt, 1);
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }), []);
+      await assert.rejects(
+        matches.claimPendingMatches({
+          workerId: workerB, claimRequestId: restartedRequestId, limit: 1, leaseSeconds: 30,
+        }),
+        /already owned by another worker/,
+      );
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second', available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
+        [restartedClaim[0]!.matchId],
+      );
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: secondClaimRequestId, limit: 1, leaseSeconds: 30,
+      }), []);
+      const reclaimed = await matches.claimPendingMatches({
+        workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(reclaimed.length, 1);
+      assert.equal(reclaimed[0]?.attempt, 2);
+      assert.equal(secondClaim.length, 1);
       assert.equal(await matches.failAllocation({
-        matchId: secondClaim[0]!.matchId,
-        leaseToken: secondClaim[0]!.leaseToken,
+        matchId: reclaimed[0]!.matchId,
+        leaseToken: reclaimed[0]!.leaseToken,
         retryable: false,
         maxAttempts: 12,
         retryDelaySeconds: 5,
@@ -141,6 +226,58 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A worker restart must not re-lease a match whose allocation window
+      // has expired; the normal expiry path must fail it and expire its tickets.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const expiredMatch = await pool.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' ORDER BY created_at DESC LIMIT 1",
+      );
+      const expiredMatchId = expiredMatch.rows[0]!.match_id;
+      await pool.query(
+        "UPDATE matchmaking_matches SET worker_id = $2::uuid, lease_token = $3::uuid, " +
+        "locked_until = clock_timestamp() - interval '1 second', " +
+        "allocation_expires_at = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+        [expiredMatchId, workerA, randomUUID()],
+      );
+      assert.deepEqual(await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: randomUUID(), limit: 10, leaseSeconds: 30,
+      }), []);
+      const expiredState = await pool.query<{ status: string; worker_id: string | null; lease_token: string | null }>(
+        "SELECT status, worker_id, lease_token FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [expiredMatchId],
+      );
+      assert.deepEqual(expiredState.rows[0], { status: "failed", worker_id: null, lease_token: null });
+      const expiredTicketCount = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_tickets WHERE match_id IS NULL AND status = 'expired' " +
+        "AND account_id LIKE 'match-account-%'",
+      );
+      assert.equal(Number(expiredTicketCount.rows[0]?.count), 20);
+
+      // Keep the two newest non-empty request IDs per worker. Retaining the
+      // immediately previous key lets a delayed retry return an empty result
+      // after its leases have already been re-fenced by a newer request.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      // Wall-clock values are deliberately misleading: retention must follow
+      // insertion order, not timestamps or UUID sort order.
+      await pool.query(
+        "UPDATE matchmaking_match_claim_requests SET created_at = TIMESTAMPTZ '2099-01-01 00:00:00+00' WHERE worker_id = $1::uuid",
+        [workerA],
+      );
+      const boundedRequestId = randomUUID();
+      const boundedClaim = await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: boundedRequestId, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(boundedClaim.length, 1);
+      const retainedRequests = await pool.query<{ claim_request_id: string }>(
+        "SELECT claim_request_id FROM matchmaking_match_claim_requests WHERE worker_id = $1::uuid",
+        [workerA],
+      );
+      assert.equal(retainedRequests.rows.length, 2);
+      assert.ok(retainedRequests.rows.some(row => row.claim_request_id === boundedRequestId));
+      assert.ok(retainedRequests.rows.some(row => row.claim_request_id === restartedRequestId));
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
@@ -164,4 +301,41 @@ test("match formation rolls back when BEGIN outcome is uncertain", async () => {
   await assert.rejects(store.formReadyMatches(), error => error === beginError);
   assert.equal(rollbackCalls, 1);
   assert.equal(releasedWith, undefined);
+});
+
+
+test("worker advisory lock destroys the connection when acquire or release acknowledgement is uncertain", async () => {
+  const acquireError = new Error("simulated uncertain advisory lock acquisition");
+  let acquireReleasedWith: Error | undefined;
+  const acquireStore = new PostgresMatchmakingMatchStore({
+    connect: async () => ({
+      query: async () => { throw acquireError; },
+      release: (error?: Error) => { acquireReleasedWith = error; },
+    }),
+  } as unknown as Pool);
+  await assert.rejects(
+    acquireStore.acquireWorkerLock(randomUUID()),
+    error => error === acquireError,
+  );
+  assert.equal(acquireReleasedWith, acquireError);
+
+  const releaseError = new Error("simulated uncertain advisory lock release");
+  let releaseCalls = 0;
+  let releaseReleasedWith: Error | undefined;
+  const releaseStore = new PostgresMatchmakingMatchStore({
+    connect: async () => ({
+      query: async (sql: string) => {
+        if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }], rowCount: 1 };
+        if (sql.includes("pg_advisory_unlock")) throw releaseError;
+        throw new Error("Unexpected SQL in worker lock release test: " + sql);
+      },
+      release: (error?: Error) => { releaseCalls += 1; releaseReleasedWith = error; },
+    }),
+  } as unknown as Pool);
+  const releaseLock = await releaseStore.acquireWorkerLock(randomUUID());
+  await assert.rejects(releaseLock(), error => error === releaseError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releaseReleasedWith, releaseError);
+  await releaseLock();
+  assert.equal(releaseCalls, 1);
 });

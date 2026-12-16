@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
@@ -31,7 +30,7 @@ async function main(): Promise<void> {
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
   const pool = new Pool({
     connectionString: databaseUrl,
-    max: integer("MATCHMAKING_PG_POOL_MAX", 5, 1, 30),
+    max: integer("MATCHMAKING_PG_POOL_MAX", 5, 2, 30),
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     ssl: sslValue === "true" ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
@@ -67,7 +66,7 @@ async function main(): Promise<void> {
       allocator: new PostgresMatchAllocationStore(pool, heartbeatMaxAgeSeconds),
       ...(capacityPlanner ? { capacityPlanner } : {}),
       config: {
-        workerId: randomUUID(),
+        workerId: required("MATCHMAKING_WORKER_ID"),
         pollIntervalMs: integer("MATCHMAKING_POLL_INTERVAL_MS", 1000, 250, 60_000),
         batchSize: integer("MATCHMAKING_BATCH_SIZE", 10, 1, 100),
         leaseSeconds: integer("MATCHMAKING_LEASE_SECONDS", 60, 10, 900),
