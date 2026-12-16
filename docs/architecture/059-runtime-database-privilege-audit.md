@@ -1,0 +1,157 @@
+# Runtime PostgreSQL privilege audit
+
+## Scope and evidence
+
+Audited the PostgreSQL query paths wired by the API and the five checked-in worker entry points at the PR head where this document was added. This is a source-code privilege inventory, not evidence about the permissions of any live database.
+
+The repository currently has no checked-in runtime-role provisioning SQL or `GRANT`/`REVOKE` policy. Separate systemd `DATABASE_URL` credential files therefore do not, by themselves, establish database least privilege.
+
+The API currently constructs its stores from one shared `Pool`. Its database identity must cover every API route and the internal server-control routes wired in `postgres-api-runtime.ts`. Maintenance is a separate CLI process and must not reuse the API or worker role.
+
+## Runtime identities
+
+Use distinct PostgreSQL login identities (or login roles inheriting from corresponding `NOLOGIN` group roles) for:
+
+- API
+- matchmaking worker
+- provider-operation worker
+- provisioning worker
+- server-registration worker
+- process-bootstrap worker
+- maintenance CLI
+
+Use a separate schema-owner/migration identity for `npm run migrate -- up`. Never give schema ownership or DDL rights to runtime identities. The current migration CLI reads `DATABASE_URL` directly and applies DDL, so deployment must provide a separate migration credential explicitly; the checked-in runtime systemd units do not constitute that migration identity.
+
+## Audited table-level access matrix
+
+The following is the minimum table-level DML surface implied by the currently wired code paths. `R` = SELECT, `I` = INSERT, `U` = UPDATE, `D` = DELETE. This is intentionally not a ready-to-run GRANT script: column-level restrictions, foreign-key behavior, table ownership, schema ownership, and migration default privileges still need executable verification against PostgreSQL 19.
+
+### API
+
+| Table | DML | Reason |
+|---|---|---|
+| accounts | R, I | Steam and OIDC account creation/resolution |
+| account_platform_identities | R, I, D | Identity lookup/link/unlink |
+| account_identity_link_challenges | R, I, U | Link challenge lifecycle |
+| account_identity_unlink_challenges | R, I, U | Unlink challenge lifecycle |
+| account_identity_audit_events | I | Identity-link audit |
+| account_sessions | R, I, U | Session lifecycle |
+| account_session_tokens | R, I, U | Session-token rotation/replay state |
+| account_link_rate_limit_buckets | I, U | Account-link rate limiter upsert |
+| session_rate_limit_buckets | I, U | Session rate limiter upsert |
+| steam_auth_rate_limit_buckets | I, U | Steam/mobile-auth rate limiter upsert |
+| mobile_auth_challenges | R, I, U | Mobile identity challenge lifecycle |
+| service_request_nonces | I, U | Signed internal-request replay protection |
+| server_instances | R, I, U | Registration, heartbeat, allocation, admission and lifecycle |
+| match_allocations | R, I, U | Allocation issue/release and admission checks |
+| admission_reservations | R, I, U | Admission reservation lifecycle |
+| consumed_admission_grants | I | One-time grant consumption |
+| matchmaking_tickets | R, I, U | Ticket API |
+| matchmaking_matches | R, U | Match lifecycle and server-state checks |
+| matchmaking_match_players | R | Roster validation |
+| matchmaking_match_results | I | Authoritative match completion result |
+| provider_operations | R, I, U | Server termination queue and audited manual retry |
+| provider_operation_admin_audit | I | Termination retry audit |
+| provider_worker_instances | R | Worker liveness summary |
+| provider_provisioning_operations | R, U | Provisioning status and audited manual retry |
+| provider_provisioning_admin_audit | I | Provisioning retry audit |
+| server_process_bootstrap_operations | R | Managed-process readiness/heartbeat gating |
+
+The API role does not need the cleanup-only DELETE operations listed for maintenance. It also does not need to create provisioning operations; that write path belongs to the matchmaking capacity planner.
+
+### Matchmaking worker
+
+| Table | DML | Reason |
+|---|---|---|
+| matchmaking_tickets | R, U | Queue selection, expiry and state transition |
+| matchmaking_matches | R, I, U | Match formation, leases and allocation state |
+| matchmaking_match_players | R, I | Roster creation and reads |
+| match_allocations | R, I, U | Server allocation |
+| server_instances | R, U | Capacity/health checks and allocation state |
+| provider_provisioning_operations | R, I | Capacity accounting and durable provisioning intent |
+
+### Provider-operation worker
+
+| Table | DML | Reason |
+|---|---|---|
+| provider_operations | R, U | Claim, complete, retry and dead-letter state |
+| provider_worker_instances | I, U | Worker start, heartbeat and stop |
+
+### Provisioning worker
+
+| Table | DML | Reason |
+|---|---|---|
+| provider_provisioning_operations | R, U | Claim, lease, phase, retry and completion |
+| server_registration_outbox | R, I, U | Enqueue registration, inspect result and retry registration |
+
+### Server-registration worker
+
+| Table | DML | Reason |
+|---|---|---|
+| server_registration_outbox | R, U | Claim, complete and retry registration |
+| server_instances | R, I, U | Create and reconcile registered server |
+| provider_provisioning_operations | R | Validate managed provisioning relationship during registration retry |
+| provider_worker_instances | I, U | Worker start, heartbeat and stop |
+
+### Process-bootstrap worker
+
+| Table | DML | Reason |
+|---|---|---|
+| server_process_bootstrap_operations | R, I, U | Enqueue, claim and advance bootstrap state |
+| provider_provisioning_operations | R | Find eligible provisioning operations |
+| server_registration_outbox | R | Read registration payload/result |
+| server_instances | R | Verify registered process identity/readiness |
+
+### Maintenance CLI
+
+| Table | DML | Reason |
+|---|---|---|
+| service_request_nonces | D | Expired nonce cleanup |
+| steam_auth_rate_limit_buckets | D | Expired rate-limit cleanup |
+| session_rate_limit_buckets | D | Expired rate-limit cleanup |
+| account_link_rate_limit_buckets | D | Expired rate-limit cleanup |
+| account_identity_link_challenges | D | Expired challenge cleanup |
+| account_identity_unlink_challenges | D | Expired challenge cleanup |
+| mobile_auth_challenges | D | Expired challenge cleanup |
+| account_sessions | D | Expired/revoked session cleanup |
+| server_instances | R, U | Stale-server and provisioning-timeout maintenance |
+| matchmaking_matches | R, U | Expired match-lease recovery |
+| matchmaking_match_players | R | Recovery consistency checks |
+| matchmaking_tickets | R, U | Expire tickets belonging to recovered matches |
+| match_allocations | R, U | Expire allocations belonging to recovered matches |
+| admission_reservations | R, U | Expire/revoke affected reservations |
+| expired_match_recovery_cursor | R, I, U | Bounded recovery scan cursor |
+
+## Migration identity and non-table privileges
+
+The migration runner:
+
+- creates and reads `public.schema_migrations`;
+- takes/releases a PostgreSQL advisory lock;
+- executes ordered SQL migrations transactionally;
+- creates/alters tables and indexes, adds constraints and foreign keys.
+
+The migration identity therefore needs the DDL/ownership rights required by the actual migration set in the target schema. The inspected migrations do not establish that a superuser is required; do not grant superuser merely to make migrations work. The migration identity and ownership model must be validated on a disposable PostgreSQL 19 database.
+
+The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined SQL functions or explicit `nextval`/`setval` calls were found in the audited query paths. Identity-column inserts in audit tables must be tested under the proposed runtime roles.
+
+## Important architectural constraints
+
+1. API is currently one process and one shared pool. A single API role necessarily spans its wired route domains. Further isolation between public player routes and privileged orchestrator routes requires separate pools/credentials and explicit store wiring; table grants alone cannot distinguish which API route issued a query.
+2. Maintenance is a separate CLI and should receive its own role with only its bounded cleanup/recovery rights.
+3. Worker roles must not own tables and must not inherit from a broad API or migration role.
+4. Do not use `GRANT ALL`, schema-wide DML grants, or a shared runtime login as a shortcut.
+5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
+6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
+
+## Required verification before rollout
+
+- Provision roles without passwords in source control; inject login credentials through the deployment secret mechanism.
+- Apply role membership and grants from a separate DBA/migration procedure, with an explicit schema owner.
+- Connect independently as each runtime login and run positive tests for every required code path.
+- Run negative tests proving each role cannot write to unrelated tables, create/alter/drop objects, truncate tables, or assume another runtime/migration role.
+- Test audit identity-column inserts, FK checks, advisory locks, and transaction paths on PostgreSQL 19.
+- Add CI coverage that starts a disposable PostgreSQL instance, provisions the same role model, and runs the relevant integration suites under each runtime login.
+- Keep the migration connection separate from every runtime connection.
+
+No production database, role, password, deployment, or live permission change was performed by this audit.
