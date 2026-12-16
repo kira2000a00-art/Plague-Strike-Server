@@ -420,3 +420,24 @@ test("account identity unlink early-return rollback failure destroys an uncertai
   }), error => error === rollbackError);
   assert.equal(releasedWith, rollbackError);
 });
+
+test("account identity store attempts rollback when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in identity BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "begin-identity-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "begin-subject",
+  }), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
