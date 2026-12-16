@@ -28,6 +28,8 @@ This implementation includes PostgreSQL orchestration, a fake provider adapter a
 
 Migration 027 stores operation identity, references, process generation, non-secret delivery/start receipts, phase, retry state and lease ownership. There is one initial bootstrap record per provisioning operation; later credential rotation and process restart require a separate generation-aware secret-delivery workflow. It never stores plaintext credentials.
 
+For provider-managed provisioning operations, credential rotation is fenced until the initial bootstrap operation reaches `ready`. This prevents the generation-1 credential encrypted in the registration outbox from being revoked before the bootstrap worker delivers it. The bootstrap material reader also compares the decrypted admission credential digest with the registry's currently active digest and fails closed instead of delivering a stale credential. After initial bootstrap, the orchestrator must retain each rotation candidate durably and use a generation-aware provider secret-delivery/restart workflow; the initial bootstrap operation is not reused for later generations.
+
 - `pending`: deliver credentials.
 - `secrets_delivered`: request process start.
 - `start_requested`: poll process state and wait for an authenticated ready heartbeat.
