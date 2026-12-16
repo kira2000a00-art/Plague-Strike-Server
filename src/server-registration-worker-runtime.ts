@@ -59,6 +59,7 @@ export async function runServerRegistrationWorker(input: {
   timer?.unref?.();
   log({ event: "server_registration_worker_started", workerId: input.config.workerId });
   let failures = 0;
+  let lastSummary = "";
   try {
     while (!input.signal.aborted) {
       try {
@@ -69,6 +70,12 @@ export async function runServerRegistrationWorker(input: {
         });
         failures = 0;
         if (batch.claimed > 0) log({ event: "server_registration_worker_batch", workerId: input.config.workerId, ...batch });
+        const summary = await input.store.getSummary();
+        const summaryKey = JSON.stringify(summary);
+        if (summaryKey !== lastSummary) {
+          log({ event: "server_registration_worker_health", workerId: input.config.workerId, ...summary });
+          lastSummary = summaryKey;
+        }
         await wait(input.config.pollIntervalMs, input.signal);
       } catch {
         failures += 1;
