@@ -2,13 +2,13 @@
 
 ## Allocation request idempotency
 
-Each individual allocation is keyed by allocationRequestId. A retry returns success only when the existing row matches the same account, match, server instance, process generation, and expiry, and the allocation is still active. Reusing the key with any changed payload is a conflict. The transaction checks the key under row lock before creating a new allocation and rolls back/destroys an uncertain PostgreSQL client when transaction state cannot be safely recovered.
+Each individual allocation is keyed by allocationRequestId. A retry returns success only when the existing row matches the same account, match, server instance, process generation, and expiry; the current server row still reports that same process generation; the heartbeat is fresh; and the server remains in an allocated, in_match, or draining state. Reusing the key with any changed payload is a conflict. The transaction locks the existing allocation and server rows before deciding. It rolls back/destroys an uncertain PostgreSQL client when transaction state cannot be safely recovered.
 
 The match-level allocateMatch operation also recognizes an exact replay of the complete roster and allocation expiry. It returns the same server assignment only while all existing allocations remain active, the server process generation still matches, and the server heartbeat remains fresh.
 
 ## Match completion
 
-A completion retry is successful only if the match is already allocated to the same server instance. A stale completion for a different server remains rejected. The worker retries one time after an uncertain completion acknowledgement, using the same match, lease token, and server identity.
+A completion is accepted only when the match lease is still valid and all ten player allocations are active on the requested server and match the server's current process generation. A retry after a lost COMMIT acknowledgement succeeds only if the match is already allocated to that same server and the same process generation still owns all ten active allocations. A stale completion for a different server or an old process generation remains rejected. The worker retries one time after an uncertain completion acknowledgement, using the same match, lease token, and server identity.
 
 ## Durable failure outcomes
 
