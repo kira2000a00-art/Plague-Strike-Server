@@ -75,7 +75,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | Table | DML | Reason |
 |---|---|---|
 | provider_operations | R, U | Claim, complete, retry and dead-letter state |
-| provider_worker_instances | I, U | Worker start, heartbeat and stop |
+| provider_worker_instances | R, I, U | Worker start (INSERT RETURNING), heartbeat and stop |
 
 ### Provisioning worker
 
