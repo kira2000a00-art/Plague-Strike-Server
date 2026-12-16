@@ -21,16 +21,26 @@ async function processOne(input: {
   maxAttempts?: number;
 }): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "failed" | "lease_lost"> {
   const { operation, provisioning, registrations, provider, signal } = input;
+  const requireCurrentLease = async (): Promise<void> => {
+    if (signal.aborted) throw new ProviderProvisioningError("provider_timeout", true);
+    const owned = await provisioning.ownsLease({
+      operationId: operation.operationId,
+      leaseToken: operation.leaseToken,
+    });
+    if (!owned) throw new ProviderProvisioningError("provisioning_lease_lost", true);
+  };
   try {
     if (operation.phase === "pending") {
       const metadata = {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
+      await requireCurrentLease();
       const lookup = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (lookup.status === "indeterminate") {
         throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
       }
+      if (lookup.status === "confirmed_absent") await requireCurrentLease();
       const resource = lookup.status === "found"
         ? lookup.resource
         : await provider.createServer({
@@ -40,6 +50,7 @@ async function processOne(input: {
           metadata,
           signal,
         });
+      await requireCurrentLease();
       const inspected = await provider.inspectServer(resource.providerServerId, signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
@@ -56,6 +67,7 @@ async function processOne(input: {
 
     if (operation.phase === "resource_created") {
       if (!operation.providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
+      await requireCurrentLease();
       const resource = await provider.inspectServer(operation.providerServerId, signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       const registration = await registrations.enqueue({
