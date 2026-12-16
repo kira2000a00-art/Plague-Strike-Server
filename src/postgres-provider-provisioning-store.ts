@@ -140,7 +140,9 @@ export class PostgresProviderProvisioningStore {
         !input.providerMetadata || typeof input.providerMetadata !== "object" || Array.isArray(input.providerMetadata) ||
         Object.keys(input.providerMetadata).length > 20 ||
         Object.entries(input.providerMetadata).some(([key, value]) =>
-          !/^[a-z0-9_.-]{1,64}$/.test(key) || typeof value !== "string" || value.length > 256)) {
+          !/^[a-z0-9_.-]{1,64}$/.test(key) || typeof value !== "string" || value.length > 256) ||
+        input.providerMetadata.psz_operation_id !== input.operationId ||
+        input.providerMetadata.psz_managed_by !== "plague-strike") {
       throw new TypeError("Invalid provider resource result.");
     }
     const result = await this.pool.query(
@@ -166,7 +168,10 @@ export class PostgresProviderProvisioningStore {
       "available_at = clock_timestamp(), updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
       "AND status IN ('resource_created', 'registration_pending') " +
-      "AND (registration_request_id IS NULL OR registration_request_id = $3::uuid)",
+      "AND (registration_request_id IS NULL OR registration_request_id = $3::uuid) " +
+      "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
+      "WHERE registration.registration_request_id = $3::uuid " +
+      "AND registration.provider_server_id = provider_provisioning_operations.provider_server_id)",
       [input.operationId, input.leaseToken, input.registrationRequestId],
     );
     return result.rowCount === 1;
@@ -184,7 +189,10 @@ export class PostgresProviderProvisioningStore {
       "last_error_code = NULL, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
       "AND status = 'registration_pending' AND registration_request_id IS NOT NULL AND provider_server_id IS NOT NULL " +
-      "AND (server_instance_id IS NULL OR server_instance_id = $3::uuid)",
+      "AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
+      "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
+      "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
+      "AND registration.server_instance_id = $3::uuid)",
       [input.operationId, input.leaseToken, input.serverInstanceId],
     );
     return result.rowCount === 1;
