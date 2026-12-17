@@ -138,6 +138,7 @@ const roles = [
     group: "psz_runtime_inventory_worker",
     allow: {
       cosmetic_definitions: ["SELECT"],
+      service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
       player_inventory_items: ["SELECT", "INSERT", "UPDATE"],
       player_inventory_events: ["SELECT", "INSERT"],
       player_inventory_operations: ["SELECT", "INSERT"],
@@ -998,6 +999,15 @@ async function main() {
         );
         if (lockProbe.rows[0]?.is_active !== true) {
           fail("Dedicated inventory role could not execute the catalog activation lock function.");
+        }
+        const nonceStore = new PostgresServiceRequestNonceStore(pool);
+        const inventoryNonce = createUuid();
+        const inventoryNonceExpiry = Math.floor(Date.now() / 1000) + 60;
+        if (!(await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry))) {
+          fail("Dedicated inventory role could not claim an HMAC request nonce.");
+        }
+        if (await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry)) {
+          fail("Dedicated inventory role accepted a replayed HMAC request nonce.");
         }
         const inventoryStore = new PostgresPlayerInventoryStore(pool);
         const itemKey = "ci:inventory-role:" + createUuid();
