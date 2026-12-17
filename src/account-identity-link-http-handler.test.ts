@@ -380,3 +380,32 @@ test("HTTP handler distinguishes invalid provider proof from provider outage", a
   assert.equal(unlink.status, 503);
   assert.deepEqual(await unlink.json(), { error: "PLATFORM_PROVIDER_UNAVAILABLE" });
 });
+
+
+test("HTTP unlink maps Steam-owned inventory protection to a conflict", async () => {
+  const handler = createAccountIdentityLinkHttpHandler({
+    service: {
+      async start() { throw new Error("not used"); },
+      async finish() { throw new Error("not used"); },
+      async startUnlink() { throw new Error("not used"); },
+      async finishUnlink() { return { status: "steam_inventory_present" as const }; },
+    },
+    authenticate: async () => session,
+    verifyCsrf: async () => true,
+    rateLimit: { async consume() { return true; } },
+    allowedOrigins: ["https://game.example"],
+    enabledProviders: ["steam"],
+  });
+  const response = await handler(post(
+    "/v1/account-links/unlink-challenges/123e4567-e89b-42d3-a456-426614174000/complete",
+    {
+      provider: "steam",
+      challengeToken: "a".repeat(43),
+      platformProof: "fresh-steam-proof",
+    },
+  ));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), {
+    error: "STEAM_INVENTORY_MUST_BE_RESOLVED_BEFORE_UNLINK",
+  });
+});
