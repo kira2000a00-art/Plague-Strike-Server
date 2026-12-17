@@ -34,7 +34,7 @@ The token header cannot choose a key URL. Verification requires:
 - maximum token age of 600 seconds and 5 seconds of clock tolerance;
 - provider-specific exact nonce validation: Apple token nonce equals the Base64URL SHA-256 digest of the raw challenge nonce; Google token nonce equals the raw challenge nonce.
 
-The verifier defaults both allow-lists to the single configured audience. A hybrid client that legitimately receives tokens with additional audiences or a distinct authorized presenter must explicitly configure `trustedAudiences` and `authorizedParties`; do not broaden either list without confirming the provider's registered client IDs. The current environment wiring exposes only the primary audience and therefore uses the strict single-client default.
+The verifier defaults both allow-lists to the single configured audience. A hybrid client that legitimately receives tokens with additional audiences or a distinct authorized presenter must explicitly configure `trustedAudiences` and `authorizedParties`; do not broaden either list without confirming the provider's registered client IDs. The API runtime can explicitly configure these lists with `APPLE_ID_TOKEN_TRUSTED_AUDIENCES`, `APPLE_ID_TOKEN_AUTHORIZED_PARTIES`, `GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES`, and `GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES`; each list is comma-separated, bounded to ten unique client IDs, and its trusted-audience list must include the configured primary audience. If the optional lists are omitted, the strict single-client default remains.
 
 The canonical identity subject is the verified `sub` claim. Email, display name, and other profile fields are not used to identify or merge accounts.
 
