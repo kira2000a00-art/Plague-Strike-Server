@@ -143,7 +143,7 @@ export class PostgresPlayerInventoryStore {
       }
 
       const definition = await client.query(
-        "SELECT 1 FROM cosmetic_definitions WHERE cosmetic_id = $1 AND is_active = TRUE FOR SHARE",
+        "SELECT 1 FROM cosmetic_definitions WHERE cosmetic_id = $1 AND is_active = TRUE",
         [input.cosmeticId],
       );
       if (definition.rowCount !== 1) {
