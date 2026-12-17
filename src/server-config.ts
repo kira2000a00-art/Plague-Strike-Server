@@ -20,7 +20,11 @@ export interface ServerEnvironment {
   steamPublisherApiKey: string;
   steamAppId: number;
   appleIdTokenAudience?: string;
+  appleIdTokenTrustedAudiences?: string[];
+  appleIdTokenAuthorizedParties?: string[];
   googleIdTokenAudience?: string;
+  googleIdTokenTrustedAudiences?: string[];
+  googleIdTokenAuthorizedParties?: string[];
   sessionBindingPepper: string;
   csrfSecret: string;
   steamRateLimitPepper: string;
@@ -92,6 +96,18 @@ function positiveInteger(value: string, name: string, min: number, max: number):
   return parsed;
 }
 
+function optionalClientIdList(env: NodeJS.ProcessEnv, name: string): string[] | undefined {
+  const raw = optionalValue(env, name);
+  if (raw === undefined) return undefined;
+  const values = raw.split(",").map(value => value.trim());
+  if (values.length === 0 || values.length > 10 ||
+      values.some(value => value.length === 0 || value.length > 512 || /\\s/.test(value)) ||
+      new Set(values).size !== values.length) {
+    throw new Error(`${name} must be a comma-separated list of 1 to 10 unique client IDs without whitespace.`);
+  }
+  return values;
+}
+
 function secret(env: NodeJS.ProcessEnv, name: string): string {
   const value = required(env, name);
   if (Buffer.byteLength(value, "utf8") < 32) {
@@ -146,6 +162,22 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const appleIdTokenAudience = optionalValue(env, "APPLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
   const googleIdTokenAudience = optionalValue(env, "GOOGLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
+  const appleIdTokenTrustedAudiences = optionalClientIdList(env, "APPLE_ID_TOKEN_TRUSTED_AUDIENCES");
+  const appleIdTokenAuthorizedParties = optionalClientIdList(env, "APPLE_ID_TOKEN_AUTHORIZED_PARTIES");
+  const googleIdTokenTrustedAudiences = optionalClientIdList(env, "GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES");
+  const googleIdTokenAuthorizedParties = optionalClientIdList(env, "GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES");
+  if ((appleIdTokenTrustedAudiences || appleIdTokenAuthorizedParties) && !appleIdTokenAudience) {
+    throw new Error("Apple OIDC audience/authorized-party lists require APPLE_ID_TOKEN_AUDIENCE.");
+  }
+  if ((googleIdTokenTrustedAudiences || googleIdTokenAuthorizedParties) && !googleIdTokenAudience) {
+    throw new Error("Google OIDC audience/authorized-party lists require GOOGLE_ID_TOKEN_AUDIENCE.");
+  }
+  if (appleIdTokenTrustedAudiences && !appleIdTokenTrustedAudiences.includes(appleIdTokenAudience!)) {
+    throw new Error("APPLE_ID_TOKEN_TRUSTED_AUDIENCES must include APPLE_ID_TOKEN_AUDIENCE.");
+  }
+  if (googleIdTokenTrustedAudiences && !googleIdTokenTrustedAudiences.includes(googleIdTokenAudience!)) {
+    throw new Error("GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES must include GOOGLE_ID_TOKEN_AUDIENCE.");
+  }
   for (const [name, value] of [
     ["APPLE_ID_TOKEN_AUDIENCE", appleIdTokenAudience],
     ["GOOGLE_ID_TOKEN_AUDIENCE", googleIdTokenAudience],
@@ -248,7 +280,11 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
     steamAppId,
     ...(appleIdTokenAudience ? { appleIdTokenAudience } : {}),
+    ...(appleIdTokenTrustedAudiences ? { appleIdTokenTrustedAudiences } : {}),
+    ...(appleIdTokenAuthorizedParties ? { appleIdTokenAuthorizedParties } : {}),
     ...(googleIdTokenAudience ? { googleIdTokenAudience } : {}),
+    ...(googleIdTokenTrustedAudiences ? { googleIdTokenTrustedAudiences } : {}),
+    ...(googleIdTokenAuthorizedParties ? { googleIdTokenAuthorizedParties } : {}),
     sessionBindingPepper: secret(env, "SESSION_BINDING_PEPPER"),
     csrfSecret: secret(env, "CSRF_SECRET"),
     steamRateLimitPepper: secret(env, "STEAM_RATE_LIMIT_PEPPER"),
