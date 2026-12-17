@@ -143,7 +143,6 @@ const roles = [
       service_request_nonces: ["SELECT", "INSERT"],
       // The grant-only worker has no SELECT/UPDATE access to owned item projections.
       player_inventory_events: ["INSERT"],
-      player_inventory_operations: ["SELECT", "INSERT"],
     },
   },
   {
@@ -402,6 +401,44 @@ async function main() {
         );
         if (result.rows[0].allowed !== false) {
           fail(role.login + " has unexpected SELECT privilege on player_inventory_items." + column + ".");
+        }
+      }
+
+      const inventoryOperationSelectColumns = [
+        "operation_id", "idempotency_key", "request_payload", "result_item_instance_id",
+      ];
+      const inventoryOperationInsertColumns = [
+        "operation_id", "idempotency_key", "operation_type", "request_payload",
+        "result_item_instance_id", "actor_kind", "actor_id", "reason_code",
+      ];
+      const inventoryOperationColumns = [
+        ...inventoryOperationSelectColumns,
+        "operation_type", "actor_kind", "actor_id", "reason_code", "created_at",
+      ];
+      for (const column of new Set(inventoryOperationColumns)) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_operations', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" &&
+          inventoryOperationSelectColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_operations." + column + ".");
+        }
+      }
+      const inventoryOperationAllColumns = [
+        "operation_id", "idempotency_key", "operation_type", "request_payload",
+        "result_item_instance_id", "actor_kind", "actor_id", "reason_code", "created_at",
+      ];
+      for (const column of inventoryOperationAllColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_operations', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" &&
+          inventoryOperationInsertColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_operations." + column + ".");
         }
       }
 
