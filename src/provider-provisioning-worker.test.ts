@@ -96,7 +96,7 @@ test("provider provisioning recovers a lost create response and completes regist
       region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
     });
     assert.equal(preCrashRegistration.status, "queued");
-    registrationRequestId = preCrashRegistration.command.registrationRequestId;
+    registrationRequestId = preCrashRegistration.registrationRequestId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
