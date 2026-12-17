@@ -407,7 +407,15 @@ GRANT SELECT (registration_request_id, provider_server_id, region, build_id, gam
   INSERT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
 
 -- Server registration worker reconciles registrations and reports its liveness.
-GRANT SELECT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
+GRANT SELECT (
+  registration_request_id, provider_server_id, region, build_id, game_port, max_players,
+  heartbeat_token_ciphertext, admission_credential_ciphertext, status, attempts,
+  available_at, locked_until, created_at, locked_by
+) ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
+GRANT UPDATE (
+  status, attempts, worker_id, locked_by, locked_until, updated_at,
+  server_instance_id, completed_at, last_error_code, available_at
+) ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_server_registration_worker;
 
 -- Process bootstrap worker advances bootstrap state after registration.
