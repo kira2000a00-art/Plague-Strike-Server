@@ -7,7 +7,8 @@ Migration `046_cosmetic_definitions.sql` introduces a provider-neutral, appearan
 The initial categories are:
 
 - `character_outfit`: one complete character outfit, not independently tradable clothing parts.
-- `weapon_finish`: an appearance-only weapon finish.
+- `weapon_finish`: an appearance-only firearm finish.
+- `melee_finish`: appearance-only knife and other melee-weapon models/finishes. Melee gameplay parameters remain in the authoritative gameplay domain.
 - `spray`: a visual spray/graffiti item used in a match.
 - `sticker`: decorative stickers for supported weapons/items.
 - `weapon_charm`: decorative weapon charms.
