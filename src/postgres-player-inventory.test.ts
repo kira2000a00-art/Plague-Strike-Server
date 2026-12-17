@@ -53,6 +53,11 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
+      const insertAuthorityMigration = await readFile(
+        new URL("../migrations/059_restrict_inventory_worker_insert_authority.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(insertAuthorityMigration.replaceAll("public.", quotedSchema + "."));
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
@@ -63,8 +68,8 @@ test(
       const pszItemId = randomUUID();
       await pool.query(
         "INSERT INTO player_inventory_items " +
-        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
-        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'reward:mission-01:account-a:item-01')",
+        "(item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'reward', 'reward:mission-01:account-a:item-01')",
         [pszItemId],
       );
       await pool.query(
