@@ -126,3 +126,33 @@ test("rejects malformed credentials and invalid configuration", async () => {
   const auth = createSessionAuthenticator({ service, cookieName: "__Host-psz_session" });
   assert.equal(await auth(new Request("https://psz.example", { headers: { authorization: "Basic abc" } })), null);
 });
+
+
+test("authenticator rejects duplicate session cookies instead of selecting the first", async () => {
+  const store = new MemorySessionStore();
+  const service = createSessionService({ store, bindingPepper: pepper });
+  const issued = await service.issue("account-duplicate-cookie");
+  const authenticate = createSessionAuthenticator({ service, cookieName: "__Host-psz_session" });
+
+  const sameValue = await authenticate(new Request("https://psz.example/api", { headers: {
+    cookie: `__Host-psz_session=${issued.token}; __Host-psz_session=${issued.token}`,
+  } }));
+  assert.equal(sameValue, null);
+
+  const conflictingValue = await authenticate(new Request("https://psz.example/api", { headers: {
+    cookie: `__Host-psz_session=${issued.token}; __Host-psz_session=pszs_${"b".repeat(43)}`,
+  } }));
+  assert.equal(conflictingValue, null);
+});
+
+test("authenticator continues to accept one valid session cookie", async () => {
+  const store = new MemorySessionStore();
+  const service = createSessionService({ store, bindingPepper: pepper });
+  const issued = await service.issue("account-single-cookie");
+  const authenticate = createSessionAuthenticator({ service, cookieName: "__Host-psz_session" });
+  const result = await authenticate(new Request("https://psz.example/api", { headers: {
+    cookie: `other=value; __Host-psz_session=${issued.token}`,
+  } }));
+  assert.equal(result?.accountId, "account-single-cookie");
+  assert.equal(result?.transport, "cookie");
+});
