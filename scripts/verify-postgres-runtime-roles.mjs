@@ -104,7 +104,7 @@ const roles = [
     login: "psz_ci_provider_ops",
     group: "psz_runtime_provider_operation_worker",
     allow: {
-      provider_operations: ["SELECT", "UPDATE"],
+      provider_operations: [],
       provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
@@ -447,6 +447,37 @@ async function main() {
             )) || (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
+          }
+        }
+      }
+
+      const providerOperationSelectColumns = [
+        "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
+        "attempts", "available_at", "locked_by", "locked_until", "created_at", "failure_attempts",
+      ];
+      const providerOperationUpdateColumns = [
+        "status", "attempts", "available_at", "worker_id", "locked_by", "locked_until",
+        "last_error_code", "updated_at", "completed_at", "failure_attempts",
+      ];
+      const providerOperationColumns = [
+        "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
+        "attempts", "available_at", "worker_id", "locked_by", "locked_until", "last_error_code",
+        "created_at", "updated_at", "completed_at", "manual_retry_count", "failure_attempts",
+      ];
+      for (const column of providerOperationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.provider_operations', $1, $2) AS allowed",
+            [column, privilege],
+          );
+          const expected = role.login === "psz_ci_api"
+            ? ["SELECT", "INSERT", "UPDATE"].includes(privilege)
+            : role.login === "psz_ci_provider_ops" && (
+              (privilege === "SELECT" && providerOperationSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && providerOperationUpdateColumns.includes(column))
+            );
+          if (result.rows[0].allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on provider_operations." + column + ".");
           }
         }
       }
