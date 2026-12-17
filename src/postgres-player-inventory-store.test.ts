@@ -32,6 +32,7 @@ test(
         "050_inventory_catalog_activation_lock.sql",
         "051_player_inventory_state_event_guard.sql",
         "052_player_inventory_grant_consistency.sql",
+        "053_player_inventory_payload_consistency.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -44,15 +45,6 @@ test(
         }
         await pool.query(migrationSql);
       }
-      await pool.query(await readFile(
-        new URL("../migrations/048_player_inventory_operations.sql", import.meta.url),
-        "utf8",
-      ));
-      const appendOnlyMigration = await readFile(
-        new URL("../migrations/049_player_inventory_append_only_ledgers.sql", import.meta.url),
-        "utf8",
-      );
-      await pool.query(appendOnlyMigration);
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
@@ -337,7 +329,8 @@ test(
         "INSERT INTO player_inventory_operations " +
         "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
         "VALUES ($1, 'event-key-collision', 'grant', " +
-        "'{\"operationType\":\"grant\",\"fixture\":true}'::jsonb, $2, 'system', 'fixture', 'fixture_grant')",
+        "jsonb_build_object('operationType', 'grant', 'accountId', 'account-a', 'cosmeticId', 'outfit_alpha', " +
+        "'origin', 'reward', 'actorKind', 'system', 'actorId', 'fixture', 'reasonCode', 'fixture_grant'), $2, 'system', 'fixture', 'fixture_grant')",
         [randomUUID(), collisionItemId],
       );
       await pool.query(
