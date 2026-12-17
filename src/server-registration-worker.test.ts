@@ -62,7 +62,14 @@ test("permanent registration conflicts are dead-lettered instead of retried", as
 
 
 test("worker shutdown aborts in-flight registration and releases the lease for retry", async () => {
-  const { store, calls } = fakeStore();
+  const { store: baseStore, calls } = fakeStore();
+  const store = {
+    ...baseStore,
+    async fail(args: unknown) {
+      calls.push({ method: "fail", args: [args] });
+      return "retry_scheduled" as const;
+    },
+  };
   const controller = new AbortController();
   const resultPromise = processServerRegistrationBatch({
     store,
@@ -80,7 +87,7 @@ test("worker shutdown aborts in-flight registration and releases the lease for r
 
   const result = await resultPromise;
   assert.equal(result.claimed, 1);
-  assert.equal(result.deadLettered, 1);
+  assert.equal(result.retryScheduled, 1);
   const failure = calls.find(call => call.method === "fail")?.args[0] as {
     retryable: boolean;
     errorCode: string;
