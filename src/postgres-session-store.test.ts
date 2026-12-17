@@ -83,6 +83,35 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
       [raceSessionId],
     );
     assert.ok(raceRevoked.rows[0]?.revoked_at);
+    assert.equal(await store.extend({
+      id: raceSessionId, tokenHash: raceNewHash, now: new Date(),
+      expiresAt: new Date(Date.now() + 240_000),
+    }), false, "revoked sessions must not be extended");
+
+    // An out-of-order older renewal must never shorten a newer expiration.
+    const extendSessionId = randomUUID();
+    const extendHash = "f".repeat(64);
+    const extendNow = new Date();
+    const absoluteExpiry = new Date(extendNow.getTime() + 300_000);
+    await store.create({
+      id: extendSessionId, accountId: "account-extend-race", tokenHash: extendHash,
+      createdAt: extendNow, expiresAt: new Date(extendNow.getTime() + 60_000),
+      absoluteExpiresAt: absoluteExpiry,
+    });
+    const newerExpiry = new Date(extendNow.getTime() + 180_000);
+    assert.equal(await store.extend({
+      id: extendSessionId, tokenHash: extendHash, now: extendNow, expiresAt: newerExpiry,
+    }), true);
+    assert.equal(await store.extend({
+      id: extendSessionId, tokenHash: extendHash, now: extendNow,
+      expiresAt: new Date(extendNow.getTime() + 120_000),
+    }), true);
+    const extended = await pool.query(
+      "SELECT expires_at, absolute_expires_at FROM account_sessions WHERE id = $1",
+      [extendSessionId],
+    );
+    assert.equal(new Date(extended.rows[0].expires_at).getTime(), newerExpiry.getTime());
+    assert.ok(new Date(extended.rows[0].expires_at) <= new Date(extended.rows[0].absolute_expires_at));
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
