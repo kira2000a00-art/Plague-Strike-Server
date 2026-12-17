@@ -79,6 +79,30 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     assert.equal(await operations.complete(recoverOperationId, originalLease.leaseToken), false);
     assert.equal(await operations.complete(recoverOperationId, recoveredLease.leaseToken), true);
 
+    // A worker that repeatedly crashes after claim must not bypass maxAttempts.
+    const crashOperationId = await enqueueTermination("crash-limit");
+    const crashLease = (await operations.claim({
+      workerId: workerA, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    })).find(item => item.operationId === crashOperationId);
+    assert.ok(crashLease);
+    await pool.query(
+      "UPDATE provider_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [crashOperationId],
+    );
+    const afterCrashLimit = await operations.claim({
+      workerId: workerB, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    });
+    assert.equal(afterCrashLimit.some(item => item.operationId === crashOperationId), false,
+      "an expired lease at the retry limit must be quarantined instead of reclaimed");
+    const crashStatus = await pool.query<{ status: string; failure_attempts: number; last_error_code: string; locked_by: string | null }>(
+      "SELECT status, failure_attempts, last_error_code, locked_by FROM provider_operations WHERE operation_id = $1",
+      [crashOperationId],
+    );
+    assert.deepEqual(crashStatus.rows[0], {
+      status: "dead_letter", failure_attempts: 1,
+      last_error_code: "provider_attempt_limit_reached", locked_by: null,
+    });
+
     const deadLetterOperationId = await enqueueTermination("dead-letter");
     const deadLetterLease = (await operations.claim({
       workerId: workerA, limit: 1, leaseSeconds: 30,
