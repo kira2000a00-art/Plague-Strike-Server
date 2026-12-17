@@ -89,7 +89,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 
 | Table | DML | Reason |
 |---|---|---|
-| server_registration_outbox | R, U | Claim, complete and retry registration |
+| server_registration_outbox | Column-scoped R, U | Claim/retry/complete/fail leases and deliver the two credentials required by the registration API. SELECT and UPDATE are restricted to queue, lease, registration metadata and credential columns; no table-wide SELECT/UPDATE. |
 | provider_worker_instances | I, U | Worker start, heartbeat and stop |
 
 ### Process-bootstrap worker
