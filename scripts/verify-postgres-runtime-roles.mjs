@@ -393,6 +393,13 @@ async function main() {
         fail(role.login + " unexpectedly has EXECUTE on a new migration-owned function.");
       }
 
+      const inventoryLockFunctionPrivilege = await pool.query(
+        "SELECT has_function_privilege(current_user, 'public.psz_inventory_lock_active_cosmetic_definition(text)', 'EXECUTE') AS allowed",
+      );
+      if (inventoryLockFunctionPrivilege.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+        fail(role.login + " has unexpected EXECUTE privilege on the inventory catalog lock function.");
+      }
+
       const sequences = await pool.query(
         "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' ORDER BY sequencename",
       );
@@ -985,6 +992,13 @@ async function main() {
           "SELECT cosmetic_id FROM cosmetic_definitions WHERE is_active = TRUE ORDER BY cosmetic_id LIMIT 1",
         );
         if (!cosmetic.rowCount) fail("No active cosmetic definition exists for the inventory worker probe.");
+        const lockProbe = await pool.query(
+          "SELECT public.psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
+          [cosmetic.rows[0].cosmetic_id],
+        );
+        if (lockProbe.rows[0]?.is_active !== true) {
+          fail("Dedicated inventory role could not execute the catalog activation lock function.");
+        }
         const inventoryStore = new PostgresPlayerInventoryStore(pool);
         const itemKey = "ci:inventory-role:" + createUuid();
         const grant = await inventoryStore.grant({
