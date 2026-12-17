@@ -77,6 +77,24 @@ test("retries an uncertain claim with the exact same request ID", async () => {
   assert.equal(requestIds[0], requestIds[1]);
 });
 
+test("recovers a committed allocation when its first COMMIT acknowledgement is lost", async () => {
+  const h = harness();
+  const original = h.allocator.allocateMatch;
+  let first = true;
+  h.allocator.allocateMatch = async command => {
+    if (first) {
+      first = false;
+      h.calls.push("allocate-ack-lost");
+      throw new Error("simulated lost allocation COMMIT acknowledgement");
+    }
+    return original(command);
+  };
+  const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
+  assert.equal(result.allocated, 1);
+  assert.equal(result.leaseLost, 0);
+  assert.deepEqual(h.calls, ["form", "claim", "allocate-ack-lost", "allocate", "complete"]);
+});
+
 test("recovers committed match completion when the first acknowledgement is lost", async () => {
   const h = harness();
   let firstCompletion = true;
