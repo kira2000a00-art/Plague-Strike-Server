@@ -35,6 +35,7 @@ test(
         "053_player_inventory_payload_consistency.sql",
         "054_player_inventory_transition_cardinality.sql",
         "055_player_inventory_identity_immutability.sql",
+        "056_disable_unverified_purchase_inventory_grants.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -42,7 +43,8 @@ test(
             migration === "052_player_inventory_grant_consistency.sql" ||
             migration === "053_player_inventory_payload_consistency.sql" ||
             migration === "054_player_inventory_transition_cardinality.sql" ||
-            migration === "055_player_inventory_identity_immutability.sql") {
+            migration === "055_player_inventory_identity_immutability.sql" ||
+            migration === "056_disable_unverified_purchase_inventory_grants.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -191,6 +193,30 @@ test(
       ]) {
         await assert.rejects(pool.query(statement, [itemId]), { code: "55000" });
       }
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'purchase', 'fixture:unverified-purchase')",
+          [randomUUID()],
+        ),
+        { code: "23514" },
+      );
+      await assert.rejects(
+        pool.query(
+          "UPDATE player_inventory_items SET version = version + 1 WHERE item_instance_id = $1",
+          [itemId],
+        ),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query(
+          "UPDATE player_inventory_items SET updated_at = clock_timestamp() WHERE item_instance_id = $1",
+          [itemId],
+        ),
+        { code: "55000" },
+      );
+
       const immutableIdentity = await pool.query(
         "SELECT account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key " +
         "FROM player_inventory_items WHERE item_instance_id = $1",
