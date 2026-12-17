@@ -118,6 +118,35 @@ REVOKE ALL (
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- Reset column-level grants as well as table-level grants for the worker's
+-- catalog and operation-ledger read surfaces.
+REVOKE SELECT (
+  cosmetic_id, category, display_name, description, presentation_key,
+  steam_market_eligible, is_active, created_at, updated_at
+) ON TABLE public.cosmetic_definitions FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL (
+  operation_id, idempotency_key, operation_type, request_payload,
+  result_item_instance_id, actor_kind, actor_id, reason_code, created_at
+) ON TABLE public.player_inventory_operations FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+
 -- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
 REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
   psz_runtime_api,
@@ -180,7 +209,12 @@ GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempoten
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 -- The current worker is grant-only. A future administrative revoke flow must use a separate DB role.
 GRANT INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
-GRANT SELECT, INSERT ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
+GRANT SELECT (operation_id, idempotency_key, request_payload, result_item_instance_id)
+  ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
+GRANT INSERT (
+  operation_id, idempotency_key, operation_type, request_payload,
+  result_item_instance_id, actor_kind, actor_id, reason_code
+) ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 
 -- API: public account/session/authentication and player admission surfaces,
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
