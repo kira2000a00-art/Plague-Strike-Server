@@ -1,0 +1,122 @@
+# 070 — Player inventory and ownership lifecycle
+
+## Status
+
+Architecture specification only. This document does not create inventory tables, API routes, grants, Steam ItemDefs, payment flows, or marketplace integration. The cosmetic catalog in migration 046 remains a read-only definition catalog.
+
+## 1. Core distinction
+
+The system must keep these records separate:
+
+1. **Definition** — what an item is, identified by `cosmetic_definitions.cosmetic_id`.
+2. **Owned instance** — one particular copy/entitlement owned by a canonical PSZ account.
+3. **Provider evidence** — a verified Steam/store/provider record that supports or constrains the ownership claim.
+4. **Loadout assignment** — the player's current selection of an owned, compatible instance for a supported slot.
+5. **Audit event** — an immutable record of a grant, revoke, consume, transfer, lock, unlock, equip, or reconciliation decision.
+
+A catalog row never proves that a player owns an item. A client-submitted item ID, inventory screenshot, SteamID, receipt string, or claimed balance is not ownership evidence.
+
+## 2. Canonical account boundary
+
+All PSZ progression and inventory views are associated with the canonical `accounts.account_id`. Platform identities remain in `account_platform_identities`; they are login identities, not inventory owners and not transferable item identifiers.
+
+An account-link operation must not merge inventories. If a platform identity is already linked to another PSZ account, the existing identity-conflict policy applies; support must not silently move items between accounts.
+
+## 3. Ownership authority and provider separation
+
+The future inventory service must distinguish internally granted PSZ items from externally provider-managed items.
+
+- **PSZ-issued items:** the backend's transactional ownership ledger is authoritative. Grants and revocations must be created only by trusted server-side workflows.
+- **Steam-managed items:** Steam Inventory Service/provider evidence must be verified server-side before PSZ presents an item as Steam-owned. A local PSZ cache is a projection for fast reads, not independent proof that Steam still grants ownership.
+- **Mobile-store purchases:** Apple/Google purchase tokens and transaction state must be verified with the relevant provider before any entitlement is granted. A client success callback is not sufficient.
+- **Provider-neutral design:** provider identifiers and external instance identifiers must be namespaced. Never assume a Steam item instance ID is globally unique across providers.
+
+A single item must not be independently minted in both PSZ and Steam merely because both systems display the same catalog definition. The implementation must explicitly define which provider owns issuance and how revocation, refunds, market sales, and reconciliation affect the PSZ projection.
+
+## 4. Proposed owned-instance model
+
+The eventual schema should represent at least:
+
+- immutable internal `item_instance_id` (UUID or equivalent);
+- `account_id` owner;
+- `cosmetic_id` definition reference;
+- acquisition source and provider namespace;
+- optional provider item-definition and provider-instance identifiers;
+- lifecycle state;
+- created/updated timestamps and version for concurrency control;
+- optional lock reason/reference for an in-flight operation;
+- idempotency key or source-event identity for grant deduplication.
+
+The schema must enforce provider-scoped uniqueness for external item identifiers and prevent an item instance from having two owners at once. Do not store payment credentials, raw provider tokens, or client-provided asset URLs in inventory rows.
+
+The exact column types, foreign keys, provider constraints, retention rules, and partitioning strategy must be finalized against the repository's migration conventions before writing a migration.
+
+## 5. Lifecycle and state transitions
+
+Use explicit, validated transitions rather than allowing arbitrary client updates.
+
+| State | Meaning | Allowed next transitions |
+|---|---|---|
+| `available` | Owned and usable | `locked`, `consumed`, `revoked` |
+| `locked` | Temporarily unavailable during a trusted operation | `available`, `consumed`, `revoked` |
+| `consumed` | Permanently consumed by a successful operation | terminal |
+| `revoked` | Ownership entitlement withdrawn by an authorized source | terminal unless a separately audited restoration policy is approved |
+
+Listing/trading should not be implemented as a cosmetic state toggle. A future marketplace operation needs a separate durable operation record and provider reconciliation; the instance must be locked against concurrent equip, consume, transfer, or listing actions while that operation is unresolved.
+
+## 6. Idempotent grant and revoke contract
+
+Every trusted grant/revoke command must carry a stable operation or source-event identifier. Enforce uniqueness in the database, not only in application memory.
+
+A grant transaction must:
+1. authenticate the trusted caller and authorize the grant reason;
+2. validate the canonical account and active cosmetic definition;
+3. validate provider evidence where the source is external;
+4. insert the ownership instance and its audit event atomically;
+5. return the original result for an exact replay;
+6. reject reuse of the same idempotency key with a different payload.
+
+A revoke transaction must identify the exact item instance and source reason, serialize against concurrent operations, update the entitlement and append the audit event atomically. Repeated identical revocation requests must be safe; contradictory requests must fail closed.
+
+Do not implement generic client-facing grant, revoke, transfer, or balance-adjustment endpoints.
+
+## 7. Loadout boundary
+
+Loadout is a separate relation/projection, not an ownership flag. An equip request must validate on the server:
+
+- the item instance belongs to the authenticated canonical account;
+- its definition is active and compatible with the requested slot and game mode;
+- the instance is in an equip-eligible state;
+- no conflicting lock, listing, transfer, or consume operation exists;
+- the request is fresh and rate-limited.
+
+Use database constraints/transactions to prevent incompatible duplicate slot assignments and races between equip and ownership changes. Unequipping or equipping a cosmetic must never change gameplay parameters.
+
+## 8. Cases, keys, trading and payments are separate
+
+- Cases/containers and keys are inventory/economy objects with their own definitions and instances; they are not cosmetic categories.
+- Opening a case is a separate atomic operation that consumes the container/key and grants a server-selected reward exactly once.
+- Purchases require provider receipt verification, a durable purchase-intent/transaction record, and refund/reconciliation handling.
+- Trading and Steam Community Market listings require provider-specific eligibility and external operation reconciliation. The catalog's `steam_market_eligible` flag is only an internal allowlist hint; it does not enable trading.
+- Rank, XP, battle-pass claims, achievements, and statistics must not be written through the inventory API. They are separate progression domains.
+
+## 9. Security, concurrency and audit requirements
+
+- Derive `account_id` from the authenticated PSZ session or trusted service context; never accept it as an authorization claim from the client.
+- Apply least-privilege database roles. API reads may be broader than mutations; only dedicated trusted services should receive narrowly scoped write permissions.
+- Use transactions, unique constraints, row locks or compare-and-swap version checks for conflicting operations.
+- Persist actor/source, reason code, correlation ID, idempotency key, and before/after state in append-only audit history.
+- Do not expose provider secrets, raw purchase tokens, or internal fraud signals in client errors.
+- Reconciliation must be bounded, retryable, observable, and safe under duplicate or out-of-order provider events.
+
+## 10. Implementation sequence and release gates
+
+1. Review this model against the actual account schema, migration runner, runtime roles, and account-deletion/retention matrix.
+2. Implement schema and PostgreSQL integration tests for constraints, ownership uniqueness, state transitions, audit atomicity, and replay behavior.
+3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet.
+4. Add read-only inventory projection endpoints with account isolation tests.
+5. Add loadout operations and race-condition tests.
+6. Only then integrate Steam Inventory Service and mobile purchase verification, with provider sandbox tests and reconciliation.
+7. Add cases, trading, and marketplace as independent later domains.
+
+No production readiness, Steam Market eligibility, cross-platform purchase entitlement, or target-CCU claim follows from this specification.
