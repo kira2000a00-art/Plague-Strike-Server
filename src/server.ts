@@ -14,6 +14,7 @@ async function main(): Promise<void> {
     statement_timeout: config.pgStatementTimeoutMs,
     lock_timeout: config.pgLockTimeoutMs,
     idle_in_transaction_session_timeout: config.pgIdleInTransactionTimeoutMs,
+    options: "-c transaction_timeout=" + config.pgTransactionTimeoutMs,
     application_name: "psz-api",
     ssl: config.databaseSsl
       ? { rejectUnauthorized: true, ...(config.databaseSslCa ? { ca: config.databaseSslCa } : {}) }
