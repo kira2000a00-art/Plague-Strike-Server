@@ -378,12 +378,16 @@ async function main() {
         }
       }
 
-      for (const column of ["state", "version", "updated_at"]) {
+      for (const column of [
+        "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
+        "origin", "state", "provider_item_instance_id", "provider_item_definition_id",
+        "grant_idempotency_key", "version", "created_at", "updated_at",
+      ]) {
         const result = await pool.query(
           "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'UPDATE') AS allowed",
           [column],
         );
-        if (result.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+        if (result.rows[0].allowed !== false) {
           fail(role.login + " has unexpected UPDATE privilege on player_inventory_items." + column + ".");
         }
       }
@@ -1141,95 +1145,14 @@ async function main() {
           fail("Dedicated inventory role could not read an exact grant replay from the immutable operation ledger.");
         }
 
-        // Even direct SQL under the inventory worker login must not mutate Steam-owned projections.
-        const steamProbeId = createUuid();
-        const steamProbeClient = await admin.connect();
-        try {
-          await steamProbeClient.query("BEGIN");
-          await steamProbeClient.query(
-            "INSERT INTO player_inventory_operations " +
-            "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
-            "VALUES ($1::uuid, $2, 'grant', $3::jsonb, $4::uuid, 'provider', 'steam-reconciler', 'provider_import')",
-            [createUuid(), "ci:steam-lifecycle-probe:" + steamProbeId,
-              JSON.stringify({
-                operationType: "grant",
-                accountId: inventoryTestAccountId,
-                cosmeticId: cosmetic.rows[0].cosmetic_id,
-                origin: "steam_import",
-                actorKind: "provider",
-                actorId: "steam-reconciler",
-                reasonCode: "provider_import",
-              }), steamProbeId],
-          );
-          await steamProbeClient.query(
-            "INSERT INTO player_inventory_items " +
-            "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
-            "VALUES ($1::uuid, $2, $3, 'steam', 'steam_import', $4, 'steam-def-ci', $5)",
-            [steamProbeId, inventoryTestAccountId, cosmetic.rows[0].cosmetic_id,
-              "steam-instance-ci:" + steamProbeId, "ci:steam-lifecycle-probe:" + steamProbeId],
-          );
-          await steamProbeClient.query(
-            "INSERT INTO player_inventory_events " +
-            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
-            "VALUES ($1::uuid, $2::uuid, $3, 'granted', 'provider', 'steam-reconciler', 'provider_import', $4, 1, 'available')",
-            [createUuid(), steamProbeId, inventoryTestAccountId, "ci:steam-lifecycle-probe:" + steamProbeId],
-          );
-          await steamProbeClient.query("COMMIT");
-        } catch (error) {
-          await steamProbeClient.query("ROLLBACK").catch(() => undefined);
-          throw error;
-        } finally {
-          steamProbeClient.release();
-        }
-        for (const mutation of [
-          {
-            name: "state",
-            sql: "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1::uuid",
-          },
-          {
-            name: "version",
-            sql: "UPDATE player_inventory_items SET version = version + 1 WHERE item_instance_id = $1::uuid",
-          },
-          {
-            name: "updated_at",
-            sql: "UPDATE player_inventory_items SET updated_at = updated_at + INTERVAL '1 second' WHERE item_instance_id = $1::uuid",
-          },
-        ]) {
-          let rejected = false;
-          try {
-            await pool.query(mutation.sql, [steamProbeId]);
-          } catch (error) {
-            rejected =
-              typeof error === "object" && error !== null && "code" in error &&
-              (error).code === "55000";
-          }
-          if (!rejected) {
-            fail("Inventory worker SQL role mutated Steam-authoritative inventory " + mutation.name + ".");
-          }
-        }
+        await expectPermissionDenied(
+          pool,
+          "UPDATE public.player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
+          "WHERE item_instance_id = '" + grant.itemInstanceId + "'::uuid",
+          "Grant-only inventory worker lifecycle update",
+        );
 
-        const revoke = await inventoryStore.revoke({
-          idempotencyKey: itemKey + ":revoke",
-          itemInstanceId: grant.itemInstanceId,
-          accountId: inventoryTestAccountId,
-          actorKind: "admin",
-          actorId: "ci-inventory-role",
-          reasonCode: "ci_role_probe",
-        });
-        if (revoke.status !== "revoked" && revoke.status !== "replayed") {
-          fail("Dedicated inventory role could not revoke a PSZ-owned item: " + revoke.status);
-        }
-        const revokeReplay = await inventoryStore.revoke({
-          idempotencyKey: itemKey + ":revoke",
-          itemInstanceId: grant.itemInstanceId,
-          accountId: inventoryTestAccountId,
-          actorKind: "admin",
-          actorId: "ci-inventory-role",
-          reasonCode: "ci_role_probe",
-        });
-        if (revokeReplay.status !== "replayed" || revokeReplay.itemInstanceId !== grant.itemInstanceId) {
-          fail("Dedicated inventory role could not read an exact revoke replay from the immutable operation ledger.");
-        }
+
 
         // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> command gateway -> inventory store path
         // while connected as the restricted inventory runtime login.
@@ -1326,7 +1249,7 @@ async function main() {
           });
           if (denied.status !== 403) fail("Inventory HTTP worker did not deny a principal without an explicit policy.");
 
-          const cleanup = await inventoryStore.revoke({
+          const cleanup = await new PostgresPlayerInventoryStore(admin).revoke({
             idempotencyKey: commandKey + ":cleanup",
             itemInstanceId: responseBody.itemInstanceId,
             accountId: inventoryTestAccountId,
