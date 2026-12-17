@@ -101,7 +101,7 @@ test("accepts a signed internal grant and rejects replay of the same nonce", asy
 test("rejects unsigned, wrong-method and wrong-path requests before mutation", async () => {
   await withServer(async (origin, signer) => {
     const payload = body();
-    const unsigned = await fetch(origin + path, { method: "POST", body: payload });
+    const unsigned = await fetch(origin + path, { method: "POST", headers: { "content-type": "application/json" }, body: payload });
     assert.equal(unsigned.status, 400);
     const get = await fetch(origin + path);
     assert.equal(get.status, 405);
