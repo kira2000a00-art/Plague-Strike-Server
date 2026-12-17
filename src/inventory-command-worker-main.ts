@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { once } from "node:events";
 import { Pool } from "pg";
 import { PostgresPlayerInventoryStore } from "./postgres-player-inventory-store.js";
 import { PostgresServiceRequestNonceStore } from "./postgres-service-request-nonce-store.js";
@@ -13,23 +14,31 @@ import {
 import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 async function main(): Promise<void> {
-  const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
-  const serviceSecret = requiredCredentialOrEnvironment(process.env, "INVENTORY_SERVICE_SECRET");
-  const environment = parseInventoryCommandWorkerEnvironment(process.env, { databaseUrl, serviceSecret });
-  const pool = new Pool({
-    connectionString: environment.databaseUrl,
-    max: environment.poolMax,
-    connectionTimeoutMillis: 5_000,
-    idleTimeoutMillis: 30_000,
-    ssl: environment.databaseSsl
-      ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
-      : false,
-  });
+  const abort = new AbortController();
+  const onSignal = () => abort.abort();
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  let pool: Pool | undefined;
   let server: ReturnType<typeof createInventoryCommandHttpServer> | undefined;
-  let closing = false;
 
   try {
+    const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
+    const serviceSecret = requiredCredentialOrEnvironment(process.env, "INVENTORY_SERVICE_SECRET");
+    const environment = parseInventoryCommandWorkerEnvironment(process.env, { databaseUrl, serviceSecret });
+    if (abort.signal.aborted) return;
+
+    pool = new Pool({
+      connectionString: environment.databaseUrl,
+      max: environment.poolMax,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      ssl: environment.databaseSsl
+        ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
+        : false,
+    });
     await pool.query("SELECT 1");
+    if (abort.signal.aborted) return;
+
     const nonceStore = new PostgresServiceRequestNonceStore(pool);
     const authenticator = createServiceRequestAuthenticator({
       keys: {
@@ -55,35 +64,30 @@ async function main(): Promise<void> {
     server.requestTimeout = 15_000;
     server.keepAliveTimeout = 2_000;
     server.maxHeadersCount = 16;
+    server.maxConnections = 64;
 
-    await new Promise<void>((resolveListen, reject) => {
-      server!.once("error", reject);
-      server!.listen(environment.port, environment.host, () => {
-        server!.removeListener("error", reject);
-        resolveListen();
-      });
-    });
+    server.listen(environment.port, environment.host);
+    await once(server, "listening");
+    if (abort.signal.aborted) return;
     process.stdout.write(JSON.stringify({
       event: "inventory_command_worker_started",
       host: environment.host,
       port: environment.port,
     }) + String.fromCharCode(10));
 
-    const shutdown = async (signal: string) => {
-      if (closing) return;
-      closing = true;
-      process.stdout.write(JSON.stringify({ event: "inventory_command_worker_shutdown", signal }) + String.fromCharCode(10));
+    await new Promise<void>(resolveWait => {
+      if (abort.signal.aborted) return resolveWait();
+      abort.signal.addEventListener("abort", () => resolveWait(), { once: true });
+    });
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    if (server?.listening) {
       await new Promise<void>((resolveClose, reject) => {
         server!.close(error => error ? reject(error) : resolveClose());
       });
-      await pool.end();
-    };
-    process.once("SIGINT", () => { void shutdown("SIGINT").catch(() => { process.exitCode = 1; }); });
-    process.once("SIGTERM", () => { void shutdown("SIGTERM").catch(() => { process.exitCode = 1; }); });
-  } catch (error) {
-    if (server?.listening) await new Promise<void>(resolveClose => server!.close(() => resolveClose()));
-    await pool.end().catch(() => undefined);
-    throw error;
+    }
+    if (pool) await pool.end();
   }
 }
 
