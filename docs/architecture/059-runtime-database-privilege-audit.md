@@ -68,7 +68,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | matchmaking_matches | R, I, U | Match formation, leases and allocation state |
 | matchmaking_match_players | R, I | Roster creation and reads |
 | match_allocations | R, I, U | Server allocation |
-| server_instances | R, U | Capacity/health checks and allocation state |
+| server_instances | Column-scoped R, U | Capacity planning, server selection, allocation and match cleanup use nine read columns and two update columns |
 | provider_provisioning_operations | R, I | Capacity accounting and durable provisioning intent |
 
 ### Provider-operation worker
@@ -185,7 +185,13 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 
 The API's shared PostgreSQL pool uses `PostgresDedicatedServerRegistry` for trusted registration, credential rotation, process-credential authentication, heartbeat, drain, termination and stale-server transitions. The same pool also serves allocation and admission stores plus the match-lifecycle store. Their SQL reads the server identity/provider metadata, region/build/capacity, current player count, status, heartbeat sequence/timestamp/token digest, process generation, admission credential digest, creation/update timestamps and registration request ID. No API query reads `admission_credential_issued_at`; that field is written when registering or rotating a process credential. Registration inserts eleven explicit fields; lifecycle/heartbeat operations update only status, heartbeat sequence/timestamp/token digest, updated timestamp, current player count, process generation, admission credential digest and credential-issued timestamp. No API path deletes server-instance rows.
 
-The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matcher and maintenance roles retain their own table-level grants. The process-bootstrap worker has a separate column-scoped SELECT grant on `server_instance_id`, `status`, `last_heartbeat_at` and `process_generation`; these are the only server-instance fields referenced by its enqueue and ready-transition queries. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces both the exact API allow-list and the bootstrap worker's four-column read allow-list.
+The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matchmaking worker has a separate column-scoped grant, maintenance retains its recovery grants, and the process-bootstrap worker has a separate column-scoped SELECT grant on `server_instance_id`, `status`, `last_heartbeat_at` and `process_generation`; these are the only server-instance fields referenced by its enqueue and ready-transition queries. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces each role's exact allow-list.
+
+## Matchmaking worker server-instance column boundary
+
+The matchmaking worker shares `PostgresMatchAllocationStore` with the API and also runs `PostgresMatchmakingMatchStore` and the optional `PostgresCapacityPlanner`. Across those call paths it reads server identity/provider identity, region/build, capacity, current player count, status, heartbeat timestamp and process generation. It updates only server status and `updated_at` while allocating or releasing capacity. It does not insert or delete server-instance rows.
+
+The matchmaking worker's former table-level `SELECT, UPDATE` grant has been removed. It now receives column-level SELECT on `server_instance_id`, `provider_server_id`, `region`, `build_id`, `max_players`, `current_players`, `status`, `last_heartbeat_at` and `process_generation`, plus UPDATE only on `status` and `updated_at`. The latter UPDATE grant also satisfies PostgreSQL's privilege requirement for the worker's row-locking SELECT queries. The runtime-role verifier checks every server-instance column and requires this exact matchmaking allow-list; its existing restricted-login path continues to exercise match formation, allocation and completion.
 
 ## API match-allocation column boundary
 
