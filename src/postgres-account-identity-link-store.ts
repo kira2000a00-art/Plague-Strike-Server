@@ -167,7 +167,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
 
       // The database DELETE trigger performs the Steam-inventory check while
       // holding the identity row lock, then locks the canonical account row.
-      // Use a savepoint so the trigger's 55000 conflict can consume the challenge
+      // Use a savepoint so the trigger's dedicated PZ001 conflict can consume the challenge
       // without aborting the surrounding unlink transaction.
       if (input.provider === "steam") await client.query("SAVEPOINT steam_identity_unlink");
       let removedRowCount = 0;
@@ -182,7 +182,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         const sqlState = typeof error === "object" && error !== null && "code" in error
           ? (error as { code?: unknown }).code
           : undefined;
-        if (input.provider !== "steam" || sqlState !== "55000") throw error;
+        if (input.provider !== "steam" || sqlState !== "PZ001") throw error;
         await client.query("ROLLBACK TO SAVEPOINT steam_identity_unlink");
         await client.query("RELEASE SAVEPOINT steam_identity_unlink");
         await client.query(
