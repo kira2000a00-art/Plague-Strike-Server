@@ -90,8 +90,6 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | Table | DML | Reason |
 |---|---|---|
 | server_registration_outbox | R, U | Claim, complete and retry registration |
-| server_instances | R, I, U | Create and reconcile registered server |
-| provider_provisioning_operations | R | Validate managed provisioning relationship during registration retry |
 | provider_worker_instances | I, U | Worker start, heartbeat and stop |
 
 ### Process-bootstrap worker
