@@ -203,6 +203,23 @@ REVOKE ALL (
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- Match allocations are readable/writable by the API only through the exact
+-- columns used by allocation, admission lookup and server lifecycle operations.
+REVOKE ALL ON TABLE public.match_allocations FROM psz_runtime_api;
+REVOKE ALL (
+  allocation_request_id, account_id, match_id, server_instance_id,
+  server_process_generation, status, expires_at, created_at
+) ON TABLE public.match_allocations FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+
 -- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
 REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
   psz_runtime_api,
@@ -390,7 +407,15 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.steam_auth_rate_limit_buckets TO ps
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_api;
+GRANT SELECT (
+  allocation_request_id, account_id, match_id, server_instance_id,
+  server_process_generation, status, expires_at, created_at
+) ON TABLE public.match_allocations TO psz_runtime_api;
+GRANT INSERT (
+  allocation_request_id, account_id, match_id, server_instance_id,
+  server_process_generation, expires_at
+) ON TABLE public.match_allocations TO psz_runtime_api;
+GRANT UPDATE (status) ON TABLE public.match_allocations TO psz_runtime_api;
 GRANT SELECT (
   reservation_id, account_id, match_id, server_instance_id, status, expires_at,
   allocation_request_id, server_process_generation, issuance_fingerprint, protected_grant_token
