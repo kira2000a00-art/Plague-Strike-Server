@@ -36,6 +36,7 @@ async function main(): Promise<void> {
       lock_timeout: environment.lockTimeoutMs,
       idle_in_transaction_session_timeout: environment.idleInTransactionTimeoutMs,
       application_name: "psz-inventory-worker",
+      options: "-c transaction_timeout=" + environment.transactionTimeoutMs,
       ssl: environment.databaseSsl
         ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
         : false,
