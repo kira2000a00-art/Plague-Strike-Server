@@ -378,6 +378,60 @@ test(
       assert.deepEqual(await store.revoke(revokeCommand), { status: "replayed", itemInstanceId: itemId });
       assert.deepEqual(await store.revoke({ ...revokeCommand, reasonCode: "different_reason" }), { status: "conflict" });
 
+      // Revoke must recover when PostgreSQL commits but the client loses the acknowledgement.
+      const ambiguousRevokeGrant = await store.grant({
+        ...grantCommand,
+        idempotencyKey: "reward:ambiguous-revoke:account-a",
+      });
+      assert.equal(ambiguousRevokeGrant.status, "granted");
+      let loseRevokeCommitAcknowledgement = true;
+      const revokeCommitLossPool = {
+        async connect() {
+          const client = await pool.connect();
+          return new Proxy(client, {
+            get(target, property) {
+              if (property === "query") {
+                return async (...args: Parameters<typeof target.query>) => {
+                  const result = await target.query(...args);
+                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  if (sql?.trim().toUpperCase() === "COMMIT" && loseRevokeCommitAcknowledgement) {
+                    loseRevokeCommitAcknowledgement = false;
+                    throw new Error("Simulated connection loss after revoke COMMIT.");
+                  }
+                  return result;
+                };
+              }
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      } as unknown as Pool;
+      const revokeCommitLossStore = new PostgresPlayerInventoryStore(revokeCommitLossPool);
+      const ambiguousRevokeCommand = {
+        idempotencyKey: "admin:ambiguous-revoke:" + ambiguousRevokeGrant.itemInstanceId,
+        itemInstanceId: ambiguousRevokeGrant.itemInstanceId,
+        accountId: "account-a",
+        actorKind: "admin" as const,
+        actorId: "admin-ambiguous-revoke",
+        reasonCode: "support_reversal",
+      };
+      await assert.rejects(
+        revokeCommitLossStore.revoke(ambiguousRevokeCommand),
+        /Simulated connection loss after revoke COMMIT/,
+      );
+      assert.deepEqual(await store.revoke(ambiguousRevokeCommand), {
+        status: "replayed",
+        itemInstanceId: ambiguousRevokeGrant.itemInstanceId,
+      });
+      const ambiguousRevokeCounts = await pool.query(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM player_inventory_operations WHERE idempotency_key = $1) AS operations, " +
+        "(SELECT COUNT(*)::int FROM player_inventory_events WHERE item_instance_id = $2 AND event_type = 'revoked') AS events",
+        [ambiguousRevokeCommand.idempotencyKey, ambiguousRevokeGrant.itemInstanceId],
+      );
+      assert.deepEqual(ambiguousRevokeCounts.rows[0], { operations: 1, events: 1 });
+
       const finalState = await pool.query<{ state: string; version: string }>(
         "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1",
         [itemId],
