@@ -121,6 +121,29 @@ test("expired provisioning leases exhaust maxAttempts and preserve uncertain pro
     assert.equal(otherRow.rows[0]?.status, "pending",
       "a targeted claim must not dead-letter unrelated exhausted operations");
     assert.equal(otherRow.rows[0]?.failure_attempts, 1);
+
+    const singleAttemptCreated = await store.createIntent({ idempotencyKey: randomUUID(), spec });
+    assert.equal(singleAttemptCreated.status, "created");
+    if (singleAttemptCreated.status !== "created") throw new Error("Single-attempt provisioning intent was not created.");
+    const singleAttemptId = singleAttemptCreated.intent.operationId;
+    const singleLease = (await store.claim({
+      workerId: randomUUID(), operationId: singleAttemptId, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    }))[0];
+    assert.ok(singleLease);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE operation_id = $1::uuid",
+      [singleAttemptId],
+    );
+    assert.deepEqual(await store.claim({
+      workerId: randomUUID(), operationId: singleAttemptId, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    }), [], "maxAttempts=1 must dead-letter after the first expired lease");
+    const singleAttemptRow = await pool.query<{ status: string; failure_attempts: number }>(
+      "SELECT status, failure_attempts FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [singleAttemptId],
+    );
+    assert.equal(singleAttemptRow.rows[0]?.status, "dead_letter");
+    assert.equal(singleAttemptRow.rows[0]?.failure_attempts, 1);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
