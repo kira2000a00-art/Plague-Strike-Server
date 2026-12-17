@@ -12,6 +12,26 @@ function safeError(error: unknown): { code: string; retryable: boolean } {
   return { code: "bootstrap_error", retryable: true };
 }
 
+async function awaitWithAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw new ProcessBootstrapProviderError("bootstrap_timeout", true);
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(new ProcessBootstrapProviderError("bootstrap_timeout", true));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    let pending: Promise<T>;
+    try { pending = operation(); }
+    catch (error) { cleanup(); reject(error); return; }
+    pending.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+  });
+}
+
 async function processOne(input: {
   operation: ClaimedProcessBootstrapOperation;
   bootstrap: PostgresServerProcessBootstrapStore;
@@ -32,7 +52,7 @@ async function processOne(input: {
       if (!material || material.providerServerId !== operation.providerServerId) {
         throw new ProcessBootstrapProviderError("bootstrap_credentials_unavailable", false);
       }
-      const receipt = await provider.deliverProcessCredentials({
+      const receipt = await awaitWithAbort(() => provider.deliverProcessCredentials({
         idempotencyKey: `${operation.operationId}:secrets:${operation.processGeneration}`,
         operationId: operation.operationId,
         providerServerId: operation.providerServerId,
@@ -41,7 +61,7 @@ async function processOne(input: {
         heartbeatToken: material.heartbeatToken,
         admissionCredential: material.admissionCredential,
         signal,
-      });
+      }), signal);
       validateBootstrapReceipt({ receipt, expectedGeneration: operation.processGeneration });
       const saved = await bootstrap.recordSecretsDelivered({
         operationId: operation.operationId,
@@ -53,7 +73,7 @@ async function processOne(input: {
     }
 
     if (operation.phase === "secrets_delivered") {
-      const receipt = await provider.startDedicatedServer({
+      const receipt = await awaitWithAbort(() => provider.startDedicatedServer({
         idempotencyKey: `${operation.operationId}:start:${operation.processGeneration}`,
         operationId: operation.operationId,
         providerServerId: operation.providerServerId,
@@ -72,12 +92,12 @@ async function processOne(input: {
     }
 
     if (operation.phase === "start_requested") {
-      const process = await provider.inspectDedicatedServer({
+      const process = await awaitWithAbort(() => provider.inspectDedicatedServer({
         providerServerId: operation.providerServerId,
         serverInstanceId: operation.serverInstanceId,
         processGeneration: operation.processGeneration,
         signal,
-      });
+      }), signal);
       if (process.processGeneration !== operation.processGeneration) {
         throw new ProcessBootstrapProviderError("bootstrap_process_generation_mismatch", false);
       }
