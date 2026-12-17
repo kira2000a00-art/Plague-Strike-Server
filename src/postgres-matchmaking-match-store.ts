@@ -233,18 +233,67 @@ export class PostgresMatchmakingMatchStore {
         return recovered;
       }
 
-      const expired = await client.query<{ match_id: string }>(
-        "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
-        "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
-        "WHERE status = 'allocation_pending' AND allocation_expires_at <= clock_timestamp() " +
-        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) RETURNING match_id",
+      const expiredCandidates = await client.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
+        "AND allocation_expires_at <= clock_timestamp() " +
+        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) ORDER BY match_id",
       );
-      if (expired.rows.length > 0) {
+      for (const candidate of expiredCandidates.rows) {
+        // Expiry cleanup uses the same match -> server -> match-row lock order
+        // as allocation and lifecycle operations, so a late allocator commit
+        // cannot race the terminal transition or leave reservations behind.
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          ["match:" + candidate.match_id],
+        );
+        const assigned = await client.query<{ server_instance_id: string }>(
+          "SELECT DISTINCT server_instance_id FROM match_allocations " +
+          "WHERE match_id = $1 AND status = 'allocated' ORDER BY server_instance_id",
+          [candidate.match_id],
+        );
+        const serverIds = assigned.rows.map(row => row.server_instance_id);
+        const lockedServers = serverIds.length > 0
+          ? await client.query<{
+            server_instance_id: string; status: string; current_players: number; heartbeat_fresh: boolean;
+          }>(
+            "SELECT server_instance_id, status, current_players, " +
+            "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+            "FROM server_instances WHERE server_instance_id = ANY($1::uuid[]) " +
+            "ORDER BY server_instance_id FOR UPDATE",
+            [serverIds, this.serverHeartbeatMaxAgeSeconds],
+          )
+          : { rows: [] as Array<{ server_instance_id: string; status: string; current_players: number; heartbeat_fresh: boolean }> };
+        const expired = await client.query(
+          "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
+          "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+          "AND allocation_expires_at <= clock_timestamp() " +
+          "AND (locked_until IS NULL OR locked_until <= clock_timestamp())",
+          [candidate.match_id],
+        );
+        if (expired.rowCount !== 1) continue;
         await client.query(
           "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
-          "WHERE match_id = ANY($1::text[]) AND status = 'matched'",
-          [expired.rows.map(row => row.match_id)],
+          "WHERE match_id = $1 AND status = 'matched'",
+          [candidate.match_id],
         );
+        await client.query(
+          "UPDATE match_allocations SET status = 'expired' " +
+          "WHERE match_id = $1 AND status = 'allocated'",
+          [candidate.match_id],
+        );
+        for (const server of lockedServers.rows) {
+          if (server.status !== "allocated" || server.current_players !== 0) continue;
+          await client.query(
+            "UPDATE server_instances SET status = $2, updated_at = clock_timestamp() " +
+            "WHERE server_instance_id = $1::uuid AND status = 'allocated' AND current_players = 0 " +
+            "AND NOT EXISTS (SELECT 1 FROM match_allocations WHERE server_instance_id = $1::text " +
+            "AND status = 'allocated' AND expires_at > clock_timestamp()) " +
+            "AND NOT EXISTS (SELECT 1 FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
+            "AND match_id <> $3::uuid AND status IN ('allocated', 'in_progress'))",
+            [server.server_instance_id, server.heartbeat_fresh === true ? "ready" : "offline", candidate.match_id],
+          );
+        }
       }
       const candidates = await client.query<{ match_id: string }>(
         "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
