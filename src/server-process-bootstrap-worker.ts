@@ -157,6 +157,7 @@ export async function processServerProcessBootstrapBatch(input: {
     operationId: input.operationId,
     limit: input.limit,
     leaseSeconds,
+    maxAttempts: input.maxAttempts,
   });
   const result: ProcessBootstrapBatchResult = {
     enqueued, claimed: operations.length, secretsDelivered: 0, startsRequested: 0,
