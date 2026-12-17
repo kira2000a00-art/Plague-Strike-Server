@@ -77,6 +77,46 @@ test(
       assert.equal(grantRows.rows[0]?.count, 1);
       assert.equal(grantEvents.rows[0]?.count, 1);
 
+      const collisionItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'fixture:collision-item')",
+        [collisionItemId],
+      );
+      await pool.query(
+        "INSERT INTO player_inventory_events " +
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture_grant', 'event-key-collision', 'available')",
+        [randomUUID(), collisionItemId],
+      );
+      await assert.rejects(
+        store.grant({ ...grantCommand, idempotencyKey: "event-key-collision" }),
+        { code: "23505" },
+      );
+      const rolledBack = await pool.query(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM player_inventory_operations WHERE idempotency_key = 'event-key-collision') AS operations, " +
+        "(SELECT COUNT(*)::int FROM player_inventory_items WHERE grant_idempotency_key = 'event-key-collision') AS items",
+      );
+      assert.deepEqual(rolledBack.rows[0], { operations: 0, items: 0 });
+
+      const steamItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-revoke-test', 'steam-def-20', 'steam:revoke-test')",
+        [steamItemId],
+      );
+      assert.deepEqual(await store.revoke({
+        idempotencyKey: "revoke:steam-item",
+        itemInstanceId: steamItemId,
+        accountId: "account-a",
+        actorKind: "provider",
+        actorId: "steam-reconciler",
+        reasonCode: "provider_reconcile",
+      }), { status: "unsupported_authority" });
+
       const revokeCommand = {
         idempotencyKey: "admin:revoke:" + itemId,
         itemInstanceId: itemId,
