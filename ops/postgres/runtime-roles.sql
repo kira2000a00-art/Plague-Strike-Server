@@ -512,7 +512,8 @@ GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_pro
 GRANT SELECT (registration_request_id, provider_server_id, server_instance_id, status,
   heartbeat_token_ciphertext, admission_credential_ciphertext)
   ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
-GRANT SELECT ON TABLE public.server_instances TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT (server_instance_id, status, last_heartbeat_at, process_generation)
+  ON TABLE public.server_instances TO psz_runtime_process_bootstrap_worker;
 
 -- Maintenance is the only runtime identity allowed to delete retained data.
 GRANT SELECT, DELETE ON TABLE public.service_request_nonces TO psz_runtime_maintenance;
