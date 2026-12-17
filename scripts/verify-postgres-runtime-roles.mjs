@@ -629,6 +629,19 @@ async function main() {
         }
       }
 
+      const publicFunctions = await pool.query(
+        "SELECT p.oid = 'public.psz_inventory_lock_active_cosmetic_definition(text)'::regprocedure AS is_catalog_lock, " +
+        "has_function_privilege(current_user, p.oid, 'EXECUTE') AS allowed " +
+        "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace " +
+        "WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p', 'a', 'w')",
+      );
+      for (const fn of publicFunctions.rows) {
+        const expected = role.login === "psz_ci_inventory" && fn.is_catalog_lock === true;
+        if (fn.allowed !== expected) {
+          fail(role.login + " has unexpected EXECUTE privilege on a public-schema function.");
+        }
+      }
+
       const sequences = await pool.query(
         "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' ORDER BY sequencename",
       );
