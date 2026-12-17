@@ -192,7 +192,16 @@ REVOKE ALL (
   reservation_id, account_id, match_id, server_instance_id, status, expires_at,
   created_at, consumed_at, allocation_request_id, server_process_generation,
   issuance_fingerprint, protected_grant_token
-) ON TABLE public.admission_reservations FROM psz_runtime_api;
+) ON TABLE public.admission_reservations FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 
 -- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
 REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
