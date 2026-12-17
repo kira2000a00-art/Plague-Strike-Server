@@ -38,6 +38,27 @@ function safeErrorCode(error: unknown): string {
   return "provider_error";
 }
 
+/** Bound provider I/O even when an SDK ignores AbortSignal. Late rejection remains handled. */
+async function awaitWithAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw new ProviderOperationError("provider_timeout");
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(new ProviderOperationError("provider_timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    let pending: Promise<T>;
+    try { pending = operation(); }
+    catch (error) { cleanup(); reject(error); return; }
+    pending.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+  });
+}
+
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
 export async function processProviderOperationBatch(input: {
   store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail">;
@@ -74,12 +95,12 @@ export async function processProviderOperationBatch(input: {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      await input.provider.terminateServer({
+      await awaitWithAbort(() => input.provider.terminateServer({
         operationId: operation.operationId,
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
         signal: operationSignal,
-      });
+      }), operationSignal);
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
