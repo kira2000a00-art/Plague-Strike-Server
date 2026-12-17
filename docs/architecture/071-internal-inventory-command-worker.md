@@ -13,6 +13,7 @@ Repository implementation and CI coverage are present. This is not a deployed se
 - The listener is not registered in the public API router and has no browser session, cookie, CORS, or player-facing authentication path.
 - Bound request/header timeouts, header count, connection count, and PostgreSQL pool size.
 - Apply server-side PostgreSQL `statement_timeout` (8 s), `lock_timeout` (2 s), `idle_in_transaction_session_timeout` (10 s), and `transaction_timeout` (20 s) on every pool connection. These are bounded configuration values; lock timeout must remain below statement timeout, and transaction timeout must exceed both statement and idle-in-transaction timeouts. Node's HTTP `requestTimeout` only bounds receipt of the request body and is not treated as a database-operation timeout.
+- Require PostgreSQL 17 or newer because `transaction_timeout` was introduced in PostgreSQL 17; CI currently tests PostgreSQL 19. Older PostgreSQL majors are unsupported by this worker configuration.
 
 ## Request authentication
 
