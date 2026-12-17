@@ -181,6 +181,10 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
 
+## API registration-outbox read access removal
+
+The API runtime and dedicated-server control HTTP handler do not use `PostgresServerRegistrationStore` or query `server_registration_outbox`. Registration enqueue/claim/retry/completion and bootstrap secret retrieval are performed by their dedicated worker stores. The API's former table-wide SELECT grant therefore exposed registration metadata and both encrypted credential columns without a demonstrated API call path. The grant has been removed; the runtime-role verifier now expects no table or column SELECT privilege for the API login across every registration-outbox column.
+
 ## Provisioning outbox write-boundary correction
 
 The provisioning worker only creates outbox rows through `PostgresServerRegistrationStore.enqueue()`; it does not claim, complete, retry, or otherwise update outbox rows. Its former table-wide `INSERT, UPDATE` grant was therefore broader than the call path required. The grant is now column-scoped `INSERT` for the nine explicitly supplied columns, retains its existing limited `SELECT` list for idempotent deduplication, and grants no `UPDATE` privilege. The runtime-role verifier now expects no table-level DML privilege on this table for the provisioning role, checks every outbox column's SELECT/INSERT/UPDATE boundary, and includes negative UPDATE and unapproved-column INSERT probes.
