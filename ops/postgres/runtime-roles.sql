@@ -188,6 +188,60 @@ REVOKE ALL ON FUNCTION public.psz_account_has_steam_inventory(TEXT) FROM
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.reject_steam_identity_delete_with_inventory() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.require_linked_steam_identity_for_inventory() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.reject_steam_inventory_lifecycle_mutation() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.require_player_inventory_state_event() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.require_player_inventory_operation_consistency() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.require_player_inventory_event_version() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON TABLES FROM PUBLIC,
