@@ -530,11 +530,14 @@ async function main() {
       if (accountIdColumnSelect.rows[0].allowed !== (role.login === "psz_ci_api")) {
         fail(role.login + " has unexpected SELECT privilege on accounts.account_id.");
       }
-      const identitySubjectUpdatePrivilege = await pool.query(
-        "SELECT has_column_privilege(current_user, 'public.account_platform_identities', 'provider_subject', 'UPDATE') AS allowed",
-      );
-      if (identitySubjectUpdatePrivilege.rows[0].allowed !== false) {
-        fail(role.login + " has unexpected UPDATE privilege on account_platform_identities.provider_subject.");
+      for (const column of ["provider", "provider_subject", "account_id", "linked_at"]) {
+        const identityUpdatePrivilege = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.account_platform_identities', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        if (identityUpdatePrivilege.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected UPDATE privilege on account_platform_identities." + column + ".");
+        }
       }
 
       for (const table of tables) {
