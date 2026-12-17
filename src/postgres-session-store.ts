@@ -7,6 +7,8 @@ export class PostgresSessionStore implements SessionStore {
 
   async create(session: NewSession): Promise<void> {
     const client = await this.pool.connect();
+    let transactionOpen = true;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       await client.query(
@@ -19,16 +21,29 @@ export class PostgresSessionStore implements SessionStore {
         [session.tokenHash, session.id, session.createdAt],
       );
       await client.query("COMMIT");
+      transactionOpen = false;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
+          // A connection with an uncertain transaction state must not return to the pool.
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Session transaction rollback failed.");
+        }
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
   async findActiveByTokenHash(tokenHash: string, now: Date): Promise<StoredSession | null> {
     const client = await this.pool.connect();
+    let transactionOpen = true;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const result = await client.query<{
@@ -45,6 +60,7 @@ export class PostgresSessionStore implements SessionStore {
       const row = result.rows[0];
       if (!row || row.revoked_at || row.expires_at <= now || row.absolute_expires_at <= now) {
         await client.query("COMMIT");
+      transactionOpen = false;
         return null;
       }
       if (row.consumed_at !== null) {
@@ -53,19 +69,31 @@ export class PostgresSessionStore implements SessionStore {
           [row.id, now],
         );
         await client.query("COMMIT");
+      transactionOpen = false;
         return null;
       }
       await client.query("COMMIT");
+      transactionOpen = false;
       return {
         id: row.id, accountId: row.account_id, tokenHash: row.token_hash,
         createdAt: row.created_at, expiresAt: row.expires_at,
         absoluteExpiresAt: row.absolute_expires_at, revokedAt: row.revoked_at,
       };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
+          // A connection with an uncertain transaction state must not return to the pool.
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Session transaction rollback failed.");
+        }
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -83,6 +111,8 @@ export class PostgresSessionStore implements SessionStore {
 
   async rotate(input: { id: string; oldTokenHash: string; newTokenHash: string; now: Date; expiresAt: Date }): Promise<boolean> {
     const client: PoolClient = await this.pool.connect();
+    let transactionOpen = true;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const locked = await client.query(
@@ -95,6 +125,7 @@ export class PostgresSessionStore implements SessionStore {
       );
       if (locked.rowCount !== 1) {
         await client.query("ROLLBACK");
+        transactionOpen = false;
         return false;
       }
 
@@ -107,6 +138,7 @@ export class PostgresSessionStore implements SessionStore {
       );
       if (retired.rowCount !== 1) {
         await client.query("ROLLBACK");
+        transactionOpen = false;
         return false;
       }
       await client.query(
@@ -120,15 +152,27 @@ export class PostgresSessionStore implements SessionStore {
       );
       if (updated.rowCount !== 1) {
         await client.query("ROLLBACK");
+        transactionOpen = false;
         return false;
       }
       await client.query("COMMIT");
+      transactionOpen = false;
       return true;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
+          // A connection with an uncertain transaction state must not return to the pool.
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Session transaction rollback failed.");
+        }
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
