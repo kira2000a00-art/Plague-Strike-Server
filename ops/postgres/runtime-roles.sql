@@ -466,7 +466,13 @@ GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_api;
 GRANT SELECT, INSERT ON TABLE public.matchmaking_match_results TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_operations TO psz_runtime_api;
 GRANT INSERT ON TABLE public.provider_operation_admin_audit TO psz_runtime_api;
-GRANT SELECT ON TABLE public.provider_worker_instances TO psz_runtime_api;
+REVOKE ALL ON TABLE public.provider_worker_instances FROM psz_runtime_api;
+REVOKE ALL (
+  worker_id, started_at, last_seen_at, stopped_at, health_status, last_error_code
+) ON TABLE public.provider_worker_instances FROM PUBLIC,
+  psz_runtime_api, psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
+GRANT SELECT (last_seen_at, stopped_at)
+  ON TABLE public.provider_worker_instances TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_api;
 GRANT INSERT ON TABLE public.provider_provisioning_admin_audit TO psz_runtime_api;
 GRANT SELECT ON TABLE public.server_process_bootstrap_operations TO psz_runtime_api;
@@ -509,7 +515,17 @@ GRANT UPDATE (
   status, attempts, available_at, worker_id, locked_by, locked_until, last_error_code,
   updated_at, completed_at, failure_attempts
 ) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_provider_operation_worker;
+REVOKE ALL ON TABLE public.provider_worker_instances FROM
+  psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
+GRANT SELECT (worker_id) ON TABLE public.provider_worker_instances TO
+  psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
+GRANT INSERT (
+  worker_id, started_at, last_seen_at, stopped_at, health_status, last_error_code
+) ON TABLE public.provider_worker_instances TO
+  psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
+GRANT UPDATE (last_seen_at, stopped_at, health_status, last_error_code)
+  ON TABLE public.provider_worker_instances TO
+  psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
 
 -- Provider provisioning worker creates and advances registration-outbox work.
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
@@ -542,7 +558,7 @@ GRANT INSERT (
 -- PostgreSQL requires UPDATE privilege on at least one column for SELECT ... FOR UPDATE.
 -- The registration replay path only locks the row; it never changes server_instances.
 GRANT UPDATE (updated_at) ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_server_registration_worker;
+
 
 -- Process bootstrap worker advances bootstrap state after registration.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_process_bootstrap_operations TO psz_runtime_process_bootstrap_worker;
