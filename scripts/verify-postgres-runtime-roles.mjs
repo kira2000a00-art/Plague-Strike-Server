@@ -113,7 +113,7 @@ const roles = [
     group: "psz_runtime_provisioning_worker",
     allow: {
       provider_provisioning_operations: ["SELECT", "UPDATE"],
-      server_registration_outbox: ["SELECT", "INSERT", "UPDATE"],
+      server_registration_outbox: ["INSERT", "UPDATE"],
     },
   },
   {
@@ -559,6 +559,26 @@ async function main() {
         );
         if (identityUpdatePrivilege.rows[0].allowed !== false) {
           fail(role.login + " has unexpected UPDATE privilege on account_platform_identities." + column + ".");
+        }
+      }
+
+      if (role.login === "psz_ci_provisioning") {
+        const readableRegistrationColumns = new Set([
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "status",
+        ]);
+        for (const column of [
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "status", "heartbeat_token_ciphertext",
+          "admission_credential_ciphertext",
+        ]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
+            [column],
+          );
+          if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
+            fail("Provisioning worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+          }
         }
       }
 
