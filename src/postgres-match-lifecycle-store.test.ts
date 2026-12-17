@@ -56,7 +56,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() + interval '15 minutes', $2::uuid, clock_timestamp())",
       [matchId, serverId],
     );
@@ -67,7 +67,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accounts[index], "request-" + index, matchId],
       );
