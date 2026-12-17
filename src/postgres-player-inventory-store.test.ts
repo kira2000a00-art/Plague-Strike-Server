@@ -29,6 +29,7 @@ test(
         "047_player_inventory_ownership.sql",
         "048_player_inventory_operations.sql",
         "049_player_inventory_append_only_ledgers.sql",
+        "050_inventory_catalog_activation_lock.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8"));
       }
@@ -45,8 +46,42 @@ test(
       await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
         "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha', TRUE), " +
-        "('outfit_inactive', 'character_outfit', 'Inactive Outfit', 'outfits/inactive', FALSE)",
+        "('outfit_inactive', 'character_outfit', 'Inactive Outfit', 'outfits/inactive', FALSE), " +
+        "('outfit_concurrent', 'character_outfit', 'Concurrent Outfit', 'outfits/concurrent', TRUE)",
       );
+
+      // The inventory worker must serialize grants against concurrent catalog deactivation.
+      const lockClient = await pool.connect();
+      const deactivateClient = await pool.connect();
+      try {
+        await lockClient.query("BEGIN");
+        const lockedDefinition = await lockClient.query<{ is_active: boolean }>(
+          "SELECT public.psz_inventory_lock_active_cosmetic_definition('outfit_concurrent') AS is_active",
+        );
+        assert.equal(lockedDefinition.rows[0]?.is_active, true);
+
+        await deactivateClient.query("BEGIN");
+        await deactivateClient.query("SET LOCAL lock_timeout = '100ms'");
+        await assert.rejects(
+          deactivateClient.query(
+            "UPDATE cosmetic_definitions SET is_active = FALSE WHERE cosmetic_id = 'outfit_concurrent'",
+          ),
+          { code: "55P03" },
+        );
+        await deactivateClient.query("ROLLBACK");
+        await lockClient.query("COMMIT");
+
+        await deactivateClient.query("BEGIN");
+        await deactivateClient.query(
+          "UPDATE cosmetic_definitions SET is_active = FALSE WHERE cosmetic_id = 'outfit_concurrent'",
+        );
+        await deactivateClient.query("COMMIT");
+      } finally {
+        await deactivateClient.query("ROLLBACK").catch(() => undefined);
+        await lockClient.query("ROLLBACK").catch(() => undefined);
+        deactivateClient.release();
+        lockClient.release();
+      }
 
       const grantKey = "reward:mission-01:account-a";
       const grantCommand = {
