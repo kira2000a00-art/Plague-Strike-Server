@@ -18,6 +18,7 @@ async function processOne(input: {
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProvisioningProvider;
   signal: AbortSignal;
+  shutdownSignal?: AbortSignal;
   maxAttempts?: number;
 }): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "failed" | "lease_lost"> {
   const { operation, provisioning, registrations, provider, signal } = input;
@@ -149,6 +150,16 @@ async function processOne(input: {
 
     throw new ProviderProvisioningError("unsupported_provisioning_phase", false);
   } catch (error) {
+    // A graceful worker shutdown is not a provider failure and must not consume retry budget.
+    // The uncertainty marker, if already set, remains durable for the next worker's lookup.
+    if (input.shutdownSignal?.aborted) {
+      const deferred = await provisioning.defer({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+        delaySeconds: 1,
+      }).catch(() => false);
+      return deferred ? "deferred" : "lease_lost";
+    }
     const failure = safeError(error);
     const outcome = await provisioning.fail({
       operationId: operation.operationId,
@@ -209,7 +220,7 @@ export async function processProviderProvisioningBatch(input: {
       : timeoutSignal;
     const outcome = await processOne({
       operation, provisioning: input.provisioning, registrations: input.registrations,
-      provider: input.provider, signal, maxAttempts: input.maxAttempts,
+      provider: input.provider, signal, shutdownSignal: input.signal, maxAttempts: input.maxAttempts,
     });
     if (outcome === "resource_saved") result.resourcesSaved += 1;
     else if (outcome === "registration_queued") result.registrationsQueued += 1;
