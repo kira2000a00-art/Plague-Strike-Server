@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification plus initial PostgreSQL persistence foundation. Migration 047 now creates owned cosmetic instances and inventory operation history. It does not add inventory API routes, runtime grants, trusted grant/revoke services, Steam ItemDefs, payment flows, or marketplace integration. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
+Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–048 create owned instances, event history, and an idempotency ledger. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, runtime DB grants, authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -76,7 +76,7 @@ A grant transaction must:
 5. return the original result for an exact replay;
 6. reject reuse of the same idempotency key with a different payload.
 
-A revoke transaction must identify the exact item instance and source reason, serialize against concurrent operations, update the entitlement and append the audit event atomically. Repeated identical revocation requests must be safe; contradictory requests must fail closed.
+A revoke transaction must identify the exact item instance and source reason, serialize against concurrent operations, update the entitlement and append the audit event atomically. Repeated identical revocation requests must be safe; contradictory requests must fail closed. `PostgresPlayerInventoryStore.revoke` implements this for PSZ-owned items only, locks the item row, increments its version, and writes the revocation event in the same transaction. Steam-authoritative instances are rejected.
 
 Do not implement generic client-facing grant, revoke, transfer, or balance-adjustment endpoints.
 
