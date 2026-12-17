@@ -120,7 +120,7 @@ REVOKE ALL (
 
 -- Reset column-level grants as well as table-level grants for the worker's
 -- catalog and operation-ledger read surfaces.
-REVOKE SELECT (
+REVOKE ALL (
   cosmetic_id, category, display_name, description, presentation_key,
   steam_market_eligible, is_active, created_at, updated_at
 ) ON TABLE public.cosmetic_definitions FROM
