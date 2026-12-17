@@ -20,6 +20,9 @@ test("parses loopback-only inventory worker configuration and least-privilege po
   const environment = parseInventoryCommandWorkerEnvironment(validEnv, credentials);
   assert.equal(environment.host, "127.0.0.1");
   assert.equal(environment.port, 8091);
+  assert.equal(environment.statementTimeoutMs, 8_000);
+  assert.equal(environment.lockTimeoutMs, 2_000);
+  assert.equal(environment.idleInTransactionTimeoutMs, 10_000);
   assert.deepEqual(environment.grantOrigins, ["reward", "case", "compensation"]);
   assert.deepEqual(inventoryWorkerPrincipalPolicy(environment), {
     "mission-reward-worker": {
@@ -61,4 +64,20 @@ test("rejects invalid service identity and PostgreSQL URL", () => {
   assert.throws(() => parseInventoryCommandWorkerEnvironment(validEnv, {
     ...credentials, databaseUrl: "https://example.com",
   }), /postgres:\/\/ or postgresql:\/\//);
+});
+
+test("rejects unbounded or internally inconsistent PostgreSQL timeout configuration", () => {
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv,
+    PG_STATEMENT_TIMEOUT_MS: "500",
+  }, credentials), /PG_STATEMENT_TIMEOUT_MS/);
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv,
+    PG_STATEMENT_TIMEOUT_MS: "5000",
+    PG_LOCK_TIMEOUT_MS: "5000",
+  }, credentials), /must be lower than/);
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv,
+    PG_IDLE_IN_TRANSACTION_TIMEOUT_MS: "999999",
+  }, credentials), /PG_IDLE_IN_TRANSACTION_TIMEOUT_MS/);
 });
