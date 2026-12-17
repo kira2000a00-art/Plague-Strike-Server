@@ -138,6 +138,15 @@ test(
         pool.query(
           "INSERT INTO player_inventory_events " +
           "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:duplicate', 'available')",
+          [randomUUID(), pszItemId],
+        ),
+        { code: "23505" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
           "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:01', 'available')",
           [randomUUID(), pszItemId],
         ),
