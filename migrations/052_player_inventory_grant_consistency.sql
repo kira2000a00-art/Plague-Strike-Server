@@ -48,6 +48,7 @@ BEGIN
        AND operation.reason_code = event.reason_code
       WHERE item.item_instance_id = checked_item_id
         AND item.grant_idempotency_key = checked_key
+        AND item.state = 'available'
     ) THEN
       RAISE EXCEPTION 'Inventory grant requires matching item, granted event and grant operation.'
         USING ERRCODE = '23514';
