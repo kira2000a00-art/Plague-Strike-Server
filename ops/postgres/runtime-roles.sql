@@ -101,8 +101,8 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
--- Reset every column-level privilege as well; table-level REVOKE does not remove
--- column grants left by an earlier application of this role script.
+-- Explicitly reset every column-level privilege before the allow-list below.
+-- This is intentionally redundant with the table-level reset and keeps the column boundary auditable.
 REVOKE ALL (
   item_instance_id, account_id, cosmetic_id, ownership_authority, origin, state,
   provider_item_instance_id, provider_item_definition_id, grant_idempotency_key,
