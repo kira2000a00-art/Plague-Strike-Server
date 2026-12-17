@@ -94,6 +94,29 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(summary.completed, 1);
     assert.equal(summary.pending, 0);
 
+    // A process crash after claim() must consume the same bounded retry budget.
+    const crashedInput = { ...input, providerServerId: providerServerId + "-crashed" };
+    const crashed = await store.enqueue(crashedInput);
+    assert.equal(crashed.status, "queued");
+    const crashedClaim = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, maxAttempts: 1 });
+    const crashedItem = crashedClaim.find(item => item.providerServerId === crashedInput.providerServerId);
+    assert.ok(crashedItem);
+    await pool.query(
+      "UPDATE server_registration_outbox SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE registration_request_id = $1",
+      [crashedItem.registrationRequestId],
+    );
+    const afterCrash = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, maxAttempts: 1 });
+    assert.equal(afterCrash.some(item => item.providerServerId === crashedInput.providerServerId), false);
+    const quarantined = await pool.query<{ status: string; attempts: number; last_error_code: string; locked_by: string | null }>(
+      "SELECT status, attempts, last_error_code, locked_by FROM server_registration_outbox WHERE registration_request_id = $1",
+      [crashedItem.registrationRequestId],
+    );
+    assert.deepEqual(quarantined.rows[0], {
+      status: "dead_letter", attempts: 1,
+      last_error_code: "registration_lease_expired", locked_by: null,
+    });
+    await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [crashedItem.registrationRequestId]);
+
     const deadInput = { ...input, providerServerId: providerServerId + "-dead" };
     const dead = await store.enqueue(deadInput);
     assert.equal(dead.status, "queued");
