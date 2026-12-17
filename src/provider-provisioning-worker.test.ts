@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
-import { Pool } from "pg";
+import { Pool, type QueryResult } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
@@ -213,6 +213,85 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     assert.equal(row.rows[0]?.last_error_code, "provider_ambiguous_resource");
   } finally {
     if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
+test("manual provisioning dead-letter retries are audited, bounded, and preserve operation identity", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const idempotencyKey = randomUUID();
+  const actor = "server-orchestrator";
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const created = await provisioning.createIntent({ idempotencyKey, spec });
+    assert.equal(created.status, "created");
+    operationId = created.intent.operationId;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter', attempts = 42, " +
+      "failure_attempts = 12 WHERE operation_id = $1",
+      [operationId],
+    );
+
+    const hasResourceOutcomeFlag = await pool.query<{ exists: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM information_schema.columns " +
+      "WHERE table_schema = current_schema() AND table_name = 'provider_provisioning_operations' " +
+      "AND column_name = 'resource_may_exist') AS exists",
+    );
+    if (hasResourceOutcomeFlag.rows[0]?.exists) {
+      await pool.query(
+        "UPDATE provider_provisioning_operations SET resource_may_exist = true WHERE operation_id = $1",
+        [operationId],
+      );
+    }
+
+    for (let retry = 1; retry <= 3; retry += 1) {
+      assert.equal(await provisioning.retryDeadLetter(operationId, actor), "requeued");
+      const operationStateResult: QueryResult<{
+        status: string; attempts: number; failure_attempts: number; manual_retry_count: number;
+        idempotency_key: string; resource_may_exist?: boolean;
+      }> = await pool.query<{ status: string; attempts: number; failure_attempts: number; manual_retry_count: number; idempotency_key: string; resource_may_exist?: boolean }>(
+        "SELECT status, attempts, failure_attempts, manual_retry_count, idempotency_key, " +
+        (hasResourceOutcomeFlag.rows[0]?.exists ? "resource_may_exist " : "NULL::boolean AS resource_may_exist ") +
+        "FROM provider_provisioning_operations WHERE operation_id = $1",
+        [operationId],
+      );
+      assert.equal(operationStateResult.rows[0]?.status, "pending");
+      assert.equal(operationStateResult.rows[0]?.attempts, 42, "total worker claims must remain monotonic");
+      assert.equal(operationStateResult.rows[0]?.failure_attempts, 0, "a manual recovery starts a fresh automatic retry window");
+      assert.equal(operationStateResult.rows[0]?.manual_retry_count, retry);
+      assert.equal(operationStateResult.rows[0]?.idempotency_key, idempotencyKey);
+      if (hasResourceOutcomeFlag.rows[0]?.exists) {
+        assert.equal(operationStateResult.rows[0]?.resource_may_exist, true, "uncertain provider resource marker must never be cleared by retry");
+      }
+      await pool.query(
+        "UPDATE provider_provisioning_operations SET status = 'dead_letter', failure_attempts = 12 WHERE operation_id = $1",
+        [operationId],
+      );
+    }
+
+    assert.equal(await provisioning.retryDeadLetter(operationId, actor), "retry_limit_reached");
+    const audit = await pool.query<{
+      actor_principal_id: string; outcome: string; manual_retry_count_after: number;
+    }>(
+      "SELECT actor_principal_id, outcome, manual_retry_count_after FROM provider_provisioning_admin_audit " +
+      "WHERE operation_id = $1 ORDER BY audit_id",
+      [operationId],
+    );
+    assert.deepEqual(audit.rows, [
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 1 },
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 2 },
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 3 },
+      { actor_principal_id: actor, outcome: "retry_limit_reached", manual_retry_count_after: 3 },
+    ]);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_admin_audit WHERE operation_id = $1", [operationId]).catch(() => undefined);
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
     }
     await pool.end();

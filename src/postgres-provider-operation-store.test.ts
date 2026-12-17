@@ -16,6 +16,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
   const registry = new PostgresDedicatedServerRegistry(pool);
   const operations = new PostgresProviderOperationStore(pool);
   const serverIds: string[] = [];
+  const operationIds: string[] = [];
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
@@ -44,6 +45,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       assert.equal(typeof result, "object");
       if (typeof result === "string") throw new Error("Termination was not enqueued.");
       assert.equal(result.status, "termination_queued");
+      operationIds.push(result.operationId);
       return result.operationId;
     }
 
@@ -103,26 +105,53 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       status: "termination_failed",
       operationId: deadLetterOperationId,
     });
-    assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "requeued");
-    assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
-      status: "termination_queued",
-      operationId: deadLetterOperationId,
-    });
-    const operatorRetry = (await operations.claim({ workerId: workerB, limit: 1 }))
-      .find(item => item.operationId === deadLetterOperationId);
-    assert.ok(operatorRetry);
-    assert.equal(operatorRetry.attempt, 1);
-    assert.equal(await operations.complete(deadLetterOperationId, operatorRetry.leaseToken), true);
-    assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "not_dead_letter");
+    const actor = "server-orchestrator";
+    for (let manualRetry = 1; manualRetry <= 3; manualRetry += 1) {
+      assert.equal(await operations.retryDeadLetter(deadLetterOperationId, actor), "requeued");
+      assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+        status: "termination_queued",
+        operationId: deadLetterOperationId,
+      });
+      const operatorRetry = (await operations.claim({ workerId: workerB, limit: 1 }))
+        .find(item => item.operationId === deadLetterOperationId);
+      assert.ok(operatorRetry);
+      assert.equal(operatorRetry.attempt, 1);
+      assert.equal(await operations.fail({
+        operationId: deadLetterOperationId,
+        leaseToken: operatorRetry.leaseToken,
+        errorCode: "provider_timeout",
+        retryDelaySeconds: 5,
+        maxAttempts: 1,
+      }), "dead_letter");
+    }
+    assert.equal(await operations.retryDeadLetter(deadLetterOperationId, actor), "retry_limit_reached");
+    assert.equal(await operations.retryDeadLetter(deadLetterOperationId, actor), "retry_limit_reached");
+    const audit = await pool.query<{
+      actor_principal_id: string; outcome: string; manual_retry_count_after: number;
+    }>(
+      "SELECT actor_principal_id, outcome, manual_retry_count_after FROM provider_operation_admin_audit " +
+      "WHERE operation_id = $1 ORDER BY audit_id",
+      [deadLetterOperationId],
+    );
+    assert.deepEqual(audit.rows, [
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 1 },
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 2 },
+      { actor_principal_id: actor, outcome: "requeued", manual_retry_count_after: 3 },
+      { actor_principal_id: actor, outcome: "retry_limit_reached", manual_retry_count_after: 3 },
+      { actor_principal_id: actor, outcome: "retry_limit_reached", manual_retry_count_after: 3 },
+    ]);
     assert.deepEqual(await operations.getSummary(), {
       pending: 0,
       processing: 0,
-      completed: 3,
-      deadLetter: 0,
+      completed: 2,
+      deadLetter: 1,
       expiredLeases: 0,
       oldestPendingAgeSeconds: null,
     });
   } finally {
+    if (operationIds.length) {
+      await pool.query("DELETE FROM provider_operation_admin_audit WHERE operation_id = ANY($1::uuid[])", [operationIds]).catch(() => undefined);
+    }
     if (serverIds.length) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);

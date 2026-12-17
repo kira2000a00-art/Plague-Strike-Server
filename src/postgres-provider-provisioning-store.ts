@@ -240,18 +240,74 @@ export class PostgresProviderProvisioningStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(
+    operationId: string,
+    actorPrincipalId: string,
+  ): Promise<"requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provisioning operation ID.");
-    const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
-      "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
-      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() "+
-      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-      [operationId],
-    );
-    if (result.rowCount === 1) return "requeued";
-    const existing = await this.pool.query("SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]);
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    if (typeof actorPrincipalId !== "string" || actorPrincipalId.length < 1 ||
+        actorPrincipalId.length > 128 || /[\u0000-\u001f\u007f]/.test(actorPrincipalId)) {
+      throw new TypeError("Invalid operator principal ID.");
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query<{
+        status: ProvisioningPhase;
+        failure_attempts: number;
+        manual_retry_count: number;
+        provider_server_id: string | null;
+        registration_request_id: string | null;
+      }>(
+        "SELECT status, failure_attempts, manual_retry_count, provider_server_id, registration_request_id " +
+        "FROM provider_provisioning_operations WHERE operation_id = $1::uuid FOR UPDATE",
+        [operationId],
+      );
+      const row = current.rows[0];
+      let outcome: "requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached";
+      const failureAttemptsBefore = row?.failure_attempts ?? null;
+      let manualRetryCountAfter: number | null = row?.manual_retry_count ?? null;
+      const providerServerId = row?.provider_server_id ?? null;
+
+      if (!row) {
+        outcome = "not_found";
+      } else if (row.status !== "dead_letter") {
+        outcome = "not_dead_letter";
+      } else if (row.manual_retry_count >= 3) {
+        outcome = "retry_limit_reached";
+      } else {
+        const nextStatus = row.provider_server_id === null
+          ? "pending"
+          : row.registration_request_id === null ? "resource_created" : "registration_pending";
+        const updated = await client.query<{ manual_retry_count: number }>(
+          "UPDATE provider_provisioning_operations SET status = $2, failure_attempts = 0, " +
+          "manual_retry_count = manual_retry_count + 1, available_at = clock_timestamp(), " +
+          "last_error_code = NULL, updated_at = clock_timestamp() " +
+          "WHERE operation_id = $1::uuid AND status = 'dead_letter' " +
+          "RETURNING manual_retry_count",
+          [operationId, nextStatus],
+        );
+        if (updated.rowCount !== 1) throw new Error("Provisioning operation changed while locked.");
+        manualRetryCountAfter = updated.rows[0]!.manual_retry_count;
+        outcome = "requeued";
+      }
+
+      await client.query(
+        "INSERT INTO provider_provisioning_admin_audit " +
+        "(operation_id, actor_principal_id, action, outcome, failure_attempts_before, " +
+        "manual_retry_count_after, provider_server_id) " +
+        "VALUES ($1::uuid, $2, 'retry_dead_letter', $3, $4, $5, $6)",
+        [operationId, actorPrincipalId, outcome, failureAttemptsBefore, manualRetryCountAfter, providerServerId],
+      );
+      await client.query("COMMIT");
+      return outcome;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   static createWorkerId(): string { return randomUUID(); }
