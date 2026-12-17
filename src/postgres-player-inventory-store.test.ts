@@ -36,6 +36,8 @@ test(
         "054_player_inventory_transition_cardinality.sql",
         "055_player_inventory_identity_immutability.sql",
         "056_disable_unverified_purchase_inventory_grants.sql",
+        "057_steam_inventory_unlink_guard.sql",
+        "058_inventory_event_versioning.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -44,7 +46,9 @@ test(
             migration === "053_player_inventory_payload_consistency.sql" ||
             migration === "054_player_inventory_transition_cardinality.sql" ||
             migration === "055_player_inventory_identity_immutability.sql" ||
-            migration === "056_disable_unverified_purchase_inventory_grants.sql") {
+            migration === "056_disable_unverified_purchase_inventory_grants.sql" ||
+            migration === "057_steam_inventory_unlink_guard.sql" ||
+            migration === "058_inventory_event_versioning.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
