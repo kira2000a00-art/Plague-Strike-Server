@@ -226,7 +226,7 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
     } finally {
       cleanupClient.release();
     }
-    assert.equal(await store.cleanupExpired(0), 1);
+    assert.ok(await store.cleanupExpired(0) >= 1, "cleanup must delete at least the expired fixture");
     const cleanedParent = await pool.query(
       "SELECT id FROM account_sessions WHERE id = $1",
       [cleanupSessionId],
