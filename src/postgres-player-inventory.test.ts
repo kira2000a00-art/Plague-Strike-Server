@@ -105,15 +105,6 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
-      const secureInventoryTriggersMigration = await readFile(
-        new URL("../migrations/064_secure_inventory_integrity_trigger_functions.sql", import.meta.url),
-        "utf8",
-      );
-      await pool.query(
-        secureInventoryTriggersMigration
-          .replaceAll("public.", quotedSchema + ".")
-          .replace("SET search_path TO pg_catalog, public", "SET search_path TO pg_catalog, " + quotedSchema),
-      );
       const validateSteamInventoryIdentityMigration = await readFile(
         new URL("../migrations/065_validate_existing_steam_inventory_identity.sql", import.meta.url),
         "utf8",
