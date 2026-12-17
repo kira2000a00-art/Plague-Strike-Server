@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS cosmetic_categories (
 INSERT INTO cosmetic_categories (category_key, display_name, description)
 VALUES
   ('character_outfit', 'Character outfit', 'One complete character appearance; not separately tradable clothing parts.'),
-  ('weapon_finish', 'Weapon finish', 'Appearance-only finish for a weapon.'),
+  ('weapon_finish', 'Weapon finish', 'Appearance-only finish for a firearm.'),
+  ('melee_finish', 'Melee finish', 'Appearance-only model or finish for a knife or other melee weapon; gameplay parameters are defined separately.'),
   ('spray', 'Spray / graffiti', 'A visual spray or graffiti decal used in a match.'),
   ('sticker', 'Sticker', 'A decorative sticker applied to a supported weapon or item.'),
   ('weapon_charm', 'Weapon charm', 'A decorative charm attached to a supported weapon.'),
