@@ -105,6 +105,13 @@ test("inventory event-version migration reconstructs valid history and rejects o
         { item_version: "3" },
         { item_version: "4" },
       ]);
+      await assert.rejects(
+        valid.pool.query(
+          "UPDATE player_inventory_events SET reason_code = 'attempted_mutation' WHERE item_instance_id = $1",
+          [itemId],
+        ),
+        { code: "55000" },
+      );
 
       const orphanItemId = randomUUID();
       await orphan.pool.query(
