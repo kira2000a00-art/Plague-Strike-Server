@@ -26,13 +26,40 @@ function validateMigrations(migrations: SqlMigration[]): void {
   for (const migration of migrations) {
     if (!/^\d{3,}_[a-z0-9_]+\.sql$/.test(migration.name) ||
         migration.version !== migration.name.slice(0, migration.name.indexOf("_")) ||
+        migration.version !== BigInt(migration.version).toString().padStart(3, "0") ||
         !migration.sql.trim()) {
       throw new Error(`Invalid migration descriptor: ${migration.name}`);
     }
     if (seen.has(migration.version)) throw new Error(`Duplicate migration version: ${migration.version}`);
     seen.add(migration.version);
   }
-  migrations.sort((a, b) => a.version.localeCompare(b.version));
+  migrations.sort((a, b) => {
+    const left = BigInt(a.version);
+    const right = BigInt(b.version);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+}
+
+function assertNoOutOfOrderPending(
+  migrations: SqlMigration[],
+  applied: Map<string, { name: string; checksum: string; appliedAt: Date }>,
+): void {
+  let maxAppliedVersion = -1n;
+  for (const version of applied.keys()) {
+    const numericVersion = BigInt(version);
+    if (numericVersion > maxAppliedVersion) maxAppliedVersion = numericVersion;
+  }
+  if (maxAppliedVersion < 0n) return;
+
+  const pendingEarlierMigration = migrations.find(migration =>
+    !applied.has(migration.version) && BigInt(migration.version) < maxAppliedVersion,
+  );
+  if (pendingEarlierMigration) {
+    const latestApplied = maxAppliedVersion.toString().padStart(3, "0");
+    throw new Error(
+      `Pending migration ${pendingEarlierMigration.name} is older than already-applied migration ${latestApplied}; refusing to apply migrations out of order.`,
+    );
+  }
 }
 
 async function readApplied(client: PoolClient): Promise<Map<string, { name: string; checksum: string; appliedAt: Date }>> {
@@ -58,6 +85,7 @@ export async function inspectMigrations(pool: Pool, migrations: SqlMigration[]):
         throw new Error(`Database contains unknown migration version ${version}; refusing to continue.`);
       }
     }
+    assertNoOutOfOrderPending(migrations, applied);
     return migrations.map(migration => {
       const current = checksum(migration.sql);
       const record = applied.get(migration.version);
@@ -99,6 +127,7 @@ export async function runMigrations(
         throw new Error(`Database contains unknown migration version ${version}; refusing to continue.`);
       }
     }
+    assertNoOutOfOrderPending(migrations, applied);
     // Validate the entire applied history before executing any pending migration.
     for (const migration of migrations) {
       const record = applied.get(migration.version);
