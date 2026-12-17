@@ -67,6 +67,7 @@ export class SteamTicketVerifier implements PlatformIdentityVerifier {
       const response = await this.fetcher(url, {
         method: "GET",
         headers: { accept: "application/json" },
+        redirect: "error",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!response.ok) return { status: "unavailable" };
