@@ -12,6 +12,7 @@ Repository implementation and CI coverage are present. This is not a deployed se
 - Accept only `application/json`, optional UTF-8 charset, and an uncompressed body no larger than 8 KiB.
 - The listener is not registered in the public API router and has no browser session, cookie, CORS, or player-facing authentication path.
 - Bound request/header timeouts, header count, connection count, and PostgreSQL pool size.
+- Apply server-side PostgreSQL `statement_timeout` (8 s), `lock_timeout` (2 s), and `idle_in_transaction_session_timeout` (10 s) on every pool connection. These are bounded configuration values; lock timeout must remain below statement timeout. Node's HTTP `requestTimeout` only bounds receipt of the request body and is not treated as a database-operation timeout.
 
 ## Request authentication
 
