@@ -37,6 +37,10 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Exact hero count, stats, HP/weapon damage, creep schedule, economy, inventory size, item count, recipes and pick-phase behavior remain unresolved. Do not add guessed production defaults.
 - The separate Containment rename PR must be merged and its CI verified before the runtime matchmaking worker is treated as using the canonical `containment` playlist ID.
 
+## Containment catalog persistence
+
+- Versioned catalog, map topology validation, match catalog assignment and match-wide unique hero picks: src/postgres-containment-catalog-store.ts, migration 055_containment_catalog_and_hero_picks.sql, contract docs/architecture/055-containment-versioned-catalog-persistence.md. This is an internal persistence component; no public HTTP route or runtime gameplay simulation is added.
+
 ## Dedicated Server control-plane endpoints
 
 Private HMAC-authenticated routes are composed only when the orchestrator service key pair is configured:
@@ -80,6 +84,9 @@ The public player admission issuance route is `POST /v1/admission/grant`. It use
 | `matchmaking_matches` | Formed Mutation Wars 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence/completion | 029, 030, 031 |
 | `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
 | `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
+| `game_catalog_releases` / `game_catalog_entries` | Immutable, versioned Containment content catalogs | 055 |
+| `matchmaking_match_catalogs` | One published catalog release bound to a match | 055 |
+| `matchmaking_match_hero_picks` | Immutable, match-wide unique hero selections | 055 |
 
 Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, cancellation of still-reserved admission grants, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment. A server remains allocator-owned until a subsequent fresh heartbeat confirms zero players and no active allocations or reservations.
 
