@@ -114,8 +114,9 @@ export class PostgresProviderProvisioningStore {
       "WHERE status IN ('pending', 'resource_created', 'registration_pending') " +
       " AND available_at <= clock_timestamp() " +
       " AND ((locked_until IS NOT NULL AND locked_until <= clock_timestamp() AND failure_attempts + 1 >= $1) " +
-      " OR (locked_until IS NULL AND failure_attempts >= $1))",
-      [maxAttempts],
+      " OR (locked_until IS NULL AND failure_attempts >= $1)) " +
+      " AND ($2::uuid IS NULL OR operation_id = $2::uuid)",
+      [maxAttempts, options.operationId ?? null],
     );
 
     const result = await this.pool.query<{
