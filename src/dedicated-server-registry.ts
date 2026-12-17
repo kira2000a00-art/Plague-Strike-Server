@@ -634,7 +634,7 @@ export class PostgresDedicatedServerRegistry {
     const result = await this.pool.query(
       "WITH stale AS (" +
       " SELECT server_instance_id FROM server_instances " +
-      " WHERE (status IN ('starting', 'ready', 'allocated', 'in_match', 'draining', 'unhealthy') " +
+      " WHERE (status IN ('starting', 'ready', 'allocated', 'in_match', 'unhealthy') " +
       " AND (last_heartbeat_at IS NULL OR last_heartbeat_at < clock_timestamp() - ($1 * INTERVAL '1 second'))) " +
       " OR (status = 'provisioning' AND created_at < clock_timestamp() - ($2 * INTERVAL '1 second')) " +
       " ORDER BY CASE WHEN status = 'provisioning' THEN created_at ELSE COALESCE(last_heartbeat_at, created_at) END " +
