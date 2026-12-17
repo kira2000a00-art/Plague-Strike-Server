@@ -75,7 +75,7 @@ test(
       await pool.query(
         "CREATE TABLE matchmaking_matches (" +
         "match_id UUID PRIMARY KEY, region TEXT NOT NULL, build_id TEXT NOT NULL, status TEXT NOT NULL, " +
-        "allocation_expires_at TIMESTAMPTZ NOT NULL, lease_token UUID, locked_until TIMESTAMPTZ)",
+        "allocation_expires_at TIMESTAMPTZ, lease_token UUID, locked_until TIMESTAMPTZ, server_instance_id UUID)",
       );
       await pool.query(
         "CREATE TABLE matchmaking_match_players (" +
@@ -349,7 +349,7 @@ test(
         if (retry.status === "allocated") assert.equal(retry.serverInstanceId, result.serverInstanceId);
         for (const accountId of accountIds) {
           const active = await store.findActiveAllocation(accountId);
-          assert.equal(active?.matchId, "batch-match-1");
+          assert.equal(active?.matchId, matchId);
           assert.equal(active?.serverInstanceId, result.serverInstanceId);
         }
         const duplicateMatchId = randomUUID();
@@ -374,6 +374,24 @@ test(
           allocationRequestIds: Array.from({ length: 10 }, (_, index) => `batch-request-e-${index}`),
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
+        const staleMatchId = randomUUID();
+        const staleAccounts = Array.from({ length: 10 }, (_, index) => `stale-account-${index}`);
+        const staleRequests = Array.from({ length: 10 }, (_, index) => `stale-request-${index}`);
+        const staleLease = await seedMatch(staleMatchId, staleAccounts, staleRequests);
+        await pool.query(
+          "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+          [staleMatchId],
+        );
+        assert.deepEqual(await store.allocateMatch({
+          matchId: staleMatchId,
+          leaseToken: staleLease,
+          region: "europe",
+          buildId: "batch-build",
+          accountIds: staleAccounts,
+          allocationRequestIds: staleRequests,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.equal(await store.findActiveAllocation(staleAccounts[0]!), null);
       });
 
       await t.test("concurrent matches cannot claim the same final ready server", async () => {
