@@ -51,14 +51,31 @@ export class PostgresMatchmakingMatchStore {
       );
       let formed = 0;
       for (const group of groups.rows) {
+        // Matchmaking intake/cancellation serialize on the account advisory lock.
+        // Acquire those locks before ticket row locks, in stable order, so an enqueue
+        // cannot pass its active-match check while this transaction forms the match.
+        const candidateAccounts = await client.query<{ account_id: string }>(
+          "SELECT account_id FROM matchmaking_tickets " +
+          "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
+          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
+          [group.region, group.build_id],
+        );
+        if (candidateAccounts.rows.length !== 10) continue;
+        const accountIds = candidateAccounts.rows.map(row => row.account_id);
+        for (const accountId of [...accountIds].sort()) {
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            ["matchmaking-account:" + accountId],
+          );
+        }
         const tickets = await client.query<{
           ticket_id: string; account_id: string;
         }>(
           "SELECT ticket_id, account_id FROM matchmaking_tickets " +
           "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
-          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id " +
-          "LIMIT 10 FOR UPDATE SKIP LOCKED",
-          [group.region, group.build_id],
+          "AND account_id = ANY($3::text[]) AND expires_at > clock_timestamp() " +
+          "ORDER BY created_at, ticket_id LIMIT 10 FOR UPDATE SKIP LOCKED",
+          [group.region, group.build_id, accountIds],
         );
         if (tickets.rows.length !== 10 || new Set(tickets.rows.map(row => row.account_id)).size !== 10) continue;
 
