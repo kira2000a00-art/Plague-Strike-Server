@@ -37,6 +37,11 @@ BEGIN
   CREATE ROLE psz_runtime_inventory_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $role$;
+DO $role$
+BEGIN
+  CREATE ROLE psz_runtime_maintenance NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $role$;
 DO $$
 BEGIN
   CREATE ROLE psz_migrator LOGIN;
