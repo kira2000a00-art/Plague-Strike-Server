@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, runtime DB grants, authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
+Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, deployed database grants, caller authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The repository now defines a separate `psz_runtime_inventory_worker` role with narrowly scoped grants; CI exercises the store through that role. These grants are configuration only until an operator applies the runtime-role script to a target database. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -103,7 +103,7 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 ## 9. Security, concurrency and audit requirements
 
 - Derive `account_id` from the authenticated PSZ session or trusted service context; never accept it as an authorization claim from the client.
-- Apply least-privilege database roles. API reads may be broader than mutations; only dedicated trusted services should receive narrowly scoped write permissions.
+- Apply least-privilege database roles. API reads may be broader than mutations; only the dedicated `psz_runtime_inventory_worker` should receive inventory write permissions. It may read cosmetics, read/insert/update owned items, and read/insert event/operation ledgers; it must not update/delete/truncate either ledger or delete owned items. This database role does not authenticate a caller.
 - Use transactions, unique constraints, row locks or compare-and-swap version checks for conflicting operations.
 - Persist actor/source, reason code, correlation ID, idempotency key, and before/after state in append-only audit history.
 - Do not expose provider secrets, raw purchase tokens, or internal fraud signals in client errors.
@@ -113,7 +113,7 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 
 1. Review migration 047 against the account schema, migration runner, runtime roles, and account-deletion/retention matrix.
 2. Complete PostgreSQL integration coverage for transactional grant/revoke behavior, event atomicity, and concurrent retries.
-3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet. Keep caller authentication/authorization separate from the store and add a dedicated runtime role before wiring it into a process.
+3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet. The store and runtime role are now present and CI-probed; next add caller authentication/authorization separate from the store before wiring it into a process.
 4. Add read-only inventory projection endpoints with account isolation tests.
 5. Add loadout operations and race-condition tests.
 6. Only then integrate Steam Inventory Service and mobile purchase verification, with provider sandbox tests and reconciliation.
