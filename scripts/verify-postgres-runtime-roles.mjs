@@ -818,7 +818,7 @@ async function main() {
           );
         } catch (error) {
           directSteamDeleteBlocked =
-            typeof error === "object" && error !== null && "code" in error && error.code === "55000";
+            typeof error === "object" && error !== null && "code" in error && error.code === "PZ001";
         }
         if (!directSteamDeleteBlocked) {
           fail("Database trigger did not block direct API-role deletion of a Steam identity with owned inventory.");
