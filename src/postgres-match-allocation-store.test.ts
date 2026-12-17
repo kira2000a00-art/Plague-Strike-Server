@@ -74,8 +74,34 @@ test(
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 4);
       await pool.query(
         "CREATE TABLE matchmaking_matches (" +
-        "match_id UUID PRIMARY KEY, server_instance_id UUID, status TEXT NOT NULL)",
+        "match_id UUID PRIMARY KEY, region TEXT NOT NULL, build_id TEXT NOT NULL, status TEXT NOT NULL, " +
+        "allocation_expires_at TIMESTAMPTZ NOT NULL, lease_token UUID, locked_until TIMESTAMPTZ)",
       );
+      await pool.query(
+        "CREATE TABLE matchmaking_match_players (" +
+        "match_id UUID NOT NULL, account_id TEXT NOT NULL, allocation_request_id TEXT NOT NULL)",
+      );
+      async function seedMatch(
+        matchId: string, accountIds: string[], allocationRequestIds: string[],
+        buildId = "batch-build", expiresAtSeconds = now + 120,
+      ): Promise<string> {
+        const leaseToken = randomUUID();
+        await pool.query(
+          "INSERT INTO matchmaking_matches " +
+          "(match_id, region, build_id, status, allocation_expires_at, lease_token, locked_until) " +
+          "VALUES ($1::uuid, 'europe', $2, 'allocation_pending', to_timestamp($3), $4::uuid, " +
+          "clock_timestamp() + interval '5 minutes')",
+          [matchId, buildId, expiresAtSeconds, leaseToken],
+        );
+        for (let index = 0; index < accountIds.length; index += 1) {
+          await pool.query(
+            "INSERT INTO matchmaking_match_players (match_id, account_id, allocation_request_id) " +
+            "VALUES ($1::uuid, $2, $3)",
+            [matchId, accountIds[index], allocationRequestIds[index]],
+          );
+        }
+        return leaseToken;
+      }
 
       await t.test("creates and resolves a trusted allocation", async () => {
         const command = {
@@ -279,6 +305,7 @@ test(
       await t.test("rejects rosters other than ten players before opening a transaction", async () => {
         await assert.rejects(store.allocateMatch({
           matchId: "incomplete-batch-match",
+          leaseToken: randomUUID(),
           region: "europe",
           buildId: "batch-build",
           accountIds: ["one-player"],
@@ -290,8 +317,11 @@ test(
       await t.test("atomically allocates every player in a formed match to one healthy server", async () => {
         const accountIds = Array.from({ length: 10 }, (_, index) => `batch-account-${index}`);
         const allocationRequestIds = Array.from({ length: 10 }, (_, index) => `batch-request-${index}`);
+        const matchId = randomUUID();
+        const leaseToken = await seedMatch(matchId, accountIds, allocationRequestIds);
         const result = await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId,
+          leaseToken,
           region: "europe",
           buildId: "batch-build",
           accountIds,
@@ -301,13 +331,14 @@ test(
         assert.equal(result.status, "allocated");
         if (result.status !== "allocated") return;
         assert.equal(result.serverInstanceId, serverIds[10]);
-        assert.equal(result.allocations.length, 3);
+        assert.equal(result.allocations.length, 10);
         await pool.query(
           "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
           [result.serverInstanceId],
         );
         const retry = await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId,
+          leaseToken,
           region: "europe",
           buildId: "batch-build",
           accountIds,
@@ -321,8 +352,13 @@ test(
           assert.equal(active?.matchId, "batch-match-1");
           assert.equal(active?.serverInstanceId, result.serverInstanceId);
         }
+        const duplicateMatchId = randomUUID();
+        const duplicateAccounts = Array.from({ length: 10 }, (_, index) => `batch-account-d-${index}`);
+        const duplicateRequests = Array.from({ length: 10 }, (_, index) => `batch-request-d-${index}`);
+        const duplicateLease = await seedMatch(duplicateMatchId, duplicateAccounts, duplicateRequests);
         assert.deepEqual(await store.allocateMatch({
-          matchId: "batch-match-duplicate",
+          matchId: duplicateMatchId,
+          leaseToken: duplicateLease,
           region: "europe",
           buildId: "batch-build",
           accountIds: Array.from({ length: 10 }, (_, index) => `batch-account-d-${index}`),
@@ -330,7 +366,8 @@ test(
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
         assert.deepEqual(await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId,
+          leaseToken,
           region: "europe",
           buildId: "batch-build",
           accountIds: Array.from({ length: 10 }, (_, index) => `batch-account-e-${index}`),
@@ -340,21 +377,30 @@ test(
       });
 
       await t.test("concurrent matches cannot claim the same final ready server", async () => {
+        const accountsA = Array.from({ length: 10 }, (_, index) => `single-account-a-${index}`);
+        const requestsA = Array.from({ length: 10 }, (_, index) => `single-request-a-${index}`);
+        const accountsB = Array.from({ length: 10 }, (_, index) => `single-account-b-${index}`);
+        const requestsB = Array.from({ length: 10 }, (_, index) => `single-request-b-${index}`);
+        const matchA = randomUUID(), matchB = randomUUID();
+        const leaseA = await seedMatch(matchA, accountsA, requestsA, "single-build");
+        const leaseB = await seedMatch(matchB, accountsB, requestsB, "single-build");
         const attempts = await Promise.all([
           store.allocateMatch({
-            matchId: "single-match-a",
+            matchId: matchA,
+            leaseToken: leaseA,
             region: "europe",
             buildId: "single-build",
-            accountIds: Array.from({ length: 10 }, (_, index) => `single-account-a-${index}`),
-            allocationRequestIds: Array.from({ length: 10 }, (_, index) => `single-request-a-${index}`),
+            accountIds: accountsA,
+            allocationRequestIds: requestsA,
             expiresAtSeconds: now + 120,
           }),
           store.allocateMatch({
-            matchId: "single-match-b",
+            matchId: matchB,
+            leaseToken: leaseB,
             region: "europe",
             buildId: "single-build",
-            accountIds: Array.from({ length: 10 }, (_, index) => `single-account-b-${index}`),
-            allocationRequestIds: Array.from({ length: 10 }, (_, index) => `single-request-b-${index}`),
+            accountIds: accountsB,
+            allocationRequestIds: requestsB,
             expiresAtSeconds: now + 120,
           }),
         ]);
@@ -403,12 +449,17 @@ test(
           serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
+        const guardMatchId = randomUUID();
+        const guardAccounts = Array.from({ length: 10 }, (_, index) => `guard-account-${index}`);
+        const guardRequests = Array.from({ length: 10 }, (_, index) => `guard-request-${index}`);
+        const guardLease = await seedMatch(guardMatchId, guardAccounts, guardRequests, "guard-build");
         assert.deepEqual(await store.allocateMatch({
-          matchId: "guarded-batch-match",
+          matchId: guardMatchId,
+          leaseToken: guardLease,
           region: "europe",
           buildId: "guard-build",
-          accountIds: Array.from({ length: 10 }, (_, index) => `guard-account-${index}`),
-          allocationRequestIds: Array.from({ length: 10 }, (_, index) => `guard-request-${index}`),
+          accountIds: guardAccounts,
+          allocationRequestIds: guardRequests,
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
       });
