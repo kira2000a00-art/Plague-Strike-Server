@@ -296,6 +296,21 @@ test(
         providerSubject: "76561198000000001",
       }), { status: "identity_conflict" });
 
+      const consumedConflictChallenge = await pool.query(
+        "SELECT consumed_at IS NOT NULL AS consumed FROM account_identity_link_challenges " +
+        "WHERE challenge_id = $1",
+        [conflictChallengeId],
+      );
+      assert.equal(consumedConflictChallenge.rows[0]?.consumed, true);
+      assert.deepEqual(await store.completeLink({
+        challengeId: conflictChallengeId,
+        tokenHash: conflictTokenHash,
+        accountId: "psz-account-2",
+        sessionBindingHash: sessionHash,
+        provider: "steam",
+        providerSubject: "76561198000000001",
+      }), { status: "challenge_invalid" });
+
       const conflictAudit = await pool.query(
         "SELECT count(*)::int AS count FROM account_identity_audit_events " +
         "WHERE challenge_id = $1",
