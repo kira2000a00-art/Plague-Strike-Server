@@ -51,6 +51,7 @@ const roles = [
     group: "psz_runtime_api",
     allow: {
       accounts: ["INSERT"],
+      cosmetic_categories: ["SELECT"],
       cosmetic_definitions: ["SELECT"],
       account_platform_identities: ["SELECT", "INSERT", "DELETE"],
       account_identity_link_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
