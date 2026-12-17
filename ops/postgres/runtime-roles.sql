@@ -201,6 +201,17 @@ REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FRO
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+-- Public-schema function EXECUTE is a strict allow-list: only the catalog lock
+-- function is granted below, and only to the inventory worker.
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM
   psz_runtime_api,
   psz_runtime_matchmaking_worker,
