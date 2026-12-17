@@ -70,7 +70,7 @@ const roles = [
       mobile_auth_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
       server_instances: ["SELECT", "INSERT", "UPDATE"],
-      match_allocations: ["SELECT", "INSERT", "UPDATE"],
+      match_allocations: [],
       admission_reservations: [],
       consumed_admission_grants: ["INSERT"],
       matchmaking_tickets: ["SELECT", "INSERT", "UPDATE"],
@@ -376,6 +376,33 @@ async function main() {
           : (role.allow.service_request_nonces ?? []).includes("INSERT");
         if (insert.rows[0].allowed !== expectedInsert) {
           fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
+        }
+      }
+
+      const matchAllocationColumns = [
+        "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "status", "expires_at", "created_at",
+      ];
+      const matchAllocationSelectColumns = matchAllocationColumns;
+      const matchAllocationInsertColumns = [
+        "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "expires_at",
+      ];
+      const matchAllocationUpdateColumns = ["status"];
+      for (const column of matchAllocationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.match_allocations', $1, $2) AS allowed",
+            [column, privilege],
+          );
+          const expected = (role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && matchAllocationSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && matchAllocationInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && matchAllocationUpdateColumns.includes(column))
+          )) || (role.allow.match_allocations ?? []).includes(privilege);
+          if (result.rows[0].allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on match_allocations." + column + ".");
+          }
         }
       }
 
