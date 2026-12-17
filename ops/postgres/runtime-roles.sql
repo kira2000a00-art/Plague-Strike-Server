@@ -212,15 +212,7 @@ REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
-REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM
-  psz_runtime_api,
-  psz_runtime_matchmaking_worker,
-  psz_runtime_provider_operation_worker,
-  psz_runtime_provisioning_worker,
-  psz_runtime_server_registration_worker,
-  psz_runtime_process_bootstrap_worker,
-  psz_runtime_maintenance,
-  psz_runtime_inventory_worker;
+
 
 -- The old API grant was removed when the guard moved behind the identity-delete trigger.
 -- Revoke it explicitly so re-running this script removes previously applied EXECUTE access.
