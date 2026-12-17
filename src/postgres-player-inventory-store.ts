@@ -120,6 +120,7 @@ export class PostgresPlayerInventoryStore {
       reasonCode: input.reasonCode,
     };
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const operation = await beginOperation(client, {
@@ -166,10 +167,17 @@ export class PostgresPlayerInventoryStore {
       await client.query("COMMIT");
       return { status: "granted", itemInstanceId };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        // Never return a connection with an uncertain transaction state to the pool.
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Inventory transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -191,6 +199,7 @@ export class PostgresPlayerInventoryStore {
       reasonCode: input.reasonCode,
     };
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const operation = await beginOperation(client, {
@@ -247,10 +256,17 @@ export class PostgresPlayerInventoryStore {
       await client.query("COMMIT");
       return { status: "revoked", itemInstanceId: itemInstanceId };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        // Never return a connection with an uncertain transaction state to the pool.
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Inventory transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
