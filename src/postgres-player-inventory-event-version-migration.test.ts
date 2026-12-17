@@ -79,19 +79,27 @@ test("inventory event-version migration reconstructs valid history and rejects o
         { from: "locked", to: "available", event: "unlocked" },
         { from: "available", to: "locked", event: "locked" },
       ]) {
-        await valid.pool.query("BEGIN");
-        await valid.pool.query(
-          "UPDATE player_inventory_items SET state = $2, version = version + 1, updated_at = clock_timestamp() " +
-          "WHERE item_instance_id = $1 AND state = $3",
-          [itemId, transition.to, transition.from],
-        );
-        await valid.pool.query(
-          "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
-          "VALUES ($1, $2, 'account-a', $3, 'system', 'history_transition', $4, $5, $6)",
-          [randomUUID(), itemId, transition.event, "history:valid:" + randomUUID(), transition.from, transition.to],
-        );
-        await valid.pool.query("COMMIT");
+        const client = await valid.pool.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query(
+            "UPDATE player_inventory_items SET state = $2, version = version + 1, updated_at = clock_timestamp() " +
+            "WHERE item_instance_id = $1 AND state = $3",
+            [itemId, transition.to, transition.from],
+          );
+          await client.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
+            "VALUES ($1, $2, 'account-a', $3, 'system', 'history_transition', $4, $5, $6)",
+            [randomUUID(), itemId, transition.event, "history:valid:" + randomUUID(), transition.from, transition.to],
+          );
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          client.release();
+        }
       }
 
       await applyMigration(valid.pool, valid.schema, "058_inventory_event_versioning.sql");
