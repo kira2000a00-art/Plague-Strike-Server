@@ -80,7 +80,7 @@ async function processOne(input: {
         serverInstanceId: operation.serverInstanceId,
         processGeneration: operation.processGeneration,
         signal,
-      });
+      }), signal);
       validateBootstrapReceipt({ receipt, expectedGeneration: operation.processGeneration });
       const saved = await bootstrap.recordStartRequested({
         operationId: operation.operationId,
