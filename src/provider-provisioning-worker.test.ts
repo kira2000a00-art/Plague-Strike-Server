@@ -234,7 +234,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
 });
 
 
-test("graceful worker shutdown defers provisioning without consuming retry budget", {
+test("graceful worker shutdown stops waiting for an uncooperative provider and reconciles its late create", {
   skip: !databaseUrl,
 }, async () => {
   const pool = new Pool({ connectionString: databaseUrl, max: 6 });
@@ -245,13 +245,18 @@ test("graceful worker shutdown defers provisioning without consuming retry budge
   let operationId: string | undefined;
   let enteredCreate!: () => void;
   let releaseCreate!: () => void;
+  let lateCreate: ReturnType<typeof provider.createServer> | undefined;
   const createEntered = new Promise<void>(resolve => { enteredCreate = resolve; });
   const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
   const originalCreate = provider.createServer.bind(provider);
-  provider.createServer = async input => {
+  provider.createServer = input => {
     enteredCreate();
-    await createGate;
-    return originalCreate(input);
+    // Deliberately ignore AbortSignal to model an adapter stuck in an SDK/network call.
+    lateCreate = (async () => {
+      await createGate;
+      return originalCreate(input);
+    })();
+    return lateCreate;
   };
   try {
     await migrate(pool);
@@ -267,12 +272,12 @@ test("graceful worker shutdown defers provisioning without consuming retry budge
     });
     await createEntered;
     controller.abort();
-    releaseCreate();
     const result = await batch;
-    assert.equal(result.deferred, 1, "graceful shutdown should release the lease as deferred");
+    assert.equal(result.deferred, 1, "shutdown must stop waiting and release the lease");
     assert.equal(result.failed, 0, "graceful shutdown is not a provider failure");
+    assert.equal(provider.resourceCount, 0, "the blocked provider call has not completed yet");
 
-    const row = await pool.query<{
+    const deferredRow = await pool.query<{
       status: string; failure_attempts: number; resource_may_exist: boolean;
       worker_id: string | null; locked_by: string | null; locked_until: Date | null;
     }>(
@@ -280,13 +285,37 @@ test("graceful worker shutdown defers provisioning without consuming retry budge
       "FROM provider_provisioning_operations WHERE operation_id = $1",
       [operationId],
     );
-    assert.equal(row.rows[0]?.status, "pending");
-    assert.equal(row.rows[0]?.failure_attempts, 0, "shutdown must not consume maxAttempts");
-    assert.equal(row.rows[0]?.resource_may_exist, true,
+    assert.equal(deferredRow.rows[0]?.status, "pending");
+    assert.equal(deferredRow.rows[0]?.failure_attempts, 0, "shutdown must not consume maxAttempts");
+    assert.equal(deferredRow.rows[0]?.resource_may_exist, true,
       "the provider-create uncertainty marker must survive graceful shutdown");
-    assert.equal(row.rows[0]?.worker_id, null);
-    assert.equal(row.rows[0]?.locked_by, null);
-    assert.equal(row.rows[0]?.locked_until, null);
+    assert.equal(deferredRow.rows[0]?.worker_id, null);
+    assert.equal(deferredRow.rows[0]?.locked_by, null);
+    assert.equal(deferredRow.rows[0]?.locked_until, null);
+
+    // The provider may finish after the worker has relinquished its lease.
+    releaseCreate();
+    await lateCreate;
+    assert.equal(provider.resourceCount, 1, "the late external side effect may still have happened");
+    const afterLateCreate = await pool.query<{ provider_server_id: string | null; resource_may_exist: boolean }>(
+      "SELECT provider_server_id, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(afterLateCreate.rows[0]?.provider_server_id, null,
+      "the stopped worker must not persist the late provider result");
+    assert.equal(afterLateCreate.rows[0]?.resource_may_exist, true);
+
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    const recovered = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, maxAttempts: 1,
+    });
+    assert.equal(recovered.resourcesSaved, 1,
+      "the next worker must discover and persist the late resource by the same operation ID");
+    assert.equal(provider.resourceCount, 1, "reconciliation must not create a duplicate resource");
   } finally {
     releaseCreate?.();
     if (operationId) {
