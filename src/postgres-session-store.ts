@@ -113,6 +113,7 @@ export class PostgresSessionStore implements SessionStore {
     const client: PoolClient = await this.pool.connect();
     let transactionOpen = true;
     let releaseError: Error | undefined;
+    let commitError: unknown;
     try {
       await client.query("BEGIN");
       const locked = await client.query(
@@ -155,9 +156,17 @@ export class PostgresSessionStore implements SessionStore {
         transactionOpen = false;
         return false;
       }
-      await client.query("COMMIT");
-      transactionOpen = false;
-      return true;
+      try {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return true;
+      } catch (error) {
+        // COMMIT may have reached PostgreSQL even when its acknowledgement was lost.
+        // Discard this connection and resolve the outcome using a fresh pool connection.
+        commitError = error;
+        releaseError = error instanceof Error ? error : new Error("Session commit outcome is unknown.");
+        transactionOpen = false;
+      }
     } catch (error) {
       if (transactionOpen) {
         try {
@@ -174,6 +183,24 @@ export class PostgresSessionStore implements SessionStore {
     } finally {
       client.release(releaseError);
     }
+
+    try {
+      const outcome = await this.pool.query<{ committed: boolean }>(
+        "SELECT EXISTS (" +
+        "SELECT 1 FROM account_sessions s " +
+        "JOIN account_session_tokens old_t ON old_t.session_id = s.id AND old_t.token_hash = $2 " +
+        "JOIN account_session_tokens new_t ON new_t.session_id = s.id AND new_t.token_hash = $3 " +
+        "WHERE s.id = $1 AND s.token_hash = $3 " +
+        "AND old_t.consumed_at IS NOT NULL AND old_t.replaced_by_hash = $3 " +
+        "AND new_t.consumed_at IS NULL" +
+        ") AS committed",
+        [input.id, input.oldTokenHash, input.newTokenHash],
+      );
+      if (outcome.rows[0]?.committed === true) return true;
+    } catch {
+      // Preserve the original COMMIT error; the outcome could not be verified.
+    }
+    throw commitError;
   }
 
   async revoke(input: { id: string; tokenHash: string; now: Date }): Promise<boolean> {
