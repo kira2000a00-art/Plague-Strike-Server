@@ -99,7 +99,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | server_process_bootstrap_operations | R, I, U | Enqueue, claim and advance bootstrap state |
 | provider_provisioning_operations | R | Find eligible provisioning operations |
 | server_registration_outbox | Column-scoped R | Read only registration identity/status, provider/server identity and the two encrypted credentials required for the active process generation; launch metadata and retry/lease columns are not readable. |
-| server_instances | R | Verify registered process identity/readiness |
+| server_instances | Column-scoped R | Verify registered process identity/readiness using four required columns |
 
 ### Inventory command worker
 
@@ -185,7 +185,7 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 
 The API's shared PostgreSQL pool uses `PostgresDedicatedServerRegistry` for trusted registration, credential rotation, process-credential authentication, heartbeat, drain, termination and stale-server transitions. The same pool also serves allocation and admission stores plus the match-lifecycle store. Their SQL reads the server identity/provider metadata, region/build/capacity, current player count, status, heartbeat sequence/timestamp/token digest, process generation, admission credential digest, creation/update timestamps and registration request ID. No API query reads `admission_credential_issued_at`; that field is written when registering or rotating a process credential. Registration inserts eleven explicit fields; lifecycle/heartbeat operations update only status, heartbeat sequence/timestamp/token digest, updated timestamp, current player count, process generation, admission credential digest and credential-issued timestamp. No API path deletes server-instance rows.
 
-The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matcher and maintenance roles retain their own table-level grants, and the bootstrap worker retains its read-only table grant. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces this exact API allow-list.
+The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matcher and maintenance roles retain their own table-level grants. The process-bootstrap worker has a separate column-scoped SELECT grant on `server_instance_id`, `status`, `last_heartbeat_at` and `process_generation`; these are the only server-instance fields referenced by its enqueue and ready-transition queries. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces both the exact API allow-list and the bootstrap worker's four-column read allow-list.
 
 ## API match-allocation column boundary
 
