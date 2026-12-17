@@ -142,11 +142,11 @@ export class PostgresPlayerInventoryStore {
         return { status: "conflict" };
       }
 
-      const definition = await client.query(
-        "SELECT 1 FROM cosmetic_definitions WHERE cosmetic_id = $1 AND is_active = TRUE",
+      const definition = await client.query<{ is_active: boolean }>(
+        "SELECT public.psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
         [input.cosmeticId],
       );
-      if (definition.rowCount !== 1) {
+      if (definition.rows[0]?.is_active !== true) {
         await client.query("ROLLBACK");
         return { status: "inactive_definition" };
       }
