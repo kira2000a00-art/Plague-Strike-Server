@@ -142,7 +142,6 @@ const roles = [
     allow: {
       service_request_nonces: ["SELECT", "INSERT"],
       // The grant-only worker has no SELECT/UPDATE access to owned item projections.
-      player_inventory_events: ["INSERT"],
     },
   },
   {
@@ -401,6 +400,47 @@ async function main() {
         );
         if (result.rows[0].allowed !== false) {
           fail(role.login + " has unexpected SELECT privilege on player_inventory_items." + column + ".");
+        }
+      }
+
+      const cosmeticDefinitionColumns = [
+        "cosmetic_id", "category", "display_name", "description", "presentation_key",
+        "steam_market_eligible", "is_active", "created_at", "updated_at",
+      ];
+      for (const column of cosmeticDefinitionColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.cosmetic_definitions', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (role.login === "psz_ci_inventory" && result.rows[0].allowed !== false) {
+          fail("Inventory worker has unexpected SELECT privilege on cosmetic_definitions." + column + ".");
+        }
+      }
+
+      const inventoryEventColumns = [
+        "event_id", "item_instance_id", "account_id", "event_type", "actor_kind", "actor_id",
+        "reason_code", "idempotency_key", "from_state", "to_state", "occurred_at", "item_version",
+      ];
+      const inventoryEventInsertColumns = [
+        "event_id", "item_instance_id", "account_id", "event_type", "actor_kind", "actor_id",
+        "reason_code", "idempotency_key", "to_state", "item_version",
+      ];
+      for (const column of inventoryEventColumns) {
+        const select = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_events', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (select.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_events." + column + ".");
+        }
+        const insert = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_events', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expectedInsert = role.login === "psz_ci_inventory" &&
+          inventoryEventInsertColumns.includes(column);
+        if (insert.rows[0].allowed !== expectedInsert) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_events." + column + ".");
         }
       }
 
