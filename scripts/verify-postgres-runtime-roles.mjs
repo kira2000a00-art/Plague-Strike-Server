@@ -568,11 +568,19 @@ async function main() {
         fail(role.login + " has unexpected EXECUTE privilege on the inventory catalog lock function.");
       }
 
-      const steamInventoryGuardPrivilege = await pool.query(
-        "SELECT has_function_privilege(current_user, 'public.psz_account_has_steam_inventory(text)', 'EXECUTE') AS allowed",
-      );
-      if (steamInventoryGuardPrivilege.rows[0].allowed !== false) {
-        fail(role.login + " has unexpected EXECUTE privilege on the private Steam inventory guard function.");
+      for (const functionSignature of [
+        "public.psz_account_has_steam_inventory(text)",
+        "public.reject_steam_identity_delete_with_inventory()",
+        "public.require_linked_steam_identity_for_inventory()",
+        "public.reject_steam_inventory_lifecycle_mutation()",
+      ]) {
+        const privilege = await pool.query(
+          "SELECT has_function_privilege(current_user, $1, 'EXECUTE') AS allowed",
+          [functionSignature],
+        );
+        if (privilege.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected EXECUTE privilege on trigger-only function " + functionSignature + ".");
+        }
       }
 
       if (role.login === "psz_ci_api") {
