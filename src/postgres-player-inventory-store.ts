@@ -152,8 +152,8 @@ export class PostgresPlayerInventoryStore {
       }
       await client.query(
         "INSERT INTO player_inventory_items " +
-        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
-        "VALUES ($1::uuid, $2, $3, 'psz', $4, $5)",
+        "(item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5)",
         [itemInstanceId, input.accountId, input.cosmeticId, input.origin, input.idempotencyKey],
       );
       await client.query(
