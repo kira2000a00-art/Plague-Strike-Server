@@ -272,6 +272,7 @@ export function createAccountIdentityLinkHttpHandler(
         const result = await dependencies.service.finishUnlink(input);
         if (result.status === "unlinked") return json({ status: "unlinked" }, 200);
         if (result.status === "last_identity") return json({ error: "LAST_SIGN_IN_IDENTITY" }, 409);
+        if (result.status === "steam_inventory_present") return json({ error: "STEAM_INVENTORY_MUST_BE_RESOLVED_BEFORE_UNLINK" }, 409);
         if (result.status === "identity_missing") return json({ error: "IDENTITY_NOT_LINKED" }, 404);
         return json({ error: "CHALLENGE_INVALID_OR_EXPIRED" }, 409);
       }
