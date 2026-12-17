@@ -33,12 +33,14 @@ test(
         "051_player_inventory_state_event_guard.sql",
         "052_player_inventory_grant_consistency.sql",
         "053_player_inventory_payload_consistency.sql",
+        "054_player_inventory_transition_cardinality.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
             migration === "051_player_inventory_state_event_guard.sql" ||
             migration === "052_player_inventory_grant_consistency.sql" ||
-            migration === "053_player_inventory_payload_consistency.sql") {
+            migration === "053_player_inventory_payload_consistency.sql" ||
+            migration === "054_player_inventory_transition_cardinality.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -608,6 +610,54 @@ test(
         [independentGrantA.itemInstanceId],
       );
       assert.deepEqual(stateAfterRejectedCommit.rows[0], { state: "available", version: "1" });
+
+      // State changes must increment the optimistic version exactly once.
+      const versionGuardClient = await pool.connect();
+      try {
+        await versionGuardClient.query("BEGIN");
+        await versionGuardClient.query(
+          "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1",
+          [independentGrantB.itemInstanceId],
+        );
+        await versionGuardClient.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'version-guard', 'version_guard', 'fixture:version-guard', 'available', 'locked')",
+          [randomUUID(), independentGrantB.itemInstanceId],
+        );
+        await assert.rejects(versionGuardClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await versionGuardClient.query("ROLLBACK").catch(() => undefined);
+        versionGuardClient.release();
+      }
+
+      // More than one event cannot claim the same persisted state transition.
+      const duplicateTransitionClient = await pool.connect();
+      try {
+        await duplicateTransitionClient.query("BEGIN");
+        await duplicateTransitionClient.query(
+          "UPDATE player_inventory_items SET state = 'locked', version = version + 1 WHERE item_instance_id = $1",
+          [independentGrantB.itemInstanceId],
+        );
+        for (const key of ["fixture:duplicate-transition-a", "fixture:duplicate-transition-b"]) {
+          await duplicateTransitionClient.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
+            "VALUES ($1, $2, 'account-a', 'locked', 'system', 'duplicate-transition', 'duplicate_transition', $3, 'available', 'locked')",
+            [randomUUID(), independentGrantB.itemInstanceId, key],
+          );
+        }
+        await assert.rejects(duplicateTransitionClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await duplicateTransitionClient.query("ROLLBACK").catch(() => undefined);
+        duplicateTransitionClient.release();
+      }
+      const duplicateTransitionState = await pool.query<{ state: string; version: string }>(
+        "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1",
+        [independentGrantB.itemInstanceId],
+      );
+      assert.deepEqual(duplicateTransitionState.rows[0], { state: "available", version: "1" });
+
       assert.deepEqual(await store.revoke({
         idempotencyKey: "admin:state-guard-valid-revoke",
         itemInstanceId: independentGrantA.itemInstanceId,
