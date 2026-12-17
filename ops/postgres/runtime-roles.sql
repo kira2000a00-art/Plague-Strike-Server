@@ -101,8 +101,9 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
--- Also reset column-level INSERT grants; table-level REVOKE does not replace this allow-list.
-REVOKE INSERT (
+-- Reset every column-level privilege as well; table-level REVOKE does not remove
+-- column grants left by an earlier application of this role script.
+REVOKE ALL (
   item_instance_id, account_id, cosmetic_id, ownership_authority, origin, state,
   provider_item_instance_id, provider_item_definition_id, grant_idempotency_key,
   version, created_at, updated_at
