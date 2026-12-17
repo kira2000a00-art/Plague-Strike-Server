@@ -175,13 +175,16 @@ export class PostgresPlayerInventoryStore {
 
   async revoke(input: InventoryRevokeCommand): Promise<InventoryMutationResult> {
     validateCommon(input);
-    if (typeof input.itemInstanceId !== "string" || !UUID.test(input.itemInstanceId) ||
+    if (typeof itemInstanceId !== "string" || !UUID.test(itemInstanceId) ||
         typeof input.accountId !== "string" || !ACCOUNT_ID.test(input.accountId)) {
       throw new TypeError("Invalid player inventory revoke target.");
     }
+    // PostgreSQL UUID values are canonicalized to lowercase; normalize before
+    // constructing the immutable idempotency payload and issuing SQL.
+    const itemInstanceId = itemInstanceId.toLowerCase();
     const actorId = input.actorId ?? null;
     const payload = {
-      itemInstanceId: input.itemInstanceId,
+      itemInstanceId: itemInstanceId,
       accountId: input.accountId,
       actorKind: input.actorKind,
       actorId,
@@ -194,7 +197,7 @@ export class PostgresPlayerInventoryStore {
         idempotencyKey: input.idempotencyKey,
         operationType: "revoke",
         payload,
-        itemInstanceId: input.itemInstanceId,
+        itemInstanceId: itemInstanceId,
         actorKind: input.actorKind,
         actorId,
         reasonCode: input.reasonCode,
@@ -213,7 +216,7 @@ export class PostgresPlayerInventoryStore {
       const item = await client.query<{ state: string; ownership_authority: string; version: string }>(
         "SELECT state, ownership_authority, version FROM player_inventory_items " +
         "WHERE item_instance_id = $1::uuid AND account_id = $2 FOR UPDATE",
-        [input.itemInstanceId, input.accountId],
+        [itemInstanceId, input.accountId],
       );
       const row = item.rows[0];
       if (!row) {
@@ -231,18 +234,18 @@ export class PostgresPlayerInventoryStore {
       const updated = await client.query(
         "UPDATE player_inventory_items SET state = 'revoked', version = version + 1, updated_at = clock_timestamp() " +
         "WHERE item_instance_id = $1::uuid AND account_id = $2 AND version = $3::bigint",
-        [input.itemInstanceId, input.accountId, row.version],
+        [itemInstanceId, input.accountId, row.version],
       );
       if (updated.rowCount !== 1) throw new Error("Inventory item version changed while its row lock was held.");
       await client.query(
         "INSERT INTO player_inventory_events " +
         "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
         "VALUES ($1::uuid, $2::uuid, $3, 'revoked', $4, $5, $6, $7, $8, 'revoked')",
-        [randomUUID(), input.itemInstanceId, input.accountId, input.actorKind, actorId,
+        [randomUUID(), itemInstanceId, input.accountId, input.actorKind, actorId,
           input.reasonCode, input.idempotencyKey, row.state],
       );
       await client.query("COMMIT");
-      return { status: "revoked", itemInstanceId: input.itemInstanceId };
+      return { status: "revoked", itemInstanceId: itemInstanceId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
