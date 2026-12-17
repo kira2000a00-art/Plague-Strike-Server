@@ -143,7 +143,7 @@ const roles = [
     allow: {
       cosmetic_definitions: ["SELECT"],
       service_request_nonces: ["SELECT", "INSERT"],
-      player_inventory_items: ["SELECT", "INSERT"],
+      player_inventory_items: ["SELECT"],
       player_inventory_events: ["SELECT", "INSERT"],
       player_inventory_operations: ["SELECT", "INSERT"],
     },
@@ -385,6 +385,24 @@ async function main() {
         );
         if (result.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
           fail(role.login + " has unexpected UPDATE privilege on player_inventory_items." + column + ".");
+        }
+      }
+
+      const inventoryInsertColumns = [
+        "item_instance_id", "account_id", "cosmetic_id", "origin", "grant_idempotency_key",
+      ];
+      for (const column of [
+        ...inventoryInsertColumns,
+        "ownership_authority", "provider_item_instance_id", "provider_item_definition_id",
+        "state", "version", "created_at", "updated_at",
+      ]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" && inventoryInsertColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_items." + column + ".");
         }
       }
       for (const column of [
