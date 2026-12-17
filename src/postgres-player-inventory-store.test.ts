@@ -63,7 +63,7 @@ test(
       try {
         await lockClient.query("BEGIN");
         const lockedDefinition = await lockClient.query<{ is_active: boolean }>(
-          "SELECT public.psz_inventory_lock_active_cosmetic_definition('outfit_concurrent') AS is_active",
+          "SELECT psz_inventory_lock_active_cosmetic_definition('outfit_concurrent') AS is_active",
         );
         assert.equal(lockedDefinition.rows[0]?.is_active, true);
 
