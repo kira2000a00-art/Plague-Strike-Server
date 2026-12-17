@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, deployed database grants, caller authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The repository now defines a separate `psz_runtime_inventory_worker` role with narrowly scoped grants; CI exercises the store through that role. These grants are configuration only until an operator applies the runtime-role script to a target database. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
+Architecture specification plus PostgreSQL persistence, a trusted mutation store, and an authenticated internal command-gateway foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. `createPlayerInventoryCommandGateway` composes the existing HMAC service authenticator with operation-specific principal permissions and an explicit principal policy; actor kind and actor ID are derived from the authenticated principal, and caller-supplied actor fields are rejected. Purchase-origin grants remain unsupported until a verified commerce workflow exists. The gateway is not yet wired to an HTTP route or worker process, and no client-facing inventory routes, deployed database grants, Steam ItemDefs, payment flows, or marketplace integration are included. The repository defines a separate `psz_runtime_inventory_worker` role with narrowly scoped grants; CI exercises the store through that role. These grants are configuration only until an operator applies the runtime-role script to a target database. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -113,7 +113,7 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 
 1. Review migration 047 against the account schema, migration runner, runtime roles, and account-deletion/retention matrix.
 2. Complete PostgreSQL integration coverage for transactional grant/revoke behavior, event atomicity, and concurrent retries.
-3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet. The store and runtime role are now present and CI-probed; next add caller authentication/authorization separate from the store before wiring it into a process.
+3. Add a narrowly scoped trusted grant/revoke command gateway; do not expose commerce endpoints yet. The store, runtime role, and HMAC-authenticated principal authorization boundary now exist in repository code. Next wire the gateway into a dedicated internal route/worker with deployment-specific service keys and role credentials, then test end-to-end denial paths before enabling it.
 4. Add read-only inventory projection endpoints with account isolation tests.
 5. Add loadout operations and race-condition tests.
 6. Only then integrate Steam Inventory Service and mobile purchase verification, with provider sandbox tests and reconciliation.
