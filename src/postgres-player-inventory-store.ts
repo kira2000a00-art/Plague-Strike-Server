@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 
 export type InventoryActorKind = "system" | "admin" | "provider";
-export type InventoryGrantOrigin = "reward" | "case" | "purchase" | "compensation";
+export type InventoryGrantOrigin = "reward" | "case" | "compensation";
 
 export interface InventoryGrantCommand {
   idempotencyKey: string;
@@ -32,7 +32,7 @@ const ACCOUNT_ID = /^[A-Za-z0-9._:-]{1,256}$/;
 const COSMETIC_ID = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 const REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const ACTOR_KINDS = new Set<InventoryActorKind>(["system", "admin", "provider"]);
-const GRANT_ORIGINS = new Set<InventoryGrantOrigin>(["reward", "case", "purchase", "compensation"]);
+const GRANT_ORIGINS = new Set<InventoryGrantOrigin>(["reward", "case", "compensation"]);
 
 function validateCommon(input: {
   idempotencyKey: string;
