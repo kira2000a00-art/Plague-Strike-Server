@@ -186,7 +186,7 @@ export class PostgresSessionStore implements SessionStore {
         [input.newTokenHash, input.id, input.now],
       );
       const updated = await client.query(
-        "UPDATE account_sessions SET token_hash = $2, expires_at = LEAST($4, absolute_expires_at) " +
+        "UPDATE account_sessions SET token_hash = $2, expires_at = GREATEST(expires_at, LEAST($4, absolute_expires_at)) " +
         "WHERE id = $1 AND token_hash = $3 AND revoked_at IS NULL",
         [input.id, input.newTokenHash, input.oldTokenHash, input.expiresAt],
       );
