@@ -76,6 +76,26 @@ test("Google ID token accepts only the documented issuer and configured audience
   });
 });
 
+test("rejects whitespace in direct OIDC client ID configuration", () => {
+  assert.throws(
+    () => new OidcIdTokenVerifier({
+      provider: "google",
+      audience: "psz client",
+      jwksResolver: async () => { throw new Error("unused"); },
+    }),
+    /valid provider audience/,
+  );
+  assert.throws(
+    () => new OidcIdTokenVerifier({
+      provider: "google",
+      audience: "psz-client",
+      authorizedParties: ["psz client"],
+      jwksResolver: async () => { throw new Error("unused"); },
+    }),
+    /Authorized OIDC parties/,
+  );
+});
+
 test("rejects untrusted additional OIDC audiences and unauthorized azp claims", async () => {
   const nonce = "a".repeat(43);
   const extraAudience = await createSignedIdToken({
