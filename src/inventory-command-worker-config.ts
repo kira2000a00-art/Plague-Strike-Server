@@ -1,0 +1,95 @@
+import type { InventoryPrincipalPolicy } from "./player-inventory-command-gateway.js";
+
+export interface InventoryCommandWorkerEnvironment {
+  databaseUrl: string;
+  databaseSsl: boolean;
+  databaseSslCa?: string;
+  poolMax: number;
+  host: "127.0.0.1" | "::1";
+  port: number;
+  serviceKeyId: string;
+  serviceSecret: string;
+  principalId: string;
+  grantOrigins: Array<"reward" | "case" | "compensation">;
+}
+
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name]?.trim();
+  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  return value;
+}
+
+function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim() || String(fallback);
+  if (!/^[0-9]+$/.test(raw)) throw new Error(`${name} must be an integer.`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be between ${min} and ${max}.`);
+  }
+  return value;
+}
+
+function parseGrantOrigins(raw: string): Array<"reward" | "case" | "compensation"> {
+  const values = raw.split(",").map(value => value.trim()).filter(Boolean);
+  const allowed = new Set(["reward", "case", "compensation"]);
+  if (values.length === 0 || values.some(value => !allowed.has(value)) ||
+      new Set(values).size !== values.length) {
+    throw new Error("INVENTORY_GRANT_ORIGINS must contain unique values from reward,case,compensation.");
+  }
+  return values as Array<"reward" | "case" | "compensation">;
+}
+
+export function parseInventoryCommandWorkerEnvironment(
+  env: NodeJS.ProcessEnv,
+  credentials: { databaseUrl: string; serviceSecret: string },
+): InventoryCommandWorkerEnvironment {
+  const databaseUrl = credentials.databaseUrl.trim();
+  let database: URL;
+  try { database = new URL(databaseUrl); } catch { throw new Error("DATABASE_URL must be a valid PostgreSQL URL."); }
+  if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") {
+    throw new Error("DATABASE_URL must use postgres:// or postgresql://.");
+  }
+  if (credentials.serviceSecret.trim().length < 32) {
+    throw new Error("INVENTORY_SERVICE_SECRET must contain at least 32 characters.");
+  }
+
+  const sslRaw = required(env, "DATABASE_SSL").toLowerCase();
+  if (sslRaw !== "true" && sslRaw !== "false") throw new Error("DATABASE_SSL must be explicitly true or false.");
+  const databaseSsl = sslRaw === "true";
+  const databaseSslCa = env.DATABASE_SSL_CA?.trim() || undefined;
+  if (databaseSslCa && !databaseSsl) throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
+
+  const host = env.INVENTORY_WORKER_HOST?.trim() || "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "::1") {
+    throw new Error("INVENTORY_WORKER_HOST must be loopback-only (127.0.0.1 or ::1).");
+  }
+  const serviceKeyId = required(env, "INVENTORY_SERVICE_KEY_ID");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(serviceKeyId)) throw new Error("Invalid INVENTORY_SERVICE_KEY_ID.");
+  const principalId = required(env, "INVENTORY_SERVICE_PRINCIPAL_ID");
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(principalId)) throw new Error("Invalid INVENTORY_SERVICE_PRINCIPAL_ID.");
+
+  return {
+    databaseUrl,
+    databaseSsl,
+    ...(databaseSslCa ? { databaseSslCa } : {}),
+    poolMax: integer(env, "PG_POOL_MAX", 3, 1, 10),
+    host,
+    port: integer(env, "INVENTORY_WORKER_PORT", 8091, 1024, 65535),
+    serviceKeyId,
+    serviceSecret: credentials.serviceSecret.trim(),
+    principalId,
+    grantOrigins: parseGrantOrigins(env.INVENTORY_GRANT_ORIGINS ?? "reward,case,compensation"),
+  };
+}
+
+export function inventoryWorkerPrincipalPolicy(
+  environment: InventoryCommandWorkerEnvironment,
+): Record<string, InventoryPrincipalPolicy> {
+  return {
+    [environment.principalId]: {
+      actorKind: "system",
+      grantOrigins: [...environment.grantOrigins],
+      canRevoke: false,
+    },
+  };
+}
