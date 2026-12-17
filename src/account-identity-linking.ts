@@ -60,7 +60,7 @@ export interface AccountIdentityLinkStore {
     provider: AccountLinkProvider;
     providerSubject: string;
     usableLoginProviders: Array<"steam" | "apple" | "google">;
-  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }>;
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" | "steam_inventory_present" }>;
 }
 
 export interface StartAccountLinkInput {
