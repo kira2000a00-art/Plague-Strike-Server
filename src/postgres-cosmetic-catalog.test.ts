@@ -7,7 +7,7 @@ import test from "node:test";
 const databaseUrl = process.env.DATABASE_URL;
 
 test(
-  "cosmetic catalog migration is repeatable and accepts only appearance-only catalog categories",
+  "cosmetic catalog migration is repeatable and category dictionary supports appearance-only families",
   { skip: !databaseUrl },
   async () => {
     const schema = "psz_cosmetic_catalog_test_" + randomUUID().replaceAll("-", "");
@@ -27,13 +27,23 @@ test(
       await pool.query(migration);
       await pool.query(migration);
 
+      const categories = await pool.query(
+        "SELECT category_key FROM cosmetic_categories ORDER BY category_key",
+      );
+      assert.deepEqual(categories.rows, [
+        { category_key: "character_outfit" },
+        { category_key: "spray" },
+        { category_key: "weapon_finish" },
+      ]);
+
       await pool.query(
         "INSERT INTO cosmetic_definitions " +
         "(cosmetic_id, category, display_name, presentation_key, steam_market_eligible) " +
-        "VALUES ($1, $2, $3, $4, $5), ($6, $7, $8, $9, $10)",
+        "VALUES ($1, $2, $3, $4, $5), ($6, $7, $8, $9, $10), ($11, $12, $13, $14, $15)",
         [
           "outfit_recon_01", "character_outfit", "Recon Outfit", "outfits/recon_01", true,
           "finish_rifle_01", "weapon_finish", "Carbon Finish", "weapon-finishes/carbon_01", true,
+          "spray_biohazard_01", "spray", "Biohazard Mark", "sprays/biohazard_01", false,
         ],
       );
 
@@ -43,14 +53,15 @@ test(
       assert.deepEqual(rows.rows, [
         { cosmetic_id: "finish_rifle_01", category: "weapon_finish", steam_market_eligible: true },
         { cosmetic_id: "outfit_recon_01", category: "character_outfit", steam_market_eligible: true },
+        { cosmetic_id: "spray_biohazard_01", category: "spray", steam_market_eligible: false },
       ]);
 
       await assert.rejects(
         pool.query(
           "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
-          "VALUES ('invalid_item', 'weapon', 'Invalid', 'invalid/item')",
+          "VALUES ('invalid_item', 'unknown_family', 'Invalid', 'invalid/item')",
         ),
-        { code: "23514" },
+        { code: "23503" },
       );
       await assert.rejects(
         pool.query(
