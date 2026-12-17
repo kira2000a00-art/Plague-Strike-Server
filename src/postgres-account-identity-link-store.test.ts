@@ -441,3 +441,53 @@ test("account identity store attempts rollback when BEGIN outcome is uncertain",
   assert.equal(rollbackCalls, 1);
   assert.equal(releasedWith, undefined);
 });
+
+
+// A Steam-owned inventory projection must keep the verified Steam identity linked.
+test("Steam unlink is blocked and its challenge consumed while Steam-owned inventory exists", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql.includes("pg_advisory_xact_lock")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_unlink_challenges")) {
+        return { rows: [{ challenge_id: "challenge-1" }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT provider_subject FROM account_platform_identities")) {
+        return { rows: [{ provider_subject: "76561198000000001" }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT count(*)::int AS identity_count")) {
+        return { rows: [{ identity_count: 2 }], rowCount: 1 };
+      }
+      if (sql.includes("psz_account_has_steam_inventory")) {
+        return { rows: [{ has_steam_inventory: true }], rowCount: 1 };
+      }
+      if (sql.startsWith("UPDATE account_identity_unlink_challenges")) {
+        return { rows: [], rowCount: 1 };
+      }
+      throw new Error("Unexpected SQL in Steam inventory unlink test: " + sql);
+    },
+    release: () => {},
+  };
+  const store = new PostgresAccountIdentityLinkStore({
+    connect: async () => client,
+  } as unknown as Pool);
+
+  const result = await store.completeUnlink({
+    challengeId: randomUUID(),
+    tokenHash: Buffer.alloc(32),
+    accountId: "psz-account-1",
+    sessionBindingHash: "a".repeat(64),
+    provider: "steam",
+    providerSubject: "76561198000000001",
+    usableLoginProviders: ["steam", "apple"],
+  });
+
+  assert.deepEqual(result, { status: "steam_inventory_present" });
+  assert.equal(statements.some(sql => sql.startsWith("DELETE FROM account_platform_identities")), false);
+  assert.equal(statements.some(sql => sql.startsWith("INSERT INTO account_identity_audit_events")), false);
+  assert.equal(statements.some(sql => sql.startsWith("UPDATE account_identity_unlink_challenges")), true);
+  assert.equal(statements.at(-1), "COMMIT");
+});
