@@ -34,13 +34,15 @@ test(
         "052_player_inventory_grant_consistency.sql",
         "053_player_inventory_payload_consistency.sql",
         "054_player_inventory_transition_cardinality.sql",
+        "055_player_inventory_identity_immutability.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
             migration === "051_player_inventory_state_event_guard.sql" ||
             migration === "052_player_inventory_grant_consistency.sql" ||
             migration === "053_player_inventory_payload_consistency.sql" ||
-            migration === "054_player_inventory_transition_cardinality.sql") {
+            migration === "054_player_inventory_transition_cardinality.sql" ||
+            migration === "055_player_inventory_identity_immutability.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -176,6 +178,31 @@ test(
       assert.ok(concurrentGrant.status === "granted" || concurrentGrant.status === "replayed");
       assert.equal(firstGrant.itemInstanceId, concurrentGrant.itemInstanceId);
       const itemId = firstGrant.itemInstanceId;
+
+      // Issued ownership identity and provenance must never be rewritten.
+      for (const statement of [
+        "UPDATE player_inventory_items SET account_id = 'account-b' WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET cosmetic_id = 'outfit_inactive' WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET ownership_authority = 'steam', origin = 'steam_import', " +
+          "provider_item_instance_id = 'provider-instance', provider_item_definition_id = 'provider-definition' " +
+          "WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET origin = 'compensation' WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET grant_idempotency_key = 'tampered-key' WHERE item_instance_id = $1",
+      ]) {
+        await assert.rejects(pool.query(statement, [itemId]), { code: "55000" });
+      }
+      const immutableIdentity = await pool.query(
+        "SELECT account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key " +
+        "FROM player_inventory_items WHERE item_instance_id = $1",
+        [itemId],
+      );
+      assert.deepEqual(immutableIdentity.rows[0], {
+        account_id: "account-a",
+        cosmetic_id: "outfit_alpha",
+        ownership_authority: "psz",
+        origin: "reward",
+        grant_idempotency_key: grantCommand.idempotencyKey,
+      });
 
       const revokeRaceGrant = await store.grant({
         ...grantCommand,
