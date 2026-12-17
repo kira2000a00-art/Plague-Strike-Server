@@ -16,7 +16,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
     const pool = new Pool({ connectionString: databaseUrl, max: 8, options: "-c search_path=" + schema });
     try {
       for (const name of [
-        "001_admission_store.sql", "004_match_allocations.sql", "013_session_rate_limits.sql",
+        "001_admission_store.sql", "002_reservation_allocation_request.sql", "004_match_allocations.sql",
+        "013_session_rate_limits.sql",
         "014_dedicated_server_registry.sql", "022_server_process_credentials.sql",
         "023_bind_admission_to_server_process_generation.sql", "028_matchmaking_tickets.sql",
         "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
@@ -530,6 +531,44 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "WHERE match_id = ANY($1::uuid[])",
         [expiredBacklog.rows.map(row => row.match_id)],
       );
+      // Model the crash window where allocation committed and admission grants
+      // were issued, but the match never completed its allocation transition.
+      const expiringMatchId = expiredBacklog.rows[0]!.match_id;
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '2 seconds' " +
+        "WHERE match_id = $1::uuid",
+        [expiringMatchId],
+      );
+      const expiringServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances " +
+        "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+        "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1::uuid, $2, 'europe', 'psz-0.1.0', 7788, 10, 0, 'allocated', 1, clock_timestamp(), $3, 1)",
+        [expiringServerId, "provider-expiring-" + expiringServerId, "c".repeat(64)],
+      );
+      const expiringPlayers = await pool.query<{
+        account_id: string; allocation_request_id: string;
+      }>(
+        "SELECT account_id, allocation_request_id FROM matchmaking_match_players WHERE match_id = $1::uuid",
+        [expiringMatchId],
+      );
+      for (const player of expiringPlayers.rows) {
+        await pool.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 1, clock_timestamp() - interval '2 seconds')",
+          [player.allocation_request_id, player.account_id, expiringMatchId, expiringServerId],
+        );
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, allocation_request_id, account_id, match_id, server_instance_id, " +
+          "server_process_generation, expires_at, issuance_fingerprint, protected_grant_token) " +
+          "VALUES ($1, $2, $3, $4, $5, 1, clock_timestamp() + interval '60 seconds', $6, $7)",
+          ["expired-reservation-" + player.allocation_request_id, player.allocation_request_id,
+            player.account_id, expiringMatchId, expiringServerId, "d".repeat(64), "encrypted-live-grant"],
+        );
+      }
       await matches.claimPendingMatches({
         workerId: workerA, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
       });
@@ -540,6 +579,21 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [expiredBacklog.rows.map(row => row.match_id)],
       );
       assert.deepEqual(afterFirstExpiryBatch.rows[0], { failed: 1, pending: 1 });
+      const revokedReservations = await pool.query<{
+        status: string; protected_grant_token: string | null; count: number;
+      }>(
+        "SELECT status, protected_grant_token, COUNT(*)::int AS count FROM admission_reservations " +
+        "WHERE match_id = $1 GROUP BY status, protected_grant_token",
+        [expiringMatchId],
+      );
+      assert.deepEqual(revokedReservations.rows, [{
+        status: "cancelled", protected_grant_token: null, count: 10,
+      }]);
+      const releasedServer = await pool.query<{ status: string }>(
+        "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+        [expiringServerId],
+      );
+      assert.equal(releasedServer.rows[0]?.status, "ready");
       await matches.claimPendingMatches({
         workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
       });
