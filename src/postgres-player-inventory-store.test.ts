@@ -129,6 +129,21 @@ test(
       assert.equal(grantRows.rows[0]?.count, 1);
       assert.equal(grantEvents.rows[0]?.count, 1);
 
+      // Distinct trusted operations may grant multiple owned instances of the same cosmetic.
+      // This is intentional: idempotency deduplicates retries, not independent rewards.
+      const [independentGrantA, independentGrantB] = await Promise.all([
+        store.grant({ ...grantCommand, idempotencyKey: "reward:mission-02:account-a" }),
+        store.grant({ ...grantCommand, idempotencyKey: "reward:mission-03:account-a" }),
+      ]);
+      assert.equal(independentGrantA.status, "granted");
+      assert.equal(independentGrantB.status, "granted");
+      assert.notEqual(independentGrantA.itemInstanceId, independentGrantB.itemInstanceId);
+      const independentGrantCount = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_items " +
+        "WHERE account_id = 'account-a' AND cosmetic_id = 'outfit_alpha' AND ownership_authority = 'psz'",
+      );
+      assert.equal(independentGrantCount.rows[0]?.count, 3);
+
       const collisionItemId = randomUUID();
       await pool.query(
         "INSERT INTO player_inventory_items " +
