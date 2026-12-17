@@ -79,7 +79,7 @@ const roles = [
       matchmaking_match_results: ["SELECT", "INSERT"],
       provider_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_operation_admin_audit: ["INSERT"],
-      provider_worker_instances: ["SELECT"],
+      provider_worker_instances: [],
       provider_provisioning_operations: ["SELECT", "UPDATE"],
       provider_provisioning_admin_audit: ["INSERT"],
       server_process_bootstrap_operations: ["SELECT"],
@@ -105,7 +105,7 @@ const roles = [
     group: "psz_runtime_provider_operation_worker",
     allow: {
       provider_operations: [],
-      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
+      provider_worker_instances: [],
     },
   },
   {
@@ -447,6 +447,35 @@ async function main() {
             )) || (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
+          }
+        }
+      }
+
+      const providerWorkerInstanceColumns = [
+        "worker_id", "started_at", "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      const providerWorkerInstanceSelectColumns = role.login === "psz_ci_api"
+        ? ["last_seen_at", "stopped_at"]
+        : ["worker_id"];
+      const providerWorkerInstanceInsertColumns = [
+        "worker_id", "started_at", "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      const providerWorkerInstanceUpdateColumns = [
+        "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      for (const column of providerWorkerInstanceColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.provider_worker_instances', $1, $2) AS allowed",
+            [column, privilege],
+          );
+          const isWorker = role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration";
+          const expected =
+            (privilege === "SELECT" && providerWorkerInstanceSelectColumns.includes(column)) ||
+            (isWorker && privilege === "INSERT" && providerWorkerInstanceInsertColumns.includes(column)) ||
+            (isWorker && privilege === "UPDATE" && providerWorkerInstanceUpdateColumns.includes(column));
+          if (result.rows[0].allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on provider_worker_instances." + column + ".");
           }
         }
       }
