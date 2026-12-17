@@ -256,6 +256,10 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "challenge_invalid" };
       }
 
+      // Keep the challenge transaction alive if the identity INSERT hits a
+      // uniqueness constraint. A terminal conflict must still consume the
+      // one-time challenge, without leaving a partially inserted identity.
+      await client.query("SAVEPOINT account_identity_link_insert");
       try {
         await client.query(
           "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
@@ -263,13 +267,22 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
           [input.provider, input.providerSubject, input.accountId],
         );
       } catch (error) {
-        if (isUniqueViolation(error)) {
-          await client.query("ROLLBACK");
-          transactionOpen = false;
-          return { status: "identity_conflict" };
+        if (!isUniqueViolation(error)) throw error;
+        await client.query("ROLLBACK TO SAVEPOINT account_identity_link_insert");
+        await client.query("RELEASE SAVEPOINT account_identity_link_insert");
+        const consumed = await client.query(
+          "UPDATE account_identity_link_challenges SET consumed_at = clock_timestamp() " +
+          "WHERE challenge_id = $1 AND consumed_at IS NULL",
+          [input.challengeId],
+        );
+        if (consumed.rowCount !== 1) {
+          throw new Error("Identity-link challenge could not be consumed after conflict.");
         }
-        throw error;
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "identity_conflict" };
       }
+      await client.query("RELEASE SAVEPOINT account_identity_link_insert");
 
       await client.query(
         "UPDATE account_identity_link_challenges SET consumed_at = clock_timestamp() " +
