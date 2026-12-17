@@ -181,6 +181,22 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
 
+## Registration and bootstrap credential-flow audit
+
+Audited on the repository state after commit `e7e5595924e5e71bfdf4d8ed663d6a8ff652d001`.
+
+- The provider provisioning worker generates the heartbeat token and admission credential in `PostgresServerRegistrationStore.enqueue()`, encrypts both into `server_registration_outbox`, and persists the registration request before the registration API call.
+- The registration worker currently decrypts both values in `claim()`. Its HTTP adapter sends both to `POST /internal/servers/register`.
+- The API control handler validates both plaintext values. `PostgresDedicatedServerRegistry.provision()` hashes both and persists `heartbeat_token_hash` and `admission_credential_hash`. Its idempotent replay path compares both hashes and returns both original plaintext values; the HTTP adapter currently validates both values in the response.
+- The process-bootstrap worker independently reads the encrypted outbox material only after registration is completed and for the exact server instance/process generation. It decrypts both values, checks the admission credential against the registry's current `admission_credential_hash`, and delivers both to the provider adapter.
+- Therefore, the bootstrap handoff is already durable and independent of the registration worker: the bootstrap worker reads the original encrypted payload from the outbox. However, removing the registration worker's admission-credential plaintext access is not a safe one-line change: the current registration API contract requires that plaintext to calculate and replay-check the registry hash.
+
+### Safe target for reducing registration-worker exposure
+
+Do not route the raw admission credential through another worker or send it through the provisioning worker as an ad-hoc bypass. The preferred protocol change is for the registration outbox to persist the SHA-256 admission-credential digest alongside the encrypted credential. The registration worker would read the digest and heartbeat ciphertext only; the registration API would accept and validate the digest, persist/compare it for idempotent registration, and stop echoing the admission credential. The bootstrap worker would remain the only registration pipeline worker that decrypts the admission credential and would continue verifying it against the registry digest before delivery.
+
+This requires a staged compatibility migration: existing outbox rows have ciphertext but no persisted digest, so a nullable-column/backfill or controlled legacy fallback is required before the registration worker can stop decrypting legacy credentials. Deployment ordering, retry/replay behavior, API response compatibility, bootstrap generation fencing, and cleanup of legacy rows must be specified and tested before implementation. No such protocol or schema change is implemented by this audit.
+
 ## Required verification before rollout
 
 - Provision roles without passwords in source control; inject login credentials through the deployment secret mechanism.
