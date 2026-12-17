@@ -385,7 +385,6 @@ GRANT SELECT ON TABLE public.provider_worker_instances TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_api;
 GRANT INSERT ON TABLE public.provider_provisioning_admin_audit TO psz_runtime_api;
 GRANT SELECT ON TABLE public.server_process_bootstrap_operations TO psz_runtime_api;
-GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_api;
 
 -- Matchmaking worker: ticket queue, match formation, allocation and provisioning intent.
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_matchmaking_worker;
