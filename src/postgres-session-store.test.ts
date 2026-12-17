@@ -83,6 +83,41 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
       [raceSessionId],
     );
     assert.ok(raceRevoked.rows[0]?.revoked_at);
+
+    // Race authentication of the old token against rotation on separate pool
+    // connections. Both paths must use the same parent-session -> token lock order.
+    for (let i = 0; i < 12; i++) {
+      const concurrentSessionId = randomUUID();
+      const concurrentOldHash = String(i).padStart(1, "0").repeat(64);
+      const concurrentNewHash = (i + 1).toString(16).repeat(64);
+      const concurrentNow = new Date();
+      await store.create({
+        id: concurrentSessionId, accountId: "account-lock-order-" + i,
+        tokenHash: concurrentOldHash, createdAt: concurrentNow,
+        expiresAt: new Date(concurrentNow.getTime() + 60_000),
+        absoluteExpiresAt: new Date(concurrentNow.getTime() + 300_000),
+      });
+      const concurrentResults = await Promise.all([
+        store.findActiveByTokenHash(concurrentOldHash, new Date()),
+        store.rotate({
+          id: concurrentSessionId, oldTokenHash: concurrentOldHash,
+          newTokenHash: concurrentNewHash, now: new Date(),
+          expiresAt: new Date(Date.now() + 120_000),
+        }),
+      ]);
+      assert.ok(concurrentResults[0] === null || concurrentResults[0]?.tokenHash === concurrentOldHash);
+      assert.equal(typeof concurrentResults[1], "boolean");
+      const concurrentState = await pool.query(
+        "SELECT token_hash, revoked_at FROM account_sessions WHERE id = $1",
+        [concurrentSessionId],
+      );
+      assert.ok(
+        concurrentState.rows[0]?.revoked_at ||
+        concurrentState.rows[0]?.token_hash === concurrentOldHash ||
+        concurrentState.rows[0]?.token_hash === concurrentNewHash,
+      );
+    }
+
     assert.equal(await store.extend({
       id: raceSessionId, tokenHash: raceNewHash, now: new Date(),
       expiresAt: new Date(Date.now() + 240_000),
