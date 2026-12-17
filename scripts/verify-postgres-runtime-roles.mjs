@@ -494,8 +494,8 @@ async function main() {
       const steamInventoryGuardPrivilege = await pool.query(
         "SELECT has_function_privilege(current_user, 'public.psz_account_has_steam_inventory(text)', 'EXECUTE') AS allowed",
       );
-      if (steamInventoryGuardPrivilege.rows[0].allowed !== (role.login === "psz_ci_api")) {
-        fail(role.login + " has unexpected EXECUTE privilege on the Steam inventory unlink guard.");
+      if (steamInventoryGuardPrivilege.rows[0].allowed !== false) {
+        fail(role.login + " has unexpected EXECUTE privilege on the private Steam inventory guard function.");
       }
 
       if (role.login === "psz_ci_api") {
