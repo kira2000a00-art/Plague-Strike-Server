@@ -11,7 +11,7 @@ BEGIN
   IF OLD.provider = 'steam'
      AND public.psz_account_has_steam_inventory(OLD.account_id) THEN
     RAISE EXCEPTION 'Steam identity cannot be deleted while Steam-authoritative inventory exists for the account.'
-      USING ERRCODE = '55000';
+      USING ERRCODE = 'PZ001';
   END IF;
 
   RETURN OLD;
