@@ -489,8 +489,26 @@ GRANT SELECT, INSERT ON TABLE public.matchmaking_match_allocation_failures TO ps
 GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.provider_provisioning_operations TO psz_runtime_matchmaking_worker;
 
--- Provider termination worker.
-GRANT SELECT, UPDATE ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
+-- Provider termination worker. Its SQL store only reads claim/lease/summary fields
+-- and mutates the queue state; immutable operation identity and retry-admin fields
+-- are not writable by this worker.
+REVOKE ALL ON TABLE public.provider_operations FROM psz_runtime_provider_operation_worker;
+REVOKE ALL (
+  operation_id, server_instance_id, provider_server_id, operation_type, status, attempts,
+  available_at, worker_id, locked_by, locked_until, last_error_code, created_at, updated_at,
+  completed_at, manual_retry_count, failure_attempts
+) ON TABLE public.provider_operations FROM PUBLIC,
+  psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+GRANT SELECT (
+  operation_id, server_instance_id, provider_server_id, operation_type, status, attempts,
+  available_at, locked_by, locked_until, created_at, failure_attempts
+) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
+GRANT UPDATE (
+  status, attempts, available_at, worker_id, locked_by, locked_until, last_error_code,
+  updated_at, completed_at, failure_attempts
+) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_provider_operation_worker;
 
 -- Provider provisioning worker creates and advances registration-outbox work.
