@@ -147,7 +147,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 
--- Inventory worker: trusted internal PSZ issuance/revocation only. No API/client role inherits this group.
+-- Inventory worker: trusted internal PSZ issuance only. No API/client role inherits this group.
 GRANT SELECT ON TABLE public.cosmetic_definitions TO psz_runtime_inventory_worker;
 GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
