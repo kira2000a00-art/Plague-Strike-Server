@@ -56,9 +56,10 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
 
   async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderOperationLookup> {
     if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
+    // Match the operation tag independently of ownership metadata. A resource with
+    // a tampered/foreign owner tag is still a collision and must not be hidden.
     const matches = [...this.resources.values()].filter(
-      resource => resource.metadata.psz_operation_id === operationId &&
-        resource.metadata.psz_managed_by === "plague-strike",
+      resource => resource.metadata.psz_operation_id === operationId,
     );
     if (matches.length > 1 || this.duplicateLookupResults) return { status: "indeterminate" };
     if (matches.length === 0) {
