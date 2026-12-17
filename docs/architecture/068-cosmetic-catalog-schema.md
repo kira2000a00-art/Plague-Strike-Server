@@ -2,12 +2,19 @@
 
 ## Scope
 
-Migration `046_cosmetic_definitions.sql` introduces a provider-neutral catalog of cosmetic definitions:
+Migration `046_cosmetic_definitions.sql` introduces a provider-neutral, appearance-only cosmetic catalog and an extensible category dictionary.
+
+The initial categories are:
 
 - `character_outfit`: one complete character outfit, not independently tradable clothing parts.
-- `weapon_finish`: an appearance-only finish for a weapon.
+- `weapon_finish`: an appearance-only weapon finish.
+- `spray`: a visual spray/graffiti item used in a match.
 
-The table deliberately has no damage, recoil, accuracy, penetration, movement, health, armor, or other gameplay-stat columns. A market-eligible catalog row therefore describes appearance only; this schema does not provide a mechanism for applying gameplay modifiers.
+Future cosmetic families can be introduced by adding a reviewed row to `cosmetic_categories`; the `cosmetic_definitions` schema does not need a new CHECK constraint or table alteration for each category. Category creation remains migration-controlled, not client-controlled.
+
+This is a catalog of cosmetic definitions, not a complete implementation of every feature seen in CS2 or PUBG. Player ranks, competitive rating, account progression, seasons, achievements, battle passes, and statistics are separate domain systems and are not represented as cosmetic categories here.
+
+The catalog deliberately has no damage, recoil, accuracy, penetration, movement, health, armor, or other gameplay-stat columns. A cosmetic category or definition cannot grant gameplay modifiers through this schema.
 
 `presentation_key` is a stable internal asset/presentation identifier. It is not a client-supplied path or URL.
 
@@ -19,10 +26,10 @@ The Steam ItemDef mapping, trusted Steam inventory adapter, owned item instances
 
 ## Access control
 
-The API runtime role receives SELECT only on `cosmetic_definitions`. Runtime workers and maintenance receive no access. Catalog changes are performed through reviewed migrations by the migrator role, not through client-controlled API writes.
+The API runtime role receives SELECT only on `cosmetic_categories` and `cosmetic_definitions`. Runtime workers and maintenance receive no access. Catalog changes are performed through reviewed migrations by the migrator role, not through client-controlled API writes.
 
 ## Validation
 
-The PostgreSQL integration test applies the migration twice, verifies both supported categories, rejects invalid category/name/key values, and checks the exact catalog column set. The CI runtime-role verifier also checks the API's read-only grant and denies catalog writes to runtime identities.
+The PostgreSQL integration test applies the migration twice, verifies the seeded categories including sprays, verifies accepted cosmetic definitions, rejects unknown categories through the foreign key, rejects invalid name/key values, and checks the exact definition column set. The CI runtime-role verifier checks read-only API grants and denies catalog writes to runtime identities.
 
-This is a schema foundation, not a purchase, inventory, or marketplace implementation.
+This is a schema foundation, not a purchase, inventory, ranking, battle-pass, or marketplace implementation.
