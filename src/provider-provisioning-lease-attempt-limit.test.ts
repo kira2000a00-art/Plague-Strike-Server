@@ -44,6 +44,20 @@ test("expired provisioning leases exhaust maxAttempts and preserve uncertain pro
     if (created.status !== "created") throw new Error("Provisioning intent was not created.");
     const operationId = created.intent.operationId;
 
+    const otherCreated = await store.createIntent({ idempotencyKey: randomUUID(), spec });
+    assert.equal(otherCreated.status, "created");
+    if (otherCreated.status !== "created") throw new Error("Second provisioning intent was not created.");
+    const otherOperationId = otherCreated.intent.operationId;
+    const otherLease = (await store.claim({
+      workerId: randomUUID(), operationId: otherOperationId, limit: 1, leaseSeconds: 30, maxAttempts: 2,
+    }))[0];
+    assert.ok(otherLease);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second', " +
+      "failure_attempts = 1 WHERE operation_id = $1::uuid",
+      [otherOperationId],
+    );
+
     const firstLease = (await store.claim({
       workerId: randomUUID(), operationId, limit: 1, leaseSeconds: 30, maxAttempts: 2,
     }))[0];
@@ -99,6 +113,14 @@ test("expired provisioning leases exhaust maxAttempts and preserve uncertain pro
       "uncertain external resource creation must remain recorded for reconciliation");
     assert.equal(row.rows[0]?.provider_server_id, "uncertain-provider-resource",
       "provider identity must be preserved for operator reconciliation");
+
+    const otherRow = await pool.query<{ status: string; failure_attempts: number }>(
+      "SELECT status, failure_attempts FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [otherOperationId],
+    );
+    assert.equal(otherRow.rows[0]?.status, "pending",
+      "a targeted claim must not dead-letter unrelated exhausted operations");
+    assert.equal(otherRow.rows[0]?.failure_attempts, 1);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
