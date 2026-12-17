@@ -125,12 +125,19 @@ test(
         ),
         { code: "23514" },
       );
+      const wrongOwnerItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'reward:wrong-owner-check')",
+        [wrongOwnerItemId],
+      );
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
           "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
           "VALUES ($1, $2, 'account-b', 'locked', 'system', 'wrong_owner', 'event:wrong-owner', 'available', 'locked')",
-          [randomUUID(), pszItemId],
+          [randomUUID(), wrongOwnerItemId],
         ),
         { code: "23503" },
       );
