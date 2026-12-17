@@ -489,5 +489,5 @@ test("Steam unlink is blocked and its challenge consumed while Steam-owned inven
   assert.equal(statements.some(sql => sql.startsWith("DELETE FROM account_platform_identities")), false);
   assert.equal(statements.some(sql => sql.startsWith("INSERT INTO account_identity_audit_events")), false);
   assert.equal(statements.some(sql => sql.startsWith("UPDATE account_identity_unlink_challenges")), true);
-  assert.equal(statements.at(-1), "COMMIT");
+  assert.equal(statements[statements.length - 1], "COMMIT");
 });
