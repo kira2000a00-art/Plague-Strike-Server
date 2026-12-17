@@ -11,8 +11,8 @@ function allocateMatchCommand(): AllocateMatchCommand {
     matchId: "11111111-1111-4111-8111-111111111111",
     region: "europe",
     buildId: "psz-0.1.0",
-    accountIds: ["account-1"],
-    allocationRequestIds: ["allocation-request-1"],
+    accountIds: Array.from({ length: 10 }, (_, index) => `account-${index + 1}`),
+    allocationRequestIds: Array.from({ length: 10 }, (_, index) => `allocation-request-${index + 1}`),
     expiresAtSeconds: 1_900_000_000,
   };
 }
