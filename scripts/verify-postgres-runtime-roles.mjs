@@ -120,7 +120,7 @@ const roles = [
     login: "psz_ci_registration",
     group: "psz_runtime_server_registration_worker",
     allow: {
-      server_registration_outbox: ["SELECT", "UPDATE"],
+      server_registration_outbox: [],
       provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
@@ -578,6 +578,35 @@ async function main() {
           );
           if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
             fail("Provisioning worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+          }
+        }
+      }
+
+      if (role.login === "psz_ci_registration") {
+        const readableColumns = new Set([
+          "registration_request_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext", "status", "attempts",
+          "available_at", "locked_until", "created_at", "locked_by",
+        ]);
+        const writableColumns = new Set([
+          "status", "attempts", "worker_id", "locked_by", "locked_until", "updated_at",
+          "server_instance_id", "completed_at", "last_error_code", "available_at",
+        ]);
+        const columns = [
+          "registration_request_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext", "status", "attempts",
+          "available_at", "locked_until", "created_at", "locked_by", "worker_id",
+          "updated_at", "server_instance_id", "completed_at", "last_error_code",
+        ];
+        for (const column of columns) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS can_read, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'UPDATE') AS can_update",
+            [column],
+          );
+          if (result.rows[0].can_read !== readableColumns.has(column) ||
+              result.rows[0].can_update !== writableColumns.has(column)) {
+            fail("Registration worker has unexpected column privileges on server_registration_outbox." + column + ".");
           }
         }
       }
