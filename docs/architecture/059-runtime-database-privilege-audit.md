@@ -2,9 +2,9 @@
 
 ## Scope and evidence
 
-Audited the PostgreSQL query paths wired by the API and the five checked-in worker entry points at the PR head where this document was added. This is a source-code privilege inventory, not evidence about the permissions of any live database.
+Audited the PostgreSQL query paths wired by the API and the six checked-in worker entry points at the PR head where this document was added. This is a source-code privilege inventory, not evidence about the permissions of any live database.
 
-The branch now includes `ops/postgres/runtime-roles.sql`, which defines seven `NOLOGIN` runtime group roles and explicit table-level grants, plus a separate `psz_migrator` identity. `scripts/verify-postgres-runtime-roles.mjs` checks actual login connections, exact table privileges, role memberships, and negative DDL/ownership probes. This is a tested baseline policy, not evidence that production roles have been provisioned.
+The branch now includes `ops/postgres/runtime-roles.sql`, which defines eight `NOLOGIN` runtime group roles and explicit table-level grants, plus a separate `psz_migrator` identity. `scripts/verify-postgres-runtime-roles.mjs` checks actual login connections, exact table privileges, role memberships, and negative DDL/ownership probes. This is a tested baseline policy, not evidence that production roles have been provisioned.
 
 The API currently constructs its stores from one shared `Pool`. Its database identity must cover every API route and the internal server-control routes wired in `postgres-api-runtime.ts`. Maintenance is a separate CLI process and must not reuse the API or worker role.
 
@@ -18,6 +18,7 @@ Use distinct PostgreSQL login identities (or login roles inheriting from corresp
 - provisioning worker
 - server-registration worker
 - process-bootstrap worker
+- inventory command worker
 - maintenance CLI
 
 Use a separate schema-owner/migration identity for `npm run migrate -- up`. Never give schema ownership or DDL rights to runtime identities. The current migration CLI reads `DATABASE_URL` directly and applies DDL, so deployment must provide a separate migration credential explicitly; the checked-in runtime systemd units do not constitute that migration identity.
@@ -31,7 +32,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 | Table | DML | Reason |
 |---|---|---|
 | accounts | I + SELECT(account_id) | Steam and OIDC account creation; resolution uses platform identity rows |
-| account_platform_identities | R, I, D + UPDATE(provider_subject) | Identity lookup/link/unlink; the column-scoped UPDATE privilege is required for `SELECT ... FOR UPDATE` row locking during unlink and does not grant general table updates |
+| account_platform_identities | R, I, D | Identity lookup/link/unlink; per-account advisory locks serialize identity mutations, DELETE obtains its normal row lock, and the Steam-inventory trigger checks ownership under a separate SECURITY DEFINER account-row lock |
 | account_identity_link_challenges | R, I, U, D | Link challenge lifecycle and stale-challenge cleanup |
 | account_identity_unlink_challenges | R, I, U, D | Unlink challenge lifecycle and stale-challenge cleanup |
 | account_identity_audit_events | I | Identity-link audit |
@@ -102,6 +103,18 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | server_registration_outbox | R | Read registration payload/result |
 | server_instances | R | Verify registered process identity/readiness |
 
+### Inventory command worker
+
+| Table / function | DML / privilege | Reason |
+|---|---|---|
+| service_request_nonces | SELECT(principal_id, nonce, expires_at), INSERT(principal_id, nonce, expires_at), UPDATE(expires_at) | Signed internal-command authentication and nonce replay protection |
+| player_inventory_items | INSERT(item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key) | Create PSZ-authoritative grants; authority and lifecycle fields remain database-defaulted |
+| player_inventory_events | INSERT(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state, item_version) | Append the immutable initial grant event |
+| player_inventory_operations | SELECT(idempotency_key, request_payload, result_item_instance_id), INSERT(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) | Idempotency lookup and immutable operation result |
+| psz_inventory_lock_active_cosmetic_definition(TEXT) | EXECUTE | SECURITY DEFINER helper locks and validates an active catalog definition without granting catalog SELECT/UPDATE |
+
+The inventory worker cannot read owned-item projections, mutate existing items, revoke items, import Steam-owned inventory, or select cosmetic catalog rows directly. Its systemd unit uses `/etc/plague-strike/credentials/inventory-worker/DATABASE_URL`.
+
 ### Maintenance CLI
 
 | Table | DML | Reason |
@@ -143,6 +156,7 @@ GRANT psz_runtime_api TO psz_api_login;
 | Provider-provisioning worker | `psz_provisioning_login` | `psz_runtime_provisioning_worker` | `/etc/plague-strike/credentials/provisioning-worker/DATABASE_URL` |
 | Server-registration worker | `psz_server_registration_login` | `psz_runtime_server_registration_worker` | `/etc/plague-strike/credentials/server-registration-worker/DATABASE_URL` |
 | Process-bootstrap worker | `psz_process_bootstrap_login` | `psz_runtime_process_bootstrap_worker` | `/etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL` |
+| Inventory command worker | `psz_inventory_login` | `psz_runtime_inventory_worker` | `/etc/plague-strike/credentials/inventory-worker/DATABASE_URL` |
 | Maintenance CLI | `psz_maintenance_login` | `psz_runtime_maintenance` | Separate maintenance-only credential; no systemd unit/path is defined yet |
 
 The `psz_migrator` LOGIN role is reserved for the deployment/migration job. Do not place its `DATABASE_URL` in any application or worker unit. Do not reuse the PostgreSQL CI bootstrap/superuser identity for runtime services. Each login must be a member of exactly its one corresponding runtime group; do not grant direct table privileges or membership in unrelated roles. Each process credential must contain a connection URL authenticated as its own LOGIN role.
@@ -188,7 +202,7 @@ CI retains the existing superuser-backed test database for the broad integration
 1. The bootstrap account creates a temporary `psz_migrator` login with a random CI-only password.
 2. All migrations are applied through the non-superuser migration connection.
 3. CI applies `ops/postgres/runtime-roles.sql`.
-4. `scripts/verify-postgres-runtime-roles.mjs` connects independently as seven temporary runtime login roles and checks table grants, role membership, sequence access, schema/database DDL denial, ownership denial, and selected positive operations including identity-backed audit inserts.
+4. `scripts/verify-postgres-runtime-roles.mjs` connects independently as eight temporary runtime login roles and checks table grants, role membership, sequence access, schema/database DDL denial, ownership denial, and selected positive operations including identity-backed audit inserts.
 5. CI then runs the existing PostgreSQL 19 backup/restore verification.
 
 The full workflow passed on commit `e2677a458e59734cad6cd75f807c238267d12dc1` (run #1292): systemd validation, type-check, production build, 361 tests, non-superuser migrations, exact runtime role-boundary probes, no-PUBLIC/no-default-grant probes for newly created tables, sequences and functions, API account/session/ticket/nonce/mobile-challenge/rate-limit operations, ten-player Mutation Wars match formation, atomic server selection and ten-player allocation, lease-fenced match completion, identity-backed audit inserts, provider resource marker and provisioning lease transitions, encrypted server-registration enqueue/claim/decrypt/complete, server-instance registration, process-bootstrap secret-delivery and start receipts, authenticated ready heartbeat, bootstrap-ready transition, provider termination enqueue/claim/fenced completion, provider-worker registry operations, maintenance cleanup/recovery operations, and disposable PostgreSQL 19 backup/restore.
