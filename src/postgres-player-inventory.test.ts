@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import test from "node:test";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test(
+  "player inventory migration enforces ownership, provider identity, state and idempotency constraints",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_inventory_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 2,
+      options: " -c search_path=" + schema,
+    });
+
+    try {
+      await admin.query('CREATE SCHEMA "' + schema + '"');
+      await pool.query(
+        "CREATE TABLE accounts (account_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
+      );
+      const catalogMigration = await readFile(
+        new URL("../migrations/046_cosmetic_definitions.sql", import.meta.url),
+        "utf8",
+      );
+      const inventoryMigration = await readFile(
+        new URL("../migrations/047_player_inventory_ownership.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(catalogMigration);
+      await pool.query(inventoryMigration);
+      await pool.query(inventoryMigration);
+
+      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
+      await pool.query(
+        "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
+        "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha')",
+      );
+
+      const pszItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'reward:mission-01:account-a:item-01')",
+        [pszItemId],
+      );
+      await pool.query(
+        "INSERT INTO player_inventory_events " +
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:01', 'available')",
+        [randomUUID(), pszItemId],
+      );
+
+      const steamItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-100', 'steam-def-20', 'steam-sync:100')",
+        [steamItemId],
+      );
+
+      const inventory = await pool.query(
+        "SELECT item_instance_id, ownership_authority, state FROM player_inventory_items WHERE account_id = 'account-a' ORDER BY ownership_authority",
+      );
+      assert.deepEqual(inventory.rows, [
+        { item_instance_id: pszItemId, ownership_authority: "psz", state: "available" },
+        { item_instance_id: steamItemId, ownership_authority: "steam", state: "available" },
+      ]);
+
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'reward:mission-01:account-a:item-01')",
+          [randomUUID()],
+        ),
+        { code: "23505" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ($1, 'account-b', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-100', 'steam-def-20', 'steam-sync:101')",
+          [randomUUID()],
+        ),
+        { code: "23505" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'steam-instance-invalid', 'steam-def-20', 'bad-authority-shape')",
+          [randomUUID()],
+        ),
+        { code: "23514" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'missing-account', 'outfit_alpha', 'psz', 'reward', 'missing-account-key')",
+          [randomUUID()],
+        ),
+        { code: "23503" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'missing-cosmetic', 'psz', 'reward', 'missing-cosmetic-key')",
+          [randomUUID()],
+        ),
+        { code: "23503" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'invalid_transition', 'event:bad-transition', 'locked', 'available')",
+          [randomUUID(), pszItemId],
+        ),
+        { code: "23514" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-b', 'granted', 'system', 'wrong_owner', 'event:wrong-owner', 'available')",
+          [randomUUID(), pszItemId],
+        ),
+        { code: "23503" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:01', 'available')",
+          [randomUUID(), pszItemId],
+        ),
+        { code: "23505" },
+      );
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
