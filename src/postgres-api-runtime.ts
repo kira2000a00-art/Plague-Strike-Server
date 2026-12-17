@@ -55,7 +55,11 @@ export interface PostgresApiRuntimeConfig {
   steamPublisherApiKey: string;
   steamAppId: number;
   appleIdTokenAudience?: string;
+  appleIdTokenTrustedAudiences?: readonly string[];
+  appleIdTokenAuthorizedParties?: readonly string[];
   googleIdTokenAudience?: string;
+  googleIdTokenTrustedAudiences?: readonly string[];
+  googleIdTokenAuthorizedParties?: readonly string[];
   sessionBindingPepper: string;
   csrfSecret: string;
   steamRateLimitPepper: string;
@@ -127,10 +131,20 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
   });
   const appleIdTokenVerifier = config.appleIdTokenAudience
-    ? new OidcIdTokenVerifier({ provider: "apple", audience: config.appleIdTokenAudience })
+    ? new OidcIdTokenVerifier({
+        provider: "apple",
+        audience: config.appleIdTokenAudience,
+        ...(config.appleIdTokenTrustedAudiences ? { trustedAudiences: config.appleIdTokenTrustedAudiences } : {}),
+        ...(config.appleIdTokenAuthorizedParties ? { authorizedParties: config.appleIdTokenAuthorizedParties } : {}),
+      })
     : undefined;
   const googleIdTokenVerifier = config.googleIdTokenAudience
-    ? new OidcIdTokenVerifier({ provider: "google", audience: config.googleIdTokenAudience })
+    ? new OidcIdTokenVerifier({
+        provider: "google",
+        audience: config.googleIdTokenAudience,
+        ...(config.googleIdTokenTrustedAudiences ? { trustedAudiences: config.googleIdTokenTrustedAudiences } : {}),
+        ...(config.googleIdTokenAuthorizedParties ? { authorizedParties: config.googleIdTokenAuthorizedParties } : {}),
+      })
     : undefined;
   const mobileAuthChallenges = new PostgresMobileAuthChallengeStore(config.pool);
   const oidcAccounts = new PostgresOidcAccountStore(config.pool);
