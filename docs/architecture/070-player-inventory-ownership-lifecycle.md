@@ -30,6 +30,8 @@ The future inventory service must distinguish internally granted PSZ items from 
 
 - **PSZ-issued items:** the backend's transactional ownership ledger is authoritative. Grants and revocations must be created only by trusted server-side workflows.
 - **Steam-managed items:** Steam Inventory Service/provider evidence must be verified server-side before PSZ presents an item as Steam-owned. A local PSZ cache is a projection for fast reads, not independent proof that Steam still grants ownership.
+
+The current database trigger also rejects lifecycle-field updates to Steam-authoritative rows for every database role, not only the PSZ worker. If a future provider reconciler must update a Steam projection, a separately reviewed migration must introduce that narrowly scoped provider-authoritative transition path; provisioning another login role alone will not bypass the trigger.
 - **Mobile-store purchases:** Apple/Google purchase tokens and transaction state must be verified with the relevant provider before any entitlement is granted. A client success callback is not sufficient.
 - **Provider-neutral design:** provider identifiers and external instance identifiers must be namespaced. Never assume a Steam item instance ID is globally unique across providers.
 
