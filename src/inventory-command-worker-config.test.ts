@@ -60,5 +60,5 @@ test("rejects invalid service identity and PostgreSQL URL", () => {
   }, credentials), /SERVICE_KEY_ID/);
   assert.throws(() => parseInventoryCommandWorkerEnvironment(validEnv, {
     ...credentials, databaseUrl: "https://example.com",
-  }), /PostgreSQL URL/);
+  }), /postgres:\/\/ or postgresql:\/\//);
 });
