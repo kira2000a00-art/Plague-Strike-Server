@@ -307,6 +307,12 @@ export class PostgresMatchmakingMatchStore {
           "protected_grant_token = NULL WHERE match_id = $1 AND status = 'reserved'",
           [candidate.match_id],
         );
+        await client.query(
+          "UPDATE admission_reservations SET status = CASE " +
+          "WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE 'cancelled' END, " +
+          "protected_grant_token = NULL WHERE match_id = $1 AND status = 'reserved'",
+          [candidate.match_id],
+        );
         for (const server of lockedServers.rows) {
           if (server.status !== "allocated" || server.current_players !== 0) continue;
           await client.query(
@@ -591,6 +597,12 @@ export class PostgresMatchmakingMatchStore {
         await client.query(
           "UPDATE match_allocations SET status = 'expired' " +
           "WHERE match_id = $1 AND status = 'allocated'",
+          [input.matchId],
+        );
+        await client.query(
+          "UPDATE admission_reservations SET status = CASE " +
+          "WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE 'cancelled' END, " +
+          "protected_grant_token = NULL WHERE match_id = $1 AND status = 'reserved'",
           [input.matchId],
         );
         for (const server of lockedServers.rows) {
