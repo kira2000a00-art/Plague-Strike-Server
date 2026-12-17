@@ -160,3 +160,26 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     await pool.end();
   }
 });
+
+test("provider dead-letter retry destroys its connection when rollback fails", async () => {
+  const operationError = new Error("simulated provider operation query failure");
+  const rollbackError = new Error("simulated provider rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    async query(sql: string) {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw operationError;
+    },
+    release(error?: Error) { releasedWith = error; },
+  };
+  const store = new PostgresProviderOperationStore({
+    connect: async () => client,
+  } as unknown as Pool);
+
+  await assert.rejects(
+    store.retryDeadLetter(randomUUID(), "ci-operator"),
+    error => error === operationError,
+  );
+  assert.equal(releasedWith, rollbackError);
+});
