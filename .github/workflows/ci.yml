@@ -94,6 +94,16 @@ jobs:
             echo "provisioning worker systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+          if ! getent passwd psz-inventory >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-inventory
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike/current
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/inventory-worker
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/inventory-worker.env
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/inventory-worker/DATABASE_URL
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/inventory-worker/INVENTORY_SERVICE_SECRET
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-inventory-worker.service" /etc/systemd/system/psz-inventory-worker.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-inventory-worker.service
           sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
           if ! getent passwd psz-worker >/dev/null; then
             sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-worker
