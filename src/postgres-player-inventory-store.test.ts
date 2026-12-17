@@ -696,15 +696,21 @@ test(
           "UPDATE player_inventory_items SET state = 'locked', version = version + 1 WHERE item_instance_id = $1",
           [independentGrantB.itemInstanceId],
         );
-        for (const key of ["fixture:duplicate-transition-a", "fixture:duplicate-transition-b"]) {
-          await duplicateTransitionClient.query(
+        await duplicateTransitionClient.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'duplicate-transition', 'duplicate_transition', $3, 2, 'available', 'locked')",
+          [randomUUID(), independentGrantB.itemInstanceId, "fixture:duplicate-transition-a"],
+        );
+        await assert.rejects(
+          duplicateTransitionClient.query(
             "INSERT INTO player_inventory_events " +
             "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
             "VALUES ($1, $2, 'account-a', 'locked', 'system', 'duplicate-transition', 'duplicate_transition', $3, 2, 'available', 'locked')",
-            [randomUUID(), independentGrantB.itemInstanceId, key],
-          );
-        }
-        await assert.rejects(duplicateTransitionClient.query("COMMIT"), { code: "23514" });
+            [randomUUID(), independentGrantB.itemInstanceId, "fixture:duplicate-transition-b"],
+          ),
+          { code: "23505" },
+        );
       } finally {
         await duplicateTransitionClient.query("ROLLBACK").catch(() => undefined);
         duplicateTransitionClient.release();
@@ -714,6 +720,22 @@ test(
         [independentGrantB.itemInstanceId],
       );
       assert.deepEqual(duplicateTransitionState.rows[0], { state: "available", version: "1" });
+
+      // A future-dated orphan event cannot poison a later legitimate transition.
+      const orphanEventClient = await pool.connect();
+      try {
+        await orphanEventClient.query("BEGIN");
+        await orphanEventClient.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state, occurred_at) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'orphan-event-test', 'orphan_event', 'fixture:orphan-future-event', 2, 'available', 'locked', '2099-01-01T00:00:00Z')",
+          [randomUUID(), independentGrantB.itemInstanceId],
+        );
+        await assert.rejects(orphanEventClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await orphanEventClient.query("ROLLBACK").catch(() => undefined);
+        orphanEventClient.release();
+      }
 
       // Repeated lock/unlock cycles use a monotonically increasing event version.
       let transitionVersion = 1;
