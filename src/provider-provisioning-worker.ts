@@ -138,7 +138,7 @@ async function processOne(input: {
       const saved = await provisioning.recordRegistration({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
-        registrationRequestId: registration.command.registrationRequestId,
+        registrationRequestId: registration.registrationRequestId,
       });
       return saved ? "registration_queued" : "lease_lost";
     }
