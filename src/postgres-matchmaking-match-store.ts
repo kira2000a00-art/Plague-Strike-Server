@@ -444,6 +444,32 @@ export class PostgresMatchmakingMatchStore {
       // Treat BEGIN as potentially successful even if its acknowledgement is lost.
       transactionOpen = true;
       await client.query("BEGIN");
+      // Keep the same lock order as allocator/lifecycle operations: match
+      // advisory lock, assigned server rows in stable order, then match row.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + input.matchId],
+      );
+      const assignedServers = await client.query<{ server_instance_id: string }>(
+        "SELECT DISTINCT server_instance_id FROM match_allocations " +
+        "WHERE match_id = $1 AND status = 'allocated' ORDER BY server_instance_id",
+        [input.matchId],
+      );
+      const serverIds = assignedServers.rows.map(row => row.server_instance_id);
+      const lockedServers = serverIds.length > 0
+        ? await client.query<{
+          server_instance_id: string;
+          status: string;
+          current_players: number;
+          heartbeat_fresh: boolean;
+        }>(
+          "SELECT server_instance_id, status, current_players, " +
+          "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+          "FROM server_instances WHERE server_instance_id = ANY($1::uuid[]) " +
+          "ORDER BY server_instance_id FOR UPDATE",
+          [serverIds, this.serverHeartbeatMaxAgeSeconds],
+        )
+        : { rows: [] as Array<{ server_instance_id: string; status: string; current_players: number; heartbeat_fresh: boolean }> };
       const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
         "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
@@ -484,6 +510,28 @@ export class PostgresMatchmakingMatchStore {
           "WHERE match_id = $1 AND status = 'matched'",
           [input.matchId],
         );
+
+        // A terminal failure must release reservations committed by an earlier
+        // allocator attempt. Otherwise the server remains 'allocated' and can
+        // never be selected for another match after those reservations expire.
+        await client.query(
+          "UPDATE match_allocations SET status = 'expired' " +
+          "WHERE match_id = $1 AND status = 'allocated'",
+          [input.matchId],
+        );
+        for (const server of lockedServers.rows) {
+          if (server.status !== "allocated" || server.current_players !== 0) continue;
+          const reusable = server.heartbeat_fresh === true;
+          await client.query(
+            "UPDATE server_instances SET status = $2, updated_at = clock_timestamp() " +
+            "WHERE server_instance_id = $1::uuid AND status = 'allocated' AND current_players = 0 " +
+            "AND NOT EXISTS (SELECT 1 FROM match_allocations WHERE server_instance_id = $1::text " +
+            "AND status = 'allocated' AND expires_at > clock_timestamp()) " +
+            "AND NOT EXISTS (SELECT 1 FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
+            "AND match_id <> $3::uuid AND status IN ('allocated', 'in_progress'))",
+            [server.server_instance_id, reusable ? "ready" : "offline", input.matchId],
+          );
+        }
       }
 
       await client.query(
