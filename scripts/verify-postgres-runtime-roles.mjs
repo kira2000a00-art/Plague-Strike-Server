@@ -69,7 +69,7 @@ const roles = [
       steam_auth_rate_limit_buckets: ["SELECT", "INSERT", "UPDATE"],
       mobile_auth_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
-      server_instances: ["SELECT", "INSERT", "UPDATE"],
+      server_instances: [],
       match_allocations: [],
       admission_reservations: [],
       consumed_admission_grants: ["INSERT"],
@@ -376,6 +376,43 @@ async function main() {
           : (role.allow.service_request_nonces ?? []).includes("INSERT");
         if (insert.rows[0].allowed !== expectedInsert) {
           fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
+        }
+      }
+
+      const serverInstanceColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "current_players", "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash",
+        "created_at", "updated_at", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const serverInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "current_players", "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash",
+        "created_at", "updated_at", "process_generation", "admission_credential_hash", "registration_request_id",
+      ];
+      const serverInstanceInsertColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const serverInstanceUpdateColumns = [
+        "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash", "updated_at",
+        "current_players", "process_generation", "admission_credential_hash", "admission_credential_issued_at",
+      ];
+      for (const column of serverInstanceColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_instances', $1, $2) AS allowed",
+            [column, privilege],
+          );
+          const expected = (role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && serverInstanceSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && serverInstanceInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && serverInstanceUpdateColumns.includes(column))
+          )) || (role.allow.server_instances ?? []).includes(privilege);
+          if (result.rows[0].allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
+          }
         }
       }
 
