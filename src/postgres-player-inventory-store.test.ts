@@ -422,6 +422,38 @@ test(
       assert.deepEqual(await store.revoke(revokeCommand), { status: "replayed", itemInstanceId: itemId });
       assert.deepEqual(await store.revoke({ ...revokeCommand, reasonCode: "different_reason" }), { status: "conflict" });
 
+      // UUID text is case-insensitive; normalize before persisting the idempotency payload.
+      const uppercaseUuidGrant = await store.grant({
+        ...grantCommand,
+        idempotencyKey: "reward:uppercase-uuid-revoke:account-a",
+      });
+      assert.equal(uppercaseUuidGrant.status, "granted");
+      if (uppercaseUuidGrant.status !== "granted") throw new Error("Expected uppercase UUID fixture grant.");
+      const uppercaseUuid = uppercaseUuidGrant.itemInstanceId.toUpperCase();
+      const uppercaseUuidRevoke = await store.revoke({
+        idempotencyKey: "admin:uppercase-uuid-revoke:" + uppercaseUuid,
+        itemInstanceId: uppercaseUuid,
+        accountId: "account-a",
+        actorKind: "admin",
+        actorId: "uppercase-uuid-test",
+        reasonCode: "uuid_case_test",
+      });
+      assert.deepEqual(uppercaseUuidRevoke, {
+        status: "revoked",
+        itemInstanceId: uppercaseUuidGrant.itemInstanceId,
+      });
+      assert.deepEqual(await store.revoke({
+        idempotencyKey: "admin:uppercase-uuid-revoke:" + uppercaseUuid,
+        itemInstanceId: uppercaseUuid,
+        accountId: "account-a",
+        actorKind: "admin",
+        actorId: "uppercase-uuid-test",
+        reasonCode: "uuid_case_test",
+      }), {
+        status: "replayed",
+        itemInstanceId: uppercaseUuidGrant.itemInstanceId,
+      });
+
       // Revoke must recover when PostgreSQL commits but the client loses the acknowledgement.
       const ambiguousRevokeGrant = await store.grant({
         ...grantCommand,
