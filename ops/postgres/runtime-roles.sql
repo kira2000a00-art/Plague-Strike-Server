@@ -279,7 +279,7 @@ GRANT INSERT (
   event_id, item_instance_id, account_id, event_type, actor_kind, actor_id,
   reason_code, idempotency_key, to_state, item_version
 ) ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
-GRANT SELECT (operation_id, idempotency_key, request_payload, result_item_instance_id)
+GRANT SELECT (idempotency_key, request_payload, result_item_instance_id)
   ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 GRANT INSERT (
   operation_id, idempotency_key, operation_type, request_payload,
