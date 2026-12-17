@@ -91,6 +91,15 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
+      const steamInventoryIdentityMigration = await readFile(
+        new URL("../migrations/063_require_steam_identity_for_provider_inventory.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(
+        steamInventoryIdentityMigration
+          .replaceAll("public.", quotedSchema + ".")
+          .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
+      );
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
@@ -112,16 +121,16 @@ test(
         [randomUUID(), pszItemId],
       );
 
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('steam', '76561198000000001', 'account-a'), ('steam', '76561198000000002', 'account-b')",
+      );
       const steamItemId = randomUUID();
       await pool.query(
         "INSERT INTO player_inventory_items " +
         "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
         "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-100', 'steam-def-20', 'steam-sync:100')",
         [steamItemId],
-      );
-      await pool.query(
-        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
-        "VALUES ('steam', '76561198000000001', 'account-a'), ('steam', '76561198000000002', 'account-b')",
       );
       await assert.rejects(
         pool.query(
@@ -133,6 +142,15 @@ test(
         "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000002'",
       );
       assert.equal(emptyAccountIdentityDelete.rowCount, 1);
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ($1, 'account-b', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-unlinked', 'steam-def-20', 'steam-sync:unlinked')",
+          [randomUUID()],
+        ),
+        { code: "23514" },
+      );
 
       const steamGuard = await pool.query(
         "SELECT " + quotedSchema + ".psz_account_has_steam_inventory($1) AS has_inventory",
