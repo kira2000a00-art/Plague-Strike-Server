@@ -266,6 +266,18 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(drainHealthRecovered, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
     }, "a recovered process must remain drained until the orchestrator explicitly changes lifecycle state");
+    await pool.query(
+      "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' " +
+      "WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 0,
+      "the stale sweep must not erase an explicit drain request");
+    const staleDrain = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.equal(staleDrain.rows[0]?.status, "draining");
 
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
