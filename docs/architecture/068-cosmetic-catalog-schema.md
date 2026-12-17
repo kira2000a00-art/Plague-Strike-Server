@@ -21,6 +21,8 @@ The initial categories are:
 
 Future cosmetic families can be introduced by adding a reviewed row to `cosmetic_categories`; the `cosmetic_definitions` schema does not need a new CHECK constraint or table alteration for each category. Category creation remains migration-controlled, not client-controlled.
 
+A category with `is_active = false` is unavailable for new grants, even if an individual definition remains active. Deactivating a category does not delete definitions or existing owned instances; it blocks new issuance for every definition in that category. The inventory grant lock takes a shared lock on both the active definition and its category so category deactivation cannot race a grant.
+
 This is a catalog of cosmetic definitions, not a complete implementation of every feature seen in CS2 or PUBG. Player ranks, competitive rating, account progression, seasons, achievements, battle passes, and statistics are separate domain systems and are not represented as cosmetic categories here. Containers/cases and keys are inventory/economy objects, not cosmetic definitions.
 
 The catalog deliberately has no damage, recoil, accuracy, penetration, movement, health, armor, or other gameplay-stat columns. A cosmetic category or definition cannot grant gameplay modifiers through this schema.
