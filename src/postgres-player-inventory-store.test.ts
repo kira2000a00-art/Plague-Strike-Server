@@ -7,6 +7,51 @@ import { PostgresPlayerInventoryStore } from "./postgres-player-inventory-store.
 
 const databaseUrl = process.env.DATABASE_URL;
 
+for (const operation of ["grant", "revoke"] as const) {
+  test("inventory " + operation + " destroys a connection when rollback fails", async () => {
+    const originalError = new Error("simulated inventory query failure");
+    const rollbackError = new Error("simulated rollback failure");
+    let releasedWith: Error | undefined;
+    const client = {
+      async query(sql: string) {
+        if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+        if (sql.includes("INSERT INTO player_inventory_operations")) throw originalError;
+        if (sql === "ROLLBACK") throw rollbackError;
+        throw new Error("Unexpected SQL in rollback-failure test: " + sql);
+      },
+      release(error?: Error) {
+        releasedWith = error;
+      },
+    };
+    const pool = { async connect() { return client; } } as unknown as Pool;
+    const store = new PostgresPlayerInventoryStore(pool);
+    const command = operation === "grant"
+      ? {
+          idempotencyKey: "test:rollback:grant",
+          accountId: "account-a",
+          cosmeticId: "outfit_alpha",
+          origin: "reward" as const,
+          actorKind: "system" as const,
+          actorId: "rollback-test",
+          reasonCode: "rollback_test",
+        }
+      : {
+          idempotencyKey: "test:rollback:revoke",
+          itemInstanceId: "123e4567-e89b-42d3-a456-426614174000",
+          accountId: "account-a",
+          actorKind: "admin" as const,
+          actorId: "rollback-test",
+          reasonCode: "rollback_test",
+        };
+
+    await assert.rejects(
+      operation === "grant" ? store.grant(command) : store.revoke(command),
+      error => error === originalError,
+    );
+    assert.equal(releasedWith, rollbackError);
+  });
+}
+
 test(
   "trusted inventory store grants and revokes atomically with exact-payload idempotency",
   { skip: !databaseUrl },
