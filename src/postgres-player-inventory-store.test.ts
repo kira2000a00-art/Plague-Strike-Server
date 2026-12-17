@@ -183,7 +183,7 @@ test(
       );
       assert.equal(recoveredCommitRows.rows[0]?.count, 1);
 
-      // A failure before COMMIT must roll back the operation, item, and event together.
+      // A database failure before COMMIT must roll back the operation, item, and event together.
       let failBeforeCommit = true;
       const preCommitFailurePool = {
         async connect() {
@@ -195,7 +195,7 @@ test(
                   const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
                   if (failBeforeCommit && sql?.includes("INSERT INTO player_inventory_events")) {
                     failBeforeCommit = false;
-                    throw new Error("Simulated database connection loss before COMMIT.");
+                    throw new Error("Simulated database failure before COMMIT.");
                   }
                   return target.query(...args);
                 };
@@ -211,7 +211,7 @@ test(
         ...grantCommand,
         idempotencyKey: "reward:pre-commit-failure:account-a",
       };
-      await assert.rejects(preCommitFailureStore.grant(preCommitCommand), /Simulated database connection loss/);
+      await assert.rejects(preCommitFailureStore.grant(preCommitCommand), /Simulated database failure/);
       const rolledBackRetry = await store.grant(preCommitCommand);
       assert.equal(rolledBackRetry.status, "granted");
       const preCommitRows = await pool.query(
