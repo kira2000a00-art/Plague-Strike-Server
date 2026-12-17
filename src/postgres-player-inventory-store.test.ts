@@ -28,6 +28,7 @@ test(
         "046_cosmetic_definitions.sql",
         "047_player_inventory_ownership.sql",
         "048_player_inventory_operations.sql",
+        "049_player_inventory_append_only_ledgers.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8"));
       }
@@ -35,6 +36,11 @@ test(
         new URL("../migrations/048_player_inventory_operations.sql", import.meta.url),
         "utf8",
       ));
+      const appendOnlyMigration = await readFile(
+        new URL("../migrations/049_player_inventory_append_only_ledgers.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(appendOnlyMigration);
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
@@ -154,6 +160,32 @@ test(
         "SELECT COUNT(*)::int AS count FROM player_inventory_operations WHERE idempotency_key = 'admin:missing-item'",
       );
       assert.equal(noPartialOperation.rows[0]?.count, 0);
+
+      // Both ledgers are immutable even when a privileged SQL session bypasses runtime grants.
+      await assert.rejects(
+        pool.query("UPDATE player_inventory_events SET reason_code = 'tampered' WHERE item_instance_id = $1", [itemId]),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query("DELETE FROM player_inventory_events WHERE item_instance_id = $1", [itemId]),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query("TRUNCATE player_inventory_events"),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query("UPDATE player_inventory_operations SET reason_code = 'tampered' WHERE idempotency_key = $1", [grantKey]),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query("DELETE FROM player_inventory_operations WHERE idempotency_key = $1", [grantKey]),
+        { code: "55000" },
+      );
+      await assert.rejects(
+        pool.query("TRUNCATE player_inventory_operations"),
+        { code: "55000" },
+      );
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
