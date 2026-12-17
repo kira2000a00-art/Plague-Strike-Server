@@ -204,10 +204,13 @@ export class PostgresSessionStore implements SessionStore {
   }
 
   async revoke(input: { id: string; tokenHash: string; now: Date }): Promise<boolean> {
+    // Revoke by session identity and token history, not only the current digest.
+    // A concurrent rotation may replace the presented token after authentication
+    // but before this UPDATE; logout must still revoke that same session.
     const result = await this.pool.query(
-      "UPDATE account_sessions SET revoked_at = $3 WHERE id = $1 AND token_hash = $2 AND revoked_at IS NULL " +
-      "AND EXISTS (SELECT 1 FROM account_session_tokens t WHERE t.session_id = $1 " +
-      "AND t.token_hash = $2 AND t.consumed_at IS NULL)",
+      "UPDATE account_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE id = $1 " +
+      "AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM account_session_tokens t " +
+      "WHERE t.session_id = $1 AND t.token_hash = $2)",
       [input.id, input.tokenHash, input.now],
     );
     return (result.rowCount ?? 0) === 1;
