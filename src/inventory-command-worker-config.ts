@@ -8,6 +8,7 @@ export interface InventoryCommandWorkerEnvironment {
   statementTimeoutMs: number;
   lockTimeoutMs: number;
   idleInTransactionTimeoutMs: number;
+  transactionTimeoutMs: number;
   host: "127.0.0.1" | "::1";
   port: number;
   serviceKeyId: string;
@@ -76,8 +77,12 @@ export function parseInventoryCommandWorkerEnvironment(
   const idleInTransactionTimeoutMs = integer(
     env, "PG_IDLE_IN_TRANSACTION_TIMEOUT_MS", 10_000, 1_000, 60_000,
   );
+  const transactionTimeoutMs = integer(env, "PG_TRANSACTION_TIMEOUT_MS", 20_000, 5_000, 60_000);
   if (lockTimeoutMs >= statementTimeoutMs) {
     throw new Error("PG_LOCK_TIMEOUT_MS must be lower than PG_STATEMENT_TIMEOUT_MS.");
+  }
+  if (transactionTimeoutMs <= Math.max(statementTimeoutMs, idleInTransactionTimeoutMs)) {
+    throw new Error("PG_TRANSACTION_TIMEOUT_MS must be greater than statement and idle-in-transaction timeouts.");
   }
 
   return {
@@ -88,6 +93,7 @@ export function parseInventoryCommandWorkerEnvironment(
     statementTimeoutMs,
     lockTimeoutMs,
     idleInTransactionTimeoutMs,
+    transactionTimeoutMs,
     host,
     port: integer(env, "INVENTORY_WORKER_PORT", 8091, 1024, 65535),
     serviceKeyId,
