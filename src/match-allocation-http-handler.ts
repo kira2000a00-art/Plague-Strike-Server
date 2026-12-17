@@ -59,7 +59,7 @@ function parseCommand(value: unknown): AllocateMatchCommand | null {
       typeof record.region !== "string" || !REGIONS.has(record.region) ||
       typeof record.buildId !== "string" || !/^[A-Za-z0-9._+-]{1,128}$/.test(record.buildId) ||
       !Number.isSafeInteger(record.expiresAtSeconds) ||
-      !Array.isArray(record.accountIds) || record.accountIds.length < 1 || record.accountIds.length > 256 ||
+      !Array.isArray(record.accountIds) || record.accountIds.length !== 10 ||
       !Array.isArray(record.allocationRequestIds) ||
       record.allocationRequestIds.length !== record.accountIds.length) return null;
   const validIds = (values: unknown[]) => values.every(item =>
