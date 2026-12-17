@@ -31,9 +31,19 @@ test(
         new URL("../migrations/047_player_inventory_ownership.sql", import.meta.url),
         "utf8",
       );
+      const operationsMigration = await readFile(
+        new URL("../migrations/048_player_inventory_operations.sql", import.meta.url),
+        "utf8",
+      );
+      const appendOnlyMigration = await readFile(
+        new URL("../migrations/049_player_inventory_append_only_ledgers.sql", import.meta.url),
+        "utf8",
+      );
       await pool.query(catalogMigration);
       await pool.query(inventoryMigration);
       await pool.query(inventoryMigration);
+      await pool.query(operationsMigration);
+      await pool.query(appendOnlyMigration);
       const steamUnlinkGuardMigration = await readFile(
         new URL("../migrations/057_steam_inventory_unlink_guard.sql", import.meta.url),
         "utf8",
