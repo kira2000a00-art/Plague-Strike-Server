@@ -18,7 +18,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       for (const name of [
         "001_admission_store.sql", "002_reservation_allocation_request.sql", "004_match_allocations.sql",
         "013_session_rate_limits.sql",
-        "014_dedicated_server_registry.sql", "022_server_process_credentials.sql",
+        "014_dedicated_server_registry.sql", "015_idempotent_reservation_issuance.sql",
+        "022_server_process_credentials.sql",
         "023_bind_admission_to_server_process_generation.sql", "028_matchmaking_tickets.sql",
         "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
         "042_idempotent_match_claim_requests.sql", "043_bounded_match_claim_request_retention.sql",
