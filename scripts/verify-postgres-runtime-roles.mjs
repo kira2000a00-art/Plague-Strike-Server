@@ -121,6 +121,7 @@ const roles = [
     group: "psz_runtime_server_registration_worker",
     allow: {
       server_registration_outbox: [],
+      server_instances: [],
       provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
@@ -411,6 +412,16 @@ async function main() {
         "server_instance_id", "status", "last_heartbeat_at", "created_at", "process_generation",
       ];
       const maintenanceServerInstanceUpdateColumns = ["status", "updated_at"];
+      const registrationServerInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "admission_credential_hash", "process_generation", "status", "registration_request_id",
+      ];
+      const registrationServerInstanceInsertColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const registrationServerInstanceUpdateColumns = ["updated_at"];
       for (const column of serverInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
           const result = await pool.query(
@@ -429,6 +440,10 @@ async function main() {
             )) || (role.login === "psz_ci_maintenance" && (
               (privilege === "SELECT" && maintenanceServerInstanceSelectColumns.includes(column)) ||
               (privilege === "UPDATE" && maintenanceServerInstanceUpdateColumns.includes(column))
+            )) || (role.login === "psz_ci_registration" && (
+              (privilege === "SELECT" && registrationServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "INSERT" && registrationServerInstanceInsertColumns.includes(column)) ||
+              (privilege === "UPDATE" && registrationServerInstanceUpdateColumns.includes(column))
             )) || (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
