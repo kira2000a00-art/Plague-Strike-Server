@@ -445,6 +445,13 @@ async function main() {
         fail(role.login + " has unexpected EXECUTE privilege on the inventory catalog lock function.");
       }
 
+      const steamInventoryGuardPrivilege = await pool.query(
+        "SELECT has_function_privilege(current_user, 'public.psz_account_has_steam_inventory(text)', 'EXECUTE') AS allowed",
+      );
+      if (steamInventoryGuardPrivilege.rows[0].allowed !== (role.login === "psz_ci_api")) {
+        fail(role.login + " has unexpected EXECUTE privilege on the Steam inventory unlink guard.");
+      }
+
       const sequences = await pool.query(
         "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' ORDER BY sequencename",
       );
