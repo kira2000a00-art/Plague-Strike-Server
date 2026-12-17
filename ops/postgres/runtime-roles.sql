@@ -75,7 +75,8 @@ GRANT USAGE ON SCHEMA public TO
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
-  psz_runtime_maintenance;
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
 
 -- Reset direct table/sequence grants to these group roles before applying the
@@ -110,24 +111,24 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON TABLES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON SEQUENCES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 -- Function EXECUTE is granted to PUBLIC by PostgreSQL's global default.
 -- A schema-scoped REVOKE cannot subtract that global default, so revoke globally.
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON FUNCTIONS FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 
 -- Inventory worker: trusted internal PSZ issuance/revocation only. No API/client role inherits this group.
 GRANT SELECT ON TABLE public.cosmetic_definitions TO psz_runtime_inventory_worker;
