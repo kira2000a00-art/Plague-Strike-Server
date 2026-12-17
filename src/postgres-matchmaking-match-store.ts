@@ -236,7 +236,9 @@ export class PostgresMatchmakingMatchStore {
       const expiredCandidates = await client.query<{ match_id: string }>(
         "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
         "AND allocation_expires_at <= clock_timestamp() " +
-        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) ORDER BY match_id",
+        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
+        "ORDER BY allocation_expires_at, match_id LIMIT $1",
+        [input.limit],
       );
       for (const candidate of expiredCandidates.rows) {
         // Expiry cleanup uses the same match -> server -> match-row lock order
