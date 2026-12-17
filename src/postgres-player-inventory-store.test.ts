@@ -401,8 +401,8 @@ test(
       );
       await pool.query(
         "INSERT INTO player_inventory_events " +
-        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
-        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture', 'fixture_grant', 'event-key-collision', 'available')",
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture', 'fixture_grant', 'event-key-collision', 1, 'available')",
         [randomUUID(), collisionItemId],
       );
       await pool.query("COMMIT");
@@ -434,8 +434,8 @@ test(
       );
       await pool.query(
         "INSERT INTO player_inventory_events " +
-        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
-        "VALUES ($1, $2, 'account-a', 'granted', 'provider', 'steam-reconciler', 'provider_import', 'steam:revoke-test', 'available')",
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'provider', 'steam-reconciler', 'provider_import', 'steam:revoke-test', 1, 'available')",
         [randomUUID(), steamItemId],
       );
       await pool.query("COMMIT");
@@ -633,8 +633,8 @@ test(
         );
         await malformedPayloadClient.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'payload-test', 'payload_test', 'fixture:malformed-payload', 'available')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'payload-test', 'payload_test', 'fixture:malformed-payload', 1, 'available')",
           [randomUUID(), malformedPayloadItemId],
         );
         await assert.rejects(malformedPayloadClient.query("COMMIT"), { code: "23514" });
@@ -678,8 +678,8 @@ test(
         );
         await versionGuardClient.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'version-guard', 'version_guard', 'fixture:version-guard', 'available', 'locked')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'version-guard', 'version_guard', 'fixture:version-guard', 2, 'available', 'locked')",
           [randomUUID(), independentGrantB.itemInstanceId],
         );
         await assert.rejects(versionGuardClient.query("COMMIT"), { code: "23514" });
@@ -699,8 +699,8 @@ test(
         for (const key of ["fixture:duplicate-transition-a", "fixture:duplicate-transition-b"]) {
           await duplicateTransitionClient.query(
             "INSERT INTO player_inventory_events " +
-            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
-            "VALUES ($1, $2, 'account-a', 'locked', 'system', 'duplicate-transition', 'duplicate_transition', $3, 'available', 'locked')",
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
+            "VALUES ($1, $2, 'account-a', 'locked', 'system', 'duplicate-transition', 'duplicate_transition', $3, 2, 'available', 'locked')",
             [randomUUID(), independentGrantB.itemInstanceId, key],
           );
         }
@@ -715,8 +715,8 @@ test(
       );
       assert.deepEqual(duplicateTransitionState.rows[0], { state: "available", version: "1" });
 
-      // Repeated lock/unlock cycles must remain valid; old identical events
-      // must not be counted as duplicates for a later transition.
+      // Repeated lock/unlock cycles use a monotonically increasing event version.
+      let transitionVersion = 1;
       for (const transition of [
         { from: "available", to: "locked", event: "locked" },
         { from: "locked", to: "available", event: "unlocked" },
@@ -732,13 +732,14 @@ test(
           );
           await transitionClient.query(
             "INSERT INTO player_inventory_events " +
-            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
-            "VALUES ($1, $2, 'account-a', $3, 'system', 'cycle-test', 'cycle_test', $4, $5, $6)",
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
+            "VALUES ($1, $2, 'account-a', $3, 'system', 'cycle-test', 'cycle_test', $4, $7, $5, $6)",
             [randomUUID(), independentGrantB.itemInstanceId, transition.event,
               "fixture:transition-cycle:" + transition.event + ":" + transition.to + ":" + randomUUID(),
-              transition.from, transition.to],
+              transition.from, transition.to, transitionVersion + 1],
           );
           await transitionClient.query("COMMIT");
+          transitionVersion += 1;
         } catch (error) {
           await transitionClient.query("ROLLBACK").catch(() => undefined);
           throw error;
@@ -772,8 +773,8 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'locked', 'admin', 'invalid_transition', 'fixture:invalid-transition', 'available', 'revoked')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, item_version, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'admin', 'invalid_transition', 'fixture:invalid-transition', 2, 'available', 'revoked')",
           [randomUUID(), itemId],
         ),
         { code: "23514" },
@@ -781,8 +782,8 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'duplicate_grant', 'fixture:duplicate-grant', 'available')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, item_version, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'duplicate_grant', 'fixture:duplicate-grant', 1, 'available')",
           [randomUUID(), itemId],
         ),
         { code: "23505" },
@@ -790,8 +791,8 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
-          "VALUES ($1, $2, 'account-b', 'granted', 'system', 'wrong_owner', 'fixture:wrong-owner', 'available')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, item_version, to_state) " +
+          "VALUES ($1, $2, 'account-b', 'granted', 'system', 'wrong_owner', 'fixture:wrong-owner', 1, 'available')",
           [randomUUID(), itemId],
         ),
         { code: "23503" },
