@@ -135,6 +135,7 @@ GRANT SELECT ON TABLE public.cosmetic_definitions TO psz_runtime_inventory_worke
 GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
+GRANT EXECUTE ON FUNCTION public.psz_account_has_steam_inventory(TEXT) TO psz_runtime_api;
 GRANT SELECT, INSERT ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 GRANT UPDATE (state, version, updated_at) ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 GRANT SELECT, INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
