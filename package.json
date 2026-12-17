@@ -20,7 +20,8 @@
     "worker:provider-provisioning": "node dist/provider-provisioning-worker-main.js",
     "verify:deployment": "node scripts/verify-provider-worker-deployment.mjs",
     "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh",
-    "verify:postgres-roles": "node scripts/verify-postgres-runtime-roles.mjs"
+    "verify:postgres-roles": "node scripts/verify-postgres-runtime-roles.mjs",
+    "worker:inventory": "node dist/inventory-command-worker-main.js"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
