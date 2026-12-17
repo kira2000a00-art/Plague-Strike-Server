@@ -63,3 +63,38 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
     await admin.end();
   }
 });
+
+for (const operation of ["create", "findActiveByTokenHash", "rotate"] as const) {
+  test("session " + operation + " destroys a connection when rollback fails", async () => {
+    const operationError = new Error("simulated session query failure");
+    const rollbackError = new Error("simulated session rollback failure");
+    let releasedWith: Error | undefined;
+    const client = {
+      async query(sql: string) {
+        if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+        if (sql === "ROLLBACK") throw rollbackError;
+        throw operationError;
+      },
+      release(error?: Error) { releasedWith = error; },
+    };
+    const store = new PostgresSessionStore({
+      connect: async () => client,
+    } as unknown as Pool);
+
+    const result = operation === "create"
+      ? store.create({
+          id: randomUUID(), accountId: "account-a", tokenHash: "a".repeat(64),
+          createdAt: new Date(), expiresAt: new Date(Date.now() + 60_000),
+          absoluteExpiresAt: new Date(Date.now() + 300_000),
+        })
+      : operation === "findActiveByTokenHash"
+        ? store.findActiveByTokenHash("a".repeat(64), new Date())
+        : store.rotate({
+            id: randomUUID(), oldTokenHash: "a".repeat(64), newTokenHash: "b".repeat(64),
+            now: new Date(), expiresAt: new Date(Date.now() + 60_000),
+          });
+
+    await assert.rejects(result, error => error === operationError);
+    assert.equal(releasedWith, rollbackError);
+  });
+}
