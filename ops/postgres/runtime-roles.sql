@@ -472,13 +472,21 @@ GRANT INSERT ON TABLE public.provider_provisioning_admin_audit TO psz_runtime_ap
 GRANT SELECT ON TABLE public.server_process_bootstrap_operations TO psz_runtime_api;
 
 -- Matchmaking worker: ticket queue, match formation, allocation and provisioning intent.
+-- Matchmaking server selection, capacity planning, allocation and recovery use
+-- this explicit server-instance read/write surface.
+REVOKE ALL ON TABLE public.server_instances FROM psz_runtime_matchmaking_worker;
+GRANT SELECT (
+  server_instance_id, provider_server_id, region, build_id, max_players,
+  current_players, status, last_heartbeat_at, process_generation
+) ON TABLE public.server_instances TO psz_runtime_matchmaking_worker;
+GRANT UPDATE (status, updated_at)
+  ON TABLE public.server_instances TO psz_runtime_matchmaking_worker;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.matchmaking_match_players TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT, DELETE ON TABLE public.matchmaking_match_claim_requests TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.matchmaking_match_allocation_failures TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_matchmaking_worker;
-GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_matchmaking_worker;
 GRANT SELECT, INSERT ON TABLE public.provider_provisioning_operations TO psz_runtime_matchmaking_worker;
 
 -- Provider termination worker.
