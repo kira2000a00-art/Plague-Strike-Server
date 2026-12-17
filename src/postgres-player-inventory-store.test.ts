@@ -31,6 +31,10 @@ test(
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8"));
       }
+      await pool.query(await readFile(
+        new URL("../migrations/048_player_inventory_operations.sql", import.meta.url),
+        "utf8",
+      ));
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
