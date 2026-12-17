@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS player_inventory_operations (
   operation_type TEXT NOT NULL CHECK (operation_type IN ('grant', 'revoke')),
   request_payload JSONB NOT NULL CHECK (
     jsonb_typeof(request_payload) = 'object'
-    AND request_payload->>'operationType' = operation_type
+    AND COALESCE(request_payload->>'operationType' = operation_type, FALSE)
   ),
   result_item_instance_id UUID NOT NULL
     REFERENCES player_inventory_items (item_instance_id)
