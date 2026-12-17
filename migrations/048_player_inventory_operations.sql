@@ -6,13 +6,16 @@ CREATE TABLE IF NOT EXISTS player_inventory_operations (
     length(btrim(idempotency_key)) BETWEEN 1 AND 200
   ),
   operation_type TEXT NOT NULL CHECK (operation_type IN ('grant', 'revoke')),
-  request_payload JSONB NOT NULL CHECK (jsonb_typeof(request_payload) = 'object'),
+  request_payload JSONB NOT NULL CHECK (
+    jsonb_typeof(request_payload) = 'object'
+    AND request_payload->>'operationType' = operation_type
+  ),
   result_item_instance_id UUID NOT NULL
     REFERENCES player_inventory_items (item_instance_id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
     DEFERRABLE INITIALLY DEFERRED,
   actor_kind TEXT NOT NULL CHECK (actor_kind IN ('system', 'admin', 'provider')),
-  actor_id TEXT,
+  actor_id TEXT CHECK (actor_id IS NULL OR length(actor_id) BETWEEN 1 AND 128),
   reason_code TEXT NOT NULL CHECK (reason_code ~ '^[a-z][a-z0-9_]{0,63}$'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
