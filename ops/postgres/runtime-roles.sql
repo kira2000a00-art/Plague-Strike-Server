@@ -403,7 +403,8 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_ru
 
 -- Provider provisioning worker creates and advances registration-outbox work.
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
+GRANT SELECT (registration_request_id, provider_server_id, region, build_id, game_port, max_players, status),
+  INSERT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
 
 -- Server registration worker reconciles registrations and reports its liveness.
 GRANT SELECT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
