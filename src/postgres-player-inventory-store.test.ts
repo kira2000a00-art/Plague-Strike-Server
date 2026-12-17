@@ -348,8 +348,8 @@ test(
       );
       await pool.query(
         "INSERT INTO player_inventory_events " +
-        "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
-        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture_grant', 'event-key-collision', 'available')",
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture', 'fixture_grant', 'event-key-collision', 'available')",
         [randomUUID(), collisionItemId],
       );
       await pool.query("COMMIT");
