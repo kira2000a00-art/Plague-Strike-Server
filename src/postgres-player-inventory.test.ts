@@ -15,7 +15,7 @@ test(
     const pool = new Pool({
       connectionString: databaseUrl,
       max: 2,
-      options: " -c search_path=" + schema,
+      options: "-c search_path=" + schema,
     });
 
     try {
