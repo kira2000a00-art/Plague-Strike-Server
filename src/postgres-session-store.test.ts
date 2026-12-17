@@ -210,7 +210,7 @@ for (const committed of [true, false]) {
     const client = {
       async query(sql: string) {
         if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-        if (sql.startsWith("SELECT s.id FROM account_sessions")) return { rows: [{ id: "session-a" }], rowCount: 1 };
+        if (sql.startsWith("SELECT id FROM account_sessions")) return { rows: [{ id: "session-a" }], rowCount: 1 };
         if (sql.startsWith("UPDATE account_session_tokens")) return { rows: [], rowCount: 1 };
         if (sql.startsWith("INSERT INTO account_session_tokens")) return { rows: [], rowCount: 1 };
         if (sql.startsWith("UPDATE account_sessions SET token_hash")) return { rows: [], rowCount: 1 };
