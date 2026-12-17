@@ -165,7 +165,7 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, item_version, from_state, to_state) " +
           "VALUES ($1, $2, 'account-b', 'locked', 'system', 'wrong_owner', 'event:wrong-owner', 2, 'available', 'locked')",
           [randomUUID(), wrongOwnerItemId],
         ),
@@ -174,7 +174,7 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, item_version, to_state) " +
           "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:duplicate', 1, 'available')",
           [randomUUID(), pszItemId],
         ),
@@ -184,7 +184,7 @@ test(
         pool.query(
           "INSERT INTO player_inventory_events " +
           "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:01', 'available')",
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'mission_reward', 'event:grant:01', 1, 'available')",
           [randomUUID(), pszItemId],
         ),
         { code: "23505" },
