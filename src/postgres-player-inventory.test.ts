@@ -91,6 +91,19 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
+      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b'), ('account-c'), ('account-d')");
+      await pool.query(
+        "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
+        "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha')",
+      );
+      const legacySteamItemId = randomUUID();
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-legacy', 'steam-def-20', 'steam-sync:legacy')",
+        [legacySteamItemId],
+      );
+
       const steamInventoryIdentityMigration = await readFile(
         new URL("../migrations/063_require_steam_identity_for_provider_inventory.sql", import.meta.url),
         "utf8",
@@ -109,12 +122,19 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path TO pg_catalog, public", "SET search_path TO pg_catalog, " + quotedSchema),
       );
-
-      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b'), ('account-c'), ('account-d')");
-      await pool.query(
-        "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
-        "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha')",
+      const validateSteamInventoryIdentityMigration = await readFile(
+        new URL("../migrations/065_validate_steam_inventory_identity_links.sql", import.meta.url),
+        "utf8",
       );
+      const validateSteamInventoryIdentitySql = validateSteamInventoryIdentityMigration.replaceAll(
+        "public.", quotedSchema + ".",
+      );
+      await assert.rejects(
+        pool.query(validateSteamInventoryIdentitySql),
+        /Cannot continue: Steam-authoritative inventory exists without a linked Steam identity/,
+      );
+      await pool.query("DELETE FROM player_inventory_items WHERE item_instance_id = $1", [legacySteamItemId]);
+      await pool.query(validateSteamInventoryIdentitySql);
 
       const pszItemId = randomUUID();
       await pool.query(
