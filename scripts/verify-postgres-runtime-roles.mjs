@@ -154,7 +154,7 @@ const roles = [
       account_identity_unlink_challenges: ["SELECT", "DELETE"],
       mobile_auth_challenges: ["SELECT", "DELETE"],
       account_sessions: ["SELECT", "DELETE"],
-      server_instances: ["SELECT", "UPDATE"],
+      server_instances: [],
       matchmaking_matches: ["SELECT", "UPDATE"],
       matchmaking_match_players: ["SELECT"],
       matchmaking_tickets: ["SELECT", "UPDATE"],
@@ -407,6 +407,10 @@ async function main() {
         "current_players", "status", "last_heartbeat_at", "process_generation",
       ];
       const matchmakingServerInstanceUpdateColumns = ["status", "updated_at"];
+      const maintenanceServerInstanceSelectColumns = [
+        "server_instance_id", "status", "last_heartbeat_at", "created_at", "process_generation",
+      ];
+      const maintenanceServerInstanceUpdateColumns = ["status", "updated_at"];
       for (const column of serverInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
           const result = await pool.query(
@@ -422,6 +426,9 @@ async function main() {
             (role.login === "psz_ci_matchmaking" && (
               (privilege === "SELECT" && matchmakingServerInstanceSelectColumns.includes(column)) ||
               (privilege === "UPDATE" && matchmakingServerInstanceUpdateColumns.includes(column))
+            )) || (role.login === "psz_ci_maintenance" && (
+              (privilege === "SELECT" && maintenanceServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && maintenanceServerInstanceUpdateColumns.includes(column))
             )) || (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
