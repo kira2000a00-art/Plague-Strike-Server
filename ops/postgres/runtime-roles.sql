@@ -470,7 +470,9 @@ REVOKE ALL ON TABLE public.provider_worker_instances FROM psz_runtime_api;
 REVOKE ALL (
   worker_id, started_at, last_seen_at, stopped_at, health_status, last_error_code
 ) ON TABLE public.provider_worker_instances FROM PUBLIC,
-  psz_runtime_api, psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
+  psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 GRANT SELECT (last_seen_at, stopped_at)
   ON TABLE public.provider_worker_instances TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_api;
