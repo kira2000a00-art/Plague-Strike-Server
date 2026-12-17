@@ -332,6 +332,16 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         retryDelaySeconds: 5,
         errorCode: "allocation_conflict",
       };
+      const cleanupServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances " +
+        "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
+        "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1::uuid, $2, 'europe', 'psz-0.1.0', 7780, 10, 'allocated', 1, " +
+        "clock_timestamp(), $3, 1)",
+        [cleanupServerId, "provider-cleanup-" + cleanupServerId, "c".repeat(64)],
+      );
+      await seedAllocations(reclaimed[0]!, cleanupServerId);
       let losePermanentFailureAcknowledgement = true;
       const permanentFailureFaultPool = {
         connect: async () => {
@@ -369,6 +379,17 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [secondClaim[0]!.matchId],
       );
       assert.equal(failedMatch.rows[0]?.status, "failed");
+      const failedAllocations = await pool.query<{ status: string; count: number }>(
+        "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
+        "WHERE match_id = $1 GROUP BY status",
+        [reclaimed[0]!.matchId],
+      );
+      assert.deepEqual(failedAllocations.rows, [{ status: "expired", count: 10 }]);
+      const cleanupServer = await pool.query<{ status: string; current_players: number }>(
+        "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
+        [cleanupServerId],
+      );
+      assert.deepEqual(cleanupServer.rows[0], { status: "ready", current_players: 0 });
       const releasedTickets = await pool.query<{ status: string; match_id: string | null }>(
         "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE 'match-account-%' AND status = 'expired'",
       );
