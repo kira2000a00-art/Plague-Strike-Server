@@ -388,6 +388,21 @@ async function main() {
         }
       }
 
+      const inventoryColumns = [
+        "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
+        "origin", "state", "provider_item_instance_id", "provider_item_definition_id",
+        "grant_idempotency_key", "version", "created_at", "updated_at",
+      ];
+      for (const column of inventoryColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (result.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_items." + column + ".");
+        }
+      }
+
       const inventoryInsertColumns = [
         "item_instance_id", "account_id", "cosmetic_id", "origin", "grant_idempotency_key",
       ];
