@@ -44,7 +44,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 | mobile_auth_challenges | R, I, U, D | Mobile identity challenge lifecycle and expiry cleanup |
 | service_request_nonces | R, I, U | Signed internal-request replay protection upsert |
 | server_instances | R, I, U | Registration, heartbeat, allocation, admission and lifecycle |
-| match_allocations | R, I, U | Allocation issue/release and admission checks |
+| match_allocations | Column-scoped R, I, U | Internal match-allocation endpoint, active player allocation lookup, admission validation, and server lifecycle checks; API SELECT covers the eight used columns, INSERT the six explicitly supplied columns, and UPDATE only `status` |
 | admission_reservations | R, I, U | Admission reservation lifecycle |
 | consumed_admission_grants | I | One-time grant consumption |
 | matchmaking_tickets | R, I, U | Ticket API |
@@ -180,6 +180,12 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 4. Do not use `GRANT ALL`, schema-wide DML grants, or a shared runtime login as a shortcut.
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
+
+## API match-allocation column boundary
+
+The API's shared pool wires `PostgresMatchAllocationStore` to the authenticated internal match-allocation endpoint and player allocation lookup. The allocation endpoint reads allocation identity, account/match/server binding, process generation, status, expiry and creation ordering; it inserts the six explicitly supplied allocation fields and expires prior rows by updating only `status`. `PostgresAdmissionStore` reads the allocation request/account/match/server/process-generation/status/expiry fields to validate reservation issuance. `PostgresDedicatedServerRegistry` counts live allocations and expires elapsed rows during heartbeat recovery and server termination. Across these API paths, the table's eight columns are read, six are inserted, only `status` is updated, and no API path deletes allocation rows.
+
+The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. It now receives column-level SELECT on all eight used columns (including `created_at` for active-allocation ordering), INSERT on the six fields supplied by the allocator (leaving `status` and `created_at` defaults database-controlled), and UPDATE only on `status`. The matchmaking worker and maintenance role retain their separately reviewed table-level grants. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every allocation column for each runtime login and expects the API's exact column allow-list.
 
 ## API admission-reservation column boundary
 
