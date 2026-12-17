@@ -19,6 +19,17 @@ BEGIN
       USING ERRCODE = '55000';
   END IF;
 
+  IF NEW.state IS DISTINCT FROM OLD.state THEN
+    IF NEW.version <> OLD.version + 1 OR NEW.updated_at < OLD.updated_at THEN
+      RAISE EXCEPTION 'Inventory lifecycle updates require one version increment and monotonic timestamp.'
+        USING ERRCODE = '55000';
+    END IF;
+  ELSIF NEW.version IS DISTINCT FROM OLD.version
+     OR NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    RAISE EXCEPTION 'Inventory version and timestamp may change only with a state transition.'
+      USING ERRCODE = '55000';
+  END IF;
+
   RETURN NEW;
 END;
 $function$;
