@@ -69,7 +69,7 @@ test(
         );
       }
       await Promise.all(serverIds.slice(0, 10).map(id => seedServer(id)));
-      await seedServer(serverIds[10]!, "ready", 0, "batch-build", 8);
+      await seedServer(serverIds[10]!, "ready", 0, "batch-build", 10);
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 4);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 4);
       await pool.query(
@@ -276,9 +276,20 @@ test(
         }), { status: "allocation_conflict" });
       });
 
+      await t.test("rejects rosters other than ten players before opening a transaction", async () => {
+        await assert.rejects(store.allocateMatch({
+          matchId: "incomplete-batch-match",
+          region: "europe",
+          buildId: "batch-build",
+          accountIds: ["one-player"],
+          allocationRequestIds: ["one-request"],
+          expiresAtSeconds: now + 120,
+        }), /Invalid trusted match allocation command/);
+      });
+
       await t.test("atomically allocates every player in a formed match to one healthy server", async () => {
-        const accountIds = ["batch-account-a", "batch-account-b", "batch-account-c"];
-        const allocationRequestIds = ["batch-request-a", "batch-request-b", "batch-request-c"];
+        const accountIds = Array.from({ length: 10 }, (_, index) => `batch-account-${index}`);
+        const allocationRequestIds = Array.from({ length: 10 }, (_, index) => `batch-request-${index}`);
         const result = await store.allocateMatch({
           matchId: "batch-match-1",
           region: "europe",
@@ -314,16 +325,16 @@ test(
           matchId: "batch-match-duplicate",
           region: "europe",
           buildId: "batch-build",
-          accountIds: ["batch-account-d"],
-          allocationRequestIds: ["batch-request-d"],
+          accountIds: Array.from({ length: 10 }, (_, index) => `batch-account-d-${index}`),
+          allocationRequestIds: Array.from({ length: 10 }, (_, index) => `batch-request-d-${index}`),
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
         assert.deepEqual(await store.allocateMatch({
           matchId: "batch-match-1",
           region: "europe",
           buildId: "batch-build",
-          accountIds: ["batch-account-e"],
-          allocationRequestIds: ["batch-request-e"],
+          accountIds: Array.from({ length: 10 }, (_, index) => `batch-account-e-${index}`),
+          allocationRequestIds: Array.from({ length: 10 }, (_, index) => `batch-request-e-${index}`),
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -334,16 +345,16 @@ test(
             matchId: "single-match-a",
             region: "europe",
             buildId: "single-build",
-            accountIds: ["single-account-a"],
-            allocationRequestIds: ["single-request-a"],
+            accountIds: Array.from({ length: 10 }, (_, index) => `single-account-a-${index}`),
+            allocationRequestIds: Array.from({ length: 10 }, (_, index) => `single-request-a-${index}`),
             expiresAtSeconds: now + 120,
           }),
           store.allocateMatch({
             matchId: "single-match-b",
             region: "europe",
             buildId: "single-build",
-            accountIds: ["single-account-b"],
-            allocationRequestIds: ["single-request-b"],
+            accountIds: Array.from({ length: 10 }, (_, index) => `single-account-b-${index}`),
+            allocationRequestIds: Array.from({ length: 10 }, (_, index) => `single-request-b-${index}`),
             expiresAtSeconds: now + 120,
           }),
         ]);
@@ -396,8 +407,8 @@ test(
           matchId: "guarded-batch-match",
           region: "europe",
           buildId: "guard-build",
-          accountIds: ["guard-account"],
-          allocationRequestIds: ["guard-request"],
+          accountIds: Array.from({ length: 10 }, (_, index) => `guard-account-${index}`),
+          allocationRequestIds: Array.from({ length: 10 }, (_, index) => `guard-request-${index}`),
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
       });
