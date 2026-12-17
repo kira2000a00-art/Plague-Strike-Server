@@ -118,8 +118,16 @@ export function createMatchmakingTicketHttpHandler(dependencies: {
         return json({ ticket }, 200);
       }
       if (isCancel) {
-        if (request.body !== null) return json({ error: "REQUEST_BODY_NOT_ALLOWED" }, 400);
-        const result = await dependencies.store.cancel(session.accountId);
+        const value = await readJson(request);
+        if (typeof value !== "object" || value === null || Array.isArray(value)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const record = value as Record<string, unknown>;
+        if (Object.keys(record).sort().join(",") !== "requestId" ||
+            typeof record.requestId !== "string" || !REQUEST.test(record.requestId)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const result = await dependencies.store.cancel(session.accountId, record.requestId);
         if (result === "not_found") return json({ error: "TICKET_NOT_FOUND" }, 404);
         if (result === "not_waiting") return json({ error: "TICKET_NOT_CANCELLABLE" }, 409);
         return json({ status: "cancelled" }, 200);
