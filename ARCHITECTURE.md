@@ -26,6 +26,17 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Dedicated Server secret delivery and process bootstrap worker: `src/postgres-server-process-bootstrap-store.ts`, `src/server-process-bootstrap-worker.ts`, `src/server-process-bootstrap-worker-main.ts`; provider contract: `src/dedicated-server-process-bootstrap-provider.ts`, architecture: `docs/architecture/036-dedicated-server-process-bootstrap.md`.
 - Community server directory is separate from the official Dedicated Server fleet.
 
+## Containment hero and item-progression direction
+
+- Product direction and implementation boundaries: `docs/architecture/054-containment-hero-progression-and-item-recipes.md`.
+- This is an approved architecture direction, not a claim that hero selection, hero abilities, creep farming, XP/currency progression, item recipes or their runtime APIs are implemented.
+- Containment is intended to use one shared hero roster for both 5-player teams. Any hero can be selected by either team; hero identity/type does not determine team. A hero may be picked only once across all ten players in a match. The backend must enforce this atomically if it owns the pick reservation.
+- The Dedicated Server, not the Backend or client, must authoritatively simulate combat, abilities, creeps, XP, in-match currency, purchases, recipe combinations and item effects.
+- The Backend is responsible for versioned catalog delivery/persistence, match-to-hero assignment persistence, trusted match lifecycle/result ingestion and idempotent summary/reward handling once the contracts are finalized.
+- Item recipes must support separately purchased components, automatic combine, multi-stage upgrades and unique effects. Recipe graphs must be acyclic; component consumption and output grants must be atomic and idempotent.
+- Exact hero count, stats, HP/weapon damage, creep schedule, economy, inventory size, item count, recipes and pick-phase behavior remain unresolved. Do not add guessed production defaults.
+- The separate Containment rename PR must be merged and its CI verified before the runtime matchmaking worker is treated as using the canonical `containment` playlist ID.
+
 ## Dedicated Server control-plane endpoints
 
 Private HMAC-authenticated routes are composed only when the orchestrator service key pair is configured:
