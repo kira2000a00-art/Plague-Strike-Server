@@ -187,6 +187,12 @@ The API's shared PostgreSQL pool uses `PostgresDedicatedServerRegistry` for trus
 
 The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matchmaking worker has a separate column-scoped grant, maintenance retains its recovery grants, and the process-bootstrap worker has a separate column-scoped SELECT grant on `server_instance_id`, `status`, `last_heartbeat_at` and `process_generation`; these are the only server-instance fields referenced by its enqueue and ready-transition queries. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces each role's exact allow-list.
 
+## Provider worker liveness-registry column boundary
+
+The API health summary reads only `last_seen_at` and `stopped_at` from `provider_worker_instances`; its former table-wide SELECT is revoked. The provider-operation and server-registration workers use the shared registry only to create their own process row, heartbeat it and mark it stopped. Their SELECT is limited to `worker_id` for the INSERT ... RETURNING check, INSERT to the six columns explicitly written by `start()`, and UPDATE to `last_seen_at`, `stopped_at`, `health_status` and `last_error_code`. They cannot read other workers' health/error metadata or modify `worker_id` / `started_at`. DELETE is not granted.
+
+The verifier checks every column and SELECT/INSERT/UPDATE/DELETE for the API, provider-operation worker, registration worker and all other CI runtime identities. The worker roles have no table-level privileges on this registry.
+
 ## Provider-operation worker provider-operation column boundary
 
 `psz_runtime_provider_operation_worker` consumes the durable termination outbox through `PostgresProviderOperationStore`. The worker claims due or expired-lease rows, acknowledges a current lease, records a bounded failure/retry state and reads aggregate queue health. It does not create operations, manually requeue dead letters, or alter immutable operation identity.
