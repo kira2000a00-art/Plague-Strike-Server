@@ -31,7 +31,14 @@ test(
         "049_player_inventory_append_only_ledgers.sql",
         "050_inventory_catalog_activation_lock.sql",
       ]) {
-        await pool.query(await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8"));
+        let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
+        if (migration === "050_inventory_catalog_activation_lock.sql") {
+          const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
+          migrationSql = migrationSql
+            .replaceAll("public.", quotedSchema + ".")
+            .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema);
+        }
+        await pool.query(migrationSql);
       }
       await pool.query(await readFile(
         new URL("../migrations/048_player_inventory_operations.sql", import.meta.url),
