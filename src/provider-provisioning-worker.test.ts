@@ -347,6 +347,8 @@ test("duplicate provider resources for one operation are treated as indeterminat
     });
     provider.duplicateOperationResource(operationId);
     assert.equal(provider.resourceCount, 2);
+    // Even a duplicate with tampered ownership metadata remains an operation-ID collision.
+    provider.corruptMetadata("fake-provider-2", "psz_managed_by", "foreign-provider");
     assert.deepEqual(
       await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal),
       { status: "indeterminate" },
