@@ -37,7 +37,8 @@ test(
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
             migration === "051_player_inventory_state_event_guard.sql" ||
-            migration === "052_player_inventory_grant_consistency.sql") {
+            migration === "052_player_inventory_grant_consistency.sql" ||
+            migration === "053_player_inventory_payload_consistency.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -518,6 +519,43 @@ test(
         [incompleteGrantId],
       );
       assert.equal(incompleteGrantCount.rows[0]?.count, 0);
+
+      // A complete-looking grant tuple with a mismatched immutable JSON payload must fail.
+      const malformedPayloadClient = await pool.connect();
+      const malformedPayloadItemId = randomUUID();
+      try {
+        await malformedPayloadClient.query("BEGIN");
+        await malformedPayloadClient.query(
+          "INSERT INTO player_inventory_operations " +
+          "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+          "VALUES ($1, 'fixture:malformed-payload', 'grant', " +
+          "jsonb_build_object('operationType', 'grant', 'accountId', 'account-a', 'cosmeticId', 'wrong_cosmetic', " +
+          "'origin', 'reward', 'actorKind', 'system', 'actorId', 'payload-test', 'reasonCode', 'payload_test'), " +
+          "$2, 'system', 'payload-test', 'payload_test')",
+          [randomUUID(), malformedPayloadItemId],
+        );
+        await malformedPayloadClient.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'fixture:malformed-payload')",
+          [malformedPayloadItemId],
+        );
+        await malformedPayloadClient.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'payload-test', 'payload_test', 'fixture:malformed-payload', 'available')",
+          [randomUUID(), malformedPayloadItemId],
+        );
+        await assert.rejects(malformedPayloadClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await malformedPayloadClient.query("ROLLBACK").catch(() => undefined);
+        malformedPayloadClient.release();
+      }
+      const malformedPayloadCount = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_items WHERE item_instance_id = $1",
+        [malformedPayloadItemId],
+      );
+      assert.equal(malformedPayloadCount.rows[0]?.count, 0);
 
       // A projection state change cannot commit without its matching append-only event.
       const stateGuardClient = await pool.connect();
