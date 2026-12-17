@@ -50,6 +50,9 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.host, "127.0.0.1");
   assert.equal(config.databaseSsl, true);
   assert.equal(config.poolMax, 12);
+  assert.equal(config.pgStatementTimeoutMs, 15_000);
+  assert.equal(config.pgLockTimeoutMs, 5_000);
+  assert.equal(config.pgIdleInTransactionTimeoutMs, 30_000);
   assert.equal(config.admissionGrantLifetimeSeconds, 90);
   assert.equal(config.admissionProtocolVersion, 1);
   assert.equal(config.admissionTokenEncryptionKey.byteLength, 32);
@@ -91,6 +94,26 @@ test("validates separate Dedicated Server provisioning timeout", () => {
   assert.throws(() => parseServerEnvironment(env), /SERVER_PROVISIONING_TIMEOUT_SECONDS must be between 30 and 3600/);
   env.SERVER_PROVISIONING_TIMEOUT_SECONDS = "600";
   assert.equal(parseServerEnvironment(env).serverProvisioningTimeoutSeconds, 600);
+});
+
+test("bounds API PostgreSQL statement, lock, and idle-transaction timeouts", () => {
+  const env = validEnv();
+  env.API_PG_STATEMENT_TIMEOUT_MS = "60000";
+  env.API_PG_LOCK_TIMEOUT_MS = "59999";
+  env.API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS = "120000";
+  const config = parseServerEnvironment(env);
+  assert.equal(config.pgStatementTimeoutMs, 60_000);
+  assert.equal(config.pgLockTimeoutMs, 59_999);
+  assert.equal(config.pgIdleInTransactionTimeoutMs, 120_000);
+
+  env.API_PG_STATEMENT_TIMEOUT_MS = "999";
+  assert.throws(() => parseServerEnvironment(env), /API_PG_STATEMENT_TIMEOUT_MS/);
+  env.API_PG_STATEMENT_TIMEOUT_MS = "5000";
+  env.API_PG_LOCK_TIMEOUT_MS = "5000";
+  assert.throws(() => parseServerEnvironment(env), /must be lower than/);
+  env.API_PG_LOCK_TIMEOUT_MS = "100";
+  env.API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS = "120001";
+  assert.throws(() => parseServerEnvironment(env), /API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS/);
 });
 
 test("requires explicit database TLS choice", () => {
