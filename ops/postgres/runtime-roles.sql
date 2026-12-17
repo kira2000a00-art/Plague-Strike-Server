@@ -151,7 +151,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
 GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
-GRANT EXECUTE ON FUNCTION public.psz_account_has_steam_inventory(TEXT) TO psz_runtime_api;
+-- The Steam inventory boolean guard is called only by the SECURITY DEFINER identity-delete trigger.
 -- No SELECT on owned items: this worker only creates PSZ grants; reads/revokes require another reviewed role.
 GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key)
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
