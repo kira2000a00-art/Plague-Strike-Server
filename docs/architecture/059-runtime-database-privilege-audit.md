@@ -181,6 +181,12 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
 
+## API admission-reservation column boundary
+
+The API's `PostgresAdmissionStore` issues and redeems reservations. Its SQL reads reservation identity, account/match/server binding, process generation, expiry/status, issuance fingerprint and protected grant envelope; it inserts the explicit reservation fields and consumes a reservation by updating only `status`, `consumed_at` and `protected_grant_token`. The dedicated-server registry also counts active reservations by server, status and expiry. The API does not need table-wide INSERT/UPDATE/SELECT on this table, and it does not read `created_at` or write any other column.
+
+The API's table-level grant has been revoked and replaced with explicit column grants: SELECT on the fields used by issuance, replay and server-lifecycle checks; INSERT on the nine fields supplied by reservation issuance; UPDATE only on the three fields changed during redemption. The separate maintenance role retains its existing table-level SELECT/UPDATE access for bounded expiry/recovery work. The runtime-role verifier checks every reservation column for SELECT/INSERT/UPDATE/DELETE against this exact API allow-list. The existing API-role integration path exercises reservation creation, idempotent reuse and one-time grant redemption.
+
 ## API registration-outbox read access removal
 
 The API runtime and dedicated-server control HTTP handler do not use `PostgresServerRegistrationStore` or query `server_registration_outbox`. Registration enqueue/claim/retry/completion and bootstrap secret retrieval are performed by their dedicated worker stores. The API's former table-wide SELECT grant therefore exposed registration metadata and both encrypted credential columns without a demonstrated API call path. The grant has been removed; the runtime-role verifier now expects no table or column SELECT privilege for the API login across every registration-outbox column.
