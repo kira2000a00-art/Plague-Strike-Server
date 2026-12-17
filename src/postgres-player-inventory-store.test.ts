@@ -658,6 +658,43 @@ test(
       );
       assert.deepEqual(duplicateTransitionState.rows[0], { state: "available", version: "1" });
 
+      // Repeated lock/unlock cycles must remain valid; old identical events
+      // must not be counted as duplicates for a later transition.
+      for (const transition of [
+        { from: "available", to: "locked", event: "locked" },
+        { from: "locked", to: "available", event: "unlocked" },
+        { from: "available", to: "locked", event: "locked" },
+      ]) {
+        const transitionClient = await pool.connect();
+        try {
+          await transitionClient.query("BEGIN");
+          await transitionClient.query(
+            "UPDATE player_inventory_items SET state = $2, version = version + 1, updated_at = clock_timestamp() " +
+            "WHERE item_instance_id = $1 AND state = $3",
+            [independentGrantB.itemInstanceId, transition.to, transition.from],
+          );
+          await transitionClient.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
+            "VALUES ($1, $2, 'account-a', $3, 'system', 'cycle-test', 'cycle_test', $4, $5, $6)",
+            [randomUUID(), independentGrantB.itemInstanceId, transition.event,
+              "fixture:transition-cycle:" + transition.event + ":" + transition.to + ":" + randomUUID(),
+              transition.from, transition.to],
+          );
+          await transitionClient.query("COMMIT");
+        } catch (error) {
+          await transitionClient.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          transitionClient.release();
+        }
+      }
+      const repeatedTransitionState = await pool.query<{ state: string; version: string }>(
+        "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1",
+        [independentGrantB.itemInstanceId],
+      );
+      assert.deepEqual(repeatedTransitionState.rows[0], { state: "locked", version: "4" });
+
       assert.deepEqual(await store.revoke({
         idempotencyKey: "admin:state-guard-valid-revoke",
         itemInstanceId: independentGrantA.itemInstanceId,
