@@ -34,9 +34,9 @@ function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: nu
 }
 
 function parseGrantOrigins(raw: string): Array<"reward" | "case" | "compensation"> {
-  const values = raw.split(",").map(value => value.trim()).filter(Boolean);
+  const values = raw.split(",").map(value => value.trim());
   const allowed = new Set(["reward", "case", "compensation"]);
-  if (values.length === 0 || values.some(value => !allowed.has(value)) ||
+  if (values.length === 0 || values.some(value => value.length === 0 || !allowed.has(value)) ||
       new Set(values).size !== values.length) {
     throw new Error("INVENTORY_GRANT_ORIGINS must contain unique values from reward,case,compensation.");
   }
