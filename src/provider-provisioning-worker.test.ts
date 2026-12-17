@@ -216,7 +216,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       [currentOperationId],
     );
     const result = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1, maxAttempts: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1, maxAttempts: 3,
     });
     assert.equal(result.failed, 1);
     const row = await pool.query<{ status: string; last_error_code: string }>(
