@@ -143,7 +143,7 @@ export class PostgresPlayerInventoryStore {
       }
 
       const definition = await client.query<{ is_active: boolean }>(
-        "SELECT public.psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
+        "SELECT psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
         [input.cosmeticId],
       );
       if (definition.rows[0]?.is_active !== true) {
