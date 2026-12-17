@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification plus PostgreSQL persistence, a trusted mutation store, and an authenticated internal command-gateway foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. `createPlayerInventoryCommandGateway` composes the existing HMAC service authenticator with operation-specific principal permissions and an explicit principal policy; actor kind and actor ID are derived from the authenticated principal, and caller-supplied actor fields are rejected. Purchase-origin grants remain unsupported until a verified commerce workflow exists. The gateway is not yet wired to an HTTP route or worker process, and no client-facing inventory routes, deployed database grants, Steam ItemDefs, payment flows, or marketplace integration are included. The repository defines a separate `psz_runtime_inventory_worker` role with narrowly scoped grants; CI exercises the store through that role. These grants are configuration only until an operator applies the runtime-role script to a target database. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
+Architecture specification plus PostgreSQL persistence, a trusted mutation store, and an authenticated internal command-gateway foundation. Migrations 047–050 create owned instances, event history, an idempotency ledger, database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers, and a narrowly scoped SECURITY DEFINER function that serializes grants against concurrent cosmetic deactivation. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. `createPlayerInventoryCommandGateway` composes the existing HMAC service authenticator with operation-specific principal permissions and an explicit principal policy; actor kind and actor ID are derived from the authenticated principal, and caller-supplied actor fields are rejected. Purchase-origin grants remain unsupported until a verified commerce workflow exists. The gateway is not yet wired to an HTTP route or worker process, and no client-facing inventory routes, deployed database grants, Steam ItemDefs, payment flows, or marketplace integration are included. The repository defines a separate `psz_runtime_inventory_worker` role with narrowly scoped table grants plus EXECUTE on only the catalog activation-lock function; CI verifies that no other runtime role can execute it and exercises the store through that role. These grants are configuration only until an operator applies the runtime-role script to a target database. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -70,7 +70,7 @@ Every trusted grant/revoke command must carry a stable operation or source-event
 
 A grant transaction must:
 1. authenticate the trusted caller and authorize the grant reason;
-2. validate the canonical account and active cosmetic definition;
+2. validate the canonical account and lock the active cosmetic definition for the duration of the grant transaction, so a concurrent deactivation cannot race past the check;
 3. validate provider evidence where the source is external;
 4. insert the ownership instance and its audit event atomically;
 5. return the original result for an exact replay;
@@ -104,7 +104,7 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 
 - Derive `account_id` from the authenticated PSZ session or trusted service context; never accept it as an authorization claim from the client.
 - Apply least-privilege database roles. API reads may be broader than mutations; only the dedicated `psz_runtime_inventory_worker` should receive inventory write permissions. It may read cosmetics, read/insert/update owned items, and read/insert event/operation ledgers; it must not update/delete/truncate either ledger or delete owned items. This database role does not authenticate a caller.
-- Use transactions, unique constraints, row locks or compare-and-swap version checks for conflicting operations.
+- Use transactions, unique constraints, row locks or compare-and-swap version checks for conflicting operations. Inventory grants acquire a shared row lock through `psz_inventory_lock_active_cosmetic_definition`; the worker receives function EXECUTE rather than UPDATE on the catalog table.
 - Persist actor/source, reason code, correlation ID, idempotency key, and before/after state in append-only audit history.
 - Do not expose provider secrets, raw purchase tokens, or internal fraud signals in client errors.
 - Reconciliation must be bounded, retryable, observable, and safe under duplicate or out-of-order provider events.
