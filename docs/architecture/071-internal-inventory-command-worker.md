@@ -32,7 +32,7 @@ The trusted caller is responsible for deciding whether the target canonical `acc
 
 ## PostgreSQL boundary
 
-The worker uses its own PostgreSQL pool. Its login must inherit only `psz_runtime_inventory_worker` (plus unavoidable database CONNECT), with no membership in API, maintenance, migrator, or other runtime roles. The group role can read the cosmetic catalog, perform the narrowly scoped inventory mutations, and claim HMAC nonces. It cannot delete nonce rows; expiry cleanup remains a maintenance responsibility. The role script does not create or configure a production login.
+The worker uses its own PostgreSQL pool. The inventory role has UPDATE only on the nonce row's `expires_at` column (not the principal, nonce, or creation timestamp). Its login must inherit only `psz_runtime_inventory_worker` (plus unavoidable database CONNECT), with no membership in API, maintenance, migrator, or other runtime roles. The group role can read the cosmetic catalog, perform the narrowly scoped inventory mutations, and claim HMAC nonces. It cannot delete nonce rows; expiry cleanup remains a maintenance responsibility. The role script does not create or configure a production login.
 
 ## Credentials and deployment
 
