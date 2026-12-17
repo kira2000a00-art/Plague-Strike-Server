@@ -121,8 +121,6 @@ const roles = [
     group: "psz_runtime_server_registration_worker",
     allow: {
       server_registration_outbox: ["SELECT", "UPDATE"],
-      server_instances: ["SELECT", "INSERT", "UPDATE"],
-      provider_provisioning_operations: ["SELECT"],
       provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
     },
   },
