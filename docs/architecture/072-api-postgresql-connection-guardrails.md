@@ -14,3 +14,4 @@ The API pool also sets `application_name=psz-api` so database activity can be id
 `transaction_timeout` was introduced in PostgreSQL 17, so the API deployment requires PostgreSQL 17 or newer. The inventory worker has the same major-version minimum. The API process does not automatically retry statements terminated by these limits; each store's existing transaction/error handling remains responsible for returning a safe error and rolling back.
 
 These settings are operational guardrails, not a substitute for query-plan review, indexes, bounded batches, or monitoring. If a legitimate operation repeatedly reaches a timeout, investigate the query and lock path before increasing limits.
+The systemd API unit uses `TimeoutStopSec=210s`, which exceeds the maximum configurable transaction timeout of 180 seconds and leaves time for HTTP shutdown and pool cleanup. If the maximum transaction timeout or shutdown path is changed, keep this ordering intact.
