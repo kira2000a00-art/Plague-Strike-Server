@@ -98,7 +98,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 |---|---|---|
 | server_process_bootstrap_operations | R, I, U | Enqueue, claim and advance bootstrap state |
 | provider_provisioning_operations | R | Find eligible provisioning operations |
-| server_registration_outbox | R | Read registration payload/result |
+| server_registration_outbox | Column-scoped R | Read only registration identity/status, provider/server identity and the two encrypted credentials required for the active process generation; launch metadata and retry/lease columns are not readable. |
 | server_instances | R | Verify registered process identity/readiness |
 
 ### Inventory command worker
