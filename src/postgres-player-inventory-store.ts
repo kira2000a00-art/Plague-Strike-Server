@@ -175,13 +175,13 @@ export class PostgresPlayerInventoryStore {
 
   async revoke(input: InventoryRevokeCommand): Promise<InventoryMutationResult> {
     validateCommon(input);
-    if (typeof itemInstanceId !== "string" || !UUID.test(itemInstanceId) ||
+    if (typeof input.itemInstanceId !== "string" || !UUID.test(input.itemInstanceId) ||
         typeof input.accountId !== "string" || !ACCOUNT_ID.test(input.accountId)) {
       throw new TypeError("Invalid player inventory revoke target.");
     }
     // PostgreSQL UUID values are canonicalized to lowercase; normalize before
     // constructing the immutable idempotency payload and issuing SQL.
-    const itemInstanceId = itemInstanceId.toLowerCase();
+    const itemInstanceId = input.itemInstanceId.toLowerCase();
     const actorId = input.actorId ?? null;
     const payload = {
       itemInstanceId: itemInstanceId,
