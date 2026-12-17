@@ -208,10 +208,31 @@ test("validates dedicated server service identities and prevents key ID collisio
 test("accepts optional Apple and Google ID-token audiences and rejects malformed values", () => {
   const env = validEnv();
   env.APPLE_ID_TOKEN_AUDIENCE = "com.example.psz";
-  env.GOOGLE_ID_TOKEN_AUDIENCE = "psz-android-client-id.apps.googleusercontent.com";
+  env.APPLE_ID_TOKEN_TRUSTED_AUDIENCES = "com.example.psz,com.example.psz.web";
+  env.APPLE_ID_TOKEN_AUTHORIZED_PARTIES = "com.example.psz.ios";
+  env.GOOGLE_ID_TOKEN_AUDIENCE = "psz-server-client.apps.googleusercontent.com";
+  env.GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES = "psz-server-client.apps.googleusercontent.com,psz-android-client.apps.googleusercontent.com";
+  env.GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES = "psz-android-client.apps.googleusercontent.com";
   const config = parseServerEnvironment(env);
   assert.equal(config.appleIdTokenAudience, "com.example.psz");
-  assert.equal(config.googleIdTokenAudience, "psz-android-client-id.apps.googleusercontent.com");
+  assert.deepEqual(config.appleIdTokenTrustedAudiences, ["com.example.psz", "com.example.psz.web"]);
+  assert.deepEqual(config.appleIdTokenAuthorizedParties, ["com.example.psz.ios"]);
+  assert.equal(config.googleIdTokenAudience, "psz-server-client.apps.googleusercontent.com");
+  assert.deepEqual(config.googleIdTokenTrustedAudiences, [
+    "psz-server-client.apps.googleusercontent.com", "psz-android-client.apps.googleusercontent.com",
+  ]);
+  assert.deepEqual(config.googleIdTokenAuthorizedParties, ["psz-android-client.apps.googleusercontent.com"]);
+
+  env.APPLE_ID_TOKEN_TRUSTED_AUDIENCES = "another-client";
+  assert.throws(() => parseServerEnvironment(env), /must include APPLE_ID_TOKEN_AUDIENCE/);
+  delete env.APPLE_ID_TOKEN_TRUSTED_AUDIENCES;
+  env.GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES = "client one";
+  assert.throws(() => parseServerEnvironment(env), /GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES/);
+  delete env.GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES;
+  delete env.GOOGLE_ID_TOKEN_AUDIENCE;
+  env.GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES = "google-client";
+  assert.throws(() => parseServerEnvironment(env), /require GOOGLE_ID_TOKEN_AUDIENCE/);
+  delete env.GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES;
   env.APPLE_ID_TOKEN_AUDIENCE = "bad audience";
   assert.throws(() => parseServerEnvironment(env), /APPLE_ID_TOKEN_AUDIENCE/);
 });
