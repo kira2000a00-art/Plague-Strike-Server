@@ -267,7 +267,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 
 -- Inventory worker: trusted internal PSZ issuance only. No API/client role inherits this group.
-GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
+GRANT SELECT (principal_id, nonce, expires_at)
+  ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
+GRANT INSERT (principal_id, nonce, expires_at)
+  ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
 -- The Steam inventory boolean guard is called only by the SECURITY DEFINER identity-delete trigger.
