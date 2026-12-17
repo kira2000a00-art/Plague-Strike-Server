@@ -53,7 +53,7 @@ export class PostgresSessionStore implements SessionStore {
       const outcome = await this.pool.query<{ created: boolean }>(
         "SELECT EXISTS (" +
         "SELECT 1 FROM account_sessions s " +
-        "JOIN account_session_tokens t ON t.session_id = s.id AND t.token_hash = s.token_hash " +
+        "JOIN account_session_tokens t ON t.session_id = s.id AND t.token_hash = $3 " +
         "WHERE s.id = $1 AND s.account_id = $2 AND s.created_at = $4 " +
         "AND t.issued_at = $4" +
         ") AS created",
