@@ -252,6 +252,20 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
     });
+    const drainHealthDegraded = await registry.heartbeat(
+      provisioned.heartbeatToken, rotatedCredential.admissionCredential,
+      { processGeneration: 2, sequence: 8, status: "unhealthy", currentPlayers: 0 },
+    );
+    assert.deepEqual(drainHealthDegraded, {
+      status: "accepted", serverInstanceId, serverStatus: "draining",
+    }, "a health report must not clear an orchestrator drain decision");
+    const drainHealthRecovered = await registry.heartbeat(
+      provisioned.heartbeatToken, rotatedCredential.admissionCredential,
+      { processGeneration: 2, sequence: 9, status: "ready", currentPlayers: 0 },
+    );
+    assert.deepEqual(drainHealthRecovered, {
+      status: "accepted", serverInstanceId, serverStatus: "draining",
+    }, "a recovered process must remain drained until the orchestrator explicitly changes lifecycle state");
 
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
