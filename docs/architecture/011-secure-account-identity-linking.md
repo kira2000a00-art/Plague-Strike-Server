@@ -85,7 +85,10 @@ create accounts, merge accounts, or transfer an identity.
 - Historical limitation at the time this note was written: unlinking was not
   implemented. It is now implemented in the current API using a separate
   provider-bound, one-use challenge and fresh provider proof. PostgreSQL
-  serializes identity mutations per account, refuses removal of the last
+  serializes supported identity mutations per account, refuses removal of the last
   configured Steam/Apple/Google sign-in identity, and appends an audit event
-  in the same transaction as deletion.
+  in the same transaction as deletion. A database trigger independently blocks
+  direct SQL deletion of a Steam identity while any Steam-authoritative inventory
+  row remains. The API DB role no longer has UPDATE on `provider_subject`; the
+  supported unlink DELETE obtains its own row lock.
 - No live Steam API call or UE client integration is claimed by these tests.
