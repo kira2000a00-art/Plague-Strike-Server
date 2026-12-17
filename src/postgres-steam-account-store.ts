@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import type { SteamAccountStore } from "./steam-auth-service.js";
 
 const ACCOUNT_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
-const STEAM_ID_PATTERN = /^\\d{17}$/;
+const STEAM_ID_PATTERN = /^\d{17}$/;
 
 /** Creates a canonical PSZ account and its verified Steam identity atomically. */
 export class PostgresSteamAccountStore implements SteamAccountStore {
