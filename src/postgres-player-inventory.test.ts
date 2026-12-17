@@ -114,7 +114,7 @@ test(
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
       const validateSteamInventoryIdentityMigration = await readFile(
-        new URL("../migrations/065_validate_steam_inventory_identity_links.sql", import.meta.url),
+        new URL("../migrations/065_validate_existing_steam_inventory_identity.sql", import.meta.url),
         "utf8",
       );
       const validateSteamInventoryIdentitySql = validateSteamInventoryIdentityMigration.replaceAll(
