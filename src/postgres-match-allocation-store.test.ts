@@ -74,7 +74,7 @@ test(
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 4);
       await pool.query(
         "CREATE TABLE matchmaking_matches (" +
-        "match_id UUID PRIMARY KEY, region TEXT NOT NULL, build_id TEXT NOT NULL, status TEXT NOT NULL, " +
+        "match_id UUID PRIMARY KEY, region TEXT, build_id TEXT, status TEXT NOT NULL, " +
         "allocation_expires_at TIMESTAMPTZ, lease_token UUID, locked_until TIMESTAMPTZ, server_instance_id UUID)",
       );
       await pool.query(
