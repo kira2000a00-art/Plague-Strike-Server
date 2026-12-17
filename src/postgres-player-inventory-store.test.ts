@@ -366,8 +366,29 @@ test(
         reasonCode: "provider_reconcile",
       }), { status: "unsupported_authority" });
 
+      // An account must not be able to revoke another account's item or reserve its idempotency key.
+      const crossAccountKey = "admin:cross-account-revoke:" + itemId;
+      assert.deepEqual(await store.revoke({
+        idempotencyKey: crossAccountKey,
+        itemInstanceId: itemId,
+        accountId: "account-b",
+        actorKind: "admin",
+        actorId: "admin-cross-account-probe",
+        reasonCode: "support_reversal",
+      }), { status: "not_found" });
+      const crossAccountOperation = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_operations WHERE idempotency_key = $1",
+        [crossAccountKey],
+      );
+      assert.equal(crossAccountOperation.rows[0]?.count, 0);
+      const crossAccountItem = await pool.query<{ state: string; version: string }>(
+        "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1 AND account_id = 'account-a'",
+        [itemId],
+      );
+      assert.deepEqual(crossAccountItem.rows[0], { state: "available", version: "1" });
+
       const revokeCommand = {
-        idempotencyKey: "admin:revoke:" + itemId,
+        idempotencyKey: crossAccountKey,
         itemInstanceId: itemId,
         accountId: "account-a",
         actorKind: "admin" as const,
