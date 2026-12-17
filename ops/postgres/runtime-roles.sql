@@ -240,6 +240,15 @@ REVOKE ALL ON FUNCTION public.reject_steam_inventory_lifecycle_mutation() FROM
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
+REVOKE ALL ON FUNCTION public.reject_player_inventory_identity_mutation() FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.require_player_inventory_state_event() FROM
   psz_runtime_api,
   psz_runtime_matchmaking_worker,
