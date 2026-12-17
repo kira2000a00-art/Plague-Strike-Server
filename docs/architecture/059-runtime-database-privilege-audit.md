@@ -125,7 +125,7 @@ The inventory worker cannot read owned-item projections, mutate existing items, 
 | account_identity_unlink_challenges | D | Expired challenge cleanup |
 | mobile_auth_challenges | D | Expired challenge cleanup |
 | account_sessions | D | Expired/revoked session cleanup |
-| server_instances | R, U | Stale-server and provisioning-timeout maintenance |
+| server_instances | Column-scoped R, U | Stale-server scan reads five columns; expired-match recovery reads server identity/generation; updates only status and updated timestamp |
 | matchmaking_matches | R, U | Expired match-lease recovery |
 | matchmaking_match_players | R | Recovery consistency checks |
 | matchmaking_tickets | R, U | Expire tickets belonging to recovered matches |
@@ -186,6 +186,12 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 The API's shared PostgreSQL pool uses `PostgresDedicatedServerRegistry` for trusted registration, credential rotation, process-credential authentication, heartbeat, drain, termination and stale-server transitions. The same pool also serves allocation and admission stores plus the match-lifecycle store. Their SQL reads the server identity/provider metadata, region/build/capacity, current player count, status, heartbeat sequence/timestamp/token digest, process generation, admission credential digest, creation/update timestamps and registration request ID. No API query reads `admission_credential_issued_at`; that field is written when registering or rotating a process credential. Registration inserts eleven explicit fields; lifecycle/heartbeat operations update only status, heartbeat sequence/timestamp/token digest, updated timestamp, current player count, process generation, admission credential digest and credential-issued timestamp. No API path deletes server-instance rows.
 
 The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matchmaking worker has a separate column-scoped grant, maintenance retains its recovery grants, and the process-bootstrap worker has a separate column-scoped SELECT grant on `server_instance_id`, `status`, `last_heartbeat_at` and `process_generation`; these are the only server-instance fields referenced by its enqueue and ready-transition queries. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces each role's exact allow-list.
+
+## Maintenance server-instance column boundary
+
+The maintenance command runs two independent server-instance operations. `PostgresDedicatedServerRegistry.markStale()` scans `server_instance_id`, `status`, `last_heartbeat_at` and `created_at`, then marks selected rows offline and updates `updated_at`. `PostgresExpiredMatchLeaseRecoveryStore` locks the assigned server row and reads `server_instance_id` and `process_generation`; on a consistent expired match it marks the server offline and updates `updated_at`. Both paths use row-locking queries, so the maintenance role retains UPDATE on the two columns it actually changes; this also satisfies PostgreSQL's UPDATE privilege requirement for `SELECT ... FOR UPDATE`.
+
+The maintenance role's former table-level `SELECT, UPDATE` grant has been removed. Its column grants are SELECT on `server_instance_id`, `status`, `last_heartbeat_at`, `created_at` and `process_generation`, and UPDATE on `status` and `updated_at`. It receives no INSERT or DELETE privilege on `server_instances`. The runtime-role verifier checks this exact maintenance allow-list alongside the API, matchmaking and process-bootstrap boundaries.
 
 ## Matchmaking worker server-instance column boundary
 
