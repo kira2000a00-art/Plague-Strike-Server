@@ -35,6 +35,7 @@ test(
         { category_key: "character_outfit" },
         { category_key: "gloves" },
         { category_key: "medal" },
+        { category_key: "melee_finish" },
         { category_key: "player_emblem" },
         { category_key: "player_title" },
         { category_key: "profile_background" },
@@ -54,12 +55,17 @@ test(
           "spray_biohazard_01", "spray", "Biohazard Mark", "sprays/biohazard_01", false,
         ],
       );
+      await pool.query(
+        "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
+        "VALUES ('knife_tactical_01', 'melee_finish', 'Tactical Knife', 'melee/knives/tactical_01')",
+      );
 
       const rows = await pool.query(
         "SELECT cosmetic_id, category, steam_market_eligible FROM cosmetic_definitions ORDER BY cosmetic_id",
       );
       assert.deepEqual(rows.rows, [
         { cosmetic_id: "finish_rifle_01", category: "weapon_finish", steam_market_eligible: true },
+        { cosmetic_id: "knife_tactical_01", category: "melee_finish", steam_market_eligible: false },
         { cosmetic_id: "outfit_recon_01", category: "character_outfit", steam_market_eligible: true },
         { cosmetic_id: "spray_biohazard_01", category: "spray", steam_market_eligible: false },
       ]);
