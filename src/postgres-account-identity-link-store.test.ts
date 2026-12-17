@@ -461,8 +461,17 @@ test("Steam unlink is blocked and its challenge consumed while Steam-owned inven
       if (sql.startsWith("SELECT count(*)::int AS identity_count")) {
         return { rows: [{ identity_count: 2 }], rowCount: 1 };
       }
-      if (sql.includes("psz_account_has_steam_inventory")) {
-        return { rows: [{ has_steam_inventory: true }], rowCount: 1 };
+      if (sql === "SAVEPOINT steam_identity_unlink") {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.startsWith("DELETE FROM account_platform_identities")) {
+        const error = new Error("Steam identity cannot be deleted while Steam-owned inventory exists.");
+        Object.assign(error, { code: "PZ001" });
+        throw error;
+      }
+      if (sql === "ROLLBACK TO SAVEPOINT steam_identity_unlink" ||
+          sql === "RELEASE SAVEPOINT steam_identity_unlink") {
+        return { rows: [], rowCount: 0 };
       }
       if (sql.startsWith("UPDATE account_identity_unlink_challenges")) {
         return { rows: [], rowCount: 1 };
@@ -486,7 +495,9 @@ test("Steam unlink is blocked and its challenge consumed while Steam-owned inven
   });
 
   assert.deepEqual(result, { status: "steam_inventory_present" });
-  assert.equal(statements.some(sql => sql.startsWith("DELETE FROM account_platform_identities")), false);
+  assert.equal(statements.some(sql => sql.startsWith("DELETE FROM account_platform_identities")), true);
+  assert.equal(statements.includes("ROLLBACK TO SAVEPOINT steam_identity_unlink"), true);
+  assert.equal(statements.includes("RELEASE SAVEPOINT steam_identity_unlink"), true);
   assert.equal(statements.some(sql => sql.startsWith("INSERT INTO account_identity_audit_events")), false);
   assert.equal(statements.some(sql => sql.startsWith("UPDATE account_identity_unlink_challenges")), true);
   assert.equal(statements[statements.length - 1], "COMMIT");
