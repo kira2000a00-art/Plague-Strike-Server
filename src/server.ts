@@ -11,6 +11,10 @@ async function main(): Promise<void> {
     max: config.poolMax,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
+    statement_timeout: config.pgStatementTimeoutMs,
+    lock_timeout: config.pgLockTimeoutMs,
+    idle_in_transaction_session_timeout: config.pgIdleInTransactionTimeoutMs,
+    application_name: "psz-api",
     ssl: config.databaseSsl
       ? { rejectUnauthorized: true, ...(config.databaseSslCa ? { ca: config.databaseSslCa } : {}) }
       : false,
