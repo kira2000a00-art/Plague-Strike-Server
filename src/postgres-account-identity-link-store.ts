@@ -165,29 +165,34 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "last_identity" };
       }
 
-      // Steam-owned inventory is provider-managed and remains tied to this
-      // canonical account. Do not sever the only SteamID-to-account association.
-      if (input.provider === "steam") {
-        const steamInventory = await client.query<{ has_steam_inventory: boolean }>(
-          "SELECT public.psz_account_has_steam_inventory($1) AS has_steam_inventory",
-          [input.accountId],
+      // The database DELETE trigger performs the Steam-inventory check while
+      // holding the identity row lock, then locks the canonical account row.
+      // Use a savepoint so the trigger's 55000 conflict can consume the challenge
+      // without aborting the surrounding unlink transaction.
+      if (input.provider === "steam") await client.query("SAVEPOINT steam_identity_unlink");
+      let removed;
+      try {
+        removed = await client.query(
+          "DELETE FROM account_platform_identities " +
+          "WHERE account_id = $1 AND provider = $2 AND provider_subject = $3",
+          [input.accountId, input.provider, input.providerSubject],
         );
-        if (steamInventory.rows[0]?.has_steam_inventory === true) {
-          await client.query(
-            "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
-            [input.challengeId],
-          );
-          await client.query("COMMIT");
-          transactionOpen = false;
-          return { status: "steam_inventory_present" };
-        }
+      } catch (error) {
+        const sqlState = typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+        if (input.provider !== "steam" || sqlState !== "55000") throw error;
+        await client.query("ROLLBACK TO SAVEPOINT steam_identity_unlink");
+        await client.query("RELEASE SAVEPOINT steam_identity_unlink");
+        await client.query(
+          "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
+          [input.challengeId],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "steam_inventory_present" };
       }
-
-      const removed = await client.query(
-        "DELETE FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 AND provider_subject = $3",
-        [input.accountId, input.provider, input.providerSubject],
-      );
+      if (input.provider === "steam") await client.query("RELEASE SAVEPOINT steam_identity_unlink");
       if (removed.rowCount !== 1) throw new Error("Identity changed during unlink transaction.");
 
       await client.query(
