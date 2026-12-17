@@ -143,7 +143,7 @@ const roles = [
     allow: {
       cosmetic_definitions: ["SELECT"],
       service_request_nonces: ["SELECT", "INSERT"],
-      player_inventory_items: ["SELECT"],
+      // The grant-only worker has no SELECT/UPDATE access to owned item projections.
       player_inventory_events: ["SELECT", "INSERT"],
       player_inventory_operations: ["SELECT", "INSERT"],
     },
@@ -402,7 +402,7 @@ async function main() {
           "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'SELECT') AS allowed",
           [column],
         );
-        if (result.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+        if (result.rows[0].allowed !== false) {
           fail(role.login + " has unexpected SELECT privilege on player_inventory_items." + column + ".");
         }
       }
