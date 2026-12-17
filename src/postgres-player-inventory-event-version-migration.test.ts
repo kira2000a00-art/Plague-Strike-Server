@@ -36,6 +36,8 @@ async function createSchema(admin: Pool, prefix: string) {
   for (const migration of [
     "046_cosmetic_definitions.sql",
     "047_player_inventory_ownership.sql",
+    "048_player_inventory_operations.sql",
+    "049_player_inventory_append_only_ledgers.sql",
     "050_inventory_catalog_activation_lock.sql",
     "051_player_inventory_state_event_guard.sql",
     "054_player_inventory_transition_cardinality.sql",
