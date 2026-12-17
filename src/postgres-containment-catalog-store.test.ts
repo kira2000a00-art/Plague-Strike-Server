@@ -23,7 +23,7 @@ test("Containment catalog publication, immutable releases and match-wide unique 
       jungleZones:[{id:"jungle_a"}],neutralCamps:[{id:"camp_a"}],bossEncounters:[{id:"boss_a"}],
     }}});
     await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"ability",entityId:"ability_alpha",definition:{}});
-    await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"hero",entityId:"hero_alpha",definition:{abilityIds:["ability_alpha"]}});
+    await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"hero",entityId:"hero_alpha",definition:{abilityIds:["ability_alpha"]}});\n    await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"hero",entityId:"hero_beta",definition:{abilityIds:["ability_alpha"]}});
     await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"item",entityId:"component_a",definition:{}});
     await store.upsertDraftEntry({catalogReleaseId:releaseId,category:"item",entityId:"item_a",definition:{recipe:{components:[{itemId:"component_a",quantity:2}],currencyCost:0}}});
     await store.publishDraftRelease(releaseId);
@@ -42,7 +42,7 @@ test("Containment catalog publication, immutable releases and match-wide unique 
     assert.equal(await store.pickHero(matchId,"outsider","hero_alpha"),"match_not_open");
     const catalog = await store.getPublishedCatalogForMatch(matchId);
     assert.equal(catalog?.version,1);
-    assert.equal(catalog?.entries.length,5);
+    assert.equal(catalog?.entries.length,6);\n    const concurrentPicks = await Promise.all([store.pickHero(matchId,"p3","hero_beta"),store.pickHero(matchId,"p4","hero_beta")]);\n    assert.equal(concurrentPicks.filter(result=>result==="selected").length,1);\n    assert.equal(concurrentPicks.filter(result=>result==="hero_already_selected").length,1);
     await pool.query("UPDATE matchmaking_matches SET status='in_progress' WHERE match_id=$1",[matchId]);
     assert.equal(await store.pickHero(matchId,"p2","hero_alpha"),"match_not_open");
     await assert.rejects(pool.query("DELETE FROM matchmaking_match_hero_picks WHERE match_id=$1",[matchId]),/hero selection is locked/i);
