@@ -9,9 +9,9 @@ The design must support PC/Steam and mobile clients while keeping the backend au
 ## Domain boundaries
 
 ### 1. Cosmetic catalog
-Canonical definitions for appearance-only items: complete character outfits, weapon finishes, sprays/graffiti, stickers, weapon charms, gloves, profile backgrounds, avatar frames, player emblems, player titles, and visual medals.
+Canonical definitions for appearance-only items: complete character outfits, firearm finishes, knife and other melee-weapon finishes/models, sprays/graffiti, stickers, weapon charms, gloves, profile backgrounds, avatar frames, player emblems, player titles, and visual medals.
 
-A cosmetic definition must not carry gameplay modifiers. Cosmetic presentation must not modify damage, recoil, accuracy, penetration, movement, health, armor, hitboxes, or competitive rating.
+Knife and other melee-weapon cosmetic models/finishes belong in the cosmetic catalog; damage, attack speed, range, hitboxes, and other melee gameplay parameters remain server-authoritative gameplay data. A cosmetic definition must not carry gameplay modifiers. Cosmetic presentation must not modify damage, recoil, accuracy, penetration, movement, health, armor, hitboxes, or competitive rating.
 
 ### 2. Player inventory and ownership
 A future inventory domain must distinguish:
