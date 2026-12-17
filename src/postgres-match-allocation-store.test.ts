@@ -70,7 +70,7 @@ test(
       }
       await Promise.all(serverIds.slice(0, 10).map(id => seedServer(id)));
       await seedServer(serverIds[10]!, "ready", 0, "batch-build", 10);
-      await seedServer(serverIds[11]!, "ready", 0, "single-build", 4);
+      await seedServer(serverIds[11]!, "ready", 0, "single-build", 10);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 4);
       await pool.query(
         "CREATE TABLE matchmaking_matches (" +
