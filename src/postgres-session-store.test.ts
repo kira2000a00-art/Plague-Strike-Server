@@ -393,7 +393,7 @@ test("session creation reconciliation accepts an original token already rotated 
     absoluteExpiresAt: new Date(issuedAt.getTime() + 300_000),
   };
   await store.create(session);
-  assert.match(verificationSql, /t\\.token_hash = \\$3/);
-  assert.doesNotMatch(verificationSql, /t\\.token_hash = s\\.token_hash/);
+  assert.match(verificationSql, /t\.token_hash = \$3/);
+  assert.doesNotMatch(verificationSql, /t\.token_hash = s\.token_hash/);
   assert.deepEqual(verificationValues, [session.id, session.accountId, session.tokenHash, issuedAt]);
 });
