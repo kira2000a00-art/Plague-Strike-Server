@@ -98,3 +98,41 @@ for (const operation of ["create", "findActiveByTokenHash", "rotate"] as const) 
     assert.equal(releasedWith, rollbackError);
   });
 }
+
+
+for (const committed of [true, false]) {
+  test("session rotation resolves an uncertain COMMIT acknowledgement (committed=" + committed + ")", async () => {
+    const commitError = new Error("simulated lost COMMIT acknowledgement");
+    let releasedWith: Error | undefined;
+    const client = {
+      async query(sql: string) {
+        if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+        if (sql.startsWith("SELECT s.id FROM account_sessions")) return { rows: [{ id: "session-a" }], rowCount: 1 };
+        if (sql.startsWith("UPDATE account_session_tokens")) return { rows: [], rowCount: 1 };
+        if (sql.startsWith("INSERT INTO account_session_tokens")) return { rows: [], rowCount: 1 };
+        if (sql.startsWith("UPDATE account_sessions SET token_hash")) return { rows: [], rowCount: 1 };
+        if (sql === "COMMIT") throw commitError;
+        throw new Error("Unexpected SQL in rotation test: " + sql);
+      },
+      release(error?: Error) { releasedWith = error; },
+    };
+    const pool = {
+      connect: async () => client,
+      async query() {
+        return { rows: [{ committed }], rowCount: 1 };
+      },
+    } as unknown as Pool;
+    const store = new PostgresSessionStore(pool);
+    const input = {
+      id: "session-a", oldTokenHash: "a".repeat(64), newTokenHash: "b".repeat(64),
+      now: new Date(), expiresAt: new Date(Date.now() + 60_000),
+    };
+
+    if (committed) {
+      assert.equal(await store.rotate(input), true);
+    } else {
+      await assert.rejects(store.rotate(input), error => error === commitError);
+    }
+    assert.equal(releasedWith, commitError);
+  });
+}
