@@ -83,7 +83,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | Table | DML | Reason |
 |---|---|---|
 | provider_provisioning_operations | R, U | Claim, lease, phase, retry and completion |
-| server_registration_outbox | Column-scoped R, I, U | Enqueue/deduplicate registration and retry it; SELECT is limited to request identity, provider identity, launch parameters and status. Ciphertext columns are not readable by this role. |
+| server_registration_outbox | Column-scoped R, I; no U | Enqueue/deduplicate registration. SELECT is limited to request identity, provider identity, launch parameters and status. INSERT is limited to request identity, provider identity, launch parameters, encrypted heartbeat/admission credentials, and the admission digest. The provisioning worker cannot update any outbox column and cannot read either ciphertext column. |
 
 ### Server-registration worker
 
@@ -180,6 +180,10 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 4. Do not use `GRANT ALL`, schema-wide DML grants, or a shared runtime login as a shortcut.
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
+
+## Provisioning outbox write-boundary correction
+
+The provisioning worker only creates outbox rows through `PostgresServerRegistrationStore.enqueue()`; it does not claim, complete, retry, or otherwise update outbox rows. Its former table-wide `INSERT, UPDATE` grant was therefore broader than the call path required. The grant is now column-scoped `INSERT` for the nine explicitly supplied columns, retains its existing limited `SELECT` list for idempotent deduplication, and grants no `UPDATE` privilege. The runtime-role verifier now expects no table-level DML privilege on this table for the provisioning role, checks every outbox column's SELECT/INSERT/UPDATE boundary, and includes negative UPDATE and unapproved-column INSERT probes.
 
 ## Registration and bootstrap credential-flow audit
 
