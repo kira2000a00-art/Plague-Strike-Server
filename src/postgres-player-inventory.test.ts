@@ -343,3 +343,56 @@ test(
     }
   },
 );
+
+
+test(
+  "legacy Steam inventory identity validation rejects orphaned projections and accepts repaired links",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_steam_identity_legacy_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 1 });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 1,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      await admin.query('CREATE SCHEMA "' + schema + '"');
+      await pool.query(
+        "CREATE TABLE player_inventory_items (" +
+        "item_instance_id UUID PRIMARY KEY, account_id TEXT NOT NULL, ownership_authority TEXT NOT NULL)",
+      );
+      await pool.query(
+        "CREATE TABLE account_platform_identities (" +
+        "provider TEXT NOT NULL, provider_subject TEXT NOT NULL, account_id TEXT NOT NULL)",
+      );
+      await pool.query(
+        "INSERT INTO player_inventory_items (item_instance_id, account_id, ownership_authority) " +
+        "VALUES ($1, 'legacy-account', 'steam')",
+        [randomUUID()],
+      );
+
+      const migration = await readFile(
+        new URL("../migrations/065_validate_existing_steam_inventory_identity.sql", import.meta.url),
+        "utf8",
+      );
+      const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
+      const sql = migration.replaceAll("public.", quotedSchema + ".");
+      await assert.rejects(
+        pool.query(sql),
+        /Cannot continue: Steam-authoritative inventory exists without a linked Steam identity/,
+      );
+
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('steam', '76561198000000099', 'legacy-account')",
+      );
+      await pool.query(sql);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
