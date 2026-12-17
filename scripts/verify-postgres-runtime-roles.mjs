@@ -130,7 +130,7 @@ const roles = [
     allow: {
       server_process_bootstrap_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_provisioning_operations: ["SELECT"],
-      server_registration_outbox: ["SELECT"],
+      server_registration_outbox: [],
       server_instances: ["SELECT"],
     },
   },
@@ -578,6 +578,26 @@ async function main() {
           );
           if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
             fail("Provisioning worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+          }
+        }
+      }
+
+      if (role.login === "psz_ci_bootstrap") {
+        const readableRegistrationColumns = new Set([
+          "registration_request_id", "provider_server_id", "server_instance_id", "status",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+        ]);
+        for (const column of [
+          "registration_request_id", "provider_server_id", "server_instance_id", "status",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "region", "build_id", "game_port", "max_players", "attempts",
+        ]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
+            [column],
+          );
+          if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
+            fail("Bootstrap worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
           }
         }
       }
