@@ -77,6 +77,20 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
+      await pool.query(
+        "CREATE TABLE account_platform_identities (" +
+        "provider TEXT NOT NULL, provider_subject TEXT NOT NULL, account_id TEXT NOT NULL " +
+        "REFERENCES accounts(account_id), PRIMARY KEY(provider, provider_subject), UNIQUE(account_id, provider))",
+      );
+      const steamIdentityGuardMigration = await readFile(
+        new URL("../migrations/062_guard_steam_identity_delete_with_inventory.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(
+        steamIdentityGuardMigration
+          .replaceAll("public.", quotedSchema + ".")
+          .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
+      );
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
@@ -105,6 +119,20 @@ test(
         "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-100', 'steam-def-20', 'steam-sync:100')",
         [steamItemId],
       );
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('steam', '76561198000000001', 'account-a'), ('steam', '76561198000000002', 'account-b')",
+      );
+      await assert.rejects(
+        pool.query(
+          "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000001'",
+        ),
+        { code: "55000" },
+      );
+      const emptyAccountIdentityDelete = await pool.query(
+        "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000002'",
+      );
+      assert.equal(emptyAccountIdentityDelete.rowCount, 1);
 
       const steamGuard = await pool.query(
         "SELECT " + quotedSchema + ".psz_account_has_steam_inventory($1) AS has_inventory",
