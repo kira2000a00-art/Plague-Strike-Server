@@ -599,6 +599,81 @@ async function main() {
           fail("API role could not list a newly linked identity.");
         }
 
+        // Seed a valid provider-owned Steam inventory tuple as the database owner.
+        const steamInventoryItemId = createUuid();
+        const steamInventoryKey = "ci:api-steam-inventory:" + steamInventoryItemId;
+        const steamInventoryClient = await admin.connect();
+        try {
+          await steamInventoryClient.query("BEGIN");
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_operations " +
+            "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+            "VALUES ($1::uuid, $2, 'grant', $3::jsonb, $4::uuid, 'provider', 'steam-reconciler', 'provider_import')",
+            [createUuid(), steamInventoryKey, JSON.stringify({
+              operationType: "grant",
+              accountId,
+              cosmeticId: "ci_inventory_role_probe",
+              origin: "steam_import",
+              actorKind: "provider",
+              actorId: "steam-reconciler",
+              reasonCode: "provider_import",
+            }), steamInventoryItemId],
+          );
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_items " +
+            "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+            "VALUES ($1::uuid, $2, 'ci_inventory_role_probe', 'steam', 'steam_import', $3, 'steam-def-ci', $4)",
+            [steamInventoryItemId, accountId, "steam-instance-ci:" + steamInventoryItemId, steamInventoryKey],
+          );
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+            "VALUES ($1::uuid, $2::uuid, $3, 'granted', 'provider', 'steam-reconciler', 'provider_import', $4, 1, 'available')",
+            [createUuid(), steamInventoryItemId, accountId, steamInventoryKey],
+          );
+          await steamInventoryClient.query("COMMIT");
+        } catch (error) {
+          await steamInventoryClient.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          steamInventoryClient.release();
+        }
+        const steamUnlinkChallengeId = createUuid();
+        const steamUnlinkTokenHash = randomBytes(32);
+        await identityStore.createUnlinkChallenge({
+          challengeId: steamUnlinkChallengeId,
+          tokenHash: steamUnlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "steam",
+          expiresAt: new Date(Date.now() + 5 * 60_000),
+        });
+        const steamUnlink = await identityStore.completeUnlink({
+          challengeId: steamUnlinkChallengeId,
+          tokenHash: steamUnlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "steam",
+          providerSubject: steamId,
+          usableLoginProviders: ["steam", "google"],
+        });
+        if (steamUnlink.status !== "steam_inventory_present") {
+          fail("API role did not block Steam unlink while Steam-owned inventory existed.");
+        }
+        let directSteamDeleteBlocked = false;
+        try {
+          await pool.query(
+            "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = $1 AND account_id = $2",
+            [steamId, accountId],
+          );
+        } catch (error) {
+          directSteamDeleteBlocked =
+            typeof error === "object" && error !== null && "code" in error && error.code === "55000";
+        }
+        if (!directSteamDeleteBlocked) {
+          fail("Database trigger did not block direct API-role deletion of a Steam identity with owned inventory.");
+        }
+
         const unlinkChallengeId = createUuid();
         const unlinkTokenHash = randomBytes(32);
         const googleIdentity = await identityStore.findLinkedIdentity(accountId, "google");
