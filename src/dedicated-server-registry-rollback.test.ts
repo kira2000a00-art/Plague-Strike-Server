@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const operationError = new Error("simulated registry query failure");
