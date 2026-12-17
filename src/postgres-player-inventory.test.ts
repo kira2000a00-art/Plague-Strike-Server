@@ -100,6 +100,15 @@ test(
           .replaceAll("public.", quotedSchema + ".")
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
+      const secureInventoryTriggersMigration = await readFile(
+        new URL("../migrations/064_secure_inventory_integrity_trigger_functions.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(
+        secureInventoryTriggersMigration
+          .replaceAll("public.", quotedSchema + ".")
+          .replace("SET search_path TO pg_catalog, public", "SET search_path TO pg_catalog, " + quotedSchema),
+      );
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b'), ('account-c'), ('account-d')");
       await pool.query(
