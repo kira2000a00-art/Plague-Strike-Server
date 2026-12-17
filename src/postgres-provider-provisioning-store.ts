@@ -89,12 +89,35 @@ export class PostgresProviderProvisioningStore {
     };
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string }): Promise<ClaimedProvisioningOperation[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string; maxAttempts?: number }): Promise<ClaimedProvisioningOperation[]> {
     if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
     if (options.operationId !== undefined && !UUID.test(options.operationId)) throw new TypeError("operationId must be a UUID.");
     const limit = options.limit ?? 5;
     const leaseSeconds = options.leaseSeconds ?? 120;
+    const maxAttempts = options.maxAttempts ?? 12;
     validateClaimBounds(limit, leaseSeconds);
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts must be from 1 to 100.");
+    }
+
+    // A worker may disappear without calling fail(). Count the expired lease as
+    // one failed attempt and terminally quarantine it once the retry budget is spent.
+    // Keep provider identity and resource_may_exist intact for operator reconciliation.
+    await this.pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter', " +
+      " failure_attempts = failure_attempts + CASE WHEN locked_until IS NOT NULL " +
+      " AND locked_until <= clock_timestamp() THEN 1 ELSE 0 END, " +
+      " worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      " last_error_code = CASE WHEN locked_until IS NOT NULL " +
+      " THEN 'provisioning_lease_expired' ELSE 'provisioning_attempt_limit_reached' END, " +
+      " updated_at = clock_timestamp() " +
+      "WHERE status IN ('pending', 'resource_created', 'registration_pending') " +
+      " AND available_at <= clock_timestamp() " +
+      " AND ((locked_until IS NOT NULL AND locked_until <= clock_timestamp() AND failure_attempts + 1 >= $1) " +
+      " OR (locked_until IS NULL AND failure_attempts >= $1))",
+      [maxAttempts],
+    );
+
     const result = await this.pool.query<{
       operation_id: string; idempotency_key: string; immutable_spec: ProvisioningSpec;
       status: "pending" | "resource_created" | "registration_pending";
@@ -107,6 +130,7 @@ export class PostgresProviderProvisioningStore {
       " WHERE status IN ('pending', 'resource_created', 'registration_pending') " +
       " AND available_at <= clock_timestamp() " +
       " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
+      " AND failure_attempts < $5 " +
       " AND ($4::uuid IS NULL OR operation_id = $4::uuid) " +
       " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_provisioning_operations AS operation SET attempts = operation.attempts + 1, " +
@@ -118,7 +142,7 @@ export class PostgresProviderProvisioningStore {
       " RETURNING operation.operation_id, operation.idempotency_key, operation.immutable_spec, operation.status, " +
       " operation.provider_server_id, operation.provider_metadata, operation.registration_request_id, " +
       " operation.server_instance_id, operation.failure_attempts, operation.locked_by",
-      [limit, leaseSeconds, options.workerId, options.operationId ?? null],
+      [limit, leaseSeconds, options.workerId, options.operationId ?? null, maxAttempts],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,
