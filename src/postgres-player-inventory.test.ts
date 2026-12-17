@@ -34,6 +34,16 @@ test(
       await pool.query(catalogMigration);
       await pool.query(inventoryMigration);
       await pool.query(inventoryMigration);
+      const steamUnlinkGuardMigration = await readFile(
+        new URL("../migrations/057_steam_inventory_unlink_guard.sql", import.meta.url),
+        "utf8",
+      );
+      const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
+      await pool.query(
+        steamUnlinkGuardMigration
+          .replaceAll("public.", quotedSchema + ".")
+          .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
+      );
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
@@ -62,6 +72,17 @@ test(
         "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-100', 'steam-def-20', 'steam-sync:100')",
         [steamItemId],
       );
+
+      const steamGuard = await pool.query(
+        "SELECT " + quotedSchema + ".psz_account_has_steam_inventory($1) AS has_inventory",
+        ["account-a"],
+      );
+      const emptySteamGuard = await pool.query(
+        "SELECT " + quotedSchema + ".psz_account_has_steam_inventory($1) AS has_inventory",
+        ["account-b"],
+      );
+      assert.equal(steamGuard.rows[0]?.has_inventory, true);
+      assert.equal(emptySteamGuard.rows[0]?.has_inventory, false);
 
       const inventory = await pool.query(
         "SELECT item_instance_id, ownership_authority, state FROM player_inventory_items WHERE account_id = 'account-a' ORDER BY ownership_authority",
