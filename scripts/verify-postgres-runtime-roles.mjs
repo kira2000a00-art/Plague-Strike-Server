@@ -405,6 +405,17 @@ async function main() {
           fail(role.login + " has unexpected INSERT privilege on player_inventory_items." + column + ".");
         }
       }
+      if (role.login === "psz_ci_inventory") {
+        await expectPermissionDenied(
+          pool,
+          "INSERT INTO public.player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, " +
+          "provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ('" + createUuid() + "', 'missing-account', 'missing-cosmetic', 'steam', " +
+          "'steam_import', 'steam-instance-probe', 'steam-definition-probe', 'steam:role-probe')",
+          "Inventory worker direct Steam-authority insert",
+        );
+      }
       for (const column of [
         "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
         "origin", "provider_item_instance_id", "provider_item_definition_id",
