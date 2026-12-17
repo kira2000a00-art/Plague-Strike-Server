@@ -54,6 +54,7 @@ function validateCommon(input: {
 async function findReplay(
   client: PoolClient,
   idempotencyKey: string,
+  operationType: "grant" | "revoke",
   payload: Record<string, unknown>,
 ): Promise<{ matches: boolean; itemInstanceId: string } | null> {
   const result = await client.query<{ matches: boolean; result_item_instance_id: string }>(
@@ -130,7 +131,7 @@ export class PostgresPlayerInventoryStore {
         reasonCode: input.reasonCode,
       });
       if (operation === "replayed") {
-        const existing = await findReplay(client, input.idempotencyKey, payload);
+        const existing = await findReplay(client, input.idempotencyKey, "grant", payload);
         if (!existing || !existing.matches) throw new Error("Inventory grant replay record changed.");
         await client.query("COMMIT");
         return { status: "replayed", itemInstanceId: existing.itemInstanceId };
@@ -197,7 +198,7 @@ export class PostgresPlayerInventoryStore {
         reasonCode: input.reasonCode,
       });
       if (operation === "replayed") {
-        const existing = await findReplay(client, input.idempotencyKey, payload);
+        const existing = await findReplay(client, input.idempotencyKey, "revoke", payload);
         if (!existing || !existing.matches) throw new Error("Inventory revoke replay record changed.");
         await client.query("COMMIT");
         return { status: "replayed", itemInstanceId: existing.itemInstanceId };
