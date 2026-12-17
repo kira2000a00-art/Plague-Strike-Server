@@ -122,7 +122,7 @@ test("rejects oversized command bodies before authentication", async () => {
       body: payload,
     });
     assert.equal(response.status, 413);
-    assert.deepEqual(await response.json(), { error: "INVALID_BODY" });
+    assert.deepEqual(await response.json(), { error: "BODY_TOO_LARGE" });
   });
 });
 
