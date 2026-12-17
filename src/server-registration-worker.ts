@@ -35,7 +35,7 @@ export async function processServerRegistrationBatch(input: {
       !Number.isSafeInteger(leaseSeconds) || leaseSeconds < Math.ceil(timeoutMs / 1000) + 10 || leaseSeconds > 900) {
     throw new TypeError("Registration worker timeout and lease bounds are invalid.");
   }
-  const items = await input.store.claim({ workerId: input.workerId, limit: input.limit, leaseSeconds });
+  const items = await input.store.claim({ workerId: input.workerId, limit: input.limit, leaseSeconds, maxAttempts: input.maxAttempts });
   const result = { claimed: items.length, completed: 0, retryScheduled: 0, deadLettered: 0, leaseLost: 0 };
   await Promise.all(items.map(async item => {
     const signal = AbortSignal.timeout(timeoutMs);
