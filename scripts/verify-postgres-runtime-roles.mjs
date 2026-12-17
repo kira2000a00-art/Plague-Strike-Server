@@ -140,7 +140,7 @@ const roles = [
     login: "psz_ci_inventory",
     group: "psz_runtime_inventory_worker",
     allow: {
-      service_request_nonces: ["SELECT", "INSERT"],
+      service_request_nonces: [],
       // The grant-only worker has no SELECT/UPDATE access to owned item projections.
     },
   },
@@ -355,6 +355,28 @@ async function main() {
         .filter(name => name !== role.group);
       if (unexpectedMemberships.length !== 0) {
         fail(role.login + " inherits unexpected roles: " + unexpectedMemberships.join(", "));
+      }
+
+      for (const column of ["principal_id", "nonce", "expires_at", "created_at"]) {
+        const select = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        const expectedSelect = role.login === "psz_ci_api" || role.login === "psz_ci_maintenance" ||
+          (role.login === "psz_ci_inventory" && column !== "created_at");
+        if (select.rows[0].allowed !== expectedSelect) {
+          fail(role.login + " has unexpected SELECT privilege on service_request_nonces." + column + ".");
+        }
+
+        const insert = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expectedInsert = role.login === "psz_ci_api" ||
+          (role.login === "psz_ci_inventory" && column !== "created_at");
+        if (insert.rows[0].allowed !== expectedInsert) {
+          fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
+        }
       }
 
       const nonceExpiryUpdate = await pool.query(
