@@ -54,12 +54,10 @@ export class PostgresSessionStore implements SessionStore {
         "SELECT EXISTS (" +
         "SELECT 1 FROM account_sessions s " +
         "JOIN account_session_tokens t ON t.session_id = s.id AND t.token_hash = s.token_hash " +
-        "WHERE s.id = $1 AND s.account_id = $2 AND s.token_hash = $3 " +
-        "AND s.created_at = $4 AND s.expires_at = $5 AND s.absolute_expires_at = $6 " +
-        "AND t.issued_at = $4 AND t.consumed_at IS NULL" +
+        "WHERE s.id = $1 AND s.account_id = $2 AND s.created_at = $4 " +
+        "AND t.issued_at = $4" +
         ") AS created",
-        [session.id, session.accountId, session.tokenHash, session.createdAt,
-          session.expiresAt, session.absoluteExpiresAt],
+        [session.id, session.accountId, session.tokenHash, session.createdAt],
       );
       if (outcome.rows[0]?.created === true) return;
     } catch {
