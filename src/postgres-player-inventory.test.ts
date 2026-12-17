@@ -58,6 +58,15 @@ test(
         "utf8",
       );
       await pool.query(insertAuthorityMigration.replaceAll("public.", quotedSchema + "."));
+      const steamLifecycleMigration = await readFile(
+        new URL("../migrations/061_restrict_steam_inventory_lifecycle_mutation.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(
+        steamLifecycleMigration
+          .replaceAll("public.", quotedSchema + ".")
+          .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
+      );
 
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
@@ -97,6 +106,14 @@ test(
       );
       assert.equal(steamGuard.rows[0]?.has_inventory, true);
       assert.equal(emptySteamGuard.rows[0]?.has_inventory, false);
+      await assert.rejects(
+        pool.query(
+          "UPDATE player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
+          "WHERE item_instance_id = $1",
+          [steamItemId],
+        ),
+        { code: "55000" },
+      );
 
       const inventory = await pool.query(
         "SELECT item_instance_id, ownership_authority, state FROM player_inventory_items WHERE account_id = 'account-a' ORDER BY ownership_authority",
