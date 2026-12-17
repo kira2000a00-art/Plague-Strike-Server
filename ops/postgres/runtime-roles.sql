@@ -146,6 +146,19 @@ REVOKE ALL (
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
+REVOKE ALL (
+  event_id, item_instance_id, account_id, event_type, actor_kind, actor_id,
+  reason_code, idempotency_key, from_state, to_state, occurred_at, item_version
+) ON TABLE public.player_inventory_events FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 
 -- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
 REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
@@ -208,7 +221,10 @@ GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(T
 GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key)
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 -- The current worker is grant-only. A future administrative revoke flow must use a separate DB role.
-GRANT INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
+GRANT INSERT (
+  event_id, item_instance_id, account_id, event_type, actor_kind, actor_id,
+  reason_code, idempotency_key, to_state, item_version
+) ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
 GRANT SELECT (operation_id, idempotency_key, request_payload, result_item_instance_id)
   ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 GRANT INSERT (
