@@ -388,7 +388,7 @@ async function main() {
         "allocation_request_id", "account_id", "match_id", "server_instance_id",
         "server_process_generation", "expires_at",
       ];
-      const matchAllocationUpdateColumns = ["status"];
+      const matchAllocationUpdateColumns = ["status", "expires_at"];
       for (const column of matchAllocationColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
           const result = await pool.query(
