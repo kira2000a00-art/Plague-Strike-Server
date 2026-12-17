@@ -82,6 +82,7 @@ export async function runMigrations(
 
   const client = await pool.connect();
   let locked = false;
+  let releaseError: Error | undefined;
   try {
     await client.query("SELECT pg_advisory_lock(hashtext('plague-strike-schema-migrations'))");
     locked = true;
@@ -120,14 +121,34 @@ export async function runMigrations(
         );
         await client.query("COMMIT");
       } catch (error) {
-        await client.query("ROLLBACK");
-        throw new Error(`Migration ${migration.name} failed: ${error instanceof Error ? error.message : String(error)}`);
+        const migrationMessage = error instanceof Error ? error.message : String(error);
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error(String(rollbackError));
+          const rollbackMessage = rollbackError instanceof Error
+            ? rollbackError.message
+            : String(rollbackError);
+          throw new Error(
+            `Migration ${migration.name} failed: ${migrationMessage}; rollback failed: ${rollbackMessage}`,
+            { cause: error },
+          );
+        }
+        throw new Error(`Migration ${migration.name} failed: ${migrationMessage}`, { cause: error });
       }
       applied.set(migration.version, { name: migration.name, checksum: digest, appliedAt: new Date() });
     }
   } finally {
-    if (locked) await client.query("SELECT pg_advisory_unlock(hashtext('plague-strike-schema-migrations'))").catch(() => undefined);
-    client.release();
+    if (locked) {
+      try {
+        await client.query("SELECT pg_advisory_unlock(hashtext('plague-strike-schema-migrations'))");
+      } catch (unlockError) {
+        releaseError ??= unlockError instanceof Error ? unlockError : new Error(String(unlockError));
+      }
+    }
+    client.release(releaseError);
   }
   return inspectMigrations(pool, migrations);
 }
