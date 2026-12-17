@@ -36,6 +36,10 @@ export class ProviderProvisioningError extends Error {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function sameSpec(left: ProvisioningSpec, right: ProvisioningSpec): boolean {
   return left.region === right.region && left.buildId === right.buildId &&
     left.gamePort === right.gamePort && left.maxPlayers === right.maxPlayers &&
@@ -123,12 +127,16 @@ export function validateProviderResource(input: {
   operationId: string;
   spec: ProvisioningSpec;
 }): void {
-  const { resource, operationId, spec } = input;
-  if (!resource || typeof resource.providerServerId !== "string" ||
+  const resource: unknown = input.resource;
+  if (!isRecord(resource) ||
+      typeof resource.providerServerId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,128}$/.test(resource.providerServerId) ||
-      resource.metadata?.psz_operation_id !== operationId ||
-      resource.metadata?.psz_managed_by !== "plague-strike" ||
-      !sameSpec(resource.spec, spec) ||
+      !isRecord(resource.metadata) ||
+      resource.metadata.psz_operation_id !== input.operationId ||
+      resource.metadata.psz_managed_by !== "plague-strike" ||
+      !isRecord(resource.spec) ||
+      !sameSpec(resource.spec as unknown as ProvisioningSpec, input.spec) ||
+      typeof resource.state !== "string" ||
       !["creating", "running", "stopped"].includes(resource.state)) {
     throw new ProviderProvisioningError("provider_resource_mismatch", false);
   }
