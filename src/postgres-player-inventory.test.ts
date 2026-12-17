@@ -319,6 +319,28 @@ test(
         ),
         { code: "23505" },
       );
+
+      // Migration 064 must reject pre-existing Steam projections that were inserted before
+      // migration 063 introduced the linked-identity trigger.
+      const legacyOrphanItemId = randomUUID();
+      await pool.query("ALTER TABLE player_inventory_items DISABLE TRIGGER player_inventory_items_require_steam_identity");
+      await pool.query(
+        "INSERT INTO player_inventory_items " +
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+        "VALUES ($1, 'account-b', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-legacy-orphan', 'steam-def-20', 'steam-sync:legacy-orphan')",
+        [legacyOrphanItemId],
+      );
+      await pool.query("ALTER TABLE player_inventory_items ENABLE TRIGGER player_inventory_items_require_steam_identity");
+      const legacyIdentityValidation = await readFile(
+        new URL("../migrations/064_validate_existing_steam_inventory_identity.sql", import.meta.url),
+        "utf8",
+      );
+      await assert.rejects(
+        pool.query(legacyIdentityValidation.replaceAll("public.", quotedSchema + ".")),
+        /Steam-authoritative inventory exists without a linked Steam identity/,
+      );
+      await pool.query("DELETE FROM player_inventory_items WHERE item_instance_id = $1", [legacyOrphanItemId]);
+      await pool.query(legacyIdentityValidation.replaceAll("public.", quotedSchema + "."));
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
