@@ -404,6 +404,26 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' ORDER BY created_at DESC LIMIT 1",
       );
       const expiredMatchId = expiredMatch.rows[0]!.match_id;
+      const expiredServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances " +
+        "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, " +
+        "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1::uuid, $2, 'europe', 'psz-0.1.0', 7781, 10, 'allocated', 1, " +
+        "clock_timestamp(), $3, 1)",
+        [expiredServerId, "provider-expired-" + expiredServerId, "d".repeat(64)],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+        "SELECT allocation_request_id, account_id, match_id::text, $2::text, 1, clock_timestamp() + interval '5 minutes' " +
+        "FROM matchmaking_match_players WHERE match_id = $1::uuid",
+        [expiredMatchId, expiredServerId],
+      );
+      await pool.query(
+        "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1::uuid",
+        [expiredServerId],
+      );
       await pool.query(
         "UPDATE matchmaking_matches SET worker_id = $2::uuid, lease_token = $3::uuid, " +
         "locked_until = clock_timestamp() - interval '1 second', " +
@@ -418,6 +438,17 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         [expiredMatchId],
       );
       assert.deepEqual(expiredState.rows[0], { status: "failed", worker_id: null, lease_token: null });
+      const expiredAllocations = await pool.query<{ status: string; count: number }>(
+        "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
+        "WHERE match_id = $1 GROUP BY status",
+        [expiredMatchId],
+      );
+      assert.deepEqual(expiredAllocations.rows, [{ status: "expired", count: 10 }]);
+      const expiredServer = await pool.query<{ status: string; current_players: number }>(
+        "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
+        [expiredServerId],
+      );
+      assert.deepEqual(expiredServer.rows[0], { status: "ready", current_players: 0 });
       const expiredTicketCount = await pool.query<{ count: string }>(
         "SELECT COUNT(*)::text AS count FROM matchmaking_tickets WHERE match_id IS NULL AND status = 'expired' " +
         "AND account_id LIKE 'match-account-%'",
