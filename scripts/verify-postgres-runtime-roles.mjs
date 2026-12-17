@@ -138,7 +138,7 @@ const roles = [
     group: "psz_runtime_inventory_worker",
     allow: {
       cosmetic_definitions: ["SELECT"],
-      service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
+      service_request_nonces: ["SELECT", "INSERT"],
       player_inventory_items: ["SELECT", "INSERT", "UPDATE"],
       player_inventory_events: ["SELECT", "INSERT"],
       player_inventory_operations: ["SELECT", "INSERT"],
@@ -355,6 +355,20 @@ async function main() {
         .filter(name => name !== role.group);
       if (unexpectedMemberships.length !== 0) {
         fail(role.login + " inherits unexpected roles: " + unexpectedMemberships.join(", "));
+      }
+
+      const nonceExpiryUpdate = await pool.query(
+        "SELECT has_column_privilege(current_user, 'public.service_request_nonces', 'expires_at', 'UPDATE') AS allowed",
+      );
+      if (nonceExpiryUpdate.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+        fail(role.login + " has unexpected UPDATE privilege on service_request_nonces.expires_at.");
+      }
+      for (const column of ["principal_id", "nonce", "created_at"]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        if (result.rows[0].allowed) fail(role.login + " unexpectedly has UPDATE on service_request_nonces." + column + ".");
       }
 
       const accountIdColumnSelect = await pool.query(
