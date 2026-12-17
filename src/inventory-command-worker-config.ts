@@ -49,7 +49,7 @@ export function parseInventoryCommandWorkerEnvironment(
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") {
     throw new Error("DATABASE_URL must use postgres:// or postgresql://.");
   }
-  if (credentials.serviceSecret.trim().length < 32) {
+  if (Buffer.byteLength(credentials.serviceSecret.trim(), "utf8") < 32) {
     throw new Error("INVENTORY_SERVICE_SECRET must contain at least 32 characters.");
   }
 
@@ -78,7 +78,7 @@ export function parseInventoryCommandWorkerEnvironment(
     serviceKeyId,
     serviceSecret: credentials.serviceSecret.trim(),
     principalId,
-    grantOrigins: parseGrantOrigins(env.INVENTORY_GRANT_ORIGINS ?? "reward,case,compensation"),
+    grantOrigins: parseGrantOrigins(required(env, "INVENTORY_GRANT_ORIGINS")),
   };
 }
 
