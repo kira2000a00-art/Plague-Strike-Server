@@ -9,8 +9,8 @@ const command = {
   matchId: "match-1001",
   region: "europe",
   buildId: "psz-0.1.0",
-  accountIds: ["psz-account-1", "psz-account-2"],
-  allocationRequestIds: ["allocation-1", "allocation-2"],
+  accountIds: Array.from({ length: 10 }, (_, index) => `psz-account-${index + 1}`),
+  allocationRequestIds: Array.from({ length: 10 }, (_, index) => `allocation-${index + 1}`),
   expiresAtSeconds: 1_900_000_000,
 };
 
@@ -76,10 +76,9 @@ test("authenticated matchmaker atomically allocates a pre-formed roster", async 
   assert.deepEqual(await response.json(), {
     status: "allocated",
     serverInstanceId: "10000000-0000-4000-8000-000000000001",
-    allocations: [
-      { accountId: "psz-account-1", allocationRequestId: "allocation-1" },
-      { accountId: "psz-account-2", allocationRequestId: "allocation-2" },
-    ],
+    allocations: command.accountIds.map((accountId, index) => ({
+      accountId, allocationRequestId: command.allocationRequestIds[index],
+    })),
   });
   assert.deepEqual(received, [command]);
 });
@@ -126,6 +125,22 @@ test("match allocation rejects browser origins and malformed or extra request fi
     accountIds: ["psz-account-1", "psz-account-1"],
   })));
   assert.equal(duplicate.status, 400);
+});
+
+test("match allocation rejects incomplete or oversized rosters before store access", async () => {
+  for (const accountIds of [
+    command.accountIds.slice(0, 9),
+    [...command.accountIds, "psz-account-11"],
+  ]) {
+    const { handler, signedRequest, received } = setup();
+    const response = await handler(signedRequest(JSON.stringify({
+      ...command,
+      accountIds,
+      allocationRequestIds: command.allocationRequestIds.slice(0, accountIds.length),
+    })));
+    assert.equal(response.status, 400);
+    assert.deepEqual(received, []);
+  }
 });
 
 test("match allocation reports no capacity and conflicts without exposing internal errors", async () => {
