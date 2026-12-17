@@ -6,7 +6,8 @@ import { createServiceRequestAuthenticator, createServiceRequestSigner } from ".
 const secret = "matchmaker-service-secret-at-least-32-bytes-long";
 const pathName = "/internal/matches/allocate";
 const command = {
-  matchId: "match-1001",
+  matchId: "11111111-1111-4111-8111-111111111111",
+  leaseToken: "22222222-2222-4222-8222-222222222222",
   region: "europe",
   buildId: "psz-0.1.0",
   accountIds: Array.from({ length: 10 }, (_, index) => `psz-account-${index + 1}`),
