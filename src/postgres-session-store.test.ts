@@ -160,6 +160,37 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
       new Date(capped.rows[0].absolute_expires_at).getTime(),
       "renewal must never exceed the absolute session lifetime",
     );
+
+    // Rotation based on an earlier authentication snapshot must not shorten
+    // an expiry already extended by a concurrent request.
+    const rotationExpirySessionId = randomUUID();
+    const rotationOldHash = "1".repeat(64);
+    const rotationNewHash = "2".repeat(64);
+    const rotationNow = new Date();
+    const rotationExtendedExpiry = new Date(rotationNow.getTime() + 180_000);
+    await store.create({
+      id: rotationExpirySessionId, accountId: "account-rotation-expiry",
+      tokenHash: rotationOldHash, createdAt: rotationNow,
+      expiresAt: new Date(rotationNow.getTime() + 60_000),
+      absoluteExpiresAt: new Date(rotationNow.getTime() + 300_000),
+    });
+    assert.equal(await store.extend({
+      id: rotationExpirySessionId, tokenHash: rotationOldHash,
+      now: rotationNow, expiresAt: rotationExtendedExpiry,
+    }), true);
+    assert.equal(await store.rotate({
+      id: rotationExpirySessionId, oldTokenHash: rotationOldHash,
+      newTokenHash: rotationNewHash, now: rotationNow,
+      expiresAt: new Date(rotationNow.getTime() + 120_000),
+    }), true);
+    const afterRotation = await pool.query(
+      "SELECT expires_at FROM account_sessions WHERE id = $1",
+      [rotationExpirySessionId],
+    );
+    assert.equal(
+      new Date(afterRotation.rows[0].expires_at).getTime(),
+      rotationExtendedExpiry.getTime(),
+    );
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
