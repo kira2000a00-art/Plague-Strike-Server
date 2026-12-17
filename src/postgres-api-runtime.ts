@@ -76,6 +76,8 @@ export interface PostgresApiRuntimeConfig {
   matchmakerServiceSecret: string;
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
+  serverRegistrationServiceKeyId?: string;
+  serverRegistrationServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
   serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: Array<{ keyId: string; serverInstanceId: string; secret: string }>;
@@ -244,6 +246,9 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   if (Boolean(config.serverOrchestratorServiceKeyId) !== Boolean(config.serverOrchestratorServiceSecret)) {
     throw new TypeError("Server orchestrator service key ID and secret must be configured together.");
   }
+  if (Boolean(config.serverRegistrationServiceKeyId) !== Boolean(config.serverRegistrationServiceSecret)) {
+    throw new TypeError("Server registration service key ID and secret must be configured together.");
+  }
   const serviceKeys: Record<string, { secret: string; principalId: string; permissions: string[] }> = {
     [config.matchmakerServiceKeyId]: {
       secret: config.matchmakerServiceSecret,
@@ -258,7 +263,17 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     serviceKeys[config.serverOrchestratorServiceKeyId] = {
       secret: config.serverOrchestratorServiceSecret,
       principalId: "server-orchestrator",
-      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
+      permissions: ["server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
+    };
+  }
+  if (config.serverRegistrationServiceKeyId && config.serverRegistrationServiceSecret) {
+    if (Object.hasOwn(serviceKeys, config.serverRegistrationServiceKeyId)) {
+      throw new TypeError("Server registration service key ID must be unique.");
+    }
+    serviceKeys[config.serverRegistrationServiceKeyId] = {
+      secret: config.serverRegistrationServiceSecret,
+      principalId: "server-registration-worker",
+      permissions: ["server:register"],
     };
   }
   const serviceNonceStore = new PostgresServiceRequestNonceStore(config.pool);
@@ -266,7 +281,8 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     keys: serviceKeys,
     nonceStore: serviceNonceStore,
   });
-  const dedicatedServerControlHandler = config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret
+  const dedicatedServerControlHandler = (config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret) ||
+    (config.serverRegistrationServiceKeyId && config.serverRegistrationServiceSecret)
     ? createDedicatedServerControlHttpHandler({
         authenticator: serviceAuthenticator,
         registry: dedicatedServerRegistry,
