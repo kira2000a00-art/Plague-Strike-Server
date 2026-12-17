@@ -81,7 +81,6 @@ test("rejects whitespace in direct OIDC client ID configuration", () => {
     () => new OidcIdTokenVerifier({
       provider: "google",
       audience: "psz client",
-      jwksResolver: async () => { throw new Error("unused"); },
     }),
     /valid provider audience/,
   );
