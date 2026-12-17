@@ -11,7 +11,7 @@ function setup() {
   const authenticator = createServiceRequestAuthenticator({
     keys: {
       "worker-v1": { secret, principalId: "mission-worker",
-        permissions: ["inventory:command", "inventory:grant:reward", "inventory:grant:case"] },
+        permissions: ["inventory:command", "inventory:grant:reward", "inventory:grant:case", "inventory:revoke"] },
       "reader-v1": { secret: "inventory-reader-secret-at-least-32-bytes",
         principalId: "catalog-reader", permissions: ["inventory:command"] },
     },
