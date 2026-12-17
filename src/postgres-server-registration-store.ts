@@ -83,17 +83,20 @@ export class PostgresServerRegistrationStore {
     const admissionCiphertext = await this.protector.seal(
       command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
+    const admissionCredentialHash = createHash("sha256")
+      .update(command.admissionCredential, "utf8")
+      .digest("hex");
     const client = await this.pool.connect();
     let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
         "INSERT INTO server_registration_outbox " +
-        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) " +
+        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext, admission_credential_hash) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9) " +
         "ON CONFLICT (provider_server_id) DO NOTHING RETURNING registration_request_id",
         [registrationRequestId, input.providerServerId, input.region, input.buildId, input.gamePort,
-          input.maxPlayers, heartbeatCiphertext, admissionCiphertext],
+          input.maxPlayers, heartbeatCiphertext, admissionCiphertext, admissionCredentialHash],
       );
       if (inserted.rowCount === 1) {
         await client.query("COMMIT");
