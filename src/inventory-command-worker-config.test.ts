@@ -9,6 +9,7 @@ const validEnv = {
   DATABASE_SSL: "true",
   INVENTORY_SERVICE_KEY_ID: "mission-worker-v1",
   INVENTORY_SERVICE_PRINCIPAL_ID: "mission-reward-worker",
+  INVENTORY_GRANT_ORIGINS: "reward,case,compensation",
 };
 const credentials = {
   databaseUrl: "postgres://psz_inventory:secret@127.0.0.1:5432/psz",
