@@ -143,12 +143,29 @@ export class PostgresServerRegistrationStore {
     }
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; registrationRequestId?: string }): Promise<ClaimedServerRegistration[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; registrationRequestId?: string; maxAttempts?: number }): Promise<ClaimedServerRegistration[]> {
     const limit = options.limit ?? 10;
     const leaseSeconds = options.leaseSeconds ?? 120;
+    const maxAttempts = options.maxAttempts ?? 12;
     if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
     if (options.registrationRequestId !== undefined && !UUID.test(options.registrationRequestId)) throw new TypeError("Invalid registration request ID.");
     retryBounds(limit, leaseSeconds);
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts must be from 1 to 100.");
+    }
+    // A worker can disappear after claiming a row and before calling fail().
+    // Quarantine an exhausted expired lease on the next poll instead of
+    // reclaiming it forever. Attempts counts claims, including crashed workers.
+    await this.pool.query(
+      "UPDATE server_registration_outbox SET status = 'dead_letter', " +
+      " worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      " last_error_code = 'registration_lease_expired', updated_at = clock_timestamp() " +
+      "WHERE ((status = 'processing' AND locked_until <= clock_timestamp()) OR " +
+      " (status = 'pending' AND available_at <= clock_timestamp())) " +
+      " AND attempts >= $1 " +
+      " AND ($2::uuid IS NULL OR registration_request_id = $2::uuid)",
+      [maxAttempts, options.registrationRequestId ?? null],
+    );
     const result = await this.pool.query<{
       registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
       build_id: string; game_port: number; max_players: number; heartbeat_token_ciphertext: string;
@@ -158,6 +175,7 @@ export class PostgresServerRegistrationStore {
       " SELECT registration_request_id FROM server_registration_outbox " +
       " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
       " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
+      " AND attempts < $5 " +
       " AND ($4::uuid IS NULL OR registration_request_id = $4::uuid) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
@@ -166,7 +184,7 @@ export class PostgresServerRegistrationStore {
       " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
       " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
       " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
-      [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
+      [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null, maxAttempts],
     );
     return Promise.all(result.rows.map(async row => ({
       registrationRequestId: row.registration_request_id,
