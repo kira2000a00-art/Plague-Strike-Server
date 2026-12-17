@@ -387,6 +387,7 @@ test(
         "VALUES ($1, $2, $3, $4, to_timestamp($5))",
         [base.reservationId, base.accountId, base.matchId, base.serverInstanceId, now + 120],
       );
+      await seedAllocation("allocator-request-base", base.accountId, base.matchId, base.serverInstanceId);
 
       await t.test("process generation is rechecked atomically during grant consumption", async () => {
         const reservationId = "reservation-stale-process-generation";
@@ -394,6 +395,12 @@ test(
           "INSERT INTO admission_reservations (reservation_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
           "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
           [reservationId, "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
+        );
+        await pool.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
+          ["allocator-stale-generation", "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
         );
         const command: ConsumeGrantCommand = {
           grantId: "jti-stale-process-generation",
@@ -468,6 +475,36 @@ test(
         const row = await pool.query(
           "SELECT status FROM admission_reservations WHERE reservation_id = $1",
           ["reservation-3"],
+        );
+        assert.equal(row.rows[0]?.status, "reserved");
+      });
+
+      await t.test("an expired allocation cannot consume a still-live admission reservation", async () => {
+        const reservationId = "reservation-expired-allocation";
+        const accountId = "psz-account-expired-allocation";
+        const matchId = "match-expired-allocation";
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          [reservationId, accountId, matchId, reservationServerId, now + 120],
+        );
+        await pool.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 0, 'expired', to_timestamp($5))",
+          ["allocator-expired-allocation", accountId, matchId, reservationServerId, now - 1],
+        );
+        assert.deepEqual(await store.consumeGrant({
+          ...base,
+          grantId: "jti-expired-allocation",
+          accountId,
+          matchId,
+          reservationId,
+        }), { status: "reservation_mismatch" });
+        const row = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [reservationId],
         );
         assert.equal(row.rows[0]?.status, "reserved");
       });
