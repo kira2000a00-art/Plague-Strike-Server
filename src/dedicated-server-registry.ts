@@ -140,6 +140,7 @@ export class PostgresDedicatedServerRegistry {
     const heartbeatHash = hashToken(command.heartbeatToken);
     const admissionHash = hashToken(command.admissionCredential);
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const inserted = await client.query<{ server_instance_id: string }>(
@@ -210,10 +211,16 @@ export class PostgresDedicatedServerRegistry {
         registration: "replayed",
       };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -240,6 +247,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid process credential rotation command.");
     }
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -337,10 +345,16 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -372,6 +386,7 @@ export class PostgresDedicatedServerRegistry {
   async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
     validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -470,10 +485,16 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { status: "accepted", serverInstanceId: server.server_instance_id, serverStatus: nextStatus };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -511,6 +532,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid server instance ID.");
     }
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
@@ -575,10 +597,16 @@ export class PostgresDedicatedServerRegistry {
           ? { status: "termination_failed", operationId: operation.operationId }
           : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
