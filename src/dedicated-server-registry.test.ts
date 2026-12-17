@@ -221,6 +221,38 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       status: "accepted", serverInstanceId, serverStatus: "ready",
     });
 
+    // A health transition must not expose a server as ready while a match
+    // allocation is committed but the matchmaking row is still pending.
+    await pool.query(
+      "INSERT INTO match_allocations " +
+      "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+      "VALUES ('registry-unhealthy-active-allocation', 'registry-unhealthy-account', " +
+      "'registry-unhealthy-match', $1::uuid, 2, to_timestamp($2))",
+      [serverInstanceId, Math.floor(Date.now() / 1000) + 120],
+    );
+    const allocationHealthDegraded = await registry.heartbeat(
+      provisioned.heartbeatToken, rotatedCredential.admissionCredential,
+      { processGeneration: 2, sequence: 7, status: "unhealthy", currentPlayers: 0 },
+    );
+    assert.deepEqual(allocationHealthDegraded, {
+      status: "accepted", serverInstanceId, serverStatus: "unhealthy",
+    });
+    const allocationHealthRecovered = await registry.heartbeat(
+      provisioned.heartbeatToken, rotatedCredential.admissionCredential,
+      { processGeneration: 2, sequence: 8, status: "ready", currentPlayers: 0 },
+    );
+    assert.deepEqual(allocationHealthRecovered, {
+      status: "accepted", serverInstanceId, serverStatus: "allocated",
+    }, "live allocations must keep a recovered server out of the ready pool");
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE allocation_request_id = 'registry-unhealthy-active-allocation'",
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'ready' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+
     // Even an offline server cannot rotate while a live allocation remains.
     await pool.query(
       "UPDATE server_instances SET status = 'offline', current_players = 0 WHERE server_instance_id = $1",
@@ -247,21 +279,21 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-      processGeneration: 2, sequence: 7, status: "ready", currentPlayers: 0,
+      processGeneration: 2, sequence: 9, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
     });
     const drainHealthDegraded = await registry.heartbeat(
       provisioned.heartbeatToken, rotatedCredential.admissionCredential,
-      { processGeneration: 2, sequence: 8, status: "unhealthy", currentPlayers: 0 },
+      { processGeneration: 2, sequence: 10, status: "unhealthy", currentPlayers: 0 },
     );
     assert.deepEqual(drainHealthDegraded, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
     }, "a health report must not clear an orchestrator drain decision");
     const drainHealthRecovered = await registry.heartbeat(
       provisioned.heartbeatToken, rotatedCredential.admissionCredential,
-      { processGeneration: 2, sequence: 9, status: "ready", currentPlayers: 0 },
+      { processGeneration: 2, sequence: 11, status: "ready", currentPlayers: 0 },
     );
     assert.deepEqual(drainHealthRecovered, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
