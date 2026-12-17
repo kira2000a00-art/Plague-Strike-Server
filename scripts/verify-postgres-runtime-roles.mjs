@@ -71,7 +71,7 @@ const roles = [
       service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
       server_instances: ["SELECT", "INSERT", "UPDATE"],
       match_allocations: ["SELECT", "INSERT", "UPDATE"],
-      admission_reservations: ["SELECT", "INSERT", "UPDATE"],
+      admission_reservations: [],
       consumed_admission_grants: ["INSERT"],
       matchmaking_tickets: ["SELECT", "INSERT", "UPDATE"],
       matchmaking_matches: ["SELECT", "UPDATE"],
@@ -376,6 +376,37 @@ async function main() {
           : (role.allow.service_request_nonces ?? []).includes("INSERT");
         if (insert.rows[0].allowed !== expectedInsert) {
           fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
+        }
+      }
+
+      const admissionReservationColumns = [
+        "reservation_id", "account_id", "match_id", "server_instance_id", "status", "expires_at",
+        "created_at", "consumed_at", "allocation_request_id", "server_process_generation",
+        "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationSelectColumns = [
+        "reservation_id", "account_id", "match_id", "server_instance_id", "status", "expires_at",
+        "allocation_request_id", "server_process_generation", "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationInsertColumns = [
+        "reservation_id", "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "expires_at", "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationUpdateColumns = ["status", "consumed_at", "protected_grant_token"];
+      for (const column of admissionReservationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.admission_reservations', $1, $2) AS allowed",
+            [column, privilege],
+          );
+          const expected = role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && admissionReservationSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && admissionReservationInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && admissionReservationUpdateColumns.includes(column))
+          );
+          if (result.rows[0].allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on admission_reservations." + column + ".");
+          }
         }
       }
 
