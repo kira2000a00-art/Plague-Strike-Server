@@ -196,6 +196,7 @@ export async function processProviderProvisioningBatch(input: {
     operationId: input.operationId,
     limit: input.limit,
     leaseSeconds,
+    maxAttempts: input.maxAttempts,
   });
   const result: ProviderProvisioningBatchResult = {
     claimed: operations.length, resourcesSaved: 0, registrationsQueued: 0,
