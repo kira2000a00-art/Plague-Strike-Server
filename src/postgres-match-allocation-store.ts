@@ -164,9 +164,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
             (row.server_status === "allocated" || row.server_status === "in_match" || row.server_status === "draining") &&
             row.heartbeat_fresh === true &&
             row.expires_at_seconds === String(expiresAtSeconds));
+        const leaseActive = exactRetry
+          ? await client.query<{ active: boolean }>(
+            "SELECT locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp() AS active " +
+            "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+            "AND lease_token = $2::uuid",
+            [matchId, leaseToken],
+          )
+          : null;
         await client.query("COMMIT");
         transactionOpen = false;
-        if (exactRetry) {
+        if (exactRetry && leaseActive?.rows[0]?.active === true) {
           return {
             status: "allocated",
             serverInstanceId: first.server_instance_id,
