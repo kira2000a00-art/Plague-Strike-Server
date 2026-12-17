@@ -99,6 +99,98 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(ticketStates.rows.length, 10);
       assert.ok(ticketStates.rows.every(row => row.status === "matched" && row.match_id === stored.rows[0]!.match_id));
 
+      // Enqueue must not create a second waiting ticket if match formation commits
+      // after the enqueue's active-match lookup but before its waiting-ticket lookup.
+      const raceAccount = "match-account-race-target";
+      for (let index = 0; index < 9; index += 1) {
+        const result = await tickets.enqueue({
+          accountId: "match-account-race-" + index,
+          requestId: "race-request-" + index,
+          region: "europe",
+          playlist: "mutation-wars",
+          buildId: "psz-race-0.1.0",
+        });
+        assert.equal(result.status, "created");
+      }
+      assert.equal((await tickets.enqueue({
+        accountId: raceAccount,
+        requestId: "race-request-target",
+        region: "europe",
+        playlist: "mutation-wars",
+        buildId: "psz-race-0.1.0",
+      })).status, "created");
+
+      let signalAssignedLookup!: () => void;
+      let releaseAssignedLookup!: () => void;
+      const assignedLookupReached = new Promise<void>(resolve => { signalAssignedLookup = resolve; });
+      const assignedLookupGate = new Promise<void>(resolve => { releaseAssignedLookup = resolve; });
+      const gatedTicketPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              const result = await client.query(queryText, values);
+              if (queryText.includes("SELECT m.match_id, m.status")) {
+                signalAssignedLookup();
+                await assignedLookupGate;
+              }
+              return result;
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const enqueueDuringFormation = new PostgresMatchmakingTicketStore(gatedTicketPool);
+      const enqueuePromise = enqueueDuringFormation.enqueue({
+        accountId: raceAccount,
+        requestId: "race-request-second",
+        region: "europe",
+        playlist: "mutation-wars",
+        buildId: "psz-race-0.1.0",
+      });
+      await assignedLookupReached;
+
+      let signalFormationLockAttempt!: () => void;
+      const formationLockAttempted = new Promise<void>(resolve => { signalFormationLockAttempt = resolve; });
+      const gatedFormationPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (queryText: string, values?: (string | number | boolean)[]) => {
+              if (queryText.includes("matchmaking-account:") &&
+                  values?.[0] === "matchmaking-account:" + raceAccount) {
+                signalFormationLockAttempt();
+              }
+              return client.query(queryText, values);
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pool;
+      const formationPromise = new PostgresMatchmakingMatchStore(gatedFormationPool).formReadyMatches();
+      let lockTimeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          formationLockAttempted,
+          new Promise<never>((_, reject) => {
+            lockTimeout = setTimeout(() => reject(new Error("Formation did not acquire the account queue lock.")), 2000);
+          }),
+        ]);
+      } finally {
+        if (lockTimeout) clearTimeout(lockTimeout);
+      }
+      releaseAssignedLookup();
+      const [enqueueRaceResult, raceFormed] = await Promise.all([enqueuePromise, formationPromise]);
+      assert.equal(enqueueRaceResult.status, "already_queued");
+      assert.equal(raceFormed, 1);
+      const raceAccountState = await pool.query<{ waiting: number; matched: number }>(
+        "SELECT COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting, " +
+        "COUNT(*) FILTER (WHERE status = 'matched')::int AS matched " +
+        "FROM matchmaking_tickets WHERE account_id = $1",
+        [raceAccount],
+      );
+      assert.deepEqual(raceAccountState.rows[0], { waiting: 0, matched: 1 });
+
       const workerA = randomUUID();
       const workerB = randomUUID();
       const releaseWorkerLock = await matches.acquireWorkerLock(workerA);
