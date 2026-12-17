@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
 import { PostgresPlayerInventoryStore } from "../dist/postgres-player-inventory-store.js";
+import { createInventoryCommandHttpServer } from "../dist/inventory-command-http-server.js";
+import { createPlayerInventoryCommandGateway } from "../dist/player-inventory-command-gateway.js";
+import { createServiceRequestAuthenticator, createServiceRequestSigner } from "../dist/service-request-auth.js";
 import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
@@ -1047,6 +1051,116 @@ async function main() {
         });
         if (revoke.status !== "revoked" && revoke.status !== "replayed") {
           fail("Dedicated inventory role could not revoke a PSZ-owned item: " + revoke.status);
+        }
+
+        // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> gateway -> inventory store path
+        // while connected as the restricted inventory runtime login.
+        const workerSecret = randomBytes(32).toString("hex");
+        const readerSecret = randomBytes(32).toString("hex");
+        const workerSigner = createServiceRequestSigner({ keyId: "ci-inventory-worker", secret: workerSecret });
+        const readerSigner = createServiceRequestSigner({ keyId: "ci-inventory-reader", secret: readerSecret });
+        const authenticator = createServiceRequestAuthenticator({
+          keys: {
+            "ci-inventory-worker": {
+              secret: workerSecret,
+              principalId: "ci-inventory-worker",
+              permissions: ["inventory:command", "inventory:grant:reward"],
+            },
+            "ci-inventory-reader": {
+              secret: readerSecret,
+              principalId: "ci-inventory-reader",
+              permissions: ["inventory:command"],
+            },
+          },
+          nonceStore,
+        });
+        const gateway = createPlayerInventoryCommandGateway({
+          authenticator,
+          store: inventoryStore,
+          principalPolicies: {
+            "ci-inventory-worker": {
+              actorKind: "system",
+              grantOrigins: ["reward"],
+              canRevoke: false,
+            },
+          },
+        });
+        const commandServer = createInventoryCommandHttpServer({ gateway });
+        commandServer.listen(0, "127.0.0.1");
+        await once(commandServer, "listening");
+        try {
+          const address = commandServer.address();
+          if (!address || typeof address === "string") fail("Inventory command HTTP server did not bind a TCP address.");
+          const endpoint = "http://127.0.0.1:" + address.port + "/internal/inventory/commands";
+          const commandKey = "ci:inventory:http:" + createUuid();
+          const commandBody = JSON.stringify({
+            operation: "grant",
+            idempotencyKey: commandKey,
+            accountId: inventoryTestAccountId,
+            cosmeticId: cosmetic.rows[0].cosmetic_id,
+            origin: "reward",
+            reasonCode: "ci_http_worker",
+          });
+          const signed = workerSigner.sign({
+            method: "POST",
+            path: "/internal/inventory/commands",
+            body: commandBody,
+          });
+          const headers = {
+            "content-type": "application/json",
+            "x-psz-service-key-id": signed.keyId,
+            "x-psz-service-timestamp": signed.timestamp,
+            "x-psz-service-nonce": signed.nonce,
+            "x-psz-service-signature": signed.signature,
+          };
+          const response = await fetch(endpoint, { method: "POST", headers, body: commandBody });
+          if (response.status !== 200) fail("Signed inventory HTTP grant failed with status " + response.status + ".");
+          const responseBody = await response.json();
+          if (responseBody?.status !== "granted" || typeof responseBody.itemInstanceId !== "string") {
+            fail("Signed inventory HTTP grant returned an invalid result.");
+          }
+          const replay = await fetch(endpoint, { method: "POST", headers, body: commandBody });
+          if (replay.status !== 409) fail("Inventory HTTP worker did not reject a replayed nonce.");
+
+          const readerBody = JSON.stringify({
+            operation: "grant",
+            idempotencyKey: "ci:inventory:reader:" + createUuid(),
+            accountId: inventoryTestAccountId,
+            cosmeticId: cosmetic.rows[0].cosmetic_id,
+            origin: "reward",
+            reasonCode: "ci_reader_denied",
+          });
+          const readerSigned = readerSigner.sign({
+            method: "POST",
+            path: "/internal/inventory/commands",
+            body: readerBody,
+          });
+          const denied = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-psz-service-key-id": readerSigned.keyId,
+              "x-psz-service-timestamp": readerSigned.timestamp,
+              "x-psz-service-nonce": readerSigned.nonce,
+              "x-psz-service-signature": readerSigned.signature,
+            },
+            body: readerBody,
+          });
+          if (denied.status !== 403) fail("Inventory HTTP worker did not deny a principal without an explicit policy.");
+
+          const cleanup = await inventoryStore.revoke({
+            idempotencyKey: commandKey + ":cleanup",
+            itemInstanceId: responseBody.itemInstanceId,
+            accountId: inventoryTestAccountId,
+            actorKind: "admin",
+            actorId: "ci-inventory-http-cleanup",
+            reasonCode: "ci_http_cleanup",
+          });
+          if (cleanup.status !== "revoked" && cleanup.status !== "replayed") {
+            fail("Inventory HTTP integration fixture could not be cleaned up.");
+          }
+        } finally {
+          await new Promise(resolveClose => commandServer.close(() => resolveClose()));
         }
       }
 
