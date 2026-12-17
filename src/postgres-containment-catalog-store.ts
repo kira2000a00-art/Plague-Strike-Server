@@ -196,7 +196,7 @@ export class PostgresContainmentCatalogStore {
       if (!match.rows[0] || !["allocation_pending","allocated"].includes(match.rows[0].status)) return "match_not_open";
       const catalog = await client.query<{catalog_release_id:string}>(
         "SELECT mc.catalog_release_id FROM matchmaking_match_catalogs mc JOIN game_catalog_releases r " +
-        "ON r.catalog_release_id = mc.catalog_release_id WHERE mc.match_id = $1::uuid AND r.state = 'published'",
+        "ON r.catalog_release_id = mc.catalog_release_id WHERE mc.match_id = $1::uuid AND r.state IN ('published','retired')",
         [matchId],
       );
       const releaseId = catalog.rows[0]?.catalog_release_id;
@@ -231,7 +231,7 @@ export class PostgresContainmentCatalogStore {
     const release = await this.pool.query<{catalog_release_id:string;playlist:"containment";version:number}>(
       "SELECT r.catalog_release_id,r.playlist,r.version FROM matchmaking_match_catalogs mc " +
       "JOIN game_catalog_releases r ON r.catalog_release_id = mc.catalog_release_id " +
-      "WHERE mc.match_id = $1::uuid AND r.state = 'published'", [matchId],
+      "WHERE mc.match_id = $1::uuid AND r.state IN ('published','retired')", [matchId],
     );
     const row = release.rows[0];
     if (!row) return null;
