@@ -30,9 +30,11 @@ test(
         "048_player_inventory_operations.sql",
         "049_player_inventory_append_only_ledgers.sql",
         "050_inventory_catalog_activation_lock.sql",
+        "051_player_inventory_state_event_guard.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
-        if (migration === "050_inventory_catalog_activation_lock.sql") {
+        if (migration === "050_inventory_catalog_activation_lock.sql" ||
+            migration === "051_player_inventory_state_event_guard.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -474,6 +476,34 @@ test(
         "SELECT COUNT(*)::int AS count FROM player_inventory_operations WHERE idempotency_key = 'admin:missing-item'",
       );
       assert.equal(noPartialOperation.rows[0]?.count, 0);
+
+      // A projection state change cannot commit without its matching append-only event.
+      const stateGuardClient = await pool.connect();
+      try {
+        await stateGuardClient.query("BEGIN");
+        await stateGuardClient.query(
+          "UPDATE player_inventory_items SET state = 'revoked', version = version + 1 " +
+          "WHERE item_instance_id = $1",
+          [independentGrantA.itemInstanceId],
+        );
+        await assert.rejects(stateGuardClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await stateGuardClient.query("ROLLBACK").catch(() => undefined);
+        stateGuardClient.release();
+      }
+      const stateAfterRejectedCommit = await pool.query<{ state: string; version: string }>(
+        "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1",
+        [independentGrantA.itemInstanceId],
+      );
+      assert.deepEqual(stateAfterRejectedCommit.rows[0], { state: "available", version: "1" });
+      assert.deepEqual(await store.revoke({
+        idempotencyKey: "admin:state-guard-valid-revoke",
+        itemInstanceId: independentGrantA.itemInstanceId,
+        accountId: "account-a",
+        actorKind: "admin",
+        actorId: "state-guard-test",
+        reasonCode: "state_guard_test",
+      }), { status: "revoked", itemInstanceId: independentGrantA.itemInstanceId });
 
       // Database constraints reject invalid states, malformed transitions, duplicate grants and owner mismatches.
       await assert.rejects(
