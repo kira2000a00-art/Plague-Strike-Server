@@ -170,13 +170,14 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       // Use a savepoint so the trigger's 55000 conflict can consume the challenge
       // without aborting the surrounding unlink transaction.
       if (input.provider === "steam") await client.query("SAVEPOINT steam_identity_unlink");
-      let removed;
+      let removedRowCount = 0;
       try {
-        removed = await client.query(
+        const removed = await client.query(
           "DELETE FROM account_platform_identities " +
           "WHERE account_id = $1 AND provider = $2 AND provider_subject = $3",
           [input.accountId, input.provider, input.providerSubject],
         );
+        removedRowCount = removed.rowCount ?? 0;
       } catch (error) {
         const sqlState = typeof error === "object" && error !== null && "code" in error
           ? (error as { code?: unknown }).code
@@ -193,7 +194,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "steam_inventory_present" };
       }
       if (input.provider === "steam") await client.query("RELEASE SAVEPOINT steam_identity_unlink");
-      if (removed.rowCount !== 1) throw new Error("Identity changed during unlink transaction.");
+      if (removedRowCount !== 1) throw new Error("Identity changed during unlink transaction.");
 
       await client.query(
         "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
