@@ -64,8 +64,8 @@ test("expired provisioning leases exhaust maxAttempts and preserve uncertain pro
     assert.ok(firstLease);
 
     await pool.query(
-      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second', " +
-      " resource_may_exist = TRUE, provider_server_id = $2, " +
+      "UPDATE provider_provisioning_operations SET status = 'resource_created', " +
+      " locked_until = clock_timestamp() - INTERVAL '1 second', resource_may_exist = TRUE, provider_server_id = $2, " +
       " provider_metadata = $3::jsonb WHERE operation_id = $1::uuid",
       [operationId, "uncertain-provider-resource", JSON.stringify({
         psz_managed_by: "plague-strike", psz_operation_id: operationId,
