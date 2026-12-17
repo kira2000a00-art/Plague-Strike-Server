@@ -24,7 +24,10 @@ BEGIN
      AND event.account_id = NEW.account_id
      AND event.event_type = expected_event_type
      AND event.from_state = OLD.state
-     AND event.to_state = NEW.state;
+     AND event.to_state = NEW.state
+     -- The store updates the projection before appending the event in the same
+     -- transaction. Exclude identical transitions from earlier lock/unlock cycles.
+     AND event.occurred_at >= NEW.updated_at;
 
   IF expected_event_type IS NULL
      OR NEW.version <> OLD.version + 1
