@@ -191,6 +191,57 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
       new Date(afterRotation.rows[0].expires_at).getTime(),
       rotationExtendedExpiry.getTime(),
     );
+
+    // Expiry cleanup must remove the parent and the complete token history
+    // through the FK cascade, without touching a live session.
+    const cleanupSessionId = randomUUID();
+    const cleanupOldHash = "3".repeat(64);
+    const cleanupCurrentHash = "4".repeat(64);
+    const cleanupCreatedAt = new Date(Date.now() - 20_000);
+    await store.create({
+      id: cleanupSessionId, accountId: "account-cleanup",
+      tokenHash: cleanupOldHash, createdAt: cleanupCreatedAt,
+      expiresAt: new Date(Date.now() - 10_000),
+      absoluteExpiresAt: new Date(Date.now() - 5_000),
+    });
+    const cleanupClient = await pool.connect();
+    try {
+      await cleanupClient.query("BEGIN");
+      await cleanupClient.query(
+        "UPDATE account_session_tokens SET consumed_at = $2, replaced_by_hash = $3 WHERE token_hash = $1",
+        [cleanupOldHash, new Date(Date.now() - 9_000), cleanupCurrentHash],
+      );
+      await cleanupClient.query(
+        "INSERT INTO account_session_tokens (token_hash, session_id, issued_at) VALUES ($1, $2, $3)",
+        [cleanupCurrentHash, cleanupSessionId, new Date(Date.now() - 8_000)],
+      );
+      await cleanupClient.query(
+        "UPDATE account_sessions SET token_hash = $2 WHERE id = $1",
+        [cleanupSessionId, cleanupCurrentHash],
+      );
+      await cleanupClient.query("COMMIT");
+    } catch (error) {
+      await cleanupClient.query("ROLLBACK");
+      throw error;
+    } finally {
+      cleanupClient.release();
+    }
+    assert.equal(await store.cleanupExpired(0), 1);
+    const cleanedParent = await pool.query(
+      "SELECT id FROM account_sessions WHERE id = $1",
+      [cleanupSessionId],
+    );
+    const cleanedHistory = await pool.query(
+      "SELECT token_hash FROM account_session_tokens WHERE session_id = $1",
+      [cleanupSessionId],
+    );
+    assert.equal(cleanedParent.rowCount, 0);
+    assert.equal(cleanedHistory.rowCount, 0);
+    const liveParent = await pool.query(
+      "SELECT id FROM account_sessions WHERE id = $1",
+      [extendSessionId],
+    );
+    assert.equal(liveParent.rowCount, 1);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
