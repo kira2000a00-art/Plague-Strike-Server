@@ -31,10 +31,12 @@ test(
         "049_player_inventory_append_only_ledgers.sql",
         "050_inventory_catalog_activation_lock.sql",
         "051_player_inventory_state_event_guard.sql",
+        "052_player_inventory_grant_consistency.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
-            migration === "051_player_inventory_state_event_guard.sql") {
+            migration === "051_player_inventory_state_event_guard.sql" ||
+            migration === "052_player_inventory_grant_consistency.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -328,11 +330,20 @@ test(
       );
       assert.deepEqual(preCommitRows.rows[0], { operations: 1, items: 1, events: 1 });
 
+      // A pre-existing grant operation with a different payload must conflict on replay.
       const collisionItemId = randomUUID();
+      await pool.query("BEGIN");
+      await pool.query(
+        "INSERT INTO player_inventory_operations " +
+        "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+        "VALUES ($1, 'event-key-collision', 'grant', " +
+        "'{\"operationType\":\"grant\",\"fixture\":true}'::jsonb, $2, 'system', 'fixture', 'fixture_grant')",
+        [randomUUID(), collisionItemId],
+      );
       await pool.query(
         "INSERT INTO player_inventory_items " +
         "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
-        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'fixture:collision-item')",
+        "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'event-key-collision')",
         [collisionItemId],
       );
       await pool.query(
@@ -341,24 +352,40 @@ test(
         "VALUES ($1, $2, 'account-a', 'granted', 'system', 'fixture_grant', 'event-key-collision', 'available')",
         [randomUUID(), collisionItemId],
       );
-      await assert.rejects(
-        store.grant({ ...grantCommand, idempotencyKey: "event-key-collision" }),
-        { code: "23505" },
-      );
+      await pool.query("COMMIT");
+      assert.deepEqual(await store.grant({ ...grantCommand, idempotencyKey: "event-key-collision" }), {
+        status: "conflict",
+      });
       const rolledBack = await pool.query(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM player_inventory_operations WHERE idempotency_key = 'event-key-collision') AS operations, " +
         "(SELECT COUNT(*)::int FROM player_inventory_items WHERE grant_idempotency_key = 'event-key-collision') AS items",
       );
-      assert.deepEqual(rolledBack.rows[0], { operations: 0, items: 0 });
+      assert.deepEqual(rolledBack.rows[0], { operations: 1, items: 1 });
 
       const steamItemId = randomUUID();
+      await pool.query("BEGIN");
+      await pool.query(
+        "INSERT INTO player_inventory_operations " +
+        "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+        "VALUES ($1, 'steam:revoke-test', 'grant', " +
+        "'{\"operationType\":\"grant\",\"accountId\":\"account-a\",\"cosmeticId\":\"outfit_alpha\",\"origin\":\"steam_import\",\"actorKind\":\"provider\",\"actorId\":\"steam-reconciler\",\"reasonCode\":\"provider_import\"}'::jsonb, " +
+        "$2, 'provider', 'steam-reconciler', 'provider_import')",
+        [randomUUID(), steamItemId],
+      );
       await pool.query(
         "INSERT INTO player_inventory_items " +
         "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
         "VALUES ($1, 'account-a', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-revoke-test', 'steam-def-20', 'steam:revoke-test')",
         [steamItemId],
       );
+      await pool.query(
+        "INSERT INTO player_inventory_events " +
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
+        "VALUES ($1, $2, 'account-a', 'granted', 'provider', 'steam-reconciler', 'provider_import', 'steam:revoke-test', 'available')",
+        [randomUUID(), steamItemId],
+      );
+      await pool.query("COMMIT");
       assert.deepEqual(await store.revoke({
         idempotencyKey: "revoke:steam-item",
         itemInstanceId: steamItemId,
@@ -476,6 +503,28 @@ test(
         "SELECT COUNT(*)::int AS count FROM player_inventory_operations WHERE idempotency_key = 'admin:missing-item'",
       );
       assert.equal(noPartialOperation.rows[0]?.count, 0);
+
+      // A direct item insert cannot commit without its grant operation and granted event.
+      const incompleteGrantClient = await pool.connect();
+      const incompleteGrantId = randomUUID();
+      try {
+        await incompleteGrantClient.query("BEGIN");
+        await incompleteGrantClient.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+          "VALUES ($1, 'account-a', 'outfit_alpha', 'psz', 'reward', 'fixture:incomplete-grant')",
+          [incompleteGrantId],
+        );
+        await assert.rejects(incompleteGrantClient.query("COMMIT"), { code: "23514" });
+      } finally {
+        await incompleteGrantClient.query("ROLLBACK").catch(() => undefined);
+        incompleteGrantClient.release();
+      }
+      const incompleteGrantCount = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_items WHERE item_instance_id = $1",
+        [incompleteGrantId],
+      );
+      assert.equal(incompleteGrantCount.rows[0]?.count, 0);
 
       // A projection state change cannot commit without its matching append-only event.
       const stateGuardClient = await pool.connect();
