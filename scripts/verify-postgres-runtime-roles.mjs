@@ -601,6 +601,7 @@ async function main() {
         "public.require_linked_steam_identity_for_inventory()",
         "public.reject_steam_inventory_lifecycle_mutation()",
         "public.reject_player_inventory_identity_mutation()",
+        "public.reject_player_inventory_ledger_mutation()",
         "public.require_player_inventory_state_event()",
         "public.require_player_inventory_operation_consistency()",
         "public.require_player_inventory_event_version()",
