@@ -99,7 +99,9 @@ export class PostgresSessionStore implements SessionStore {
 
   async extend(input: { id: string; tokenHash: string; now: Date; expiresAt: Date }): Promise<boolean> {
     const result = await this.pool.query(
-      "UPDATE account_sessions SET expires_at = LEAST($4, absolute_expires_at) " +
+      // Concurrent requests can arrive out of order; an older renewal must not
+      // shorten a newer expiry. The absolute lifetime remains the hard upper bound.
+      "UPDATE account_sessions SET expires_at = GREATEST(expires_at, LEAST($4, absolute_expires_at)) " +
       "WHERE id = $1 AND token_hash = $2 AND revoked_at IS NULL " +
       "AND expires_at > $3 AND absolute_expires_at > $3 " +
       "AND EXISTS (SELECT 1 FROM account_session_tokens t WHERE t.session_id = $1 " +
