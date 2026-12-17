@@ -55,12 +55,16 @@ test("graceful bootstrap shutdown defers the operation without consuming retry a
       admissionCredential: "pszproc_" + "B".repeat(43),
     }),
   } as unknown as PostgresServerRegistrationStore;
+  let releaseProvider!: () => void;
+  let lateProviderCall: Promise<{ receiptId: string; processGeneration: number }> | undefined;
   const provider = {
-    deliverProcessCredentials: async ({ signal }: { signal: AbortSignal }) => {
+    deliverProcessCredentials: () => {
       enteredProvider();
-      return await new Promise<never>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(new Error("provider aborted")), { once: true });
+      // Simulate an SDK call that ignores AbortSignal and completes after shutdown.
+      lateProviderCall = new Promise(resolve => {
+        releaseProvider = () => resolve({ receiptId: "late-secret-receipt", processGeneration: 1 });
       });
+      return lateProviderCall;
     },
   } as unknown as DedicatedServerProcessBootstrapProvider;
 
@@ -84,6 +88,8 @@ test("graceful bootstrap shutdown defers the operation without consuming retry a
   assert.equal(result.failed, 0);
   assert.equal(deferCalls, 1);
   assert.equal(failCalls, 0, "shutdown must not consume the retry budget");
+  releaseProvider();
+  await lateProviderCall;
 });
 
 async function makeAvailable(pool: Pool, operationId: string): Promise<void> {
