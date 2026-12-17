@@ -178,6 +178,40 @@ test(
       assert.equal(firstGrant.itemInstanceId, concurrentGrant.itemInstanceId);
       const itemId = firstGrant.itemInstanceId;
 
+      const revokeRaceGrant = await store.grant({
+        ...grantCommand,
+        idempotencyKey: "reward:revoke-race:account-a",
+      });
+      assert.equal(revokeRaceGrant.status, "granted");
+      const [revokeRaceA, revokeRaceB] = await Promise.all([
+        store.revoke({
+          idempotencyKey: "admin:revoke-race-a",
+          itemInstanceId: revokeRaceGrant.itemInstanceId,
+          accountId: "account-a",
+          actorKind: "admin",
+          actorId: "race-admin-a",
+          reasonCode: "concurrent_revoke_test",
+        }),
+        store.revoke({
+          idempotencyKey: "admin:revoke-race-b",
+          itemInstanceId: revokeRaceGrant.itemInstanceId,
+          accountId: "account-a",
+          actorKind: "admin",
+          actorId: "race-admin-b",
+          reasonCode: "concurrent_revoke_test",
+        }),
+      ]);
+      assert.deepEqual(
+        [revokeRaceA.status, revokeRaceB.status].sort(),
+        ["invalid_state", "revoked"],
+      );
+      const revokeRaceEvents = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_events " +
+        "WHERE item_instance_id = $1 AND event_type = 'revoked'",
+        [revokeRaceGrant.itemInstanceId],
+      );
+      assert.equal(revokeRaceEvents.rows[0]?.count, 1);
+
       const replay = await store.grant(grantCommand);
       assert.deepEqual(replay, { status: "replayed", itemInstanceId: itemId });
       assert.deepEqual(await store.grant({ ...grantCommand, accountId: "account-b" }), { status: "conflict" });
