@@ -28,10 +28,13 @@ The token header cannot choose a key URL. Verification requires:
 
 - provider-specific signature against the provider's pinned JWKS endpoint (Apple ES256; Google RS256);
 - exact provider issuer (Google accepts its two documented issuer spellings);
-- configured audience;
+- configured primary audience, with every additional `aud` value rejected unless explicitly listed in `trustedAudiences`;
+- if `azp` is present, it must be listed in `authorizedParties`; tokens with multiple audiences are rejected unless `azp` is present;
 - required `sub`, `nonce`, `iat`, and `exp` claims;
 - maximum token age of 600 seconds and 5 seconds of clock tolerance;
 - provider-specific exact nonce validation: Apple token nonce equals the Base64URL SHA-256 digest of the raw challenge nonce; Google token nonce equals the raw challenge nonce.
+
+The verifier defaults both allow-lists to the single configured audience. A hybrid client that legitimately receives tokens with additional audiences or a distinct authorized presenter must explicitly configure `trustedAudiences` and `authorizedParties`; do not broaden either list without confirming the provider's registered client IDs. The current environment wiring exposes only the primary audience and therefore uses the strict single-client default.
 
 The canonical identity subject is the verified `sub` claim. Email, display name, and other profile fields are not used to identify or merge accounts.
 
