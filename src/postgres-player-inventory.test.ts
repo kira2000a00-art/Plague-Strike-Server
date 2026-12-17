@@ -101,7 +101,7 @@ test(
           .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema),
       );
 
-      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
+      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b'), ('account-c'), ('account-d')");
       await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key) " +
         "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha')",
@@ -123,7 +123,8 @@ test(
 
       await pool.query(
         "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
-        "VALUES ('steam', '76561198000000001', 'account-a'), ('steam', '76561198000000002', 'account-b')",
+        "VALUES ('steam', '76561198000000001', 'account-a'), ('steam', '76561198000000002', 'account-b'), " +
+        "('steam', '76561198000000003', 'account-c'), ('steam', '76561198000000004', 'account-d')",
       );
       const steamItemId = randomUUID();
       await pool.query(
@@ -151,6 +152,52 @@ test(
         ),
         { code: "23514" },
       );
+
+      // Import wins the account-row lock first: unlink must wait, then observe the new item.
+      const importFirstClient = await pool.connect();
+      const unlinkWaitClient = await pool.connect();
+      try {
+        await importFirstClient.query("BEGIN");
+        await importFirstClient.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ($1, 'account-c', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-race-c', 'steam-def-20', 'steam-sync:race-c')",
+          [randomUUID()],
+        );
+        await unlinkWaitClient.query("BEGIN");
+        const unlinkAfterImport = unlinkWaitClient.query(
+          "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000003'",
+        );
+        await importFirstClient.query("COMMIT");
+        await assert.rejects(unlinkAfterImport, { code: "55000" });
+        await unlinkWaitClient.query("ROLLBACK").catch(() => undefined);
+      } finally {
+        importFirstClient.release();
+        unlinkWaitClient.release();
+      }
+
+      // Unlink wins the account-row lock first: a later provider import must fail closed.
+      const unlinkFirstClient = await pool.connect();
+      const importWaitClient = await pool.connect();
+      try {
+        await unlinkFirstClient.query("BEGIN");
+        await unlinkFirstClient.query(
+          "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000004'",
+        );
+        await importWaitClient.query("BEGIN");
+        const importAfterUnlink = importWaitClient.query(
+          "INSERT INTO player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ($1, 'account-d', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-race-d', 'steam-def-20', 'steam-sync:race-d')",
+          [randomUUID()],
+        );
+        await unlinkFirstClient.query("COMMIT");
+        await assert.rejects(importAfterUnlink, { code: "23514" });
+        await importWaitClient.query("ROLLBACK").catch(() => undefined);
+      } finally {
+        unlinkFirstClient.release();
+        importWaitClient.release();
+      }
 
       const steamGuard = await pool.query(
         "SELECT " + quotedSchema + ".psz_account_has_steam_inventory($1) AS has_inventory",
