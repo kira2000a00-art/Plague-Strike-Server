@@ -211,6 +211,7 @@ for (const committed of [true, false]) {
       async query(sql: string) {
         if (sql === "BEGIN") return { rows: [], rowCount: 0 };
         if (sql.startsWith("SELECT id FROM account_sessions")) return { rows: [{ id: "session-a" }], rowCount: 1 };
+        if (sql.startsWith("SELECT token_hash FROM account_session_tokens")) return { rows: [{ token_hash: "a".repeat(64) }], rowCount: 1 };
         if (sql.startsWith("UPDATE account_session_tokens")) return { rows: [], rowCount: 1 };
         if (sql.startsWith("INSERT INTO account_session_tokens")) return { rows: [], rowCount: 1 };
         if (sql.startsWith("UPDATE account_sessions SET token_hash")) return { rows: [], rowCount: 1 };
