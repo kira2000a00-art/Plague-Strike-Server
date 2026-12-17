@@ -144,6 +144,85 @@ test(
       );
       assert.equal(independentGrantCount.rows[0]?.count, 3);
 
+      // Simulate a lost database response after COMMIT reached PostgreSQL.
+      // The caller sees an error, but retrying the same key must discover the committed result.
+      let loseCommitAcknowledgement = true;
+      const commitLossPool = {
+        async connect() {
+          const client = await pool.connect();
+          return new Proxy(client, {
+            get(target, property) {
+              if (property === "query") {
+                return async (...args: Parameters<typeof target.query>) => {
+                  const result = await target.query(...args);
+                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  if (sql?.trim().toUpperCase() === "COMMIT" && loseCommitAcknowledgement) {
+                    loseCommitAcknowledgement = false;
+                    throw new Error("Simulated connection loss after PostgreSQL committed.");
+                  }
+                  return result;
+                };
+              }
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      } as unknown as Pool;
+      const commitLossStore = new PostgresPlayerInventoryStore(commitLossPool);
+      const ambiguousCommitCommand = {
+        ...grantCommand,
+        idempotencyKey: "reward:ambiguous-commit:account-a",
+      };
+      await assert.rejects(commitLossStore.grant(ambiguousCommitCommand), /Simulated connection loss/);
+      const recoveredCommit = await store.grant(ambiguousCommitCommand);
+      assert.equal(recoveredCommit.status, "replayed");
+      const recoveredCommitRows = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_items WHERE grant_idempotency_key = $1",
+        [ambiguousCommitCommand.idempotencyKey],
+      );
+      assert.equal(recoveredCommitRows.rows[0]?.count, 1);
+
+      // A failure before COMMIT must roll back the operation, item, and event together.
+      let failBeforeCommit = true;
+      const preCommitFailurePool = {
+        async connect() {
+          const client = await pool.connect();
+          return new Proxy(client, {
+            get(target, property) {
+              if (property === "query") {
+                return async (...args: Parameters<typeof target.query>) => {
+                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  if (failBeforeCommit && sql?.includes("INSERT INTO player_inventory_events")) {
+                    failBeforeCommit = false;
+                    throw new Error("Simulated database connection loss before COMMIT.");
+                  }
+                  return target.query(...args);
+                };
+              }
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      } as unknown as Pool;
+      const preCommitFailureStore = new PostgresPlayerInventoryStore(preCommitFailurePool);
+      const preCommitCommand = {
+        ...grantCommand,
+        idempotencyKey: "reward:pre-commit-failure:account-a",
+      };
+      await assert.rejects(preCommitFailureStore.grant(preCommitCommand), /Simulated database connection loss/);
+      const rolledBackRetry = await store.grant(preCommitCommand);
+      assert.equal(rolledBackRetry.status, "granted");
+      const preCommitRows = await pool.query(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM player_inventory_operations WHERE idempotency_key = $1) AS operations, " +
+        "(SELECT COUNT(*)::int FROM player_inventory_items WHERE grant_idempotency_key = $1) AS items, " +
+        "(SELECT COUNT(*)::int FROM player_inventory_events WHERE idempotency_key = $1) AS events",
+        [preCommitCommand.idempotencyKey],
+      );
+      assert.deepEqual(preCommitRows.rows[0], { operations: 1, items: 1, events: 1 });
+
       const collisionItemId = randomUUID();
       await pool.query(
         "INSERT INTO player_inventory_items " +
