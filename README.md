@@ -82,6 +82,7 @@ Initial backend foundation for the community dedicated-server browser.
 - `migrations/028_matchmaking_tickets.sql`: durable matchmaking queue tickets, per-account active-ticket uniqueness, queue/expiry indexes and matchmaking rate-limit action.
 - `docs/architecture/045-matchmaking-ticket-intake.md`: exact session/CSRF/Bearer contract, response semantics, idempotency, expiry and cancellation.
 - `docs/architecture/046-containment-match-formation-and-allocation.md`: fixed Containment 5v5 formation policy, durable allocation handoff, retry/lease recovery and remaining limits.
+- `docs/implementation/002-containment-competitive-calibration.md`: official Containment Competitive calibration rule (10 completed matches, not 10 wins) and implementation boundary.
 - `migrations/005_account_platform_identities.sql`: original canonical account-to-provider identity table; migration 018 later extends this shared table for Apple/Google account-login identities.
 - `src/postgres-match-allocation-store.test.ts`: PostgreSQL integration tests for allocation creation, conflicts, active lookup, and expiry.
 - `docs/architecture/008-trusted-player-and-match-resolution.md`: original trusted identity/admission contract; player-facing grants now support linked Steam/Apple/Google/EOS identities, while the separate private service-to-service proof resolver remains limited to its configured Steam/EOS verifiers.
