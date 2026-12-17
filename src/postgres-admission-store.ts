@@ -202,6 +202,18 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         return { status: "reservation_mismatch" };
       }
 
+      const activeAllocation = await client.query(
+        "SELECT 1 FROM match_allocations WHERE account_id = $1 AND match_id = $2 " +
+        "AND server_instance_id = $3 AND server_process_generation = $4 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()",
+        [command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration],
+      );
+      if (activeAllocation.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "reservation_mismatch" };
+      }
+
       try {
         await client.query(
           "INSERT INTO consumed_admission_grants " +
