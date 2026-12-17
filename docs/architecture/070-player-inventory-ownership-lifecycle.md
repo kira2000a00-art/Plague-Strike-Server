@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification only. This document does not create inventory tables, API routes, grants, Steam ItemDefs, payment flows, or marketplace integration. The cosmetic catalog in migration 046 remains a read-only definition catalog.
+Architecture specification plus initial PostgreSQL persistence foundation. Migration 047 now creates owned cosmetic instances and inventory operation history. It does not add inventory API routes, runtime grants, trusted grant/revoke services, Steam ItemDefs, payment flows, or marketplace integration. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -49,7 +49,7 @@ The eventual schema should represent at least:
 
 The schema must enforce provider-scoped uniqueness for external item identifiers and prevent an item instance from having two owners at once. Do not store payment credentials, raw provider tokens, or client-provided asset URLs in inventory rows.
 
-The exact column types, foreign keys, provider constraints, retention rules, and partitioning strategy must be finalized against the repository's migration conventions before writing a migration.
+Migration 047 implements a first constrained subset: canonical account and cosmetic foreign keys, PSZ-vs-Steam ownership authority, Steam instance uniqueness, stable grant idempotency key, version/state fields, and inventory event history with owner binding and transition-shape checks. This is not yet the complete provider model; retention, partitioning, transfer, and mobile-store purchase evidence remain out of scope.
 
 ## 5. Lifecycle and state transitions
 
@@ -111,8 +111,8 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 
 ## 10. Implementation sequence and release gates
 
-1. Review this model against the actual account schema, migration runner, runtime roles, and account-deletion/retention matrix.
-2. Implement schema and PostgreSQL integration tests for constraints, ownership uniqueness, state transitions, audit atomicity, and replay behavior.
+1. Review migration 047 against the account schema, migration runner, runtime roles, and account-deletion/retention matrix.
+2. Complete PostgreSQL integration coverage for transactional grant/revoke behavior, event atomicity, and concurrent retries.
 3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet.
 4. Add read-only inventory projection endpoints with account isolation tests.
 5. Add loadout operations and race-condition tests.
