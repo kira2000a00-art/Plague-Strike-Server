@@ -203,6 +203,26 @@ REVOKE ALL (
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- API server registry access is column-scoped. The API pool serves registration,
+-- heartbeat, allocation, admission and lifecycle routes, so keep only their
+-- explicitly queried/inserted/updated server-instance fields.
+REVOKE ALL ON TABLE public.server_instances FROM psz_runtime_api;
+REVOKE ALL (
+  server_instance_id, provider_server_id, region, build_id, game_port, max_players,
+  current_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash,
+  created_at, updated_at, process_generation, admission_credential_hash,
+  admission_credential_issued_at, registration_request_id
+) ON TABLE public.server_instances FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+
 -- Match allocations are readable/writable by the API only through the exact
 -- columns used by allocation, admission lookup and server lifecycle operations.
 REVOKE ALL ON TABLE public.match_allocations FROM psz_runtime_api;
@@ -406,7 +426,20 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.session_rate_limit_buckets TO psz_r
 GRANT SELECT, INSERT, UPDATE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_api;
+GRANT SELECT (
+  server_instance_id, provider_server_id, region, build_id, game_port, max_players,
+  current_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash,
+  created_at, updated_at, process_generation, admission_credential_hash, registration_request_id
+) ON TABLE public.server_instances TO psz_runtime_api;
+GRANT INSERT (
+  server_instance_id, provider_server_id, region, build_id, game_port, max_players,
+  heartbeat_token_hash, process_generation, admission_credential_hash,
+  admission_credential_issued_at, registration_request_id
+) ON TABLE public.server_instances TO psz_runtime_api;
+GRANT UPDATE (
+  status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, updated_at,
+  current_players, process_generation, admission_credential_hash, admission_credential_issued_at
+) ON TABLE public.server_instances TO psz_runtime_api;
 GRANT SELECT (
   allocation_request_id, account_id, match_id, server_instance_id,
   server_process_generation, status, expires_at, created_at
