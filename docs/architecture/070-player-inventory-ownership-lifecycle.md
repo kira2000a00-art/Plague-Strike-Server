@@ -78,7 +78,7 @@ A grant transaction must:
 5. return the original result for an exact replay;
 6. reject reuse of the same idempotency key with a different payload.
 
-A revoke transaction must identify the exact item instance and source reason, serialize against concurrent operations, update the entitlement and append the audit event atomically. Repeated identical revocation requests must be safe; contradictory requests must fail closed. `PostgresPlayerInventoryStore.revoke` implements this for PSZ-owned items only, locks the item row, increments its version, and writes the revocation event in the same transaction. Steam-authoritative instances are rejected.
+A revoke transaction must identify the exact item instance and source reason, serialize against concurrent operations, update the entitlement and append the audit event atomically. Repeated identical revocation requests must be safe; contradictory requests must fail closed. `PostgresPlayerInventoryStore.revoke` implements this for PSZ-owned items only, locks the item row, increments its version, and writes the revocation event in the same transaction. It is not exposed by the current worker: the grant-only runtime DB role has no item UPDATE privilege. A future administrative revoke service must receive a separate DB role and explicit gateway policy. Steam-authoritative instances are rejected.
 
 Do not implement generic client-facing grant, revoke, transfer, or balance-adjustment endpoints.
 
