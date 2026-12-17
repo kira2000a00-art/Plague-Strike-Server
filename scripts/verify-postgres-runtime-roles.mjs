@@ -96,7 +96,7 @@ const roles = [
       matchmaking_match_claim_requests: ["SELECT", "INSERT", "DELETE"],
       matchmaking_match_allocation_failures: ["SELECT", "INSERT"],
       match_allocations: ["SELECT", "INSERT", "UPDATE"],
-      server_instances: ["SELECT", "UPDATE"],
+      server_instances: [],
       provider_provisioning_operations: ["SELECT", "INSERT"],
     },
   },
@@ -402,6 +402,11 @@ async function main() {
       const bootstrapServerInstanceSelectColumns = [
         "server_instance_id", "status", "last_heartbeat_at", "process_generation",
       ];
+      const matchmakingServerInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "max_players",
+        "current_players", "status", "last_heartbeat_at", "process_generation",
+      ];
+      const matchmakingServerInstanceUpdateColumns = ["status", "updated_at"];
       for (const column of serverInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
           const result = await pool.query(
@@ -414,7 +419,10 @@ async function main() {
             (privilege === "UPDATE" && serverInstanceUpdateColumns.includes(column))
           )) || (role.login === "psz_ci_bootstrap" &&
             privilege === "SELECT" && bootstrapServerInstanceSelectColumns.includes(column)) ||
-            (role.allow.server_instances ?? []).includes(privilege);
+            (role.login === "psz_ci_matchmaking" && (
+              (privilege === "SELECT" && matchmakingServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && matchmakingServerInstanceUpdateColumns.includes(column))
+            )) || (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
           }
