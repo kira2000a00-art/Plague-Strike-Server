@@ -513,6 +513,41 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const firstFormed = await firstFormation;
       assert.equal(firstFormed, 1);
       assert.equal(secondFormed, 1);
+
+      // Expired allocation cleanup is bounded by the requested claim batch.
+      // A backlog must drain over successive worker cycles, not one unbounded transaction.
+      for (let i = 0; i < 20; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(2), 2);
+      const expiredBacklog = await pool.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches WHERE status = 'allocation_pending' " +
+        "ORDER BY created_at DESC LIMIT 2",
+      );
+      assert.equal(expiredBacklog.rows.length, 2);
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = ANY($1::uuid[])",
+        [expiredBacklog.rows.map(row => row.match_id)],
+      );
+      await matches.claimPendingMatches({
+        workerId: workerA, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
+      });
+      const afterFirstExpiryBatch = await pool.query<{ failed: number; pending: number }>(
+        "SELECT COUNT(*) FILTER (WHERE status = 'failed')::int AS failed, " +
+        "COUNT(*) FILTER (WHERE status = 'allocation_pending')::int AS pending " +
+        "FROM matchmaking_matches WHERE match_id = ANY($1::uuid[])",
+        [expiredBacklog.rows.map(row => row.match_id)],
+      );
+      assert.deepEqual(afterFirstExpiryBatch.rows[0], { failed: 1, pending: 1 });
+      await matches.claimPendingMatches({
+        workerId: workerB, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
+      });
+      const afterSecondExpiryBatch = await pool.query<{ failed: number; pending: number }>(
+        "SELECT COUNT(*) FILTER (WHERE status = 'failed')::int AS failed, " +
+        "COUNT(*) FILTER (WHERE status = 'allocation_pending')::int AS pending " +
+        "FROM matchmaking_matches WHERE match_id = ANY($1::uuid[])",
+        [expiredBacklog.rows.map(row => row.match_id)],
+      );
+      assert.deepEqual(afterSecondExpiryBatch.rows[0], { failed: 2, pending: 0 });
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
