@@ -222,3 +222,28 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
 });
+
+test("routes provider provisioning retry requests to the dedicated server control handler", async () => {
+  let calls = 0;
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    dedicatedServerControl: async request => {
+      calls += 1;
+      return new Response(new URL(request.url).pathname);
+    },
+  });
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  const response = await configured(new Request(
+    `https://api.example/internal/provider-provisioning/${operationId}/retry`,
+    { method: "POST" },
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), `/internal/provider-provisioning/${operationId}/retry`);
+  assert.equal(calls, 1);
+});
+
