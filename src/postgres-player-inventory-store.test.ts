@@ -85,6 +85,7 @@ test(
         "058_inventory_event_versioning.sql",
         "059_restrict_inventory_worker_insert_authority.sql",
         "060_lock_active_cosmetic_category.sql",
+        "061_restrict_steam_inventory_lifecycle_mutation.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -97,7 +98,8 @@ test(
             migration === "057_steam_inventory_unlink_guard.sql" ||
             migration === "058_inventory_event_versioning.sql" ||
             migration === "059_restrict_inventory_worker_insert_authority.sql" ||
-            migration === "060_lock_active_cosmetic_category.sql") {
+            migration === "060_lock_active_cosmetic_category.sql" ||
+            migration === "061_restrict_steam_inventory_lifecycle_mutation.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -535,6 +537,14 @@ test(
         [randomUUID(), steamItemId],
       );
       await pool.query("COMMIT");
+      await assert.rejects(
+        pool.query(
+          "UPDATE player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
+          "WHERE item_instance_id = $1",
+          [steamItemId],
+        ),
+        { code: "55000" },
+      );
       assert.deepEqual(await store.revoke({
         idempotencyKey: "revoke:steam-item",
         itemInstanceId: steamItemId,
