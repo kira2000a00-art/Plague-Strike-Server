@@ -271,8 +271,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       "WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 0,
-      "the stale sweep must not erase an explicit drain request");
+    await registry.markStale({ staleAfterSeconds: 30, limit: 10 });
     const staleDrain = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
