@@ -464,6 +464,22 @@ export class PostgresDedicatedServerRegistry {
         );
         hasUnresolvedMatch = unresolved.rows[0]?.active_match === true;
         if (hasUnresolvedMatch && !allocatorOwned) nextStatus = "offline";
+        else if (!allocatorOwned && server.status !== "offline") {
+          // An allocation may already be committed while its matchmaking row
+          // is still allocation_pending. If a health report temporarily moved
+          // the server out of allocator-owned state, a later ready heartbeat
+          // must restore allocated (not ready) until those grants are cleared.
+          const active = await client.query<{ allocations: number; reservations: number }>(
+            "SELECT " +
+            "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+            "AND status = 'allocated' AND expires_at > clock_timestamp()) AS allocations, " +
+            "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+            "AND status = 'reserved' AND expires_at > clock_timestamp()) AS reservations",
+            [server.server_instance_id],
+          );
+          if ((active.rows[0]?.allocations ?? 0) > 0 ||
+              (active.rows[0]?.reservations ?? 0) > 0) nextStatus = "allocated";
+        }
       }
 
       // An allocator-owned server becomes reusable only after a fresh heartbeat
