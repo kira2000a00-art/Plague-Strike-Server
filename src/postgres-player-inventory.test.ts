@@ -165,11 +165,14 @@ test(
           [randomUUID()],
         );
         await unlinkWaitClient.query("BEGIN");
-        const unlinkAfterImport = unlinkWaitClient.query(
-          "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000003'",
+        const unlinkAfterImport = assert.rejects(
+          unlinkWaitClient.query(
+            "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000003'",
+          ),
+          { code: "55000" },
         );
         await importFirstClient.query("COMMIT");
-        await assert.rejects(unlinkAfterImport, { code: "55000" });
+        await unlinkAfterImport;
         await unlinkWaitClient.query("ROLLBACK").catch(() => undefined);
       } finally {
         importFirstClient.release();
@@ -185,14 +188,17 @@ test(
           "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000004'",
         );
         await importWaitClient.query("BEGIN");
-        const importAfterUnlink = importWaitClient.query(
-          "INSERT INTO player_inventory_items " +
-          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
-          "VALUES ($1, 'account-d', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-race-d', 'steam-def-20', 'steam-sync:race-d')",
-          [randomUUID()],
+        const importAfterUnlink = assert.rejects(
+          importWaitClient.query(
+            "INSERT INTO player_inventory_items " +
+            "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+            "VALUES ($1, 'account-d', 'outfit_alpha', 'steam', 'steam_import', 'steam-instance-race-d', 'steam-def-20', 'steam-sync:race-d')",
+            [randomUUID()],
+          ),
+          { code: "23514" },
         );
         await unlinkFirstClient.query("COMMIT");
-        await assert.rejects(importAfterUnlink, { code: "23514" });
+        await importAfterUnlink;
         await importWaitClient.query("ROLLBACK").catch(() => undefined);
       } finally {
         unlinkFirstClient.release();
