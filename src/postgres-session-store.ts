@@ -46,38 +46,67 @@ export class PostgresSessionStore implements SessionStore {
     let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
-      const result = await client.query<{
-        id: string; account_id: string; token_hash: string; created_at: Date;
-        expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null;
-        consumed_at: Date | null;
-      }>(
-        "SELECT s.id, s.account_id, s.token_hash, s.created_at, s.expires_at, " +
-        "s.absolute_expires_at, s.revoked_at, t.consumed_at " +
-        "FROM account_session_tokens t JOIN account_sessions s ON s.id = t.session_id " +
-        "WHERE t.token_hash = $1 FOR UPDATE OF t, s",
+
+      // Every session mutation locks account_sessions before account_session_tokens.
+      // Resolve the immutable owner first, then acquire row locks in that same order.
+      const owner = await client.query<{ session_id: string }>(
+        "SELECT session_id FROM account_session_tokens WHERE token_hash = $1",
         [tokenHash],
       );
-      const row = result.rows[0];
-      if (!row || row.revoked_at || row.expires_at <= now || row.absolute_expires_at <= now) {
+      const sessionId = owner.rows[0]?.session_id;
+      if (!sessionId) {
         await client.query("COMMIT");
-      transactionOpen = false;
+        transactionOpen = false;
         return null;
       }
-      if (row.consumed_at !== null) {
+
+      const sessionResult = await client.query<{
+        id: string; account_id: string; token_hash: string; created_at: Date;
+        expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null;
+      }>(
+        "SELECT id, account_id, token_hash, created_at, expires_at, absolute_expires_at, revoked_at " +
+        "FROM account_sessions WHERE id = $1 FOR UPDATE",
+        [sessionId],
+      );
+      const session = sessionResult.rows[0];
+      if (!session) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return null;
+      }
+
+      const tokenResult = await client.query<{ consumed_at: Date | null }>(
+        "SELECT consumed_at FROM account_session_tokens " +
+        "WHERE session_id = $1 AND token_hash = $2 FOR UPDATE",
+        [sessionId, tokenHash],
+      );
+      const token = tokenResult.rows[0];
+      if (!token || session.revoked_at || session.expires_at <= now || session.absolute_expires_at <= now) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return null;
+      }
+      if (token.consumed_at !== null) {
         await client.query(
           "UPDATE account_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1",
-          [row.id, now],
+          [sessionId, now],
         );
         await client.query("COMMIT");
-      transactionOpen = false;
+        transactionOpen = false;
+        return null;
+      }
+      // A token is active only when it is also the session's current token.
+      if (session.token_hash !== tokenHash) {
+        await client.query("COMMIT");
+        transactionOpen = false;
         return null;
       }
       await client.query("COMMIT");
       transactionOpen = false;
       return {
-        id: row.id, accountId: row.account_id, tokenHash: row.token_hash,
-        createdAt: row.created_at, expiresAt: row.expires_at,
-        absoluteExpiresAt: row.absolute_expires_at, revokedAt: row.revoked_at,
+        id: session.id, accountId: session.account_id, tokenHash: session.token_hash,
+        createdAt: session.created_at, expiresAt: session.expires_at,
+        absoluteExpiresAt: session.absolute_expires_at, revokedAt: session.revoked_at,
       };
     } catch (error) {
       if (transactionOpen) {
@@ -118,15 +147,23 @@ export class PostgresSessionStore implements SessionStore {
     let commitError: unknown;
     try {
       await client.query("BEGIN");
-      const locked = await client.query(
-        "SELECT s.id FROM account_sessions s JOIN account_session_tokens t " +
-        "ON t.session_id = s.id AND t.token_hash = s.token_hash " +
-        "WHERE s.id = $1 AND s.token_hash = $2 AND t.consumed_at IS NULL " +
-        "AND s.revoked_at IS NULL AND s.expires_at > $3 AND s.absolute_expires_at > $3 " +
-        "FOR UPDATE OF s, t",
+      // Lock the parent session first, matching findActiveByTokenHash().
+      const lockedSession = await client.query(
+        "SELECT id FROM account_sessions WHERE id = $1 AND token_hash = $2 " +
+        "AND revoked_at IS NULL AND expires_at > $3 AND absolute_expires_at > $3 FOR UPDATE",
         [input.id, input.oldTokenHash, input.now],
       );
-      if (locked.rowCount !== 1) {
+      if (lockedSession.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return false;
+      }
+      const lockedToken = await client.query(
+        "SELECT token_hash FROM account_session_tokens " +
+        "WHERE session_id = $1 AND token_hash = $2 AND consumed_at IS NULL FOR UPDATE",
+        [input.id, input.oldTokenHash],
+      );
+      if (lockedToken.rowCount !== 1) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return false;
