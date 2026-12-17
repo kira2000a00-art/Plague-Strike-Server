@@ -1181,20 +1181,31 @@ async function main() {
         } finally {
           steamProbeClient.release();
         }
-        let steamLifecycleMutationRejected = false;
-        try {
-          await pool.query(
-            "UPDATE player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
-            "WHERE item_instance_id = $1::uuid",
-            [steamProbeId],
-          );
-        } catch (error) {
-          steamLifecycleMutationRejected =
-            typeof error === "object" && error !== null && "code" in error &&
-            (error).code === "55000";
-        }
-        if (!steamLifecycleMutationRejected) {
-          fail("Inventory worker SQL role mutated a Steam-authoritative inventory projection.");
+        for (const mutation of [
+          {
+            name: "state",
+            sql: "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1::uuid",
+          },
+          {
+            name: "version",
+            sql: "UPDATE player_inventory_items SET version = version + 1 WHERE item_instance_id = $1::uuid",
+          },
+          {
+            name: "updated_at",
+            sql: "UPDATE player_inventory_items SET updated_at = updated_at + INTERVAL '1 second' WHERE item_instance_id = $1::uuid",
+          },
+        ]) {
+          let rejected = false;
+          try {
+            await pool.query(mutation.sql, [steamProbeId]);
+          } catch (error) {
+            rejected =
+              typeof error === "object" && error !== null && "code" in error &&
+              (error).code === "55000";
+          }
+          if (!rejected) {
+            fail("Inventory worker SQL role mutated Steam-authoritative inventory " + mutation.name + ".");
+          }
         }
 
         const revoke = await inventoryStore.revoke({
