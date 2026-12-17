@@ -234,6 +234,68 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
 });
 
 
+test("graceful worker shutdown defers provisioning without consuming retry budget", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const controller = new AbortController();
+  let operationId: string | undefined;
+  let enteredCreate!: () => void;
+  let releaseCreate!: () => void;
+  const createEntered = new Promise<void>(resolve => { enteredCreate = resolve; });
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const originalCreate = provider.createServer.bind(provider);
+  provider.createServer = async input => {
+    enteredCreate();
+    await createGate;
+    return originalCreate(input);
+  };
+  try {
+    await migrate(pool);
+    const created = await provisioning.createIntent({ idempotencyKey: randomUUID(), spec });
+    assert.equal(created.status, "created");
+    if (created.status !== "created") throw new Error("Provisioning intent was not created.");
+    operationId = created.intent.operationId;
+
+    const batch = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 70, operationTimeoutMs: 60_000,
+      maxAttempts: 1, signal: controller.signal,
+    });
+    await createEntered;
+    controller.abort();
+    releaseCreate();
+    const result = await batch;
+    assert.equal(result.deferred, 1, "graceful shutdown should release the lease as deferred");
+    assert.equal(result.failed, 0, "graceful shutdown is not a provider failure");
+
+    const row = await pool.query<{
+      status: string; failure_attempts: number; resource_may_exist: boolean;
+      worker_id: string | null; locked_by: string | null; locked_until: Date | null;
+    }>(
+      "SELECT status, failure_attempts, resource_may_exist, worker_id, locked_by, locked_until " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(row.rows[0]?.status, "pending");
+    assert.equal(row.rows[0]?.failure_attempts, 0, "shutdown must not consume maxAttempts");
+    assert.equal(row.rows[0]?.resource_may_exist, true,
+      "the provider-create uncertainty marker must survive graceful shutdown");
+    assert.equal(row.rows[0]?.worker_id, null);
+    assert.equal(row.rows[0]?.locked_by, null);
+    assert.equal(row.rows[0]?.locked_until, null);
+  } finally {
+    releaseCreate?.();
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
 test("invalid runtime provider lookup outcomes fail closed without creating a resource", {
   skip: !databaseUrl,
 }, async () => {
