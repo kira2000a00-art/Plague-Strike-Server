@@ -55,7 +55,7 @@ Transient network, timeout, 429 and 5xx failures use bounded exponential retry; 
 The worker requires:
 - `DATABASE_URL`, `DATABASE_SSL`, and optional `DATABASE_SSL_CA`;
 - `SERVER_REGISTRATION_API_ORIGIN` (exact HTTPS origin);
-- `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` and `SERVER_ORCHESTRATOR_SERVICE_SECRET`;
+- `SERVER_REGISTRATION_SERVICE_KEY_ID` and `SERVER_REGISTRATION_SERVICE_SECRET` (a dedicated HMAC key with only `server:register`);
 - `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` (canonical Base64 for a dedicated 32-byte key);
 - optional `SERVER_REGISTRATION_PG_POOL_MAX`, `SERVER_REGISTRATION_POLL_INTERVAL_MS`, `SERVER_REGISTRATION_BATCH_SIZE`, `SERVER_REGISTRATION_LEASE_SECONDS`, `SERVER_REGISTRATION_TIMEOUT_MS`, and `SERVER_REGISTRATION_MAX_ATTEMPTS`.
 
@@ -164,7 +164,7 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 ## Deployment requirements not yet completed
 
 - Select and integrate a hosting provider API and implement provider create/terminate adapters with provider-side idempotency/reconciliation.
-- Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
+- Store the orchestrator HMAC key and the separate registration-worker HMAC key in a secret manager; store each returned heartbeat token and process admission credential separately.
 - Provision Dedicated Server images/builds and securely inject server identity, heartbeat token and the active process admission credential.
 - Deploy and supervise `worker:server-registration` with the dedicated encryption key; configure alerting and operator handling for dead-letter registrations.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.
