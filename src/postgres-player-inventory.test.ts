@@ -116,21 +116,20 @@ test(
       );
       assert.equal(steamGuard.rows[0]?.has_inventory, true);
       assert.equal(emptySteamGuard.rows[0]?.has_inventory, false);
-      await assert.rejects(
-        pool.query(
-          "UPDATE player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
-          "WHERE item_instance_id = $1",
-          [steamItemId],
-        ),
-        { code: "55000" },
-      );
+      for (const mutation of [
+        "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET version = version + 1 WHERE item_instance_id = $1",
+        "UPDATE player_inventory_items SET updated_at = updated_at + INTERVAL '1 second' WHERE item_instance_id = $1",
+      ]) {
+        await assert.rejects(pool.query(mutation, [steamItemId]), { code: "55000" });
+      }
 
       const inventory = await pool.query(
-        "SELECT item_instance_id, ownership_authority, state FROM player_inventory_items WHERE account_id = 'account-a' ORDER BY ownership_authority",
+        "SELECT item_instance_id, ownership_authority, state, version FROM player_inventory_items WHERE account_id = 'account-a' ORDER BY ownership_authority",
       );
       assert.deepEqual(inventory.rows, [
-        { item_instance_id: pszItemId, ownership_authority: "psz", state: "available" },
-        { item_instance_id: steamItemId, ownership_authority: "steam", state: "available" },
+        { item_instance_id: pszItemId, ownership_authority: "psz", state: "available", version: "1" },
+        { item_instance_id: steamItemId, ownership_authority: "steam", state: "available", version: "1" },
       ]);
 
       await assert.rejects(
