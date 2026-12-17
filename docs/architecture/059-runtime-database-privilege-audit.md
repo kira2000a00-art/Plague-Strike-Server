@@ -43,7 +43,7 @@ The following is the minimum table-level DML surface implied by the currently wi
 | steam_auth_rate_limit_buckets | R, I, U | Steam/mobile-auth rate limiter upsert |
 | mobile_auth_challenges | R, I, U, D | Mobile identity challenge lifecycle and expiry cleanup |
 | service_request_nonces | R, I, U | Signed internal-request replay protection upsert |
-| server_instances | R, I, U | Registration, heartbeat, allocation, admission and lifecycle |
+| server_instances | Column-scoped R, I, U | API routes use SELECT on 16 of 17 columns, INSERT on 11 explicit registration fields, and UPDATE on 9 lifecycle/heartbeat fields; no API DELETE |
 | match_allocations | Column-scoped R, I, U | Internal match-allocation endpoint, active player allocation lookup, admission validation, and server lifecycle checks; API SELECT covers the eight used columns, INSERT the six explicitly supplied columns, and UPDATE only `status` and `expires_at` |
 | admission_reservations | R, I, U | Admission reservation lifecycle |
 | consumed_admission_grants | I | One-time grant consumption |
@@ -180,6 +180,12 @@ The runtime SQL uses PostgreSQL advisory-lock functions. No application-defined 
 4. Do not use `GRANT ALL`, schema-wide DML grants, or a shared runtime login as a shortcut.
 5. Foreign-key checks and identity columns can expose privilege assumptions not obvious from the application query text. Validate them with real role logins, not only `SET ROLE` in a superuser-owned session.
 6. The matrix is a baseline for executable role tests. It is not evidence that production roles have been created or that any live database is restricted.
+
+## API server-instance column boundary
+
+The API's shared PostgreSQL pool uses `PostgresDedicatedServerRegistry` for trusted registration, credential rotation, process-credential authentication, heartbeat, drain, termination and stale-server transitions. The same pool also serves allocation and admission stores plus the match-lifecycle store. Their SQL reads the server identity/provider metadata, region/build/capacity, current player count, status, heartbeat sequence/timestamp/token digest, process generation, admission credential digest, creation/update timestamps and registration request ID. No API query reads `admission_credential_issued_at`; that field is written when registering or rotating a process credential. Registration inserts eleven explicit fields; lifecycle/heartbeat operations update only status, heartbeat sequence/timestamp/token digest, updated timestamp, current player count, process generation, admission credential digest and credential-issued timestamp. No API path deletes server-instance rows.
+
+The API's table-level `SELECT, INSERT, UPDATE` grant has been removed. Column grants now allow SELECT on the sixteen fields actually read, INSERT on the eleven fields explicitly supplied by registration, and UPDATE on the nine fields changed by registry/lifecycle operations. The matcher and maintenance roles retain their own table-level grants, and the bootstrap worker retains its read-only table grant. The runtime-role verifier checks SELECT/INSERT/UPDATE/DELETE on every server-instance column for each runtime login and enforces this exact API allow-list.
 
 ## API match-allocation column boundary
 
