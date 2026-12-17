@@ -325,6 +325,61 @@ test("graceful worker shutdown stops waiting for an uncooperative provider and r
   }
 });
 
+test("duplicate provider resources for one operation are treated as indeterminate", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey: randomUUID(), spec });
+    if (intent.status !== "created") throw new Error("Provisioning intent was not created.");
+    operationId = intent.intent.operationId;
+    await provider.createServer({
+      idempotencyKey: operationId,
+      operationId,
+      spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
+    provider.duplicateOperationResource(operationId);
+    assert.equal(provider.resourceCount, 2);
+    assert.deepEqual(
+      await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal),
+      { status: "indeterminate" },
+      "lookup must not silently select one of multiple matching provider resources",
+    );
+
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, maxAttempts: 1,
+    });
+    assert.equal(result.failed, 1);
+    const row = await pool.query<{
+      status: string; last_error_code: string; provider_server_id: string | null;
+      resource_may_exist: boolean;
+    }>(
+      "SELECT status, last_error_code, provider_server_id, resource_may_exist " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(row.rows[0]?.status, "dead_letter");
+    assert.equal(row.rows[0]?.last_error_code, "provider_lookup_indeterminate");
+    assert.equal(row.rows[0]?.provider_server_id, null,
+      "ambiguous duplicate resources must not be attached to the provisioning operation");
+    assert.equal(row.rows[0]?.resource_may_exist, true);
+    assert.equal(provider.resourceCount, 2, "the worker must not issue another create");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
 test("invalid runtime provider lookup outcomes fail closed without creating a resource", {
   skip: !databaseUrl,
 }, async () => {
