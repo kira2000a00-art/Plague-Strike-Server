@@ -127,3 +127,45 @@ test("provider worker records dead letters and lost leases without claiming comp
   });
   assert.equal(lostResult.leaseLost, 1);
 });
+
+test("provider worker bounds termination when an adapter ignores AbortSignal", async () => {
+  const mock = storeMock();
+  let releaseProvider!: () => void;
+  let providerSignal!: AbortSignal;
+  let providerEntered!: () => void;
+  const entered = new Promise<void>(resolve => { providerEntered = resolve; });
+  const lateProviderCall = new Promise<void>(resolve => { releaseProvider = resolve; });
+  const batch = processProviderOperationBatch({
+    store: mock.store,
+    provider: {
+      terminateServer(input) {
+        providerSignal = input.signal;
+        providerEntered();
+        // Simulate an SDK that neither observes nor rejects on abort.
+        return lateProviderCall;
+      },
+    },
+    workerId: "40000000-0000-4000-8000-000000000004",
+    operationTimeoutMs: 1_000,
+    leaseSeconds: 15,
+    maxAttempts: 3,
+  });
+
+  await entered;
+  if (!providerSignal.aborted) {
+    await new Promise<void>(resolve => {
+      providerSignal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  }
+  const result = await batch;
+  assert.deepEqual(result, {
+    claimed: 1, completed: 0, retryScheduled: 1, deadLettered: 0, leaseLost: 0,
+  });
+  const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
+  assert.equal(failure.errorCode, "provider_timeout");
+  assert.equal(mock.calls.some(call => call.method === "complete"), false);
+
+  // The worker has returned even though the SDK promise resolves only now.
+  releaseProvider();
+  await lateProviderCall;
+});
