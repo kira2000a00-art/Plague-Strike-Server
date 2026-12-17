@@ -455,11 +455,11 @@ async function main() {
       if (accountIdColumnSelect.rows[0].allowed !== (role.login === "psz_ci_api")) {
         fail(role.login + " has unexpected SELECT privilege on accounts.account_id.");
       }
-      const identityRowLockPrivilege = await pool.query(
+      const identitySubjectUpdatePrivilege = await pool.query(
         "SELECT has_column_privilege(current_user, 'public.account_platform_identities', 'provider_subject', 'UPDATE') AS allowed",
       );
-      if (identityRowLockPrivilege.rows[0].allowed !== (role.login === "psz_ci_api")) {
-        fail(role.login + " has unexpected column UPDATE privilege for identity row locking.");
+      if (identitySubjectUpdatePrivilege.rows[0].allowed !== false) {
+        fail(role.login + " has unexpected UPDATE privilege on account_platform_identities.provider_subject.");
       }
 
       for (const table of tables) {
