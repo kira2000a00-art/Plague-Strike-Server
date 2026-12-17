@@ -32,12 +32,10 @@ async function main(): Promise<void> {
       max: environment.poolMax,
       connectionTimeoutMillis: 5_000,
       idleTimeoutMillis: 30_000,
-      options: [
-        "-c statement_timeout=" + environment.statementTimeoutMs,
-        "-c lock_timeout=" + environment.lockTimeoutMs,
-        "-c idle_in_transaction_session_timeout=" + environment.idleInTransactionTimeoutMs,
-        "-c application_name=psz-inventory-worker",
-      ].join(" "),
+      statement_timeout: environment.statementTimeoutMs,
+      lock_timeout: environment.lockTimeoutMs,
+      idle_in_transaction_session_timeout: environment.idleInTransactionTimeoutMs,
+      application_name: "psz-inventory-worker",
       ssl: environment.databaseSsl
         ? { rejectUnauthorized: true, ...(environment.databaseSslCa ? { ca: environment.databaseSslCa } : {}) }
         : false,
