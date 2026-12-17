@@ -1167,23 +1167,32 @@ async function main() {
         }
         const match = claimedMatches[0];
         const allocationStore = new PostgresMatchAllocationStore(pool, 30);
-        const allocation = await allocationStore.allocateMatch({
+        const allocationCommand = {
           matchId: match.matchId,
           region: match.region,
           buildId: match.buildId,
           accountIds: match.players.map(player => player.accountId),
           allocationRequestIds: match.players.map(player => player.allocationRequestId),
           expiresAtSeconds: match.allocationExpiresAtSeconds,
-        });
-        if (allocation.status !== "allocated") fail("Matchmaking worker could not atomically allocate the full match to a ready server.");
-        if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
-          fail("Matchmaking worker could not complete the allocation with its live lease.");
-        }
+        };
 
-        // Exercise reservation creation and one-time grant redemption through
-        // the restricted API role, against the real allocation created above.
+        // Exercise the authenticated API allocation path with the restricted
+        // API login, then verify the matchmaking worker's exact retry remains safe.
         const apiPool = createRolePool("psz_ci_api", 2);
         try {
+          const apiAllocationStore = new PostgresMatchAllocationStore(apiPool, 30);
+          const allocation = await apiAllocationStore.allocateMatch(allocationCommand);
+          if (allocation.status !== "allocated") fail("API role could not atomically allocate the full match to a ready server.");
+          const workerRetry = await allocationStore.allocateMatch(allocationCommand);
+          if (workerRetry.status !== "allocated" || workerRetry.serverInstanceId !== allocation.serverInstanceId) {
+            fail("Matchmaking worker could not safely recover the API allocation as an exact retry.");
+          }
+          if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
+            fail("Matchmaking worker could not complete the allocation with its live lease.");
+          }
+
+          // Exercise reservation creation and one-time grant redemption through
+          // the same restricted API login, against the real allocation above.
           const api = new PostgresAdmissionStore(apiPool);
           const player = match.players[0];
           const allocationRequestId = player.allocationRequestId;
