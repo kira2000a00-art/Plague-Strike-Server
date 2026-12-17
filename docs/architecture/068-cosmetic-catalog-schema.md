@@ -9,10 +9,18 @@ The initial categories are:
 - `character_outfit`: one complete character outfit, not independently tradable clothing parts.
 - `weapon_finish`: an appearance-only weapon finish.
 - `spray`: a visual spray/graffiti item used in a match.
+- `sticker`: decorative stickers for supported weapons/items.
+- `weapon_charm`: decorative weapon charms.
+- `gloves`: appearance-only character gloves.
+- `profile_background`: profile background art.
+- `avatar_frame`: decorative avatar frame.
+- `player_emblem`: profile emblem.
+- `player_title`: display title.
+- `medal`: visual commemorative/profile award.
 
 Future cosmetic families can be introduced by adding a reviewed row to `cosmetic_categories`; the `cosmetic_definitions` schema does not need a new CHECK constraint or table alteration for each category. Category creation remains migration-controlled, not client-controlled.
 
-This is a catalog of cosmetic definitions, not a complete implementation of every feature seen in CS2 or PUBG. Player ranks, competitive rating, account progression, seasons, achievements, battle passes, and statistics are separate domain systems and are not represented as cosmetic categories here.
+This is a catalog of cosmetic definitions, not a complete implementation of every feature seen in CS2 or PUBG. Player ranks, competitive rating, account progression, seasons, achievements, battle passes, and statistics are separate domain systems and are not represented as cosmetic categories here. Containers/cases and keys are inventory/economy objects, not cosmetic definitions.
 
 The catalog deliberately has no damage, recoil, accuracy, penetration, movement, health, armor, or other gameplay-stat columns. A cosmetic category or definition cannot grant gameplay modifiers through this schema.
 
