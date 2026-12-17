@@ -13,6 +13,7 @@ type Command =
       origin: Exclude<InventoryGrantOrigin, "purchase">; reasonCode: string }
   | { operation: "revoke"; idempotencyKey: string; accountId: string; itemInstanceId: string; reasonCode: string };
 
+const COMMAND_PATH = "/internal/inventory/commands";
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const COSMETIC = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -62,13 +63,30 @@ export function createPlayerInventoryCommandGateway(dependencies: {
     async execute(request: ServiceRequestInput):
       Promise<{ status: "completed"; result: InventoryMutationResult } |
         { status: "rejected"; reason: "invalid" | "expired" | "forbidden" | "replayed" | "unavailable" }> {
+      if (request === null || typeof request !== "object" ||
+          typeof request.method !== "string" || request.method.toUpperCase() !== "POST" ||
+          request.path !== COMMAND_PATH) {
+        return { status: "rejected", reason: "invalid" };
+      }
+
       const auth = await dependencies.authenticator.authenticate(request, "inventory:command");
       if (auth.status !== "authenticated") return { status: "rejected", reason: auth.status };
+
+      let command: Command;
       try {
-        const command = parse(request.body);
-        const principal: ServicePrincipal = auth.principal;
-        const policy = dependencies.principalPolicies[principal.id];
-        if (!policy) return { status: "rejected", reason: "forbidden" };
+        command = parse(request.body);
+      } catch {
+        return { status: "rejected", reason: "invalid" };
+      }
+
+      const principal: ServicePrincipal = auth.principal;
+      if (!Object.hasOwn(dependencies.principalPolicies, principal.id)) {
+        return { status: "rejected", reason: "forbidden" };
+      }
+      const policy = dependencies.principalPolicies[principal.id];
+      if (!policy) return { status: "rejected", reason: "forbidden" };
+
+      try {
         if (command.operation === "grant") {
           if (!principal.permissions.includes("inventory:grant:" + command.origin) ||
               !policy.grantOrigins.includes(command.origin)) return { status: "rejected", reason: "forbidden" };
@@ -79,12 +97,13 @@ export function createPlayerInventoryCommandGateway(dependencies: {
           });
           return { status: "completed", result };
         }
-        if (!policy.canRevoke || !principal.permissions.includes("inventory:revoke")) {
+        if (!policy.canRevoke || policy.actorKind !== "admin" ||
+            !principal.permissions.includes("inventory:revoke")) {
           return { status: "rejected", reason: "forbidden" };
         }
         const result = await dependencies.store.revoke({
           idempotencyKey: command.idempotencyKey, accountId: command.accountId,
-          itemInstanceId: command.itemInstanceId, actorKind: "admin",
+          itemInstanceId: command.itemInstanceId, actorKind: policy.actorKind,
           actorId: principal.id, reasonCode: command.reasonCode,
         });
         return { status: "completed", result };
