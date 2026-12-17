@@ -407,8 +407,6 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.server_registration_outbox TO psz_r
 
 -- Server registration worker reconciles registrations and reports its liveness.
 GRANT SELECT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
-GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_server_registration_worker;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_server_registration_worker;
 
 -- Process bootstrap worker advances bootstrap state after registration.
