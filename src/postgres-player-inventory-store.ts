@@ -104,7 +104,8 @@ export class PostgresPlayerInventoryStore {
 
   async grant(input: InventoryGrantCommand): Promise<InventoryMutationResult> {
     validateCommon(input);
-    if (!ACCOUNT_ID.test(input.accountId) || !COSMETIC_ID.test(input.cosmeticId) ||
+    if (typeof input.accountId !== "string" || !ACCOUNT_ID.test(input.accountId) ||
+        typeof input.cosmeticId !== "string" || !COSMETIC_ID.test(input.cosmeticId) ||
         !GRANT_ORIGINS.has(input.origin)) {
       throw new TypeError("Invalid player inventory grant.");
     }
@@ -174,7 +175,8 @@ export class PostgresPlayerInventoryStore {
 
   async revoke(input: InventoryRevokeCommand): Promise<InventoryMutationResult> {
     validateCommon(input);
-    if (!UUID.test(input.itemInstanceId) || !ACCOUNT_ID.test(input.accountId)) {
+    if (typeof input.itemInstanceId !== "string" || !UUID.test(input.itemInstanceId) ||
+        typeof input.accountId !== "string" || !ACCOUNT_ID.test(input.accountId)) {
       throw new TypeError("Invalid player inventory revoke target.");
     }
     const actorId = input.actorId ?? null;
@@ -226,11 +228,12 @@ export class PostgresPlayerInventoryStore {
         await client.query("ROLLBACK");
         return { status: "invalid_state" };
       }
-      await client.query(
+      const updated = await client.query(
         "UPDATE player_inventory_items SET state = 'revoked', version = version + 1, updated_at = clock_timestamp() " +
         "WHERE item_instance_id = $1::uuid AND account_id = $2 AND version = $3::bigint",
         [input.itemInstanceId, input.accountId, row.version],
       );
+      if (updated.rowCount !== 1) throw new Error("Inventory item version changed while its row lock was held.");
       await client.query(
         "INSERT INTO player_inventory_events " +
         "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
