@@ -14,6 +14,7 @@ const releaseSwitch = await readFile(switchPath, "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
+const apiOrchestratorDropIn = await readFile(new URL("../ops/systemd/psz-api.service.d/20-server-orchestrator.conf.example", import.meta.url), "utf8");
 
 // Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
 execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
@@ -42,6 +43,7 @@ for (const [expression, message] of [
   [/^ProtectSystem=strict$/m, "host filesystem must be read-only to the service"],
   [/^ProtectHome=true$/m, "home directories must be protected"],
   [/^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6$/m, "unexpected address-family policy"],
+  [/^LoadCredential=DATABASE_URL:\/etc\/plague-strike\/credentials\/provider-worker\/DATABASE_URL$/m, "provider worker database URL must be a systemd credential"],
 ]) requireLine(unit, expression, message);
 
 for (const [expression, message] of [
@@ -55,11 +57,11 @@ for (const [expression, message] of [
 ]) requireLine(unit, expression, message);
 
 for (const [expression, message] of [
-  [/^DATABASE_URL=postgresql:\/\//m, "example must declare a PostgreSQL DATABASE_URL"],
   [/^DATABASE_SSL=true$/m, "example must keep PostgreSQL TLS enabled"],
   [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provider-adapter\.mjs$/m, "adapter path must match deployment documentation"],
 ]) requireLine(env, expression, message);
 
+forbidLine(env, /^DATABASE_URL=/m, "database URL must not be placed in provider worker environment file");
 forbidLine(env, /^DATABASE_SSL=false$/m, "TLS must not be disabled in the deployment example");
 forbidLine(env, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
   "example must not contain populated credentials");
@@ -131,6 +133,12 @@ for (const name of [
     "API environment example must not place " + name + " in process environment");
 }
 
+requireLine(apiEnv, /^# SERVER_ORCHESTRATOR_SERVICE_KEY_ID=orchestrator-v1$/m,
+  "API must use the orchestrator key ID shared with the registration worker");
+requireLine(apiOrchestratorDropIn,
+  /^LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:\/etc\/plague-strike\/credentials\/shared\/SERVER_ORCHESTRATOR_SERVICE_SECRET$/m,
+  "optional API drop-in must load the shared orchestrator secret");
+
 forbidLine(apiEnv, /^DATABASE_SSL=false$/m, "API example must not disable PostgreSQL TLS");
 forbidLine(apiEnv, /^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
   "API example must not contain populated provider or database credentials");
@@ -158,4 +166,95 @@ for (const [expression, message] of [
 forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
 forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
 
-console.log("API and provider worker deployment-template checks passed.");
+
+const provisioningUnitPath = new URL("../ops/systemd/psz-provisioning-worker.service", import.meta.url);
+const provisioningEnvPath = new URL("../ops/systemd/provisioning-worker.env.example", import.meta.url);
+const provisioningUnit = await readFile(provisioningUnitPath, "utf8");
+const provisioningEnv = await readFile(provisioningEnvPath, "utf8");
+
+for (const [expression, message] of [
+  [/^Type=simple$/m, "provisioning worker must use Type=simple"],
+  [/^User=psz-provisioning-worker$/m, "provisioning worker must use its dedicated user"],
+  [/^Group=psz-provisioning-worker$/m, "provisioning worker must use its dedicated group"],
+  [/^WorkingDirectory=\/opt\/plague-strike\/current$/m, "unexpected provisioning release directory"],
+  [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\.env$/m, "unexpected provisioning environment file"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike\/current\/dist\/provider-provisioning-worker-main\.js$/m, "unexpected provisioning worker entry point"],
+  [/^Restart=on-failure$/m, "provisioning worker must restart after failure"],
+  [/^TimeoutStopSec=360s$/m, "provisioning worker shutdown ceiling must remain explicit"],
+  [/^KillSignal=SIGTERM$/m, "provisioning worker must receive SIGTERM"],
+  [/^UMask=0077$/m, "provisioning worker umask must restrict new files"],
+  [/^NoNewPrivileges=true$/m, "provisioning worker privilege escalation must be disabled"],
+  [/^ProtectSystem=strict$/m, "provisioning worker host filesystem must be read-only"],
+  [/^ProtectHome=true$/m, "provisioning worker home directories must be protected"],
+  [/^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6$/m, "unexpected provisioning address-family policy"],
+  [/^LoadCredential=DATABASE_URL:\/etc\/plague-strike\/credentials\/provisioning-worker\/DATABASE_URL$/m, "database URL must be a systemd credential"],
+  [/^LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:\/etc\/plague-strike\/credentials\/shared\/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64$/m, "registration encryption key must use the shared systemd credential path"],
+]) requireLine(provisioningUnit, expression, message);
+
+for (const [expression, message] of [
+  [/^DATABASE_SSL=true$/m, "provisioning example must explicitly enable PostgreSQL TLS"],
+  [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike\/providers\/provisioning-adapter\.mjs$/m, "provisioning adapter path must be absolute and documented"],
+]) requireLine(provisioningEnv, expression, message);
+forbidLine(provisioningEnv, /^DATABASE_URL=/m, "database URL must not be placed in provisioning environment file");
+forbidLine(provisioningEnv, /^SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64=/m, "registration encryption key must not be placed in provisioning environment file");
+forbidLine(provisioningUnit, /^ExecStart=.*(?:tsx|src\/)/m, "provisioning production unit must run compiled JavaScript");
+
+
+const auxiliaryWorkers = [
+  {
+    unit: "psz-server-registration-worker.service",
+    env: "server-registration-worker.env.example",
+    user: "psz-server-registration-worker",
+    entry: "server-registration-worker-main.js",
+    credentials: [
+      "DATABASE_URL:/etc/plague-strike/credentials/server-registration-worker/DATABASE_URL",
+      "SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET",
+      "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64",
+    ],
+  },
+  {
+    unit: "psz-bootstrap-worker.service",
+    env: "server-process-bootstrap-worker.env.example",
+    user: "psz-bootstrap-worker",
+    entry: "server-process-bootstrap-worker-main.js",
+    credentials: [
+      "DATABASE_URL:/etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL",
+      "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64",
+    ],
+  },
+  {
+    unit: "psz-matchmaking-worker.service",
+    env: "matchmaking-worker.env.example",
+    user: "psz-matchmaking-worker",
+    entry: "matchmaking-worker-main.js",
+    credentials: [
+      "DATABASE_URL:/etc/plague-strike/credentials/matchmaking-worker/DATABASE_URL",
+    ],
+  },
+];
+for (const worker of auxiliaryWorkers) {
+  const workerUnit = await readFile(new URL("../ops/systemd/" + worker.unit, import.meta.url), "utf8");
+  const workerEnv = await readFile(new URL("../ops/systemd/" + worker.env, import.meta.url), "utf8");
+  requireLine(workerUnit, /^Type=simple$/m, worker.unit + " must use Type=simple");
+  requireLine(workerUnit, new RegExp("^User=" + worker.user + "$", "m"), worker.unit + " must use its dedicated user");
+  requireLine(workerUnit, new RegExp("^Group=" + worker.user + "$", "m"), worker.unit + " must use its dedicated group");
+  assert.ok(workerUnit.includes("ExecStart=/usr/bin/node /opt/plague-strike/current/dist/" + worker.entry),
+    worker.unit + " must execute its compiled entry point");
+  requireLine(workerUnit, /^Restart=on-failure$/m, worker.unit + " must restart after failure");
+  requireLine(workerUnit, /^KillSignal=SIGTERM$/m, worker.unit + " must support graceful shutdown");
+  requireLine(workerUnit, /^UMask=0077$/m, worker.unit + " must restrict file permissions");
+  requireLine(workerUnit, /^NoNewPrivileges=true$/m, worker.unit + " must disable privilege escalation");
+  requireLine(workerUnit, /^ProtectSystem=strict$/m, worker.unit + " must use a read-only host filesystem");
+  requireLine(workerUnit, /^ProtectHome=true$/m, worker.unit + " must protect home directories");
+  for (const credential of worker.credentials) {
+    assert.ok(workerUnit.includes("LoadCredential=" + credential),
+      worker.unit + " must load " + credential.split(":")[0] + " as a credential");
+    const credentialName = credential.split(":")[0];
+    forbidLine(workerEnv, new RegExp("^" + credentialName + "=", "m"),
+      worker.env + " must not contain " + credentialName);
+  }
+  requireLine(workerEnv, /^DATABASE_SSL=true$/m, worker.env + " must explicitly enable PostgreSQL TLS");
+  forbidLine(workerEnv, /^DATABASE_URL=/m, worker.env + " must not contain database credentials");
+}
+
+console.log("API and backend worker deployment-template checks passed.");

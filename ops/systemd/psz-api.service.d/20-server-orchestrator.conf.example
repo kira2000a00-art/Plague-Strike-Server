@@ -1,0 +1,4 @@
+# Optional drop-in: install as /etc/systemd/system/psz-api.service.d/20-server-orchestrator.conf
+# Enable only when the trusted server-registration worker is deployed.
+[Service]
+LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET

@@ -118,3 +118,58 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     await pool.end();
   }
 });
+
+
+test("server registration discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated registration insert failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("INSERT INTO server_registration_outbox")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in server registration test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+
+  await assert.rejects(store.enqueue({
+    providerServerId: "fault-test-provider-server",
+    region: "europe",
+    buildId: "psz-fault-test",
+    gamePort: 27015,
+    maxPlayers: 10,
+  }), error => error === operationError);
+  assert.equal(releasedWith, rollbackError,
+    "the client must be discarded if transaction rollback cannot be confirmed");
+});
+
+test("server registration normally releases its client after a successful rollback", async () => {
+  const operationError = new Error("simulated registration insert failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("INSERT INTO server_registration_outbox")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in server registration test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+
+  await assert.rejects(store.enqueue({
+    providerServerId: "fault-test-provider-server",
+    region: "europe",
+    buildId: "psz-fault-test",
+    gamePort: 27015,
+    maxPlayers: 10,
+  }), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});

@@ -101,8 +101,23 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
 
     assert.equal(await recovery.inspectExpired(), 1);
-    const recovered = await recovery.recoverExpired(10);
+    // Race the trusted server's completion request against expired-lease recovery.
+    // Both paths must serialize on the same per-match advisory lock. Since the lease
+    // is already expired, completion must not create a result; recovery must reconcile
+    // the match exactly once regardless of which contender acquires the lock first.
+    const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
+    const [recovered, completionDuringRecovery] = await Promise.all([
+      recovery.recoverExpired(10),
+      lifecycle.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+      }),
+    ]);
     assert.deepEqual(recovered, { examined: 1, recovered: 1, skipped: 0, inconsistent: 0 });
+    assert.ok(
+      completionDuringRecovery.status === "match_conflict" ||
+      completionDuringRecovery.status === "server_not_ready",
+      "an expired match must not accept a completion event during recovery",
+    );
 
     const match = await pool.query<{
       status: string; server_instance_id: string | null; allocated_at: Date | null;
@@ -486,7 +501,6 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       [concurrentMatchId],
     );
 
-    const lifecycle = new PostgresMatchLifecycleStore(pool, 30);
     // Acquire the barrier before starting any contender, then wait until all
     // three transactions are blocked on this exact match advisory lock.
     const barrier = await admin.connect();
@@ -612,4 +626,43 @@ test("expired match recovery bounds its batch size", async () => {
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
+});
+
+test("expired match recovery discards its cursor client when rollback fails", async () => {
+  const operationError = new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM expired_match_recovery_cursor")) return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in expired match recovery test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresExpiredMatchLeaseRecoveryStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.recoverExpired(10), error => error instanceof Error &&
+    error.message === operationError.message);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("expired match recovery normally releases its cursor client after rollback", async () => {
+  const operationError = new Error("Expired match recovery cursor is missing; apply database migrations before recovery.");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM expired_match_recovery_cursor")) return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in expired match recovery test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresExpiredMatchLeaseRecoveryStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.recoverExpired(10), error => error instanceof Error &&
+    error.message === operationError.message);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
 });

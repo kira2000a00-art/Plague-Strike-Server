@@ -66,6 +66,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     server_instance_id: string | null;
   }>> {
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       await client.query(
@@ -105,10 +106,14 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       await client.query("COMMIT");
       return candidates.map(({ match_id, server_instance_id }) => ({ match_id, server_instance_id }));
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client.query("ROLLBACK").catch(rollbackError => {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("PostgreSQL transaction rollback failed.");
+      });
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -149,9 +154,10 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     }
     const client = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       // Match lifecycle writes use this advisory lock, then server row, then match row.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["match:" + matchId]);
 
@@ -294,10 +300,16 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       open = false;
       return "recovered";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }

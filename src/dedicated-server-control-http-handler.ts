@@ -1,5 +1,6 @@
 import type { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import type { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
+import type { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
@@ -112,6 +113,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
+  provisioning?: Pick<PostgresProviderProvisioningStore, "retryDeadLetter">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
 }) {
@@ -148,7 +150,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "retry_provisioning" | "operation_summary" | "worker_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -170,14 +172,21 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         permission = "server:maintenance";
         action = "retry_operation";
       } else {
-        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
-        if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
-        serverInstanceId = serverMatch[1]!;
-        action = serverMatch[2] === "rotate-admission-credential"
-          ? "rotate_credential"
-          : serverMatch[2] as "drain" | "terminate";
-        permission = action === "drain" ? "server:drain"
-          : action === "terminate" ? "server:terminate" : "server:credential:rotate";
+        const provisioningRetryMatch = /^\/internal\/provider-provisioning\/([0-9a-f-]{36})\/retry$/.exec(route);
+        if (provisioningRetryMatch && SERVER_ID.test(provisioningRetryMatch[1]!) && dependencies.provisioning) {
+          operationId = provisioningRetryMatch[1]!;
+          permission = "server:maintenance";
+          action = "retry_provisioning";
+        } else {
+          const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
+          if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+          serverInstanceId = serverMatch[1]!;
+          action = serverMatch[2] === "rotate-admission-credential"
+            ? "rotate_credential"
+            : serverMatch[2] as "drain" | "terminate";
+          permission = action === "drain" ? "server:drain"
+            : action === "terminate" ? "server:terminate" : "server:credential:rotate";
+        }
       }
     }
 
@@ -226,9 +235,17 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json({ status: "ok", ...(await dependencies.workers!.getSummary()) }, 200);
       }
       if (action === "retry_operation") {
-        const retried = await dependencies.operations.retryDeadLetter(operationId!);
+        const retried = await dependencies.operations.retryDeadLetter(operationId!, auth.principal.id);
         if (retried === "not_found") return json({ error: "PROVIDER_OPERATION_NOT_FOUND" }, 404);
         if (retried === "not_dead_letter") return json({ error: "PROVIDER_OPERATION_NOT_DEAD_LETTER" }, 409);
+        if (retried === "retry_limit_reached") return json({ error: "PROVIDER_OPERATION_MANUAL_RETRY_LIMIT_REACHED" }, 429);
+        return json({ status: "requeued", operationId }, 202);
+      }
+      if (action === "retry_provisioning") {
+        const retried = await dependencies.provisioning!.retryDeadLetter(operationId!, auth.principal.id);
+        if (retried === "not_found") return json({ error: "PROVISIONING_OPERATION_NOT_FOUND" }, 404);
+        if (retried === "not_dead_letter") return json({ error: "PROVISIONING_OPERATION_NOT_DEAD_LETTER" }, 409);
+        if (retried === "retry_limit_reached") return json({ error: "PROVISIONING_OPERATION_MANUAL_RETRY_LIMIT_REACHED" }, 429);
         return json({ status: "requeued", operationId }, 202);
       }
       if (action === "sweep") {

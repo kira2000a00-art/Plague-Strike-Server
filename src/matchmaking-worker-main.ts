@@ -7,6 +7,7 @@ import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-stor
 import { runMatchmakingWorker } from "./matchmaking-worker-runtime.js";
 import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
 import type { ProvisioningSpec } from "./postgres-provider-provisioning-store.js";
+import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -21,7 +22,7 @@ function integer(name: string, fallback: number, min: number, max: number): numb
   return parsed;
 }
 async function main(): Promise<void> {
-  const databaseUrl = required("DATABASE_URL");
+  const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
   const database = new URL(databaseUrl);
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") throw new Error("DATABASE_URL must be a PostgreSQL URL.");
   const sslValue = required("DATABASE_SSL").toLowerCase();

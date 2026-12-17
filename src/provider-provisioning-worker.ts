@@ -1,6 +1,6 @@
 import type { PostgresProviderProvisioningStore, ClaimedProvisioningOperation } from "./postgres-provider-provisioning-store.js";
 import type { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
-import type { DedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
+import type { DedicatedServerProvisioningProvider, ProviderServerResource } from "./dedicated-server-provisioning-provider.js";
 import { ProviderProvisioningError, validateProviderResource } from "./dedicated-server-provisioning-provider.js";
 
 function retryDelay(attempt: number): number {
@@ -21,22 +21,64 @@ async function processOne(input: {
   maxAttempts?: number;
 }): Promise<"resource_saved" | "registration_queued" | "completed" | "deferred" | "failed" | "lease_lost"> {
   const { operation, provisioning, registrations, provider, signal } = input;
+  const requireCurrentLease = async (): Promise<void> => {
+    if (signal.aborted) throw new ProviderProvisioningError("provider_timeout", true);
+    const owned = await provisioning.ownsLease({
+      operationId: operation.operationId,
+      leaseToken: operation.leaseToken,
+    });
+    if (!owned) throw new ProviderProvisioningError("provisioning_lease_lost", true);
+  };
   try {
     if (operation.phase === "pending") {
       const metadata = {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
-      let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
-      if (!resource) {
-        resource = await provider.createServer({
-          idempotencyKey: operation.operationId,
-          operationId: operation.operationId,
-          spec: operation.spec,
-          metadata,
-          signal,
-        });
+      await requireCurrentLease();
+      // Persist uncertainty before lookup/create: after a lost response, an absent lookup is not proof.
+      const marked = await provisioning.markResourceMayExist({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+      });
+      if (!marked) return "lease_lost";
+      const lookup: unknown = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
+      if (!lookup || typeof lookup !== "object") {
+        throw new ProviderProvisioningError("provider_lookup_invalid", false);
       }
+      let resource: ProviderServerResource;
+      switch ((lookup as { status?: unknown }).status) {
+        case "found": {
+          const foundResource = (lookup as { resource?: unknown }).resource;
+          try {
+            validateProviderResource({
+              resource: foundResource as Parameters<typeof validateProviderResource>[0]["resource"],
+              operationId: operation.operationId,
+              spec: operation.spec,
+            });
+          } catch {
+            throw new ProviderProvisioningError("provider_lookup_invalid", false);
+          }
+          resource = foundResource as Parameters<typeof validateProviderResource>[0]["resource"];
+          break;
+        }
+        case "confirmed_absent":
+          await requireCurrentLease();
+          resource = await provider.createServer({
+            idempotencyKey: operation.operationId,
+            operationId: operation.operationId,
+            spec: operation.spec,
+            metadata,
+            signal,
+          });
+          break;
+        case "indeterminate":
+          throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
+        default:
+          throw new ProviderProvisioningError("provider_lookup_invalid", false);
+      }
+      validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
+      await requireCurrentLease();
       const inspected = await provider.inspectServer(resource.providerServerId, signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
@@ -53,8 +95,10 @@ async function processOne(input: {
 
     if (operation.phase === "resource_created") {
       if (!operation.providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
+      await requireCurrentLease();
       const resource = await provider.inspectServer(operation.providerServerId, signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
+      await requireCurrentLease();
       const registration = await registrations.enqueue({
         providerServerId: resource.providerServerId,
         region: operation.spec.region,
@@ -75,6 +119,7 @@ async function processOne(input: {
 
     if (operation.phase === "registration_pending") {
       if (!operation.registrationRequestId) throw new ProviderProvisioningError("registration_request_missing", false);
+      await requireCurrentLease();
       const result = await registrations.getResult(operation.registrationRequestId);
       if (!result) throw new ProviderProvisioningError("registration_request_not_found", false);
       if (result.status === "completed" && result.serverInstanceId) {
@@ -86,7 +131,10 @@ async function processOne(input: {
         return completed ? "completed" : "lease_lost";
       }
       if (result.status === "dead_letter") {
-        const requeued = await registrations.retryDeadLetter(operation.registrationRequestId);
+        const requeued = await registrations.retryDeadLetter(operation.registrationRequestId, {
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+        });
         if (requeued !== "requeued") {
           throw new ProviderProvisioningError("registration_dead_letter", false);
         }

@@ -227,3 +227,76 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     await admin.end();
   }
 });
+
+
+test("match lifecycle discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated lifecycle query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT server_instance_id FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in lifecycle test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresMatchLifecycleStore(pool, 30);
+
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), event: "started", processGeneration: 1, sequence: 1 },
+  ), error => error === operationError);
+  assert.equal(releasedWith, rollbackError,
+    "a client must be discarded if lifecycle transaction rollback cannot be confirmed");
+});
+
+test("match lifecycle normally releases its client after a successful rollback", async () => {
+  const operationError = new Error("simulated lifecycle query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT server_instance_id FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in lifecycle test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresMatchLifecycleStore(pool, 30);
+
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), event: "started", processGeneration: 1, sequence: 1 },
+  ), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("match lifecycle store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in lifecycle BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresMatchLifecycleStore({ connect: async () => client } as unknown as Pool, 30);
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), processGeneration: 1, sequence: 1, event: "started" },
+  ), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});

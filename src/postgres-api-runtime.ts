@@ -44,6 +44,7 @@ import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-he
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
+import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -197,6 +198,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
   const providerWorkerRegistry = new PostgresProviderWorkerRegistry(config.pool);
+  const providerProvisioningStore = new PostgresProviderProvisioningStore(config.pool);
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
@@ -256,6 +258,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         registry: dedicatedServerRegistry,
         operations: providerOperationStore,
         workers: providerWorkerRegistry,
+        provisioning: providerProvisioningStore,
         staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
         provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       })

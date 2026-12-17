@@ -50,7 +50,8 @@ export class PostgresProviderOperationStore {
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_operations AS operation SET status = 'processing', " +
-      " attempts = operation.attempts + 1, worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
+      " attempts = operation.attempts + 1, failure_attempts = operation.failure_attempts + 1, " +
+      " worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
       " locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
       " updated_at = clock_timestamp() FROM candidates " +
       " WHERE operation.operation_id = candidates.operation_id " +
@@ -99,7 +100,7 @@ export class PostgresProviderOperationStore {
     }
     const result = await this.pool.query<{ status: "pending" | "dead_letter" }>(
       "UPDATE provider_operations SET " +
-      "status = CASE WHEN attempts >= $4 THEN 'dead_letter' ELSE 'pending' END, " +
+      "status = CASE WHEN failure_attempts >= $4 THEN 'dead_letter' ELSE 'pending' END, " +
       "available_at = clock_timestamp() + ($3 * INTERVAL '1 second'), " +
       "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = $5, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
@@ -147,20 +148,67 @@ export class PostgresProviderOperationStore {
     };
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(
+    operationId: string,
+    actorPrincipalId: string,
+  ): Promise<"requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provider operation ID.");
-    const result = await this.pool.query(
-      "UPDATE provider_operations SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-      [operationId],
-    );
-    if (result.rowCount === 1) return "requeued";
-    const existing = await this.pool.query(
-      "SELECT 1 FROM provider_operations WHERE operation_id = $1::uuid",
-      [operationId],
-    );
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    if (typeof actorPrincipalId !== "string" || actorPrincipalId.length < 1 ||
+        actorPrincipalId.length > 128 || /[\u0000-\u001f\u007f]/.test(actorPrincipalId)) {
+      throw new TypeError("Invalid operator principal ID.");
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query<{
+        status: ProviderOperationStatus;
+        attempts: number;
+        manual_retry_count: number;
+      }>(
+        "SELECT status, attempts, manual_retry_count FROM provider_operations " +
+        "WHERE operation_id = $1::uuid FOR UPDATE",
+        [operationId],
+      );
+      const row = current.rows[0];
+      let outcome: "requeued" | "not_found" | "not_dead_letter" | "retry_limit_reached";
+      const attemptsBefore = row?.attempts ?? null;
+      let manualRetryCountAfter: number | null = row?.manual_retry_count ?? null;
+
+      if (!row) {
+        outcome = "not_found";
+      } else if (row.status !== "dead_letter") {
+        outcome = "not_dead_letter";
+      } else if (row.manual_retry_count >= 3) {
+        outcome = "retry_limit_reached";
+      } else {
+        const updated = await client.query<{ manual_retry_count: number }>(
+          "UPDATE provider_operations SET status = 'pending', failure_attempts = 0, " +
+          "manual_retry_count = manual_retry_count + 1, available_at = clock_timestamp(), " +
+          "last_error_code = NULL, updated_at = clock_timestamp() " +
+          "WHERE operation_id = $1::uuid AND status = 'dead_letter' " +
+          "RETURNING manual_retry_count",
+          [operationId],
+        );
+        if (updated.rowCount !== 1) throw new Error("Provider operation changed while locked.");
+        manualRetryCountAfter = updated.rows[0]!.manual_retry_count;
+        outcome = "requeued";
+      }
+
+      await client.query(
+        "INSERT INTO provider_operation_admin_audit " +
+        "(operation_id, actor_principal_id, action, outcome, attempts_before, manual_retry_count_after) " +
+        "VALUES ($1::uuid, $2, 'retry_dead_letter', $3, $4, $5)",
+        [operationId, actorPrincipalId, outcome, attemptsBefore, manualRetryCountAfter],
+      );
+      await client.query("COMMIT");
+      return outcome;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   static createWorkerId(): string {

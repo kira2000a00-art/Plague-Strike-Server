@@ -129,3 +129,67 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       await admin.end();
     }
   });
+
+
+test("matchmaking cancellation discards a client when rollback fails", async () => {
+  const operationError = new Error("simulated query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw operationError;
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = {
+    connect: async () => client,
+  } as unknown as Pool;
+  const store = new PostgresMatchmakingTicketStore(pool);
+
+  await assert.rejects(store.cancel("account-rollback-test"), error => error === operationError);
+  assert.equal(releasedWith, rollbackError,
+    "a client with an unconfirmed rollback must be discarded rather than reused");
+});
+
+test("matchmaking cancellation reuses a client after a successful rollback", async () => {
+  const operationError = new Error("simulated query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw operationError;
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresMatchmakingTicketStore(pool);
+
+  await assert.rejects(store.cancel("account-rollback-test"), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined,
+    "a client may return to the pool after rollback succeeds");
+});
+
+test("matchmaking ticket store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in matchmaking BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresMatchmakingTicketStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.enqueue({
+    accountId: "begin-matchmaking-account", requestId: "begin-request",
+    region: "europe", playlist: "mutation-wars", buildId: "begin-build",
+  }), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});

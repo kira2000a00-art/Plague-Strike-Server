@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning]
   pull_request:
-    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent]
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, fix/fail-closed-provider-lookup-runtime]
 
 permissions:
   contents: read
@@ -67,7 +67,11 @@ jobs:
             MATCHMAKER_SERVICE_SECRET; do
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET
+          sudo install -d -o root -g root -m 0755 /etc/systemd/system/psz-api.service.d
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service.d/20-server-orchestrator.conf.example" /etc/systemd/system/psz-api.service.d/20-server-orchestrator.conf
           if sudo systemd-analyze verify /etc/systemd/system/psz-api.service; then
             echo "systemd-analyze verify passed"
           else
@@ -75,6 +79,50 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+          if ! getent passwd psz-provisioning-worker >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-provisioning-worker
+          fi
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/provisioning-worker
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/provisioning-worker.env
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/provisioning-worker/DATABASE_URL
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-provisioning-worker.service" /etc/systemd/system/psz-provisioning-worker.service
+          if sudo systemd-analyze verify /etc/systemd/system/psz-provisioning-worker.service; then
+            echo "provisioning worker systemd-analyze verify passed"
+          else
+            verify_status=$?
+            echo "provisioning worker systemd-analyze verify failed with exit status $verify_status"
+            exit "$verify_status"
+          fi
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials/shared
+          if ! getent passwd psz-worker >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-worker
+          fi
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/provider-worker.env
+          for worker in server-registration-worker server-process-bootstrap-worker matchmaking-worker; do
+            case "$worker" in
+              server-registration-worker) user=psz-server-registration-worker ;;
+              server-process-bootstrap-worker) user=psz-bootstrap-worker ;;
+              matchmaking-worker) user=psz-matchmaking-worker ;;
+            esac
+            if ! getent passwd "$user" >/dev/null; then
+              sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+            fi
+            sudo install -o root -g root -m 0640 /dev/null "/etc/plague-strike/$worker.env"
+          done
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+          for credential in \
+            /etc/plague-strike/credentials/provider-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/server-registration-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET \
+            /etc/plague-strike/credentials/server-process-bootstrap-worker/DATABASE_URL \
+            /etc/plague-strike/credentials/matchmaking-worker/DATABASE_URL; do
+            sudo install -D -o root -g root -m 0600 /dev/null "$credential"
+          done
+          for unit in psz-provider-worker psz-server-registration-worker psz-bootstrap-worker psz-matchmaking-worker; do
+            sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/$unit.service" "/etc/systemd/system/$unit.service"
+            sudo systemd-analyze verify "/etc/systemd/system/$unit.service"
+          done
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
@@ -99,6 +147,27 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Verify non-superuser migrations and PostgreSQL runtime role boundaries
+        env:
+          PGPASSWORD: psz_test_password
+        run: |
+          set -euo pipefail
+          createdb --host 127.0.0.1 --port 5432 --username psz_test psz_privilege_test
+          admin_url='postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_privilege_test'
+          role_password="$(openssl rand -hex 32)"
+          psql "$admin_url" --no-psqlrc --set=ON_ERROR_STOP=1 --set=role_password="$role_password" <<'SQL'
+          SELECT format(
+            'CREATE ROLE psz_migrator LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
+            :'role_password'
+          ) \gexec
+          GRANT CONNECT ON DATABASE psz_privilege_test TO psz_migrator;
+          GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
+          SQL
+          migrator_url="postgres://psz_migrator:${role_password}@127.0.0.1:5432/psz_privilege_test"
+          DATABASE_URL="$migrator_url" DATABASE_SSL=false npm run migrate -- up
+          psql "$admin_url" --no-psqlrc --set=ON_ERROR_STOP=1 --file=ops/postgres/runtime-roles.sql
+          PSZ_PRIVILEGE_TEST_ADMIN_URL="$admin_url" PSZ_CI_ROLE_PASSWORD="$role_password" npm run verify:postgres-roles
 
       - name: Back up and restore the disposable PostgreSQL 19 CI database
         env:

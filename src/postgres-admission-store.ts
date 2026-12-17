@@ -32,9 +32,10 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     }
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Serialize reservation issuance with server drain/termination and allocation writes.
       const server = await client.query<{ status: string; heartbeat_fresh: boolean; process_generation: string }>(
@@ -124,20 +125,27 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
       };
     } catch (error) {
-      if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
+      if (transactionOpen) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
 
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Lock the authoritative server row first. Credential rotation takes the
       // same lock, so a stale process cannot race a successful redemption.
@@ -216,11 +224,15 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       return { status: "consumed" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }

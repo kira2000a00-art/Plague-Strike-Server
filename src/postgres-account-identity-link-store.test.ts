@@ -325,3 +325,119 @@ test(
     }
   },
 );
+
+test("account identity linking discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated identity challenge query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_link_challenges")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in identity-link test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "fault-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "fault-subject",
+  }), error => error === operationError);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("account identity linking normally releases its client after rollback", async () => {
+  const operationError = new Error("simulated identity challenge query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_link_challenges")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in identity-link test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "fault-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "fault-subject",
+  }), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("account identity early-return rollback is retried before reusing the client", async () => {
+  const rollbackError = new Error("first rollback attempt failed");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_link_challenges") ||
+          sql.startsWith("SELECT challenge_id FROM account_identity_unlink_challenges")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql === "ROLLBACK") {
+        rollbackCalls += 1;
+        if (rollbackCalls === 1) throw rollbackError;
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error("Unexpected SQL in early-return rollback test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "early-return-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "early-return-subject",
+  }), error => error === rollbackError);
+  assert.equal(rollbackCalls, 2);
+  assert.equal(releasedWith, undefined);
+});
+
+test("account identity unlink early-return rollback failure destroys an uncertain client", async () => {
+  const rollbackError = new Error("rollback connection failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_unlink_challenges")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in unlink rollback test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeUnlink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "unlink-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "unlink-subject",
+    usableLoginProviders: ["steam", "apple"],
+  }), error => error === rollbackError);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("account identity store attempts rollback when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in identity BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAccountIdentityLinkStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.completeLink({
+    challengeId: randomUUID(), tokenHash: Buffer.alloc(32), accountId: "begin-identity-account",
+    sessionBindingHash: "a".repeat(64), provider: "steam", providerSubject: "begin-subject",
+  }), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});

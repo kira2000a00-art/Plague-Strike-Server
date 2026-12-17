@@ -1,0 +1,39 @@
+[Unit]
+Description=Plague-Strike Zombie provider provisioning worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-provisioning-worker
+Group=psz-provisioning-worker
+WorkingDirectory=/opt/plague-strike/current
+EnvironmentFile=/etc/plague-strike/provisioning-worker.env
+LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/provisioning-worker/DATABASE_URL
+LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+ExecStart=/usr/bin/node /opt/plague-strike/current/dist/provider-provisioning-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=360s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=4096
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-provisioning-worker
+
+[Install]
+WantedBy=multi-user.target

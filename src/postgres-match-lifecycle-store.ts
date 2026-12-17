@@ -58,9 +58,10 @@ export class PostgresMatchLifecycleStore {
 
     const client: PoolClient = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       transactionOpen = true;
+      await client.query("BEGIN");
 
       // Resolve the server identity without taking a row lock, then acquire the
       // per-match advisory lock, server row, and match row in that order.
@@ -347,10 +348,16 @@ export class PostgresMatchLifecycleStore {
         idempotent: false,
       };
     } catch (error) {
-      if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
+      if (transactionOpen) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Match lifecycle transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }

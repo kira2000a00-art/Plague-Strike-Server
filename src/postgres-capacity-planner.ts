@@ -50,9 +50,10 @@ export class PostgresCapacityPlanner {
   async planOne(): Promise<CapacityPlanResult> {
     const client: PoolClient = await this.pool.connect();
     let open = false;
+    let releaseError: Error | undefined;
     try {
-      await client.query("BEGIN");
       open = true;
+      await client.query("BEGIN");
       // A global transaction lock serializes all planner instances and regions,
       // so concurrent matchmaking workers cannot overshoot the fleet caps.
       await client.query(
@@ -104,16 +105,16 @@ export class PostgresCapacityPlanner {
         "(SELECT COUNT(*)::int FROM server_instances WHERE status <> 'terminated') AS fleet_servers, " +
         "(SELECT COUNT(*)::int FROM server_instances WHERE region = $1 AND status <> 'terminated') AS region_servers, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS global_intents, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND operation.region = $1 AND operation.build_id = $2 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS in_flight_intents, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND operation.region = $1 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS region_intents",
@@ -151,10 +152,16 @@ export class PostgresCapacityPlanner {
       return { status: "provisioning_intent_created", operationId, demandMatches, readyServers,
         warmingServers, inFlightIntents, fleetServers: fleetServers + 1 };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        await client.query("ROLLBACK").catch(rollbackError => {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL transaction rollback failed.");
+        });
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }

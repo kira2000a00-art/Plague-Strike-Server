@@ -180,6 +180,76 @@ test(
         assert.equal(rejectedRows.rows[0]?.count, 0);
       });
 
+      await t.test("reservation issuance recovers after COMMIT succeeds but the application wrapper loses the result", async () => {
+        await pool.query(
+          "UPDATE server_instances SET status = 'allocated', last_heartbeat_at = clock_timestamp() WHERE server_instance_id = $1",
+          [reservationServerId],
+        );
+        const command = {
+          reservationId: "reservation-commit-ack-loss",
+          allocationRequestId: "allocator-request-commit-ack-loss",
+          accountId: "psz-account-commit-ack-loss",
+          matchId: "match-commit-ack-loss",
+          serverInstanceId: reservationServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+        };
+        const fingerprint = "9".repeat(64);
+        const grantToken = "protected-grant-commit-ack-loss";
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
+
+        let loseCommitAcknowledgement = true;
+        const wrappedPool = {
+          connect: async () => {
+            const client = await pool.connect();
+            return new Proxy(client, {
+              get(target, property) {
+                if (property === "query") {
+                  return async (...args: unknown[]) => {
+                    const result = await target.query(args[0] as never, args[1] as never);
+                    if (args[0] === "COMMIT" && loseCommitAcknowledgement) {
+                      loseCommitAcknowledgement = false;
+                      throw new Error("simulated application-level result loss after server commit");
+                    }
+                    return result;
+                  };
+                }
+                if (property === "release") return target.release.bind(target);
+                const value = Reflect.get(target, property, target);
+                return typeof value === "function" ? value.bind(target) : value;
+              },
+            });
+          },
+        } as unknown as Pool;
+
+        const uncertainStore = new PostgresAdmissionStore(wrappedPool);
+        await assert.rejects(
+          uncertainStore.createOrGetReservation(command, fingerprint, grantToken),
+          /simulated application-level result loss after server commit/,
+        );
+
+        const persisted = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(persisted.rows[0]?.count, 1);
+
+        const retry = await store.createOrGetReservation({
+          ...command,
+          reservationId: "reservation-commit-ack-loss-retry",
+        }, fingerprint, "different-retry-token");
+        assert.equal(retry.status, "reused");
+        if (retry.status === "reused") {
+          assert.equal(retry.reservationId, command.reservationId);
+          assert.equal(retry.protectedGrantToken, grantToken);
+        }
+        const count = await pool.query(
+          "SELECT count(*)::int AS count FROM admission_reservations WHERE allocation_request_id = $1",
+          [command.allocationRequestId],
+        );
+        assert.equal(count.rows[0]?.count, 1);
+      });
+
       await t.test("reservation expiry cannot exceed its allocation or already be in the past", async () => {
         const command = {
           reservationId: "reservation-expiry-bound",
@@ -422,3 +492,148 @@ test(
     }
   },
 );
+
+test("admission grant consumption discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated admission query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in admission test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "fault-grant", reservationId: "fault-reservation", accountId: "fault-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === operationError);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("admission grant consumption normally releases its client after rollback", async () => {
+  const operationError = new Error("simulated admission query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in admission test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "fault-grant", reservationId: "fault-reservation", accountId: "fault-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("admission stale-process early-return rollback is retried before client reuse", async () => {
+  const rollbackError = new Error("first admission rollback attempt failed");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) {
+        return { rows: [{ process_generation: "2", status: "allocated" }], rowCount: 1 };
+      }
+      if (sql === "ROLLBACK") {
+        rollbackCalls += 1;
+        if (rollbackCalls === 1) throw rollbackError;
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error("Unexpected SQL in admission early-return test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "early-return-grant", reservationId: "early-return-reservation", accountId: "early-return-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === rollbackError);
+  assert.equal(rollbackCalls, 2);
+  assert.equal(releasedWith, undefined);
+});
+
+
+test("reservation creation early-return rollback failure is retried before client reuse", async () => {
+  const rollbackError = new Error("first reservation rollback attempt failed");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("SELECT status, process_generation")) return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") {
+        rollbackCalls += 1;
+        if (rollbackCalls === 1) throw rollbackError;
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error("Unexpected SQL in reservation early-return test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.createOrGetReservation({
+    reservationId: randomUUID(), allocationRequestId: randomUUID(), accountId: "early-reservation-account",
+    matchId: randomUUID(), serverInstanceId: randomUUID(), serverProcessGeneration: 1,
+    expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  }, "a".repeat(64), "protected-token"), error => error === rollbackError);
+  assert.equal(rollbackCalls, 2);
+  assert.equal(releasedWith, undefined);
+});
+
+test("admission store rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in BEGIN failure test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "begin-failure-grant", reservationId: "begin-failure-reservation",
+    accountId: "begin-failure-account", matchId: randomUUID(), serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1, grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("admission store destroys client when BEGIN and cleanup ROLLBACK both fail", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  const rollbackError = new Error("simulated cleanup rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in BEGIN cleanup test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: "begin-failure-grant-2", reservationId: "begin-failure-reservation-2",
+    accountId: "begin-failure-account-2", matchId: randomUUID(), serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1, grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  } as ConsumeGrantCommand), error => error === beginError);
+  assert.equal(releasedWith, rollbackError);
+});

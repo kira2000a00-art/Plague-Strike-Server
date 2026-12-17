@@ -80,3 +80,90 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
     await pool.end();
   }
 });
+
+
+test("capacity planner discards its client when rollback fails", async () => {
+  const operationError = new Error("simulated capacity query failure");
+  const rollbackError = new Error("simulated rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("COUNT(*)::int FROM matchmaking_tickets")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in capacity planner test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const config = {
+    region: "europe" as const,
+    buildId: "psz-fault-test",
+    spec: {
+      region: "europe" as const, buildId: "psz-fault-test",
+      gamePort: 27015, maxPlayers: 10,
+      machineType: "trusted-small", imageId: "trusted-image",
+    },
+    maxServersGlobal: 10, maxServersPerRegion: 5, heartbeatMaxAgeSeconds: 30,
+  };
+  const planner = new PostgresCapacityPlanner(pool, config);
+
+  await assert.rejects(planner.planOne(), error => error === operationError);
+  assert.equal(releasedWith, rollbackError,
+    "the client must be discarded if transaction rollback cannot be confirmed");
+});
+
+test("capacity planner normally releases its client after a successful rollback", async () => {
+  const operationError = new Error("simulated capacity query failure");
+  let releaseCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("COUNT(*)::int FROM matchmaking_tickets")) throw operationError;
+      if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in capacity planner test: " + sql);
+    },
+    release: (error?: Error) => { releaseCalls += 1; releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const planner = new PostgresCapacityPlanner(pool, {
+    region: "europe",
+    buildId: "psz-fault-test",
+    spec: {
+      region: "europe", buildId: "psz-fault-test",
+      gamePort: 27015, maxPlayers: 10,
+      machineType: "trusted-small", imageId: "trusted-image",
+    },
+    maxServersGlobal: 10, maxServersPerRegion: 5, heartbeatMaxAgeSeconds: 30,
+  });
+
+  await assert.rejects(planner.planOne(), error => error === operationError);
+  assert.equal(releaseCalls, 1);
+  assert.equal(releasedWith, undefined);
+});
+
+test("capacity planner rolls back when BEGIN outcome is uncertain", async () => {
+  const beginError = new Error("simulated lost BEGIN response");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN") throw beginError;
+      if (sql === "ROLLBACK") { rollbackCalls += 1; return { rows: [], rowCount: 0 }; }
+      throw new Error("Unexpected SQL in capacity BEGIN test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const planner = new PostgresCapacityPlanner({ connect: async () => client } as unknown as Pool, {
+    region: "europe", buildId: "begin-build",
+    spec: { region: "europe", buildId: "begin-build", gamePort: 27015, maxPlayers: 10,
+      machineType: "trusted-small", imageId: "trusted-image" },
+    maxServersGlobal: 10, maxServersPerRegion: 5, heartbeatMaxAgeSeconds: 30,
+  });
+  await assert.rejects(planner.planOne(), error => error === beginError);
+  assert.equal(rollbackCalls, 1);
+  assert.equal(releasedWith, undefined);
+});

@@ -1,0 +1,198 @@
+-- Runtime role model for Plague-Strike Zombie PostgreSQL.
+-- Execute as a database administrator after applying the migrations.
+-- Login passwords are intentionally not stored here; provision them out of band.
+
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_api NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_matchmaking_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_provider_operation_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_provisioning_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_server_registration_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_process_bootstrap_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_runtime_maintenance NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  CREATE ROLE psz_migrator LOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER ROLE psz_runtime_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_matchmaking_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_provider_operation_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_provisioning_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_server_registration_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_process_bootstrap_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_migrator LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance;
+GRANT USAGE ON SCHEMA public TO
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance;
+GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
+
+-- Reset direct table/sequence grants to these group roles before applying the
+-- explicit allow-list below. This does not revoke grants inherited from other
+-- role memberships; deployment must audit login-role memberships separately.
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance;
+
+-- Runtime identities inherit no PUBLIC access to application objects. New
+-- migration-owned objects also default to no grants for PUBLIC or runtime roles.
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
+  REVOKE ALL ON TABLES FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
+  REVOKE ALL ON SEQUENCES FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+-- Function EXECUTE is granted to PUBLIC by PostgreSQL's global default.
+-- A schema-scoped REVOKE cannot subtract that global default, so revoke globally.
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
+  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC,
+    psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
+    psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
+    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+
+-- API: public account/session/authentication and player admission surfaces,
+-- plus the authenticated server-control/admin-recovery routes sharing its pool.
+GRANT INSERT ON TABLE public.accounts TO psz_runtime_api;
+GRANT SELECT (account_id) ON TABLE public.accounts TO psz_runtime_api;
+GRANT SELECT, INSERT, DELETE ON TABLE public.account_platform_identities TO psz_runtime_api;
+GRANT UPDATE (provider_subject) ON TABLE public.account_platform_identities TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_api;
+GRANT INSERT ON TABLE public.account_identity_audit_events TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_sessions TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.account_session_tokens TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.account_link_rate_limit_buckets TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.session_rate_limit_buckets TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.admission_reservations TO psz_runtime_api;
+GRANT INSERT ON TABLE public.consumed_admission_grants TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_api;
+GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_api;
+GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_api;
+GRANT SELECT, INSERT ON TABLE public.matchmaking_match_results TO psz_runtime_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_operations TO psz_runtime_api;
+GRANT INSERT ON TABLE public.provider_operation_admin_audit TO psz_runtime_api;
+GRANT SELECT ON TABLE public.provider_worker_instances TO psz_runtime_api;
+GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_api;
+GRANT INSERT ON TABLE public.provider_provisioning_admin_audit TO psz_runtime_api;
+GRANT SELECT ON TABLE public.server_process_bootstrap_operations TO psz_runtime_api;
+GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_api;
+
+-- Matchmaking worker: ticket queue, match formation, allocation and provisioning intent.
+GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_matchmaking_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_matchmaking_worker;
+GRANT SELECT, INSERT ON TABLE public.matchmaking_match_players TO psz_runtime_matchmaking_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_matchmaking_worker;
+GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_matchmaking_worker;
+GRANT SELECT, INSERT ON TABLE public.provider_provisioning_operations TO psz_runtime_matchmaking_worker;
+
+-- Provider termination worker.
+GRANT SELECT, UPDATE ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_provider_operation_worker;
+
+-- Provider provisioning worker creates and advances registration-outbox work.
+GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
+
+-- Server registration worker reconciles registrations and reports its liveness.
+GRANT SELECT, UPDATE ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
+GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_server_registration_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_runtime_server_registration_worker;
+
+-- Process bootstrap worker advances bootstrap state after registration.
+GRANT SELECT, INSERT, UPDATE ON TABLE public.server_process_bootstrap_operations TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT ON TABLE public.server_instances TO psz_runtime_process_bootstrap_worker;
+
+-- Maintenance is the only runtime identity allowed to delete retained data.
+GRANT SELECT, DELETE ON TABLE public.service_request_nonces TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.steam_auth_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.session_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.account_link_rate_limit_buckets TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_maintenance;
+GRANT SELECT, DELETE ON TABLE public.account_sessions TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_maintenance;
+GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.match_allocations TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.admission_reservations TO psz_runtime_maintenance;
+GRANT SELECT, UPDATE ON TABLE public.expired_match_recovery_cursor TO psz_runtime_maintenance;

@@ -9,6 +9,7 @@ import {
   toWorkerRuntimeConfig,
 } from "./provider-operation-worker-config.js";
 import { runProviderOperationWorker } from "./provider-operation-worker-runtime.js";
+import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 interface ProviderAdapterModule {
   createDedicatedServerProviderAdapter?: (input: { signal: AbortSignal }) =>
@@ -54,7 +55,10 @@ async function main(): Promise<void> {
   let pool: Pool | undefined;
 
   try {
-    const environment = parseProviderOperationWorkerEnvironment(process.env);
+    const environment = parseProviderOperationWorkerEnvironment({
+      ...process.env,
+      DATABASE_URL: requiredCredentialOrEnvironment(process.env, "DATABASE_URL"),
+    });
     if (abort.signal.aborted) return;
 
     const provider = await loadProviderAdapter(environment.adapterModulePath, abort.signal);
