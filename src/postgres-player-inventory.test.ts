@@ -144,7 +144,7 @@ test(
         pool.query(
           "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000001'",
         ),
-        { code: "55000" },
+        { code: "PZ001" },
       );
       const emptyAccountIdentityDelete = await pool.query(
         "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000002'",
@@ -176,7 +176,7 @@ test(
           unlinkWaitClient.query(
             "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = '76561198000000003'",
           ),
-          { code: "55000" },
+          { code: "PZ001" },
         );
         await importFirstClient.query("COMMIT");
         await unlinkAfterImport;
