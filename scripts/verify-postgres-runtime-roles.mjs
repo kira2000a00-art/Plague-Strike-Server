@@ -399,11 +399,12 @@ async function main() {
             "SELECT has_column_privilege(current_user, 'public.admission_reservations', $1, $2) AS allowed",
             [column, privilege],
           );
-          const expected = role.login === "psz_ci_api" && (
+          const expected = (role.login === "psz_ci_api" && (
             (privilege === "SELECT" && admissionReservationSelectColumns.includes(column)) ||
             (privilege === "INSERT" && admissionReservationInsertColumns.includes(column)) ||
             (privilege === "UPDATE" && admissionReservationUpdateColumns.includes(column))
-          );
+          )) || (role.login === "psz_ci_maintenance" &&
+            (privilege === "SELECT" || privilege === "UPDATE"));
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on admission_reservations." + column + ".");
           }
