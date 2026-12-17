@@ -147,6 +147,28 @@ test("registration worker HMAC key is limited to registration and cannot termina
   }));
   assert.equal(terminate.status, 403);
   assert.deepEqual(await terminate.json(), { error: "SERVICE_PERMISSION_DENIED" });
+
+  const orchestratorSigner = createServiceRequestSigner({
+    keyId: "orchestrator-v1",
+    secret,
+    createNonce: () => "orchestrator-registration-denied-nonce",
+  });
+  const orchestratorSignature = orchestratorSigner.sign({
+    method: "POST", path: registrationPath, body: registrationBody,
+  });
+  const orchestratorRegistration = await runtime.application(new Request("https://api.example" + registrationPath, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": orchestratorSignature.keyId,
+      "x-psz-service-timestamp": orchestratorSignature.timestamp,
+      "x-psz-service-nonce": orchestratorSignature.nonce,
+      "x-psz-service-signature": orchestratorSignature.signature,
+    },
+    body: registrationBody,
+  }));
+  assert.equal(orchestratorRegistration.status, 403);
+  assert.deepEqual(await orchestratorRegistration.json(), { error: "SERVICE_PERMISSION_DENIED" });
 });
 
 test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
