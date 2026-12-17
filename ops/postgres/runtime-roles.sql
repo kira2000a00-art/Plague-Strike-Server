@@ -148,7 +148,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
 
 -- Inventory worker: trusted internal PSZ issuance only. No API/client role inherits this group.
-GRANT SELECT ON TABLE public.cosmetic_definitions TO psz_runtime_inventory_worker;
 GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
@@ -157,7 +156,7 @@ GRANT EXECUTE ON FUNCTION public.psz_account_has_steam_inventory(TEXT) TO psz_ru
 GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key)
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 -- The current worker is grant-only. A future administrative revoke flow must use a separate DB role.
-GRANT SELECT, INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
+GRANT INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
 GRANT SELECT, INSERT ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 
 -- API: public account/session/authentication and player admission surfaces,
