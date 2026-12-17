@@ -57,6 +57,32 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
     const revoked = await pool.query("SELECT revoked_at FROM account_sessions WHERE id = $1", [sessionId]);
     assert.ok(revoked.rows[0]?.revoked_at);
     assert.equal(await store.findActiveByTokenHash(nextHash, new Date()), null);
+
+    // Logout authenticated with the old token must still win if rotation commits
+    // between the authentication lookup and the revoke UPDATE.
+    const raceSessionId = randomUUID();
+    const raceOldHash = "d".repeat(64);
+    const raceNewHash = "e".repeat(64);
+    const raceNow = new Date();
+    await store.create({
+      id: raceSessionId, accountId: "account-logout-race", tokenHash: raceOldHash,
+      createdAt: raceNow, expiresAt: new Date(raceNow.getTime() + 60_000),
+      absoluteExpiresAt: new Date(raceNow.getTime() + 300_000),
+    });
+    const authenticated = await store.findActiveByTokenHash(raceOldHash, new Date());
+    assert.ok(authenticated);
+    assert.equal(await store.rotate({
+      id: raceSessionId, oldTokenHash: raceOldHash, newTokenHash: raceNewHash,
+      now: new Date(), expiresAt: new Date(Date.now() + 120_000),
+    }), true);
+    assert.equal(await store.revoke({
+      id: raceSessionId, tokenHash: raceOldHash, now: new Date(),
+    }), true);
+    const raceRevoked = await pool.query(
+      "SELECT revoked_at FROM account_sessions WHERE id = $1",
+      [raceSessionId],
+    );
+    assert.ok(raceRevoked.rows[0]?.revoked_at);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
