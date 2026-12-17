@@ -64,6 +64,12 @@ BEGIN
 END;
 $backfill$;
 
+-- This migration-only backfill is the sole controlled exception to the
+-- append-only event trigger. The table is locked by the preceding ALTER TABLE
+-- and the trigger is re-enabled before the migration transaction can commit.
+ALTER TABLE public.player_inventory_events
+  DISABLE TRIGGER player_inventory_events_no_row_mutation;
+
 WITH ranked AS (
   SELECT
     event_id,
@@ -77,6 +83,9 @@ UPDATE public.player_inventory_events AS event
 SET item_version = ranked.item_version
 FROM ranked
 WHERE ranked.event_id = event.event_id;
+
+ALTER TABLE public.player_inventory_events
+  ENABLE TRIGGER player_inventory_events_no_row_mutation;
 
 ALTER TABLE public.player_inventory_events
   ALTER COLUMN item_version SET NOT NULL;
