@@ -166,7 +166,7 @@ GRANT INSERT ON TABLE public.accounts TO psz_runtime_api;
 GRANT SELECT (account_id) ON TABLE public.accounts TO psz_runtime_api;
 GRANT SELECT ON TABLE public.cosmetic_categories, public.cosmetic_definitions TO psz_runtime_api;
 GRANT SELECT, INSERT, DELETE ON TABLE public.account_platform_identities TO psz_runtime_api;
-GRANT UPDATE (provider_subject) ON TABLE public.account_platform_identities TO psz_runtime_api;
+-- Identity row locking is serialized by the per-account advisory lock; API cannot rewrite provider subjects.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_link_challenges TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_api;
 GRANT INSERT ON TABLE public.account_identity_audit_events TO psz_runtime_api;
