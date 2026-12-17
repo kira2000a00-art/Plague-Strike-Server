@@ -88,8 +88,8 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
     // connections. Both paths must use the same parent-session -> token lock order.
     for (let i = 0; i < 12; i++) {
       const concurrentSessionId = randomUUID();
-      const concurrentOldHash = String(i).padStart(1, "0").repeat(64);
-      const concurrentNewHash = (i + 1).toString(16).repeat(64);
+      const concurrentOldHash = i.toString(16).padStart(2, "0").repeat(32);
+      const concurrentNewHash = (i + 128).toString(16).padStart(2, "0").repeat(32);
       const concurrentNow = new Date();
       await store.create({
         id: concurrentSessionId, accountId: "account-lock-order-" + i,
