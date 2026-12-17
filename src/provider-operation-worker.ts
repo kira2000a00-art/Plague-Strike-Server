@@ -58,6 +58,7 @@ export async function processProviderOperationBatch(input: {
     workerId: input.workerId,
     ...(input.limit === undefined ? {} : { limit: input.limit }),
     leaseSeconds,
+    ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
   });
   const result: ProviderOperationBatchResult = {
     claimed: operations.length,
