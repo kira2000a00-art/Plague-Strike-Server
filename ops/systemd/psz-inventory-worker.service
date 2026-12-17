@@ -1,0 +1,39 @@
+[Unit]
+Description=Plague-Strike Zombie internal inventory command worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-inventory
+Group=psz-inventory
+WorkingDirectory=/opt/plague-strike/current
+EnvironmentFile=/etc/plague-strike/inventory-worker.env
+LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/inventory-worker/DATABASE_URL
+LoadCredential=INVENTORY_SERVICE_SECRET:/etc/plague-strike/credentials/inventory-worker/INVENTORY_SERVICE_SECRET
+ExecStart=/usr/bin/node /opt/plague-strike/current/dist/inventory-command-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=1024
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-inventory-worker
+
+[Install]
+WantedBy=multi-user.target
