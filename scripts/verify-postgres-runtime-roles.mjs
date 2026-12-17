@@ -42,6 +42,7 @@ const groups = [
   "psz_runtime_provisioning_worker",
   "psz_runtime_server_registration_worker",
   "psz_runtime_process_bootstrap_worker",
+  "psz_runtime_inventory_worker",
   "psz_runtime_maintenance",
 ];
 
@@ -129,6 +130,16 @@ const roles = [
       provider_provisioning_operations: ["SELECT"],
       server_registration_outbox: ["SELECT"],
       server_instances: ["SELECT"],
+    },
+  },
+  {
+    login: "psz_ci_inventory",
+    group: "psz_runtime_inventory_worker",
+    allow: {
+      cosmetic_definitions: ["SELECT"],
+      player_inventory_items: ["SELECT", "INSERT", "UPDATE"],
+      player_inventory_events: ["SELECT", "INSERT"],
+      player_inventory_operations: ["SELECT", "INSERT"],
     },
   },
   {
