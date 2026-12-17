@@ -532,7 +532,14 @@ GRANT SELECT, DELETE ON TABLE public.account_identity_link_challenges TO psz_run
 GRANT SELECT, DELETE ON TABLE public.account_identity_unlink_challenges TO psz_runtime_maintenance;
 GRANT SELECT, DELETE ON TABLE public.mobile_auth_challenges TO psz_runtime_maintenance;
 GRANT SELECT, DELETE ON TABLE public.account_sessions TO psz_runtime_maintenance;
-GRANT SELECT, UPDATE ON TABLE public.server_instances TO psz_runtime_maintenance;
+-- Maintenance only inspects stale-server timestamps/state and the assigned
+-- server generation during expired-match recovery; it changes status/timestamp.
+REVOKE ALL ON TABLE public.server_instances FROM psz_runtime_maintenance;
+GRANT SELECT (
+  server_instance_id, status, last_heartbeat_at, created_at, process_generation
+) ON TABLE public.server_instances TO psz_runtime_maintenance;
+GRANT UPDATE (status, updated_at)
+  ON TABLE public.server_instances TO psz_runtime_maintenance;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_maintenance;
 GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_maintenance;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_maintenance;
