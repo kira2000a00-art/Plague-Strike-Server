@@ -153,7 +153,7 @@ GRANT SELECT, INSERT ON TABLE public.service_request_nonces TO psz_runtime_inven
 GRANT UPDATE (expires_at) ON TABLE public.service_request_nonces TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_account_has_steam_inventory(TEXT) TO psz_runtime_api;
-GRANT SELECT ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
+-- No SELECT on owned items: this worker only creates PSZ grants; reads/revokes require another reviewed role.
 GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key)
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 -- The current worker is grant-only. A future administrative revoke flow must use a separate DB role.
