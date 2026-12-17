@@ -19,7 +19,7 @@ async function createSignedIdToken(input: {
   const resolver = createLocalJWKSet({
     keys: [{ ...jwk, kid: "test-key", use: "sig", alg: input.algorithm }],
   });
-  const token = await new SignJWT({ nonce: input.nonce, ...input.extraClaims })
+  const token = await new SignJWT({ nonce: input.nonce, ...(input.extraClaims ?? {}) })
     .setProtectedHeader({ alg: input.algorithm, kid: "test-key" })
     .setIssuer(input.issuer)
     .setAudience(input.audience)
