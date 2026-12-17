@@ -32,7 +32,12 @@ BEGIN
   CREATE ROLE psz_runtime_process_bootstrap_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
-DO $$
+DO $
+BEGIN
+  CREATE ROLE psz_runtime_inventory_worker NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $;
+DO $
 BEGIN
   CREATE ROLE psz_runtime_maintenance NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
@@ -49,6 +54,7 @@ ALTER ROLE psz_runtime_provider_operation_worker NOLOGIN NOSUPERUSER NOCREATEDB 
 ALTER ROLE psz_runtime_provisioning_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_server_registration_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_process_bootstrap_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_inventory_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_migrator LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
@@ -60,7 +66,8 @@ REVOKE CREATE ON SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
-  psz_runtime_maintenance;
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 GRANT USAGE ON SCHEMA public TO
   psz_runtime_api,
   psz_runtime_matchmaking_worker,
@@ -81,7 +88,8 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
-  psz_runtime_maintenance;
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_api,
   psz_runtime_matchmaking_worker,
@@ -89,7 +97,8 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
-  psz_runtime_maintenance;
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 
 -- Runtime identities inherit no PUBLIC access to application objects. New
 -- migration-owned objects also default to no grants for PUBLIC or runtime roles.
@@ -119,6 +128,12 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
     psz_runtime_process_bootstrap_worker, psz_runtime_maintenance;
+
+-- Inventory worker: trusted internal PSZ issuance/revocation only. No API/client role inherits this group.
+GRANT SELECT ON TABLE public.cosmetic_definitions TO psz_runtime_inventory_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
+GRANT SELECT, INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
+GRANT SELECT, INSERT ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 
 -- API: public account/session/authentication and player admission surfaces,
 -- plus the authenticated server-control/admin-recovery routes sharing its pool.
