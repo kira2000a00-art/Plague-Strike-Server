@@ -54,7 +54,8 @@ test(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
         "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha', TRUE), " +
         "('outfit_inactive', 'character_outfit', 'Inactive Outfit', 'outfits/inactive', FALSE), " +
-        "('outfit_concurrent', 'character_outfit', 'Concurrent Outfit', 'outfits/concurrent', TRUE)",
+        "('outfit_concurrent', 'character_outfit', 'Concurrent Outfit', 'outfits/concurrent', TRUE), " +
+        "('outfit_grant_race', 'character_outfit', 'Grant Race Outfit', 'outfits/grant-race', TRUE)",
       );
 
       // The inventory worker must serialize grants against concurrent catalog deactivation.
@@ -89,6 +90,74 @@ test(
         deactivateClient.release();
         lockClient.release();
       }
+
+      // Exercise the real store grant while catalog deactivation races for the same row lock.
+      let signalLockHeld!: () => void;
+      let releaseGrant!: () => void;
+      const lockHeld = new Promise<void>(resolve => { signalLockHeld = resolve; });
+      const grantMayContinue = new Promise<void>(resolve => { releaseGrant = resolve; });
+      const gatedPool = {
+        async connect() {
+          const client = await pool.connect();
+          return new Proxy(client, {
+            get(target, property) {
+              if (property === "query") {
+                return async (...args: Parameters<typeof target.query>) => {
+                  const result = await target.query(...args);
+                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  if (sql?.includes("SELECT psz_inventory_lock_active_cosmetic_definition")) {
+                    signalLockHeld();
+                    await grantMayContinue;
+                  }
+                  return result;
+                };
+              }
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      } as unknown as Pool;
+      const gatedStore = new PostgresPlayerInventoryStore(gatedPool);
+      const raceGrantPromise = gatedStore.grant({
+        idempotencyKey: "reward:catalog-race:account-a",
+        accountId: "account-a",
+        cosmeticId: "outfit_grant_race",
+        origin: "reward",
+        actorKind: "system",
+        actorId: "race-test",
+        reasonCode: "catalog_race_test",
+      });
+      await lockHeld;
+      const raceDeactivateClient = await pool.connect();
+      try {
+        await raceDeactivateClient.query("BEGIN");
+        await raceDeactivateClient.query("SET LOCAL lock_timeout = '100ms'");
+        await assert.rejects(
+          raceDeactivateClient.query(
+            "UPDATE cosmetic_definitions SET is_active = FALSE WHERE cosmetic_id = 'outfit_grant_race'",
+          ),
+          { code: "55P03" },
+        );
+        await raceDeactivateClient.query("ROLLBACK");
+      } finally {
+        raceDeactivateClient.release();
+        releaseGrant();
+      }
+      const raceGrant = await raceGrantPromise;
+      assert.equal(raceGrant.status, "granted");
+      await pool.query(
+        "UPDATE cosmetic_definitions SET is_active = FALSE WHERE cosmetic_id = 'outfit_grant_race'",
+      );
+      assert.deepEqual(await store.grant({
+        idempotencyKey: "reward:catalog-race-after-deactivation:account-a",
+        accountId: "account-a",
+        cosmeticId: "outfit_grant_race",
+        origin: "reward",
+        actorKind: "system",
+        actorId: "race-test",
+        reasonCode: "catalog_race_test",
+      }), { status: "inactive_definition" });
 
       const grantKey = "reward:mission-01:account-a";
       const grantCommand = {
