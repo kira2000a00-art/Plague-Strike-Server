@@ -9,7 +9,7 @@ The Backend stores immutable, versioned Containment content definitions and matc
 ## Catalog model
 
 - A catalog release is identified by catalog_release_id, playlist containment and an integer version.
-- Releases move from draft to published, then optionally retired. Published definitions cannot be edited or deleted.
+- Releases move from draft to published, then optionally retired. Published definitions cannot be edited or deleted. Retired releases remain readable by matches that were already assigned to them.
 - Entries use stable IDs and JSONB definitions, grouped into hero, ability, item, map, creep, neutral_camp and boss.
 - A published release must contain one map, exactly two base IDs and three lane IDs, plus jungle zones, neutral camps and a boss encounter.
 - Every hero references abilities in the same release. Item recipes reference item components in the same release, use positive component quantities and non-negative currency costs, and must form an acyclic dependency graph.
@@ -20,7 +20,7 @@ The Backend stores immutable, versioned Containment content definitions and matc
 - Each match may be bound to one published catalog release before match start.
 - Each roster account may select one hero, and each hero may be selected by only one account across the entire match.
 - Database unique constraints enforce both limits. Store operations additionally serialize picks per match; concurrent duplicate picks cannot both succeed.
-- Picks reference the match's assigned catalog release and immutable ten-player roster. Picks cannot be updated or deleted.
+- Picks reference the match's assigned catalog release and immutable ten-player roster. Retiring a release does not invalidate matches already bound to it. Picks cannot be updated or deleted.
 - Picks and catalog assignment are accepted only while the match is allocation_pending or allocated; they close when the match starts.
 - The exact pick timer, pick order, blind/visible draft behavior, reconnect policy and public HTTP route are not defined here. The store is an internal persistence component, not a public client API.
 
