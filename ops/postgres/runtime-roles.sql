@@ -185,6 +185,15 @@ REVOKE ALL (
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- API admission flow needs only the columns used by reservation issuance/redemption.
+-- Keep the maintenance role's separate table-level recovery grants unchanged.
+REVOKE ALL ON TABLE public.admission_reservations FROM psz_runtime_api;
+REVOKE ALL (
+  reservation_id, account_id, match_id, server_instance_id, status, expires_at,
+  created_at, consumed_at, allocation_request_id, server_process_generation,
+  issuance_fingerprint, protected_grant_token
+) ON TABLE public.admission_reservations FROM psz_runtime_api;
+
 -- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
 REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
   psz_runtime_api,
@@ -373,7 +382,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_auth_challenges TO p
 GRANT SELECT, INSERT, UPDATE ON TABLE public.service_request_nonces TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_instances TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.match_allocations TO psz_runtime_api;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.admission_reservations TO psz_runtime_api;
+GRANT SELECT (
+  reservation_id, account_id, match_id, server_instance_id, status, expires_at,
+  allocation_request_id, server_process_generation, issuance_fingerprint, protected_grant_token
+) ON TABLE public.admission_reservations TO psz_runtime_api;
+GRANT INSERT (
+  reservation_id, allocation_request_id, account_id, match_id, server_instance_id,
+  server_process_generation, expires_at, issuance_fingerprint, protected_grant_token
+) ON TABLE public.admission_reservations TO psz_runtime_api;
+GRANT UPDATE (status, consumed_at, protected_grant_token)
+  ON TABLE public.admission_reservations TO psz_runtime_api;
 GRANT INSERT ON TABLE public.consumed_admission_grants TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.matchmaking_tickets TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_api;
