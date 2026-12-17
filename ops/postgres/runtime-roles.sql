@@ -415,7 +415,7 @@ GRANT INSERT (
   allocation_request_id, account_id, match_id, server_instance_id,
   server_process_generation, expires_at
 ) ON TABLE public.match_allocations TO psz_runtime_api;
-GRANT UPDATE (status) ON TABLE public.match_allocations TO psz_runtime_api;
+GRANT UPDATE (status, expires_at) ON TABLE public.match_allocations TO psz_runtime_api;
 GRANT SELECT (
   reservation_id, account_id, match_id, server_instance_id, status, expires_at,
   allocation_request_id, server_process_generation, issuance_fingerprint, protected_grant_token
