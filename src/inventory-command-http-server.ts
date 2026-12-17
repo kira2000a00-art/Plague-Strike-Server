@@ -79,7 +79,11 @@ export function createInventoryCommandHttpServer(dependencies: {
       return;
     }
     const contentType = request.headers["content-type"];
-    if (typeof contentType !== "string" || !/^application\\/json(?:\\s*;\\s*charset=utf-8)?$/i.test(contentType) ||
+    const contentTypeParts = typeof contentType === "string" ? contentType.split(";") : [];
+    const validContentType = contentTypeParts.length <= 2 &&
+      contentTypeParts[0]?.trim().toLowerCase() === "application/json" &&
+      contentTypeParts.slice(1).every(value => value.trim().toLowerCase() === "charset=utf-8");
+    if (!validContentType ||
         (request.headers["content-encoding"] !== undefined && request.headers["content-encoding"] !== "identity")) {
       request.resume();
       json(response, 415, { error: "UNSUPPORTED_MEDIA_TYPE" });
