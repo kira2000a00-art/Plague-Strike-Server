@@ -1114,6 +1114,63 @@ async function main() {
         if (grantReplay.status !== "replayed" || grantReplay.itemInstanceId !== grant.itemInstanceId) {
           fail("Dedicated inventory role could not read an exact grant replay from the immutable operation ledger.");
         }
+
+        // Even direct SQL under the inventory worker login must not mutate Steam-owned projections.
+        const steamProbeId = createUuid();
+        const steamProbeClient = await admin.connect();
+        try {
+          await steamProbeClient.query("BEGIN");
+          await steamProbeClient.query(
+            "INSERT INTO player_inventory_operations " +
+            "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+            "VALUES ($1::uuid, $2, 'grant', $3::jsonb, $4::uuid, 'provider', 'steam-reconciler', 'provider_import')",
+            [createUuid(), "ci:steam-lifecycle-probe:" + steamProbeId,
+              JSON.stringify({
+                operationType: "grant",
+                accountId: inventoryTestAccountId,
+                cosmeticId: cosmetic.rows[0].cosmetic_id,
+                origin: "steam_import",
+                actorKind: "provider",
+                actorId: "steam-reconciler",
+                reasonCode: "provider_import",
+              }), steamProbeId],
+          );
+          await steamProbeClient.query(
+            "INSERT INTO player_inventory_items " +
+            "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+            "VALUES ($1::uuid, $2, $3, 'steam', 'steam_import', $4, 'steam-def-ci', $5)",
+            [steamProbeId, inventoryTestAccountId, cosmetic.rows[0].cosmetic_id,
+              "steam-instance-ci:" + steamProbeId, "ci:steam-lifecycle-probe:" + steamProbeId],
+          );
+          await steamProbeClient.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+            "VALUES ($1::uuid, $2::uuid, $3, 'granted', 'provider', 'steam-reconciler', 'provider_import', $4, 1, 'available')",
+            [createUuid(), steamProbeId, inventoryTestAccountId, "ci:steam-lifecycle-probe:" + steamProbeId],
+          );
+          await steamProbeClient.query("COMMIT");
+        } catch (error) {
+          await steamProbeClient.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          steamProbeClient.release();
+        }
+        let steamLifecycleMutationRejected = false;
+        try {
+          await pool.query(
+            "UPDATE player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
+            "WHERE item_instance_id = $1::uuid",
+            [steamProbeId],
+          );
+        } catch (error) {
+          steamLifecycleMutationRejected =
+            typeof error === "object" && error !== null && "code" in error &&
+            (error).code === "55000";
+        }
+        if (!steamLifecycleMutationRejected) {
+          fail("Inventory worker SQL role mutated a Steam-authoritative inventory projection.");
+        }
+
         const revoke = await inventoryStore.revoke({
           idempotencyKey: itemKey + ":revoke",
           itemInstanceId: grant.itemInstanceId,
