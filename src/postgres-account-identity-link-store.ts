@@ -104,7 +104,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     provider: AccountLinkProvider;
     providerSubject: string;
     usableLoginProviders: Array<"steam" | "apple" | "google">;
-  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }> {
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" | "steam_inventory_present" }> {
     if (!Array.isArray(input.usableLoginProviders) ||
         input.usableLoginProviders.length === 0 ||
         new Set(input.usableLoginProviders).size !== input.usableLoginProviders.length ||
@@ -163,6 +163,24 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         await client.query("COMMIT");
         transactionOpen = false;
         return { status: "last_identity" };
+      }
+
+      // Steam-owned inventory is provider-managed and remains tied to this
+      // canonical account. Do not sever the only SteamID-to-account association.
+      if (input.provider === "steam") {
+        const steamInventory = await client.query<{ has_steam_inventory: boolean }>(
+          "SELECT public.psz_account_has_steam_inventory($1) AS has_steam_inventory",
+          [input.accountId],
+        );
+        if (steamInventory.rows[0]?.has_steam_inventory === true) {
+          await client.query(
+            "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
+            [input.challengeId],
+          );
+          await client.query("COMMIT");
+          transactionOpen = false;
+          return { status: "steam_inventory_present" };
+        }
       }
 
       const removed = await client.query(
