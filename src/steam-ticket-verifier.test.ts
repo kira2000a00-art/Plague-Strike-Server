@@ -14,10 +14,12 @@ function response(body: unknown, ok = true): Response {
 
 test("verifies Steam tickets through the fixed publisher endpoint and returns only verified SteamID", async () => {
   let requestedUrl: URL | undefined;
+  let redirectMode = "";
   const verifier = new SteamTicketVerifier({
     ...config,
-    fetcher: async (input) => {
+    fetcher: async (input, init) => {
       requestedUrl = new URL(String(input));
+      redirectMode = init?.redirect ?? "";
       return response({ response: { params: { result: "OK", steamid: "76561198000000001" } } });
     },
   });
@@ -31,6 +33,7 @@ test("verifies Steam tickets through the fixed publisher endpoint and returns on
   assert.equal(requestedUrl?.searchParams.get("identity"), "psz-backend-auth");
   assert.equal(requestedUrl?.searchParams.get("ticket"), "a1b2c3d4");
   assert.equal(requestedUrl?.searchParams.get("key"), config.publisherApiKey);
+  assert.equal(redirectMode, "error");
 });
 
 test("uses a per-challenge Steam ticket identity when linking an account", async () => {
