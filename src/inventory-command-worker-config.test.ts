@@ -23,6 +23,7 @@ test("parses loopback-only inventory worker configuration and least-privilege po
   assert.equal(environment.statementTimeoutMs, 8_000);
   assert.equal(environment.lockTimeoutMs, 2_000);
   assert.equal(environment.idleInTransactionTimeoutMs, 10_000);
+  assert.equal(environment.transactionTimeoutMs, 20_000);
   assert.deepEqual(environment.grantOrigins, ["reward", "case", "compensation"]);
   assert.deepEqual(inventoryWorkerPrincipalPolicy(environment), {
     "mission-reward-worker": {
@@ -80,4 +81,8 @@ test("rejects unbounded or internally inconsistent PostgreSQL timeout configurat
     ...validEnv,
     PG_IDLE_IN_TRANSACTION_TIMEOUT_MS: "999999",
   }, credentials), /PG_IDLE_IN_TRANSACTION_TIMEOUT_MS/);
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv,
+    PG_TRANSACTION_TIMEOUT_MS: "10000",
+  }, credentials), /greater than statement and idle-in-transaction/);
 });
