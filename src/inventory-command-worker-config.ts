@@ -53,7 +53,7 @@ export function parseInventoryCommandWorkerEnvironment(
     throw new Error("DATABASE_URL must use postgres:// or postgresql://.");
   }
   if (Buffer.byteLength(credentials.serviceSecret.trim(), "utf8") < 32) {
-    throw new Error("INVENTORY_SERVICE_SECRET must contain at least 32 characters.");
+    throw new Error("INVENTORY_SERVICE_SECRET must contain at least 32 bytes.");
   }
 
   const sslRaw = required(env, "DATABASE_SSL").toLowerCase();
