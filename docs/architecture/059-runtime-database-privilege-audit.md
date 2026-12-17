@@ -83,7 +83,7 @@ The API role does not need the cleanup-only DELETE operations listed for mainten
 | Table | DML | Reason |
 |---|---|---|
 | provider_provisioning_operations | R, U | Claim, lease, phase, retry and completion |
-| server_registration_outbox | R, I, U | Enqueue registration, inspect result and retry registration |
+| server_registration_outbox | Column-scoped R, I, U | Enqueue/deduplicate registration and retry it; SELECT is limited to request identity, provider identity, launch parameters and status. Ciphertext columns are not readable by this role. |
 
 ### Server-registration worker
 
