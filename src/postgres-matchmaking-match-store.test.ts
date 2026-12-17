@@ -8,7 +8,7 @@ import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-st
 
 const databaseUrl = process.env.DATABASE_URL;
 
-test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences allocation retries",
+test("PostgreSQL forms only complete Containment 5v5 matches and fences allocation retries",
   { skip: !databaseUrl }, async () => {
     const schema = "psz_match_formation_test_" + randomUUID().replaceAll("-", "");
     const admin = new Pool({ connectionString: databaseUrl, max: 2 });
@@ -31,7 +31,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
           accountId: "match-account-" + serial,
           requestId: "request-" + serial,
           region: group.region ?? "europe",
-          playlist: group.playlist ?? "mutation-wars",
+          playlist: group.playlist ?? "containment",
           buildId: group.buildId ?? "psz-0.1.0",
         });
         assert.equal(result.status, "created");
