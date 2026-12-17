@@ -41,7 +41,6 @@ test(
       );
       await pool.query(catalogMigration);
       await pool.query(inventoryMigration);
-      await pool.query(inventoryMigration);
       await pool.query(operationsMigration);
       await pool.query(appendOnlyMigration);
       const steamUnlinkGuardMigration = await readFile(
