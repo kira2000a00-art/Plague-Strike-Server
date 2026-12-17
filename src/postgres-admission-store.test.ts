@@ -509,6 +509,49 @@ test(
         assert.equal(row.rows[0]?.status, "reserved");
       });
 
+      await t.test("a live reservation cannot be consumed by an offline or stale server", async () => {
+        const cases = [
+          {
+            name: "offline",
+            serverInstanceId: offlineServerId,
+            accountId: "psz-account-consume-offline",
+            matchId: "match-consume-offline",
+            reservationId: "reservation-consume-offline",
+            allocationRequestId: "allocator-consume-offline",
+          },
+          {
+            name: "stale-heartbeat",
+            serverInstanceId: staleServerId,
+            accountId: "psz-account-consume-stale",
+            matchId: "match-consume-stale",
+            reservationId: "reservation-consume-stale",
+            allocationRequestId: "allocator-consume-stale",
+          },
+        ] as const;
+        for (const item of cases) {
+          await pool.query(
+            "INSERT INTO admission_reservations " +
+            "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+            "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+            [item.reservationId, item.accountId, item.matchId, item.serverInstanceId, now + 120],
+          );
+          await seedAllocation(item.allocationRequestId, item.accountId, item.matchId, item.serverInstanceId);
+          assert.deepEqual(await store.consumeGrant({
+            ...base,
+            grantId: "jti-consume-" + item.name,
+            accountId: item.accountId,
+            matchId: item.matchId,
+            serverInstanceId: item.serverInstanceId,
+            reservationId: item.reservationId,
+          }), { status: "reservation_mismatch" });
+          const reservation = await pool.query(
+            "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+            [item.reservationId],
+          );
+          assert.equal(reservation.rows[0]?.status, "reserved");
+        }
+      });
+
       await t.test("expired reservation is rejected", async () => {
         await pool.query(
           "INSERT INTO admission_reservations " +
