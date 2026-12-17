@@ -41,6 +41,9 @@ export interface ServerEnvironment {
   serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
+  pgStatementTimeoutMs: number;
+  pgLockTimeoutMs: number;
+  pgIdleInTransactionTimeoutMs: number;
 }
 
 function optionalValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -152,6 +155,21 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   }
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
+  const pgStatementTimeoutMs = positiveInteger(
+    env.API_PG_STATEMENT_TIMEOUT_MS?.trim() || "15000",
+    "API_PG_STATEMENT_TIMEOUT_MS", 1_000, 60_000,
+  );
+  const pgLockTimeoutMs = positiveInteger(
+    env.API_PG_LOCK_TIMEOUT_MS?.trim() || "5000",
+    "API_PG_LOCK_TIMEOUT_MS", 100, 30_000,
+  );
+  const pgIdleInTransactionTimeoutMs = positiveInteger(
+    env.API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS?.trim() || "30000",
+    "API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS", 1_000, 120_000,
+  );
+  if (pgLockTimeoutMs >= pgStatementTimeoutMs) {
+    throw new Error("API_PG_LOCK_TIMEOUT_MS must be lower than API_PG_STATEMENT_TIMEOUT_MS.");
+  }
   const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\\n/g, "\n");
   if (!grantPrivateKeyPem.includes("-----BEGIN PRIVATE KEY-----") ||
       !grantPrivateKeyPem.includes("-----END PRIVATE KEY-----")) {
@@ -259,5 +277,8 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     ),
     dedicatedServerServiceKeys,
     poolMax,
+    pgStatementTimeoutMs,
+    pgLockTimeoutMs,
+    pgIdleInTransactionTimeoutMs,
   };
 }
