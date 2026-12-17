@@ -87,12 +87,13 @@ FOR EACH ROW EXECUTE FUNCTION guard_game_catalog_entry_mutation();
 
 CREATE OR REPLACE FUNCTION guard_match_catalog_assignment()
 RETURNS trigger LANGUAGE plpgsql AS $function$
-DECLARE release_state TEXT; match_state TEXT;
+DECLARE release_state TEXT; match_state TEXT; match_playlist TEXT;
 BEGIN
   IF TG_OP <> 'INSERT' THEN RAISE EXCEPTION 'A match catalog assignment is immutable.' USING ERRCODE = '23514'; END IF;
   SELECT state INTO release_state FROM game_catalog_releases WHERE catalog_release_id = NEW.catalog_release_id FOR SHARE;
-  SELECT status INTO match_state FROM matchmaking_matches WHERE match_id = NEW.match_id FOR UPDATE;
+  SELECT status, playlist INTO match_state, match_playlist FROM matchmaking_matches WHERE match_id = NEW.match_id FOR UPDATE;
   IF release_state <> 'published' THEN RAISE EXCEPTION 'Only a published catalog can be assigned to a match.' USING ERRCODE = '23514'; END IF;
+  IF match_playlist NOT IN ('containment', 'mutation-wars') THEN RAISE EXCEPTION 'Catalog assignment is only valid for the official Containment playlist.' USING ERRCODE = '23514'; END IF;
   IF match_state NOT IN ('allocation_pending', 'allocated') THEN
     RAISE EXCEPTION 'A catalog can only be assigned before a match starts.' USING ERRCODE = '23514';
   END IF;
@@ -113,7 +114,7 @@ BEGIN
   IF match_state NOT IN ('allocation_pending', 'allocated') THEN
     RAISE EXCEPTION 'Hero selection is closed after the match starts.' USING ERRCODE = '23514';
   END IF;
-  IF release_state <> 'published' THEN RAISE EXCEPTION 'Hero selection requires a published catalog release.' USING ERRCODE = '23514'; END IF;
+  IF release_state NOT IN ('published', 'retired') THEN RAISE EXCEPTION 'Hero selection requires a catalog release already assigned to this match.' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END;
 $function$;
