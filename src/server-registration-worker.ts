@@ -68,7 +68,8 @@ export async function processServerRegistrationBatch(input: {
         registrationRequestId: item.registrationRequestId,
         leaseToken: item.leaseToken,
         errorCode: shuttingDown ? "registration_worker_shutdown" : signal.aborted ? "registration_timeout" : failure.code,
-        retryable: failure.retryable,
+        // Shutdown is never a permanent registration failure: release the lease for retry.
+        retryable: shuttingDown ? true : failure.retryable,
         retryDelaySeconds: retryDelay(item.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
       }).catch(() => "lease_lost" as const);
