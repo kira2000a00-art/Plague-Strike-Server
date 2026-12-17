@@ -289,10 +289,13 @@ export class PostgresDedicatedServerRegistry {
         };
       }
 
-      if (currentGeneration !== command.expectedProcessGeneration) {
+      if (server.admission_credential_hash === candidateHash ||
+          currentGeneration !== command.expectedProcessGeneration) {
         await client.query("COMMIT");
         return "generation_conflict";
       }
+      // A new generation must use a new secret; otherwise the old process could
+      // authenticate under the replacement generation and defeat process fencing.
       // Initial bootstrap can deliver only the generation-1 credential encrypted
       // in the registration outbox. Rotating before bootstrap completes would
       // revoke that credential while leaving the bootstrap payload unchanged.
