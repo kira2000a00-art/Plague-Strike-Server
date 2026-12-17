@@ -358,3 +358,42 @@ for (const created of [true, false]) {
     assert.equal(releasedWith, commitError);
   });
 }
+
+
+test("session creation reconciliation accepts an original token already rotated after COMMIT", async () => {
+  const commitError = new Error("simulated lost session-create COMMIT acknowledgement");
+  let verificationSql = "";
+  let verificationValues: unknown[] = [];
+  const client = {
+    async query(sql: string) {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql.startsWith("INSERT INTO account_sessions")) return { rows: [], rowCount: 1 };
+      if (sql.startsWith("INSERT INTO account_session_tokens")) return { rows: [], rowCount: 1 };
+      if (sql === "COMMIT") throw commitError;
+      throw new Error("Unexpected SQL in rotated-create test: " + sql);
+    },
+    release(error?: Error) { assert.equal(error, commitError); },
+  };
+  const pool = {
+    connect: async () => client,
+    async query(sql: string, values: unknown[]) {
+      verificationSql = sql;
+      verificationValues = values;
+      // The original token remains in history, while account_sessions.token_hash
+      // has already moved to a replacement token.
+      return { rows: [{ created: true }], rowCount: 1 };
+    },
+  } as unknown as Pool;
+  const store = new PostgresSessionStore(pool);
+  const issuedAt = new Date();
+  const session = {
+    id: randomUUID(), accountId: "account-create-rotated",
+    tokenHash: "8".repeat(64), createdAt: issuedAt,
+    expiresAt: new Date(issuedAt.getTime() + 60_000),
+    absoluteExpiresAt: new Date(issuedAt.getTime() + 300_000),
+  };
+  await store.create(session);
+  assert.match(verificationSql, /t\\.token_hash = \\$3/);
+  assert.doesNotMatch(verificationSql, /t\\.token_hash = s\\.token_hash/);
+  assert.deepEqual(verificationValues, [session.id, session.accountId, session.tokenHash, issuedAt]);
+});
