@@ -136,7 +136,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
 
       const identity = await client.query<{ provider_subject: string }>(
         "SELECT provider_subject FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 FOR UPDATE",
+        "WHERE account_id = $1 AND provider = $2",
         [input.accountId, input.provider],
       );
       const row = identity.rows[0];
