@@ -452,6 +452,16 @@ async function main() {
         fail(role.login + " has unexpected EXECUTE privilege on the Steam inventory unlink guard.");
       }
 
+      if (role.login === "psz_ci_api") {
+        const steamInventoryProbe = await pool.query(
+          "SELECT public.psz_account_has_steam_inventory($1) AS has_inventory",
+          ["psz_runtime_role_probe_account"],
+        );
+        if (steamInventoryProbe.rows[0]?.has_inventory !== false) {
+          fail("API role could not safely query the boolean Steam inventory unlink guard.");
+        }
+      }
+
       const sequences = await pool.query(
         "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' ORDER BY sequencename",
       );
