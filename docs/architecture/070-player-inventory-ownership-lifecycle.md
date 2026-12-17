@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–048 create owned instances, event history, and an idempotency ledger. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, runtime DB grants, authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
+Architecture specification plus PostgreSQL persistence and an internal trusted mutation-store foundation. Migrations 047–049 create owned instances, event history, an idempotency ledger, and database triggers that reject UPDATE, DELETE, and TRUNCATE on the event and operation ledgers. `PostgresPlayerInventoryStore` implements transactional PSZ grant/revoke operations with exact-payload replay checks. No client-facing inventory routes, runtime DB grants, authorization middleware, Steam ItemDefs, payment flows, or marketplace integration are included. The cosmetic catalog in migration 046 remains a separate read-only definition catalog.
 
 ## 1. Core distinction
 
@@ -113,7 +113,7 @@ Use database constraints/transactions to prevent incompatible duplicate slot ass
 
 1. Review migration 047 against the account schema, migration runner, runtime roles, and account-deletion/retention matrix.
 2. Complete PostgreSQL integration coverage for transactional grant/revoke behavior, event atomicity, and concurrent retries.
-3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet.
+3. Add a narrowly scoped trusted grant/revoke service; do not expose commerce endpoints yet. Keep caller authentication/authorization separate from the store and add a dedicated runtime role before wiring it into a process.
 4. Add read-only inventory projection endpoints with account isolation tests.
 5. Add loadout operations and race-condition tests.
 6. Only then integrate Steam Inventory Service and mobile purchase verification, with provider sandbox tests and reconciliation.
