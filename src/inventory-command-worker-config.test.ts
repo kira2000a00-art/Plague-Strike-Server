@@ -47,6 +47,12 @@ test("rejects malformed grant origins and duplicate permissions", () => {
   assert.throws(() => parseInventoryCommandWorkerEnvironment({
     ...validEnv, INVENTORY_GRANT_ORIGINS: "reward,reward",
   }, credentials), /GRANT_ORIGINS/);
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv, INVENTORY_GRANT_ORIGINS: "reward,,case",
+  }, credentials), /GRANT_ORIGINS/);
+  assert.throws(() => parseInventoryCommandWorkerEnvironment({
+    ...validEnv, INVENTORY_GRANT_ORIGINS: "reward,",
+  }, credentials), /GRANT_ORIGINS/);
 });
 
 test("requires a sufficiently long credential and explicit TLS setting", () => {
