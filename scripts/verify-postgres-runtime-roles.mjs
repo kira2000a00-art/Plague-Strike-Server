@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
+import { PostgresPlayerInventoryStore } from "../dist/postgres-player-inventory-store.js";
 import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
@@ -217,6 +218,7 @@ async function main() {
     [cleanupProbePrincipal, cleanupProbeNonce],
   );
 
+  let inventoryTestAccountId = null;
   let provisioningIntent = null;
   let providerTerminationOperationId = null;
   let provisioningOperationId = null;
@@ -443,6 +445,7 @@ async function main() {
           steamId,
         });
         if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
+        inventoryTestAccountId = account.accountId;
 
         // Exercise link/unlink transactions using the restricted API login.
         const identityStore = new PostgresAccountIdentityLinkStore(pool);
@@ -965,6 +968,39 @@ async function main() {
           operationId: bootstrapOperation.operationId,
           leaseToken: finalClaim[0].leaseToken,
         }))) fail("Process-bootstrap worker could not mark the exact live process generation ready.");
+      }
+
+      if (role.login === "psz_ci_inventory") {
+        if (!inventoryTestAccountId) fail("API role did not create the inventory worker account fixture.");
+        const cosmetic = await admin.query(
+          "SELECT cosmetic_id FROM cosmetic_definitions WHERE is_active = TRUE ORDER BY cosmetic_id LIMIT 1",
+        );
+        if (!cosmetic.rowCount) fail("No active cosmetic definition exists for the inventory worker probe.");
+        const inventoryStore = new PostgresPlayerInventoryStore(pool);
+        const itemKey = "ci:inventory-role:" + createUuid();
+        const grant = await inventoryStore.grant({
+          idempotencyKey: itemKey,
+          accountId: inventoryTestAccountId,
+          cosmeticId: cosmetic.rows[0].cosmetic_id,
+          origin: "compensation",
+          actorKind: "system",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (grant.status !== "granted" && grant.status !== "replayed") {
+          fail("Dedicated inventory role could not grant a PSZ-owned item: " + grant.status);
+        }
+        const revoke = await inventoryStore.revoke({
+          idempotencyKey: itemKey + ":revoke",
+          itemInstanceId: grant.itemInstanceId,
+          accountId: inventoryTestAccountId,
+          actorKind: "admin",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (revoke.status !== "revoked" && revoke.status !== "replayed") {
+          fail("Dedicated inventory role could not revoke a PSZ-owned item: " + revoke.status);
+        }
       }
 
       if (role.login === "psz_ci_maintenance") {
