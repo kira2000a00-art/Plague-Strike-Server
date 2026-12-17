@@ -56,12 +56,17 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
 
   async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderOperationLookup> {
     if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
-    const id = this.operationIndex.get(operationId);
-    if (!id) return { status: "confirmed_absent" };
-    const resource = this.resources.get(id);
-    if (!resource) return { status: "indeterminate" };
-    if (this.duplicateLookupResults) return { status: "indeterminate" };
-    return { status: "found", resource: structuredClone(resource) };
+    const matches = [...this.resources.values()].filter(
+      resource => resource.metadata.psz_operation_id === operationId &&
+        resource.metadata.psz_managed_by === "plague-strike",
+    );
+    if (matches.length > 1 || this.duplicateLookupResults) return { status: "indeterminate" };
+    if (matches.length === 0) {
+      return this.operationIndex.has(operationId)
+        ? { status: "indeterminate" }
+        : { status: "confirmed_absent" };
+    }
+    return { status: "found", resource: structuredClone(matches[0]!) };
   }
 
   async createServer(input: {
