@@ -112,6 +112,19 @@ test("PostgreSQL session token rotation is atomic and detects reuse", { skip: !d
     );
     assert.equal(new Date(extended.rows[0].expires_at).getTime(), newerExpiry.getTime());
     assert.ok(new Date(extended.rows[0].expires_at) <= new Date(extended.rows[0].absolute_expires_at));
+    assert.equal(await store.extend({
+      id: extendSessionId, tokenHash: extendHash, now: extendNow,
+      expiresAt: new Date(extendNow.getTime() + 600_000),
+    }), true);
+    const capped = await pool.query(
+      "SELECT expires_at, absolute_expires_at FROM account_sessions WHERE id = $1",
+      [extendSessionId],
+    );
+    assert.equal(
+      new Date(capped.rows[0].expires_at).getTime(),
+      new Date(capped.rows[0].absolute_expires_at).getTime(),
+      "renewal must never exceed the absolute session lifetime",
+    );
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
