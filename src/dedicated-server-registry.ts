@@ -428,6 +428,9 @@ export class PostgresDedicatedServerRegistry {
         (server.status === "offline" && heartbeat.status === "ready")
           ? server.status
           : heartbeat.status;
+      // Draining is an orchestrator lifecycle decision, not a process health
+      // report. Heartbeats must never clear it and re-enable new allocations.
+      if (server.status === "draining") nextStatus = "draining";
 
       // A provider-managed process cannot become allocatable from a heartbeat
       // alone. The durable bootstrap worker must first persist the provider's
