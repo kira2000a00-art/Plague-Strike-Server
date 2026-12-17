@@ -475,6 +475,42 @@ test(
       );
       assert.equal(noPartialOperation.rows[0]?.count, 0);
 
+      // Database constraints reject invalid states, malformed transitions, duplicate grants and owner mismatches.
+      await assert.rejects(
+        pool.query(
+          "UPDATE player_inventory_items SET state = 'equipped' WHERE item_instance_id = $1",
+          [itemId],
+        ),
+        { code: "23514" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'locked', 'admin', 'invalid_transition', 'fixture:invalid-transition', 'available', 'revoked')",
+          [randomUUID(), itemId],
+        ),
+        { code: "23514" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-a', 'granted', 'system', 'duplicate_grant', 'fixture:duplicate-grant', 'available')",
+          [randomUUID(), itemId],
+        ),
+        { code: "23505" },
+      );
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO player_inventory_events " +
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
+          "VALUES ($1, $2, 'account-b', 'granted', 'system', 'wrong_owner', 'fixture:wrong-owner', 'available')",
+          [randomUUID(), itemId],
+        ),
+        { code: "23503" },
+      );
+
       // Both ledgers are immutable even when a privileged SQL session bypasses runtime grants.
       await assert.rejects(
         pool.query("UPDATE player_inventory_events SET reason_code = 'tampered' WHERE item_instance_id = $1", [itemId]),
