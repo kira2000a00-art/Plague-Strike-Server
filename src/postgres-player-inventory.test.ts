@@ -128,8 +128,8 @@ test(
       await assert.rejects(
         pool.query(
           "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, to_state) " +
-          "VALUES ($1, $2, 'account-b', 'granted', 'system', 'wrong_owner', 'event:wrong-owner', 'available')",
+          "(event_id, item_instance_id, account_id, event_type, actor_kind, reason_code, idempotency_key, from_state, to_state) " +
+          "VALUES ($1, $2, 'account-b', 'locked', 'system', 'wrong_owner', 'event:wrong-owner', 'available', 'locked')",
           [randomUUID(), pszItemId],
         ),
         { code: "23503" },
