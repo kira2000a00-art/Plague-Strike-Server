@@ -30,9 +30,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const input = { providerServerId, region: "europe" as const, buildId: "psz-test", gamePort: 27015, maxPlayers: 16 };
     const first = await store.enqueue(input);
     assert.equal(first.status, "queued");
-    registrationRequestId = first.command.registrationRequestId;
-    assert.match(first.command.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
-    assert.match(first.command.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    registrationRequestId = first.registrationRequestId;
+    assert.equal(typeof first.registrationRequestId, "string");
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
@@ -41,14 +40,23 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
-    assert.notEqual(persisted.rows[0]?.heartbeat_token_ciphertext, first.command.heartbeatToken);
-    assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
-    assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
-    assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
+    assert.match(persisted.rows[0]?.heartbeat_token_ciphertext ?? "", /^v1\./);
+    assert.match(persisted.rows[0]?.admission_credential_ciphertext ?? "", /^v1\./);
 
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_ciphertext = 'invalid', admission_credential_ciphertext = 'invalid' WHERE registration_request_id = $1",
+      [registrationRequestId],
+    );
     const repeated = await store.enqueue(input);
     assert.equal(repeated.status, "existing");
-    assert.deepEqual(repeated.command, first.command);
+    assert.equal(repeated.registrationRequestId, registrationRequestId);
+    assert.equal("command" in repeated, false);
+    assert.equal("heartbeatToken" in repeated, false);
+    assert.equal("admissionCredential" in repeated, false);
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_ciphertext = $2, admission_credential_ciphertext = $3 WHERE registration_request_id = $1",
+      [registrationRequestId, persisted.rows[0]!.heartbeat_token_ciphertext, persisted.rows[0]!.admission_credential_ciphertext],
+    );
     assert.equal(
       (await store.enqueue({ ...input, buildId: "psz-different" })).status,
       "conflict",
@@ -64,8 +72,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const claimed = claimA[0] ?? claimB[0];
     assert.ok(claimed);
     assert.equal(claimed.registrationRequestId, registrationRequestId);
-    assert.equal(claimed.heartbeatToken, first.command.heartbeatToken);
-    assert.equal(claimed.admissionCredential, first.command.admissionCredential);
+    assert.match(claimed.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(claimed.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
 
     const failed = await store.fail({
       registrationRequestId: claimed.registrationRequestId,
