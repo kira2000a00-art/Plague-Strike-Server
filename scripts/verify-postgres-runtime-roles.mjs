@@ -445,7 +445,7 @@ async function main() {
       }
 
       const inventoryOperationSelectColumns = [
-        "operation_id", "idempotency_key", "request_payload", "result_item_instance_id",
+        "idempotency_key", "request_payload", "result_item_instance_id",
       ];
       const inventoryOperationInsertColumns = [
         "operation_id", "idempotency_key", "operation_type", "request_payload",
