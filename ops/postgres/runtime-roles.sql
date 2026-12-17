@@ -156,7 +156,7 @@ GRANT EXECUTE ON FUNCTION public.psz_account_has_steam_inventory(TEXT) TO psz_ru
 GRANT SELECT ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
 GRANT INSERT (item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key)
   ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
-GRANT UPDATE (state, version, updated_at) ON TABLE public.player_inventory_items TO psz_runtime_inventory_worker;
+-- The current worker is grant-only. A future administrative revoke flow must use a separate DB role.
 GRANT SELECT, INSERT ON TABLE public.player_inventory_events TO psz_runtime_inventory_worker;
 GRANT SELECT, INSERT ON TABLE public.player_inventory_operations TO psz_runtime_inventory_worker;
 
