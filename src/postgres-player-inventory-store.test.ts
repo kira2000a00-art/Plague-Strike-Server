@@ -84,6 +84,7 @@ test(
         "057_steam_inventory_unlink_guard.sql",
         "058_inventory_event_versioning.sql",
         "059_restrict_inventory_worker_insert_authority.sql",
+        "060_lock_active_cosmetic_category.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -95,7 +96,8 @@ test(
             migration === "056_disable_unverified_purchase_inventory_grants.sql" ||
             migration === "057_steam_inventory_unlink_guard.sql" ||
             migration === "058_inventory_event_versioning.sql" ||
-            migration === "059_restrict_inventory_worker_insert_authority.sql") {
+            migration === "059_restrict_inventory_worker_insert_authority.sql" ||
+            migration === "060_lock_active_cosmetic_category.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
@@ -105,11 +107,16 @@ test(
       }
       await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
       await pool.query(
+        "INSERT INTO cosmetic_categories (category_key, display_name) " +
+        "VALUES ('ci_category_deactivation', 'CI Category Deactivation')",
+      );
+      await pool.query(
         "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
         "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha', TRUE), " +
         "('outfit_inactive', 'character_outfit', 'Inactive Outfit', 'outfits/inactive', FALSE), " +
         "('outfit_concurrent', 'character_outfit', 'Concurrent Outfit', 'outfits/concurrent', TRUE), " +
-        "('outfit_grant_race', 'character_outfit', 'Grant Race Outfit', 'outfits/grant-race', TRUE)",
+        "('outfit_grant_race', 'character_outfit', 'Grant Race Outfit', 'outfits/grant-race', TRUE), " +
+        "('outfit_category_deactivate', 'ci_category_deactivation', 'Category Deactivation Outfit', 'outfits/category-deactivation', TRUE)",
       );
 
       // The inventory worker must serialize grants against concurrent catalog deactivation.
@@ -144,6 +151,48 @@ test(
         deactivateClient.release();
         lockClient.release();
       }
+
+      // Category deactivation must serialize with grants and disable every definition in that category.
+      const categoryLockClient = await pool.connect();
+      const categoryDeactivateClient = await pool.connect();
+      try {
+        await categoryLockClient.query("BEGIN");
+        const categoryLock = await categoryLockClient.query<{ is_active: boolean }>(
+          "SELECT psz_inventory_lock_active_cosmetic_definition('outfit_category_deactivate') AS is_active",
+        );
+        assert.equal(categoryLock.rows[0]?.is_active, true);
+
+        await categoryDeactivateClient.query("BEGIN");
+        await categoryDeactivateClient.query("SET LOCAL lock_timeout = '100ms'");
+        await assert.rejects(
+          categoryDeactivateClient.query(
+            "UPDATE cosmetic_categories SET is_active = FALSE WHERE category_key = 'ci_category_deactivation'",
+          ),
+          { code: "55P03" },
+        );
+        await categoryDeactivateClient.query("ROLLBACK");
+        await categoryLockClient.query("COMMIT");
+
+        await categoryDeactivateClient.query("BEGIN");
+        await categoryDeactivateClient.query(
+          "UPDATE cosmetic_categories SET is_active = FALSE WHERE category_key = 'ci_category_deactivation'",
+        );
+        await categoryDeactivateClient.query("COMMIT");
+      } finally {
+        await categoryDeactivateClient.query("ROLLBACK").catch(() => undefined);
+        await categoryLockClient.query("ROLLBACK").catch(() => undefined);
+        categoryDeactivateClient.release();
+        categoryLockClient.release();
+      }
+      assert.deepEqual(await store.grant({
+        idempotencyKey: "ci:inactive-category-grant",
+        accountId: "account-a",
+        cosmeticId: "outfit_category_deactivate",
+        origin: "reward",
+        actorKind: "system",
+        actorId: "ci-category-test",
+        reasonCode: "category_inactive",
+      }), { status: "inactive_definition" });
 
       // Exercise the real store grant while catalog deactivation races for the same row lock.
       let signalLockHeld!: () => void;
