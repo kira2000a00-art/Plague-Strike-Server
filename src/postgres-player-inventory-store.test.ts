@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import test from "node:test";
+import { PostgresPlayerInventoryStore } from "./postgres-player-inventory-store.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test(
+  "trusted inventory store grants and revokes atomically with exact-payload idempotency",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_inventory_store_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 4,
+      options: "-c search_path=" + schema,
+    });
+    const store = new PostgresPlayerInventoryStore(pool);
+    try {
+      await admin.query('CREATE SCHEMA "' + schema + '"');
+      await pool.query(
+        "CREATE TABLE accounts (account_id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
+      );
+      for (const migration of [
+        "046_cosmetic_definitions.sql",
+        "047_player_inventory_ownership.sql",
+        "048_player_inventory_operations.sql",
+      ]) {
+        await pool.query(await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8"));
+      }
+      await pool.query("INSERT INTO accounts (account_id) VALUES ('account-a'), ('account-b')");
+      await pool.query(
+        "INSERT INTO cosmetic_definitions (cosmetic_id, category, display_name, presentation_key, is_active) " +
+        "VALUES ('outfit_alpha', 'character_outfit', 'Alpha Outfit', 'outfits/alpha', TRUE), " +
+        "('outfit_inactive', 'character_outfit', 'Inactive Outfit', 'outfits/inactive', FALSE)",
+      );
+
+      const grantKey = "reward:mission-01:account-a";
+      const grantCommand = {
+        idempotencyKey: grantKey,
+        accountId: "account-a",
+        cosmeticId: "outfit_alpha",
+        origin: "reward" as const,
+        actorKind: "system" as const,
+        actorId: "mission-worker",
+        reasonCode: "mission_reward",
+      };
+      const [firstGrant, concurrentGrant] = await Promise.all([
+        store.grant(grantCommand),
+        store.grant(grantCommand),
+      ]);
+      assert.ok(firstGrant.status === "granted" || firstGrant.status === "replayed");
+      assert.ok(concurrentGrant.status === "granted" || concurrentGrant.status === "replayed");
+      assert.equal(firstGrant.itemInstanceId, concurrentGrant.itemInstanceId);
+      const itemId = firstGrant.itemInstanceId;
+
+      const replay = await store.grant(grantCommand);
+      assert.deepEqual(replay, { status: "replayed", itemInstanceId: itemId });
+      assert.deepEqual(await store.grant({ ...grantCommand, accountId: "account-b" }), { status: "conflict" });
+      assert.deepEqual(await store.grant({
+        ...grantCommand,
+        idempotencyKey: "reward:inactive",
+        cosmeticId: "outfit_inactive",
+      }), { status: "inactive_definition" });
+
+      const grantRows = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_items WHERE grant_idempotency_key = $1",
+        [grantKey],
+      );
+      const grantEvents = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_events WHERE item_instance_id = $1 AND event_type = 'granted'",
+        [itemId],
+      );
+      assert.equal(grantRows.rows[0]?.count, 1);
+      assert.equal(grantEvents.rows[0]?.count, 1);
+
+      const revokeCommand = {
+        idempotencyKey: "admin:revoke:" + itemId,
+        itemInstanceId: itemId,
+        accountId: "account-a",
+        actorKind: "admin" as const,
+        actorId: "admin-principal-01",
+        reasonCode: "support_reversal",
+      };
+      assert.deepEqual(await store.revoke(revokeCommand), { status: "revoked", itemInstanceId: itemId });
+      assert.deepEqual(await store.revoke(revokeCommand), { status: "replayed", itemInstanceId: itemId });
+      assert.deepEqual(await store.revoke({ ...revokeCommand, reasonCode: "different_reason" }), { status: "conflict" });
+
+      const finalState = await pool.query<{ state: string; version: string }>(
+        "SELECT state, version FROM player_inventory_items WHERE item_instance_id = $1",
+        [itemId],
+      );
+      assert.deepEqual(finalState.rows[0], { state: "revoked", version: "2" });
+      const eventCount = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_events WHERE item_instance_id = $1",
+        [itemId],
+      );
+      assert.equal(eventCount.rows[0]?.count, 2);
+
+      const missing = await store.revoke({
+        ...revokeCommand,
+        idempotencyKey: "admin:missing-item",
+        itemInstanceId: randomUUID(),
+      });
+      assert.deepEqual(missing, { status: "not_found" });
+      const noPartialOperation = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM player_inventory_operations WHERE idempotency_key = 'admin:missing-item'",
+      );
+      assert.equal(noPartialOperation.rows[0]?.count, 0);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
