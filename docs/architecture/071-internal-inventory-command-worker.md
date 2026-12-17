@@ -49,3 +49,5 @@ Before any staging enablement, an operator must:
 6. Keep the unit disabled until the caller identity and target-account authorization policy have been reviewed.
 
 CI verifies TypeScript, build, HTTP adapter behavior, configuration rejection, PostgreSQL role boundaries, and systemd unit syntax. It does not verify a live deployment, production secrets, external caller connectivity, or target-scale throughput.
+
+The systemd worker unit uses `TimeoutStopSec=150s`, above the maximum configurable 120-second transaction timeout, so graceful shutdown can wait for a bounded in-flight database transaction before destroying the pool. Keep the service stop timeout above the configured transaction timeout.
