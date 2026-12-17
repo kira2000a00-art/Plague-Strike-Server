@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { inspectMigrations, runMigrations } from "./migration-runner.js";
 
-const databaseUrl = process.env.DATABASE_URL;
+const migrationTestDatabaseUrl = process.env.MIGRATION_TEST_DATABASE_URL;
 
 test("migration runner sorts versions numerically and rejects non-canonical versions", async () => {
   const fakeClient = {
@@ -107,8 +107,11 @@ test("migration runner destroys a connection when rollback fails", async () => {
   assert.equal(releasedWith?.message, "simulated rollback failure");
 });
 
-test("migration runner applies ordered migrations once and rejects checksum drift", { skip: !databaseUrl }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl, max: 2 });
+test("migration runner applies ordered migrations once and rejects checksum drift", { skip: !migrationTestDatabaseUrl }, async () => {
+  const databaseName = new URL(migrationTestDatabaseUrl!).pathname.slice(1);
+  assert.match(databaseName, /(^|[_-])test([_-]|$)/i,
+    "MIGRATION_TEST_DATABASE_URL must target a database whose name clearly identifies it as a test database.");
+  const pool = new Pool({ connectionString: migrationTestDatabaseUrl, max: 2 });
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
