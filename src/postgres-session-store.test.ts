@@ -322,3 +322,39 @@ for (const committed of [true, false]) {
     assert.equal(releasedWith, commitError);
   });
 }
+
+for (const created of [true, false]) {
+  test("session creation resolves an uncertain COMMIT acknowledgement (created=" + created + ")", async () => {
+    const commitError = new Error("simulated lost session-create COMMIT acknowledgement");
+    let releasedWith: Error | undefined;
+    const client = {
+      async query(sql: string) {
+        if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+        if (sql.startsWith("INSERT INTO account_sessions")) return { rows: [], rowCount: 1 };
+        if (sql.startsWith("INSERT INTO account_session_tokens")) return { rows: [], rowCount: 1 };
+        if (sql === "COMMIT") throw commitError;
+        throw new Error("Unexpected SQL in session-create test: " + sql);
+      },
+      release(error?: Error) { releasedWith = error; },
+    };
+    const pool = {
+      connect: async () => client,
+      async query() { return { rows: [{ created }], rowCount: 1 }; },
+    } as unknown as Pool;
+    const store = new PostgresSessionStore(pool);
+    const issuedAt = new Date();
+    const session = {
+      id: randomUUID(), accountId: "account-create-commit",
+      tokenHash: "9".repeat(64), createdAt: issuedAt,
+      expiresAt: new Date(issuedAt.getTime() + 60_000),
+      absoluteExpiresAt: new Date(issuedAt.getTime() + 300_000),
+    };
+
+    if (created) {
+      await store.create(session);
+    } else {
+      await assert.rejects(store.create(session), error => error === commitError);
+    }
+    assert.equal(releasedWith, commitError);
+  });
+}
