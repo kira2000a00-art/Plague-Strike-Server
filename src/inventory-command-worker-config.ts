@@ -5,6 +5,9 @@ export interface InventoryCommandWorkerEnvironment {
   databaseSsl: boolean;
   databaseSslCa?: string;
   poolMax: number;
+  statementTimeoutMs: number;
+  lockTimeoutMs: number;
+  idleInTransactionTimeoutMs: number;
   host: "127.0.0.1" | "::1";
   port: number;
   serviceKeyId: string;
@@ -68,11 +71,23 @@ export function parseInventoryCommandWorkerEnvironment(
   const principalId = required(env, "INVENTORY_SERVICE_PRINCIPAL_ID");
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(principalId)) throw new Error("Invalid INVENTORY_SERVICE_PRINCIPAL_ID.");
 
+  const statementTimeoutMs = integer(env, "PG_STATEMENT_TIMEOUT_MS", 8_000, 1_000, 30_000);
+  const lockTimeoutMs = integer(env, "PG_LOCK_TIMEOUT_MS", 2_000, 100, 10_000);
+  const idleInTransactionTimeoutMs = integer(
+    env, "PG_IDLE_IN_TRANSACTION_TIMEOUT_MS", 10_000, 1_000, 60_000,
+  );
+  if (lockTimeoutMs >= statementTimeoutMs) {
+    throw new Error("PG_LOCK_TIMEOUT_MS must be lower than PG_STATEMENT_TIMEOUT_MS.");
+  }
+
   return {
     databaseUrl,
     databaseSsl,
     ...(databaseSslCa ? { databaseSslCa } : {}),
     poolMax: integer(env, "PG_POOL_MAX", 3, 1, 10),
+    statementTimeoutMs,
+    lockTimeoutMs,
+    idleInTransactionTimeoutMs,
     host,
     port: integer(env, "INVENTORY_WORKER_PORT", 8091, 1024, 65535),
     serviceKeyId,
