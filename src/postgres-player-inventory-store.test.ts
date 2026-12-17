@@ -86,6 +86,7 @@ test(
         "059_restrict_inventory_worker_insert_authority.sql",
         "060_lock_active_cosmetic_category.sql",
         "061_restrict_steam_inventory_lifecycle_mutation.sql",
+        "064_secure_inventory_integrity_trigger_functions.sql",
       ]) {
         let migrationSql = await readFile(new URL("../migrations/" + migration, import.meta.url), "utf8");
         if (migration === "050_inventory_catalog_activation_lock.sql" ||
@@ -99,11 +100,13 @@ test(
             migration === "058_inventory_event_versioning.sql" ||
             migration === "059_restrict_inventory_worker_insert_authority.sql" ||
             migration === "060_lock_active_cosmetic_category.sql" ||
-            migration === "061_restrict_steam_inventory_lifecycle_mutation.sql") {
+            migration === "061_restrict_steam_inventory_lifecycle_mutation.sql" ||
+            migration === "064_secure_inventory_integrity_trigger_functions.sql") {
           const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
           migrationSql = migrationSql
             .replaceAll("public.", quotedSchema + ".")
-            .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema);
+            .replace("SET search_path = pg_catalog, public", "SET search_path = pg_catalog, " + quotedSchema)
+            .replace("SET search_path TO pg_catalog, public", "SET search_path TO pg_catalog, " + quotedSchema);
         }
         await pool.query(migrationSql);
       }
