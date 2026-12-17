@@ -12,6 +12,29 @@ function safeError(error: unknown): { code: string; retryable: boolean } {
   return { code: "provider_error", retryable: true };
 }
 
+/**
+ * Stops waiting when the operation deadline or worker shutdown is reached.
+ * The underlying adapter promise is deliberately not assumed cancellable:
+ * callers must preserve uncertainty and reconcile external side effects by operation ID.
+ */
+async function awaitWithAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw new ProviderProvisioningError("provider_timeout", true);
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(new ProviderProvisioningError("provider_timeout", true));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    operation.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+    // Close the race between the initial aborted check and listener registration.
+    if (signal.aborted) onAbort();
+  });
+}
+
 async function processOne(input: {
   operation: ClaimedProvisioningOperation;
   provisioning: PostgresProviderProvisioningStore;
@@ -43,7 +66,7 @@ async function processOne(input: {
         leaseToken: operation.leaseToken,
       });
       if (!marked) return "lease_lost";
-      const lookup: unknown = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
+      const lookup: unknown = await awaitWithAbort(provider.findServerByProvisioningOperationId(operation.operationId, signal), signal);
       if (!lookup || typeof lookup !== "object") {
         throw new ProviderProvisioningError("provider_lookup_invalid", false);
       }
@@ -65,13 +88,13 @@ async function processOne(input: {
         }
         case "confirmed_absent":
           await requireCurrentLease();
-          resource = await provider.createServer({
+          resource = await awaitWithAbort(provider.createServer({
             idempotencyKey: operation.operationId,
             operationId: operation.operationId,
             spec: operation.spec,
             metadata,
             signal,
-          });
+          }), signal);
           break;
         case "indeterminate":
           throw new ProviderProvisioningError("provider_lookup_indeterminate", true);
@@ -80,7 +103,7 @@ async function processOne(input: {
       }
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       await requireCurrentLease();
-      const inspected = await provider.inspectServer(resource.providerServerId, signal);
+      const inspected = await awaitWithAbort(provider.inspectServer(resource.providerServerId, signal), signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
         throw new ProviderProvisioningError("provider_resource_identity_mismatch", false);
@@ -97,7 +120,7 @@ async function processOne(input: {
     if (operation.phase === "resource_created") {
       if (!operation.providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
       await requireCurrentLease();
-      const resource = await provider.inspectServer(operation.providerServerId, signal);
+      const resource = await awaitWithAbort(provider.inspectServer(operation.providerServerId, signal), signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       await requireCurrentLease();
       const registration = await registrations.enqueue({
