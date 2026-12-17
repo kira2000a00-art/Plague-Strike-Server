@@ -31,8 +31,16 @@ test(
         "SELECT category_key FROM cosmetic_categories ORDER BY category_key",
       );
       assert.deepEqual(categories.rows, [
+        { category_key: "avatar_frame" },
         { category_key: "character_outfit" },
+        { category_key: "gloves" },
+        { category_key: "medal" },
+        { category_key: "player_emblem" },
+        { category_key: "player_title" },
+        { category_key: "profile_background" },
         { category_key: "spray" },
+        { category_key: "sticker" },
+        { category_key: "weapon_charm" },
         { category_key: "weapon_finish" },
       ]);
 
