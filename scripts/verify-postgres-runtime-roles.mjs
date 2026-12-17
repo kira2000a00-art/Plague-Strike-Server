@@ -131,7 +131,7 @@ const roles = [
       server_process_bootstrap_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_provisioning_operations: ["SELECT"],
       server_registration_outbox: [],
-      server_instances: ["SELECT"],
+      server_instances: [],
     },
   },
   {
@@ -399,6 +399,9 @@ async function main() {
         "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash", "updated_at",
         "current_players", "process_generation", "admission_credential_hash", "admission_credential_issued_at",
       ];
+      const bootstrapServerInstanceSelectColumns = [
+        "server_instance_id", "status", "last_heartbeat_at", "process_generation",
+      ];
       for (const column of serverInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
           const result = await pool.query(
@@ -409,7 +412,9 @@ async function main() {
             (privilege === "SELECT" && serverInstanceSelectColumns.includes(column)) ||
             (privilege === "INSERT" && serverInstanceInsertColumns.includes(column)) ||
             (privilege === "UPDATE" && serverInstanceUpdateColumns.includes(column))
-          )) || (role.allow.server_instances ?? []).includes(privilege);
+          )) || (role.login === "psz_ci_bootstrap" &&
+            privilege === "SELECT" && bootstrapServerInstanceSelectColumns.includes(column)) ||
+            (role.allow.server_instances ?? []).includes(privilege);
           if (result.rows[0].allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
           }
