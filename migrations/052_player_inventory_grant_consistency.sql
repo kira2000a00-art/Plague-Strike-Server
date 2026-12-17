@@ -43,6 +43,9 @@ BEGIN
         ON operation.result_item_instance_id = item.item_instance_id
        AND operation.operation_type = 'grant'
        AND operation.idempotency_key = item.grant_idempotency_key
+       AND operation.actor_kind = event.actor_kind
+       AND operation.actor_id IS NOT DISTINCT FROM event.actor_id
+       AND operation.reason_code = event.reason_code
       WHERE item.item_instance_id = checked_item_id
         AND item.grant_idempotency_key = checked_key
     ) THEN
@@ -62,7 +65,11 @@ BEGIN
         ON operation.result_item_instance_id = item.item_instance_id
        AND operation.operation_type = 'revoke'
        AND operation.idempotency_key = checked_key
+       AND operation.actor_kind = event.actor_kind
+       AND operation.actor_id IS NOT DISTINCT FROM event.actor_id
+       AND operation.reason_code = event.reason_code
       WHERE item.item_instance_id = checked_item_id
+        AND item.state = 'revoked'
     ) THEN
       RAISE EXCEPTION 'Inventory revoke requires matching item, revoked event and revoke operation.'
         USING ERRCODE = '23514';
