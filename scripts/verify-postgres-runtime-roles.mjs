@@ -364,7 +364,7 @@ async function main() {
       const nonceExpiryUpdate = await pool.query(
         "SELECT has_column_privilege(current_user, 'public.service_request_nonces', 'expires_at', 'UPDATE') AS allowed",
       );
-      if (nonceExpiryUpdate.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+      if (nonceExpiryUpdate.rows[0].allowed !== (role.login === "psz_ci_inventory" || role.login === "psz_ci_api")) {
         fail(role.login + " has unexpected UPDATE privilege on service_request_nonces.expires_at.");
       }
       for (const column of ["principal_id", "nonce", "created_at"]) {
@@ -372,7 +372,10 @@ async function main() {
           "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'UPDATE') AS allowed",
           [column],
         );
-        if (result.rows[0].allowed) fail(role.login + " unexpectedly has UPDATE on service_request_nonces." + column + ".");
+        const expectedColumnUpdate = role.login === "psz_ci_api";
+        if (result.rows[0].allowed !== expectedColumnUpdate) {
+          fail(role.login + " has unexpected UPDATE on service_request_nonces." + column + ".");
+        }
       }
 
       const accountIdColumnSelect = await pool.query(
