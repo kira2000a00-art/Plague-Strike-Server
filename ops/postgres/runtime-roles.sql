@@ -413,7 +413,9 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_worker_instances TO psz_ru
 -- Process bootstrap worker advances bootstrap state after registration.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_process_bootstrap_operations TO psz_runtime_process_bootstrap_worker;
 GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_process_bootstrap_worker;
-GRANT SELECT ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT (registration_request_id, provider_server_id, server_instance_id, status,
+  heartbeat_token_ciphertext, admission_credential_ciphertext)
+  ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
 GRANT SELECT ON TABLE public.server_instances TO psz_runtime_process_bootstrap_worker;
 
 -- Maintenance is the only runtime identity allowed to delete retained data.
