@@ -595,6 +595,17 @@ async function main() {
         fail(role.login + " has unexpected EXECUTE privilege on the inventory catalog lock function.");
       }
 
+      const catalogLockDefinition = await pool.query(
+        "SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner " +
+        "FROM pg_proc WHERE oid = 'public.psz_inventory_lock_active_cosmetic_definition(text)'::regprocedure",
+      );
+      const catalogLockConfig = catalogLockDefinition.rows[0]?.proconfig ?? [];
+      if (catalogLockDefinition.rows[0]?.prosecdef !== true ||
+          !catalogLockConfig.includes("search_path=pg_catalog, public") ||
+          catalogLockDefinition.rows[0]?.owner !== "psz_migrator") {
+        fail("Inventory catalog lock must be owned by psz_migrator and SECURITY DEFINER with a fixed search_path.");
+      }
+
       for (const functionSignature of [
         "public.psz_account_has_steam_inventory(text)",
         "public.reject_steam_identity_delete_with_inventory()",
@@ -614,18 +625,24 @@ async function main() {
           fail(role.login + " has unexpected EXECUTE privilege on trigger-only function " + functionSignature + ".");
         }
         if ([
+          "public.psz_account_has_steam_inventory(text)",
+          "public.reject_steam_identity_delete_with_inventory()",
+          "public.require_linked_steam_identity_for_inventory()",
           "public.require_player_inventory_state_event()",
           "public.require_player_inventory_operation_consistency()",
           "public.require_player_inventory_event_version()",
         ].includes(functionSignature)) {
           const definition = await pool.query(
-            "SELECT prosecdef, proconfig FROM pg_proc WHERE oid = $1::regprocedure",
+            "SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner " +
+            "FROM pg_proc WHERE oid = $1::regprocedure",
             [functionSignature],
           );
           const config = definition.rows[0]?.proconfig ?? [];
           if (definition.rows[0]?.prosecdef !== true ||
-              !config.includes("search_path=pg_catalog, public")) {
-            fail("Inventory integrity trigger " + functionSignature + " must be SECURITY DEFINER with a fixed search_path.");
+              !config.includes("search_path=pg_catalog, public") ||
+              definition.rows[0]?.owner !== "psz_migrator") {
+            fail("Privileged inventory function " + functionSignature +
+              " must be owned by psz_migrator and SECURITY DEFINER with a fixed search_path.");
           }
         }
       }
