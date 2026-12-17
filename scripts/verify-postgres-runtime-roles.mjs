@@ -1279,7 +1279,7 @@ async function main() {
           maxPlayers: 10,
         });
         if (registration.status !== "queued") fail("Provisioning worker role could not enqueue server registration.");
-        registrationRequestId = registration.command.registrationRequestId;
+        registrationRequestId = registration.registrationRequestId;
         if (!(await store.recordRegistration({
           operationId: provisioningOperationId,
           leaseToken: secondClaim[0].leaseToken,
