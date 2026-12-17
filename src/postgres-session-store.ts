@@ -9,6 +9,7 @@ export class PostgresSessionStore implements SessionStore {
     const client = await this.pool.connect();
     let transactionOpen = true;
     let releaseError: Error | undefined;
+    let commitError: unknown;
     try {
       await client.query("BEGIN");
       await client.query(
@@ -20,8 +21,17 @@ export class PostgresSessionStore implements SessionStore {
         "INSERT INTO account_session_tokens (token_hash, session_id, issued_at) VALUES ($1, $2, $3)",
         [session.tokenHash, session.id, session.createdAt],
       );
-      await client.query("COMMIT");
-      transactionOpen = false;
+      try {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return;
+      } catch (error) {
+        // A lost COMMIT acknowledgement does not prove that PostgreSQL rolled back.
+        // Discard this connection and resolve the result from a fresh connection.
+        commitError = error;
+        releaseError = error instanceof Error ? error : new Error("Session commit outcome is unknown.");
+        transactionOpen = false;
+      }
     } catch (error) {
       if (transactionOpen) {
         try {
@@ -38,6 +48,24 @@ export class PostgresSessionStore implements SessionStore {
     } finally {
       client.release(releaseError);
     }
+
+    try {
+      const outcome = await this.pool.query<{ created: boolean }>(
+        "SELECT EXISTS (" +
+        "SELECT 1 FROM account_sessions s " +
+        "JOIN account_session_tokens t ON t.session_id = s.id AND t.token_hash = s.token_hash " +
+        "WHERE s.id = $1 AND s.account_id = $2 AND s.token_hash = $3 " +
+        "AND s.created_at = $4 AND s.expires_at = $5 AND s.absolute_expires_at = $6 " +
+        "AND t.issued_at = $4 AND t.consumed_at IS NULL" +
+        ") AS created",
+        [session.id, session.accountId, session.tokenHash, session.createdAt,
+          session.expiresAt, session.absoluteExpiresAt],
+      );
+      if (outcome.rows[0]?.created === true) return;
+    } catch {
+      // Preserve the original COMMIT error; the outcome could not be verified.
+    }
+    throw commitError;
   }
 
   async findActiveByTokenHash(tokenHash: string, now: Date): Promise<StoredSession | null> {
