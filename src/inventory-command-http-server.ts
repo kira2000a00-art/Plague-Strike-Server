@@ -68,9 +68,21 @@ export function createInventoryCommandHttpServer(dependencies: {
   gateway: ReturnType<typeof createPlayerInventoryCommandGateway>;
 }): Server {
   return createServer({ maxHeaderSize: 8 * 1024 }, async (request, response) => {
-    if (request.method !== "POST" || request.url !== COMMAND_PATH) {
+    if (request.method !== "POST") {
       request.resume();
-      json(response, request.method === "POST" ? 404 : 405, { error: "NOT_FOUND" });
+      json(response, 405, { error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+    if (request.url !== COMMAND_PATH) {
+      request.resume();
+      json(response, 404, { error: "NOT_FOUND" });
+      return;
+    }
+    const contentType = request.headers["content-type"];
+    if (typeof contentType !== "string" || !/^application\\/json(?:\\s*;\\s*charset=utf-8)?$/i.test(contentType) ||
+        (request.headers["content-encoding"] !== undefined && request.headers["content-encoding"] !== "identity")) {
+      request.resume();
+      json(response, 415, { error: "UNSUPPORTED_MEDIA_TYPE" });
       return;
     }
     const headers = serviceHeaders(request);
@@ -85,8 +97,12 @@ export function createInventoryCommandHttpServer(dependencies: {
       json(response, 400, { error: "INVALID_REQUEST" });
       return;
     }
-    if (body === null || body.byteLength === 0) {
-      json(response, 413, { error: "INVALID_BODY" });
+    if (body === null) {
+      json(response, 413, { error: "BODY_TOO_LARGE" });
+      return;
+    }
+    if (body.byteLength === 0) {
+      json(response, 400, { error: "INVALID_BODY" });
       return;
     }
 
