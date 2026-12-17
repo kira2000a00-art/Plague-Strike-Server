@@ -140,7 +140,6 @@ const roles = [
     login: "psz_ci_inventory",
     group: "psz_runtime_inventory_worker",
     allow: {
-      cosmetic_definitions: ["SELECT"],
       service_request_nonces: ["SELECT", "INSERT"],
       // The grant-only worker has no SELECT/UPDATE access to owned item projections.
       player_inventory_events: ["INSERT"],
