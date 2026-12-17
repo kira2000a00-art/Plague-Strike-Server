@@ -178,8 +178,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         ]);
       } finally {
         if (lockTimeout) clearTimeout(lockTimeout);
+        releaseAssignedLookup();
       }
-      releaseAssignedLookup();
       const [enqueueRaceResult, raceFormed] = await Promise.all([enqueuePromise, formationPromise]);
       assert.equal(enqueueRaceResult.status, "already_queued");
       assert.equal(raceFormed, 1);
