@@ -83,7 +83,7 @@ async function beginOperation(
     "INSERT INTO player_inventory_operations " +
     "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
     "VALUES ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6, $7, $8) " +
-    "ON CONFLICT (idempotency_key) DO NOTHING RETURNING operation_id",
+    "ON CONFLICT (idempotency_key) DO NOTHING",
     [randomUUID(), input.idempotencyKey, input.operationType, JSON.stringify(requestPayload),
       input.itemInstanceId, input.actorKind, input.actorId, input.reasonCode],
   );
