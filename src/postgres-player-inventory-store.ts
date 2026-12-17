@@ -59,7 +59,7 @@ async function findReplay(
 ): Promise<{ matches: boolean; itemInstanceId: string } | null> {
   const result = await client.query<{ matches: boolean; result_item_instance_id: string }>(
     "SELECT request_payload = $2::jsonb AS matches, result_item_instance_id " +
-    "FROM player_inventory_operations WHERE idempotency_key = $1 FOR UPDATE",
+    "FROM player_inventory_operations WHERE idempotency_key = $1",
     [idempotencyKey, JSON.stringify({ operationType, ...payload })],
   );
   const row = result.rows[0];
