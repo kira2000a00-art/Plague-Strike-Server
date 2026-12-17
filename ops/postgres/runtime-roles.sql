@@ -118,6 +118,17 @@ REVOKE ALL (
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- The API needs row locks through its transaction/advisory-lock protocol, not UPDATE rights.
+REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FROM
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+
 -- Runtime identities inherit no PUBLIC access to application objects. New
 -- migration-owned objects also default to no grants for PUBLIC or runtime roles.
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
