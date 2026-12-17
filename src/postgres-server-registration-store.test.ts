@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -35,13 +35,15 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      admission_credential_hash: string | null;
     }>(
-      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox WHERE registration_request_id = $1",
+      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext, admission_credential_hash FROM server_registration_outbox WHERE registration_request_id = $1",
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
     assert.match(persisted.rows[0]?.heartbeat_token_ciphertext ?? "", /^v1\./);
     assert.match(persisted.rows[0]?.admission_credential_ciphertext ?? "", /^v1\./);
+    assert.match(persisted.rows[0]?.admission_credential_hash ?? "", /^[0-9a-f]{64}$/);
 
     await pool.query(
       "UPDATE server_registration_outbox SET heartbeat_token_ciphertext = 'invalid', admission_credential_ciphertext = 'invalid' WHERE registration_request_id = $1",
@@ -74,6 +76,11 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(claimed.registrationRequestId, registrationRequestId);
     assert.match(claimed.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
     assert.match(claimed.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.equal(
+      persisted.rows[0]?.admission_credential_hash,
+      createHash("sha256").update(claimed.admissionCredential, "utf8").digest("hex"),
+      "the persisted digest must match the encrypted admission credential",
+    );
 
     const failed = await store.fail({
       registrationRequestId: claimed.registrationRequestId,
