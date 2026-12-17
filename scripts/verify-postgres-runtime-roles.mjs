@@ -260,6 +260,15 @@ async function main() {
     fail("The privilege test database is not fully migrated.");
   }
 
+  // Seed a deterministic active catalog definition in the disposable CI database.
+  // Migration 046 creates category dictionaries but intentionally ships no live items.
+  await admin.query(
+    "INSERT INTO cosmetic_definitions " +
+    "(cosmetic_id, category, display_name, presentation_key, is_active) " +
+    "VALUES ('ci_inventory_role_probe', 'character_outfit', 'CI Inventory Role Probe', 'ci/inventory-role-probe', TRUE) " +
+    "ON CONFLICT (cosmetic_id) DO UPDATE SET is_active = TRUE",
+  );
+
   const ownerResult = await admin.query(
     "SELECT count(*)::int AS count FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
     "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND pg_get_userbyid(c.relowner) <> 'psz_migrator'",
