@@ -101,6 +101,22 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
+-- Also reset column-level INSERT grants; table-level REVOKE does not replace this allow-list.
+REVOKE INSERT (
+  item_instance_id, account_id, cosmetic_id, ownership_authority, origin, state,
+  provider_item_instance_id, provider_item_definition_id, grant_idempotency_key,
+  version, created_at, updated_at
+) ON TABLE public.player_inventory_items FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
+
 -- Runtime identities inherit no PUBLIC access to application objects. New
 -- migration-owned objects also default to no grants for PUBLIC or runtime roles.
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
