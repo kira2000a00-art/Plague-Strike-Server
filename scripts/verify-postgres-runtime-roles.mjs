@@ -58,7 +58,6 @@ const roles = [
     allow: {
       accounts: ["INSERT"],
       cosmetic_categories: ["SELECT"],
-      cosmetic_definitions: ["SELECT"],
       account_platform_identities: ["SELECT", "INSERT", "DELETE"],
       account_identity_link_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       account_identity_unlink_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -144,7 +143,7 @@ const roles = [
       cosmetic_definitions: ["SELECT"],
       service_request_nonces: ["SELECT", "INSERT"],
       // The grant-only worker has no SELECT/UPDATE access to owned item projections.
-      player_inventory_events: ["SELECT", "INSERT"],
+      player_inventory_events: ["INSERT"],
       player_inventory_operations: ["SELECT", "INSERT"],
     },
   },
