@@ -1102,6 +1102,18 @@ async function main() {
         if (grant.status !== "granted" && grant.status !== "replayed") {
           fail("Dedicated inventory role could not grant a PSZ-owned item: " + grant.status);
         }
+        const grantReplay = await inventoryStore.grant({
+          idempotencyKey: itemKey,
+          accountId: inventoryTestAccountId,
+          cosmeticId: cosmetic.rows[0].cosmetic_id,
+          origin: "compensation",
+          actorKind: "system",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (grantReplay.status !== "replayed" || grantReplay.itemInstanceId !== grant.itemInstanceId) {
+          fail("Dedicated inventory role could not read an exact grant replay from the immutable operation ledger.");
+        }
         const revoke = await inventoryStore.revoke({
           idempotencyKey: itemKey + ":revoke",
           itemInstanceId: grant.itemInstanceId,
@@ -1113,8 +1125,19 @@ async function main() {
         if (revoke.status !== "revoked" && revoke.status !== "replayed") {
           fail("Dedicated inventory role could not revoke a PSZ-owned item: " + revoke.status);
         }
+        const revokeReplay = await inventoryStore.revoke({
+          idempotencyKey: itemKey + ":revoke",
+          itemInstanceId: grant.itemInstanceId,
+          accountId: inventoryTestAccountId,
+          actorKind: "admin",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (revokeReplay.status !== "replayed" || revokeReplay.itemInstanceId !== grant.itemInstanceId) {
+          fail("Dedicated inventory role could not read an exact revoke replay from the immutable operation ledger.");
+        }
 
-        // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> gateway -> inventory store path
+        // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> command gateway -> inventory store path
         // while connected as the restricted inventory runtime login.
         const workerSecret = randomBytes(32).toString("hex");
         const readerSecret = randomBytes(32).toString("hex");
