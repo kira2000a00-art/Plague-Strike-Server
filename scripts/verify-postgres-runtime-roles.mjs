@@ -573,6 +573,9 @@ async function main() {
         "public.reject_steam_identity_delete_with_inventory()",
         "public.require_linked_steam_identity_for_inventory()",
         "public.reject_steam_inventory_lifecycle_mutation()",
+        "public.require_player_inventory_state_event()",
+        "public.require_player_inventory_operation_consistency()",
+        "public.require_player_inventory_event_version()",
       ]) {
         const privilege = await pool.query(
           "SELECT has_function_privilege(current_user, $1, 'EXECUTE') AS allowed",
@@ -580,6 +583,21 @@ async function main() {
         );
         if (privilege.rows[0].allowed !== false) {
           fail(role.login + " has unexpected EXECUTE privilege on trigger-only function " + functionSignature + ".");
+        }
+        if ([
+          "public.require_player_inventory_state_event()",
+          "public.require_player_inventory_operation_consistency()",
+          "public.require_player_inventory_event_version()",
+        ].includes(functionSignature)) {
+          const definition = await pool.query(
+            "SELECT prosecdef, proconfig FROM pg_proc WHERE oid = $1::regprocedure",
+            [functionSignature],
+          );
+          const config = definition.rows[0]?.proconfig ?? [];
+          if (definition.rows[0]?.prosecdef !== true ||
+              !config.includes("search_path=pg_catalog, public")) {
+            fail("Inventory integrity trigger " + functionSignature + " must be SECURITY DEFINER with a fixed search_path.");
+          }
         }
       }
 
