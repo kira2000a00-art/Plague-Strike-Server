@@ -672,17 +672,13 @@ test(
       const versionGuardClient = await pool.connect();
       try {
         await versionGuardClient.query("BEGIN");
-        await versionGuardClient.query(
-          "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1",
-          [independentGrantB.itemInstanceId],
+        await assert.rejects(
+          versionGuardClient.query(
+            "UPDATE player_inventory_items SET state = 'locked' WHERE item_instance_id = $1",
+            [independentGrantB.itemInstanceId],
+          ),
+          { code: "55000" },
         );
-        await versionGuardClient.query(
-          "INSERT INTO player_inventory_events " +
-          "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, from_state, to_state) " +
-          "VALUES ($1, $2, 'account-a', 'locked', 'system', 'version-guard', 'version_guard', 'fixture:version-guard', 2, 'available', 'locked')",
-          [randomUUID(), independentGrantB.itemInstanceId],
-        );
-        await assert.rejects(versionGuardClient.query("COMMIT"), { code: "23514" });
       } finally {
         await versionGuardClient.query("ROLLBACK").catch(() => undefined);
         versionGuardClient.release();
