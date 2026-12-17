@@ -113,7 +113,7 @@ const roles = [
     group: "psz_runtime_provisioning_worker",
     allow: {
       provider_provisioning_operations: ["SELECT", "UPDATE"],
-      server_registration_outbox: ["INSERT", "UPDATE"],
+      server_registration_outbox: [],
     },
   },
   {
@@ -567,19 +567,41 @@ async function main() {
           "registration_request_id", "provider_server_id", "region", "build_id",
           "game_port", "max_players", "status",
         ]);
-        for (const column of [
+        const insertableRegistrationColumns = new Set([
           "registration_request_id", "provider_server_id", "region", "build_id",
-          "game_port", "max_players", "status", "heartbeat_token_ciphertext",
-          "admission_credential_ciphertext",
-        ]) {
+          "game_port", "max_players", "heartbeat_token_ciphertext",
+          "admission_credential_ciphertext", "admission_credential_hash",
+        ]);
+        const registrationColumns = [
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "heartbeat_token_ciphertext",
+          "admission_credential_ciphertext", "admission_credential_hash", "status",
+          "attempts", "available_at", "worker_id", "locked_by", "locked_until",
+          "server_instance_id", "last_error_code", "created_at", "updated_at", "completed_at",
+        ];
+        for (const column of registrationColumns) {
           const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS can_read, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'INSERT') AS can_insert, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'UPDATE') AS can_update",
             [column],
           );
-          if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
-            fail("Provisioning worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+          if (result.rows[0].can_read !== readableRegistrationColumns.has(column) ||
+              result.rows[0].can_insert !== insertableRegistrationColumns.has(column) ||
+              result.rows[0].can_update !== false) {
+            fail("Provisioning worker has unexpected column privileges on server_registration_outbox." + column + ".");
           }
         }
+        await expectPermissionDenied(
+          pool,
+          "UPDATE public.server_registration_outbox SET status = 'pending' WHERE FALSE",
+          "Provisioning worker outbox UPDATE",
+        );
+        await expectPermissionDenied(
+          pool,
+          "INSERT INTO public.server_registration_outbox (status) VALUES ('pending')",
+          "Provisioning worker outbox status INSERT",
+        );
       }
 
       if (role.login === "psz_ci_registration") {
