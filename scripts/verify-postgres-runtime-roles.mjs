@@ -456,7 +456,9 @@ async function main() {
       ];
       const providerWorkerInstanceSelectColumns = role.login === "psz_ci_api"
         ? ["last_seen_at", "stopped_at"]
-        : ["worker_id"];
+        : (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration")
+          ? ["worker_id"]
+          : [];
       const providerWorkerInstanceInsertColumns = [
         "worker_id", "started_at", "last_seen_at", "stopped_at", "health_status", "last_error_code",
       ];
