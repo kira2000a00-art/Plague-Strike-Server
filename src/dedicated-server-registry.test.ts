@@ -98,6 +98,12 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId],
     );
 
+    assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: provisioned.admissionCredential,
+    }), "generation_conflict",
+    "a process generation must never reuse the previous generation's admission credential");
+
     const rotationCommand = {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "D".repeat(43),
