@@ -158,8 +158,8 @@ export class PostgresPlayerInventoryStore {
       );
       await client.query(
         "INSERT INTO player_inventory_events " +
-        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, to_state) " +
-        "VALUES ($1::uuid, $2::uuid, $3, 'granted', $4, $5, $6, $7, 'available')",
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+        "VALUES ($1::uuid, $2::uuid, $3, 'granted', $4, $5, $6, $7, 1, 'available')",
         [randomUUID(), itemInstanceId, input.accountId, input.actorKind, actorId,
           input.reasonCode, input.idempotencyKey],
       );
@@ -239,10 +239,10 @@ export class PostgresPlayerInventoryStore {
       if (updated.rowCount !== 1) throw new Error("Inventory item version changed while its row lock was held.");
       await client.query(
         "INSERT INTO player_inventory_events " +
-        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state) " +
-        "VALUES ($1::uuid, $2::uuid, $3, 'revoked', $4, $5, $6, $7, $8, 'revoked')",
+        "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, from_state, to_state, item_version) " +
+        "VALUES ($1::uuid, $2::uuid, $3, 'revoked', $4, $5, $6, $7, $8, 'revoked', $9::bigint + 1)",
         [randomUUID(), itemInstanceId, input.accountId, input.actorKind, actorId,
-          input.reasonCode, input.idempotencyKey, row.state],
+          input.reasonCode, input.idempotencyKey, row.state, row.version],
       );
       await client.query("COMMIT");
       return { status: "revoked", itemInstanceId: itemInstanceId };
