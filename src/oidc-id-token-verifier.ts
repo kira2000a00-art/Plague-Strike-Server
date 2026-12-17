@@ -52,7 +52,7 @@ export class OidcIdTokenVerifier implements AccountLinkProofVerifier {
     if (typeof config.audience !== "string" ||
         config.audience.length === 0 ||
         config.audience.length > 512 ||
-        config.audience.trim() !== config.audience) {
+        config.audience.trim() !== config.audience || /\s/.test(config.audience)) {
       throw new TypeError("A valid provider audience is required.");
     }
 
@@ -61,7 +61,7 @@ export class OidcIdTokenVerifier implements AccountLinkProofVerifier {
     const isValidClientIdList = (values: readonly string[]) =>
       values.length > 0 && values.length <= 10 &&
       values.every(value => typeof value === "string" &&
-        value.length > 0 && value.length <= 512 && value.trim() === value) &&
+        value.length > 0 && value.length <= 512 && value.trim() === value && !/\s/.test(value)) &&
       new Set(values).size === values.length;
     if (!isValidClientIdList(trustedAudiences) || !trustedAudiences.includes(config.audience)) {
       throw new TypeError("Trusted OIDC audiences must be a unique list containing the primary audience.");
