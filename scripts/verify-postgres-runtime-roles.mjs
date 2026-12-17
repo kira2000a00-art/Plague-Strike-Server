@@ -122,7 +122,7 @@ const roles = [
     allow: {
       server_registration_outbox: [],
       server_instances: [],
-      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
+      provider_worker_instances: [],
     },
   },
   {
