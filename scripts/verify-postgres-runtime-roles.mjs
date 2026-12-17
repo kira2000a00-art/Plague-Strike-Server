@@ -362,28 +362,6 @@ async function main() {
           "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'SELECT') AS allowed",
           [column],
         );
-        const expectedSelect = role.login === "psz_ci_api" || role.login === "psz_ci_maintenance" ||
-          (role.login === "psz_ci_inventory" && column !== "created_at");
-        if (select.rows[0].allowed !== expectedSelect) {
-          fail(role.login + " has unexpected SELECT privilege on service_request_nonces." + column + ".");
-        }
-
-        const insert = await pool.query(
-          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'INSERT') AS allowed",
-          [column],
-        );
-        const expectedInsert = role.login === "psz_ci_api" ||
-          (role.login === "psz_ci_inventory" && column !== "created_at");
-        if (insert.rows[0].allowed !== expectedInsert) {
-          fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
-        }
-      }
-
-      for (const column of ["principal_id", "nonce", "expires_at", "created_at"]) {
-        const select = await pool.query(
-          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'SELECT') AS allowed",
-          [column],
-        );
         const expectedSelect = role.login === "psz_ci_inventory"
           ? column !== "created_at"
           : (role.allow.service_request_nonces ?? []).includes("SELECT");
