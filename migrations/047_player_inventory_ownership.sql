@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS player_inventory_events (
   )
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS player_inventory_events_one_grant_per_item_uidx
+  ON player_inventory_events (item_instance_id)
+  WHERE event_type = 'granted';
+
 CREATE INDEX IF NOT EXISTS player_inventory_events_item_time_idx
   ON player_inventory_events (item_instance_id, occurred_at DESC);
 
