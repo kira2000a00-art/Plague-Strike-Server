@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
 import type { ReservationTokenProtector } from "./reservation-token-protector.js";
-import type { DedicatedServerRegion, ProvisionDedicatedServerCommand } from "./dedicated-server-registry.js";
+import type { DedicatedServerRegion } from "./dedicated-server-registry.js";
 
 export interface ServerRegistrationInput {
   providerServerId: string;
@@ -67,7 +67,7 @@ export class PostgresServerRegistrationStore {
   }
 
   async enqueue(input: ServerRegistrationInput): Promise<
-    { status: "queued" | "existing"; command: ProvisionDedicatedServerCommand } | { status: "conflict" }
+    { status: "queued" | "existing"; registrationRequestId: string } | { status: "conflict" }
   > {
     validateInput(input);
     const registrationRequestId = randomUUID();
@@ -97,15 +97,14 @@ export class PostgresServerRegistrationStore {
       );
       if (inserted.rowCount === 1) {
         await client.query("COMMIT");
-        return { status: "queued", command };
+        return { status: "queued", registrationRequestId };
       }
       const existing = await client.query<{
-        registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
+        registration_request_id: string; region: DedicatedServerRegion;
         build_id: string; game_port: number; max_players: number;
-        heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
       }>(
-        "SELECT registration_request_id, provider_server_id, region, build_id, game_port, max_players, " +
-        "heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox " +
+        "SELECT registration_request_id, region, build_id, game_port, max_players " +
+        "FROM server_registration_outbox " +
         "WHERE provider_server_id = $1 FOR UPDATE",
         [input.providerServerId],
       );
@@ -115,22 +114,8 @@ export class PostgresServerRegistrationStore {
         await client.query("COMMIT");
         return { status: "conflict" };
       }
-      const recovered: ProvisionDedicatedServerCommand = {
-        registrationRequestId: row.registration_request_id,
-        providerServerId: row.provider_server_id,
-        region: row.region,
-        buildId: row.build_id,
-        gamePort: row.game_port,
-        maxPlayers: row.max_players,
-        heartbeatToken: await this.protector.open(
-          row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-        ),
-        admissionCredential: await this.protector.open(
-          row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-        ),
-      };
       await client.query("COMMIT");
-      return { status: "existing", command: recovered };
+      return { status: "existing", registrationRequestId: row.registration_request_id };
     } catch (error) {
       await client.query("ROLLBACK").catch(rollbackError => {
         releaseError = rollbackError instanceof Error
