@@ -117,6 +117,18 @@ REVOKE ALL (
   psz_runtime_process_bootstrap_worker,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
+REVOKE ALL (
+  principal_id, nonce, expires_at, created_at
+) ON TABLE public.service_request_nonces FROM
+  PUBLIC,
+  psz_runtime_api,
+  psz_runtime_matchmaking_worker,
+  psz_runtime_provider_operation_worker,
+  psz_runtime_provisioning_worker,
+  psz_runtime_server_registration_worker,
+  psz_runtime_process_bootstrap_worker,
+  psz_runtime_maintenance,
+  psz_runtime_inventory_worker;
 
 -- Reset column-level grants as well as table-level grants for the worker's
 -- catalog and operation-ledger read surfaces.
