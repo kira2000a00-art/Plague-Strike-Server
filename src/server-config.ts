@@ -101,7 +101,7 @@ function optionalClientIdList(env: NodeJS.ProcessEnv, name: string): string[] | 
   if (raw === undefined) return undefined;
   const values = raw.split(",").map(value => value.trim());
   if (values.length === 0 || values.length > 10 ||
-      values.some(value => value.length === 0 || value.length > 512 || /\\s/.test(value)) ||
+      values.some(value => value.length === 0 || value.length > 512 || /\s/.test(value)) ||
       new Set(values).size !== values.length) {
     throw new Error(`${name} must be a comma-separated list of 1 to 10 unique client IDs without whitespace.`);
   }
