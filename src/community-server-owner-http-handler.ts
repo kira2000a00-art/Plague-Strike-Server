@@ -63,7 +63,7 @@ function validParameters(operation: CommunityAgentOperation, parameters: unknown
 }
 
 export interface CommunityServerOwnerHttpHandlerDependencies {
-  store: Pick<PostgresCommunityAgentStore, "createOwnerCommand" | "consumeRateLimit" | "listOwnedServers" | "getOwnedServer">;
+  store: Pick<PostgresCommunityAgentStore, "createOwnerCommand" | "consumeRateLimit" | "listOwnedServers" | "getOwnedServer" | "revokeOwnedAgentCredential" | "rotateOwnedAgentCredential">;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   verifyCsrf(request: Request, session: AuthenticatedSessionRequest): Promise<boolean>;
   allowedOrigins: readonly string[];
@@ -89,13 +89,17 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
     const listRoute = url.pathname === "/v1/community-servers";
     const detailMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})$/i);
     const commandMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
-    if (!listRoute && !detailMatch && !commandMatch) return json({ error: "NOT_FOUND" }, 404);
+    const revokeMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/revoke$/i);
+    const rotateMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/rotate$/i);
+    if (!listRoute && !detailMatch && !commandMatch && !revokeMatch && !rotateMatch) return json({ error: "NOT_FOUND" }, 404);
     const readOnly = listRoute || detailMatch !== null;
     if ((readOnly && request.method !== "GET") || (!readOnly && request.method !== "POST")) {
       return json({ error: "METHOD_NOT_ALLOWED" }, 405);
     }
     if (detailMatch && !UUID.test(detailMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
     if (commandMatch && !UUID.test(commandMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+    if (revokeMatch && !UUID.test(revokeMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+    if (rotateMatch && !UUID.test(rotateMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
@@ -130,6 +134,63 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
         return server ? json({ server }, 200) : json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
       } catch {
         return json({ error: "COMMUNITY_SERVER_QUERY_UNAVAILABLE" }, 503);
+      }
+    }
+
+    if (revokeMatch || rotateMatch) {
+      const body = await readJson(request);
+      if (!body || body.confirm !== true ||
+          Object.keys(body).some(key => key !== "confirm" && key !== "agentCredential") ||
+          (revokeMatch && Object.keys(body).length !== 1) ||
+          (rotateMatch && (Object.keys(body).length !== 2 || typeof body.agentCredential !== "string" ||
+            !/^psza_[A-Za-z0-9_-]{43}$/.test(body.agentCredential)))) {
+        return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      }
+      const clientKey = (() => {
+        try { return dependencies.getTrustedClientKey(request); } catch { return ""; }
+      })();
+      if (typeof clientKey !== "string" || clientKey.length < 1 || clientKey.length > 512) {
+        return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503);
+      }
+      const action = revokeMatch ? "owner_credential_revoke" : "owner_credential_rotate";
+      const accountLimit = revokeMatch ? 5 : 3;
+      const clientLimit = revokeMatch ? 10 : 6;
+      const idempotencyKey = request.headers.get("idempotency-key");
+      if (rotateMatch && (!idempotencyKey || !IDEMPOTENCY_KEY.test(idempotencyKey))) {
+        return json({ error: "IDEMPOTENCY_KEY_REQUIRED" }, 400);
+      }
+      try {
+        const accountAllowed = await dependencies.store.consumeRateLimit({
+          scopeType: "account", scopeValue: session.accountId, action, maxRequests: accountLimit,
+        });
+        const clientAllowed = accountAllowed && await dependencies.store.consumeRateLimit({
+          scopeType: "client", scopeValue: clientKey, action, maxRequests: clientLimit,
+        });
+        if (!accountAllowed || !clientAllowed) return json({ error: "RATE_LIMITED" }, 429);
+        if (revokeMatch) {
+          const result = await dependencies.store.revokeOwnedAgentCredential({
+            accountId: session.accountId, communityServerId: revokeMatch[1]!,
+          });
+          return json({ status: result.status, cancelledCommands: result.cancelledCommands,
+            activeCommandOutcome: "unknown_for_delivered_or_running" }, 200);
+        }
+        const result = await dependencies.store.rotateOwnedAgentCredential({
+          accountId: session.accountId, communityServerId: rotateMatch![1]!,
+          idempotencyKey: idempotencyKey!, agentCredential: body.agentCredential as string,
+        });
+        if (result.status === "conflict") return json({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
+        if (result.status === "superseded") return json({
+          status: "superseded", credentialId: result.credentialId,
+          error: "ROTATION_CREDENTIAL_SUPERSEDED", cancelledCommands: result.cancelledCommands,
+        }, 409);
+        return json({ status: result.status, credentialId: result.credentialId,
+          cancelledCommands: result.cancelledCommands }, result.status === "rotated" ? 201 : 200);
+      } catch (error) {
+        if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") {
+          return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+        }
+        if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        return json({ error: "COMMUNITY_SERVER_CREDENTIAL_OPERATION_UNAVAILABLE" }, 503);
       }
     }
 
