@@ -373,3 +373,36 @@ test("runtime enables Apple and Google first-login routes only with configured a
     method: "POST",
   }))).status, 404);
 });
+
+test("Community Agent routes are mounted and reject unauthenticated or malformed enrollment", async () => {
+  const runtime = await createPostgresApiRuntime(config());
+  const pairing = await runtime.application(new Request("https://api.example/v1/community-agent/pairing-challenges", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://game.example" },
+    body: JSON.stringify({ serverLabel: "Community VPS" }),
+  }));
+  assert.equal(pairing.status, 401);
+  assert.deepEqual(await pairing.json(), { error: "AUTHENTICATION_REQUIRED" });
+
+  const enrollment = await runtime.application(new Request("https://api.example/v1/community-agent/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pairingCode: "not-a-valid-pairing-code" }),
+  }));
+  assert.equal(enrollment.status, 400);
+  assert.deepEqual(await enrollment.json(), { error: "INVALID_REQUEST_BODY" });
+
+  const heartbeat = await runtime.application(new Request("https://api.example/v1/community-agent/heartbeat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      protocolVersion: 1,
+      agentVersion: "1.0.0",
+      processGeneration: "10000000-0000-4000-8000-000000000001",
+      sequence: 1,
+      processState: "running",
+    }),
+  }));
+  assert.equal(heartbeat.status, 401);
+  assert.deepEqual(await heartbeat.json(), { error: "AGENT_AUTH_REQUIRED" });
+});
