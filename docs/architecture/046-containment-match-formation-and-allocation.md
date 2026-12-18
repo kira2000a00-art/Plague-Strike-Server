@@ -7,7 +7,7 @@
 - The only enabled official competitive playlist is `containment`.
 - A formed match requires ten distinct authenticated accounts.
 - Tickets must share region, build ID and playlist.
-- The current baseline assigns the ten-player roster into two persistent squads of five. Squad IDs are `team_0` and `team_1`; the Dedicated Server owns the live Humans/Zombies side assignment and the round-12 side swap.
+- The current baseline assigns the ten-player roster into two persistent teams of five. The Backend stores the team number as `0` or `1` and a slot from `0` to `4`; the Dedicated Server owns the live Humans/Zombies side assignment and the round-12 side swap.
 - The current matcher still uses a cryptographically secure random 5+5 split. This is a temporary formation baseline, **not** the final MMR-balanced Competitive policy.
 
 ## Durable formation transaction
