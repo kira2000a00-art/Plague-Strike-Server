@@ -105,3 +105,7 @@ Inspected:
 - GitHub Actions run/job metadata for run 2542.
 
 No source implementation was changed, no tests were run locally, no database migration was applied, and no production behavior is claimed.
+
+## 8. Follow-up CI result for this audit commit
+
+The commit adding this document (`886229563d0078ed28175e991e6b6e2707f98d3b`) triggered Server Directory CI run #2544 (run ID `50402494158`). The `verify` job (ID `155508253418`) completed with `failure`. Its job-log download again returned `404 BlobNotFound`, and the jobs response did not include step details. The failing step and root cause remain unknown. This is a recorded CI failure, not evidence that this documentation-only change caused it.
