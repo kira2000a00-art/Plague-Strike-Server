@@ -213,6 +213,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const command = await dependencies.store.pollCommand(identity, value.processGeneration);
+        if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
         return json({ command }, 200);
       }
 
