@@ -122,6 +122,11 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
     });
     assert.equal(rotation2.status, "rotated");
     assert.equal(rotation2.cancelledCommands, 1);
+    const supersededRetry = await store.rotateOwnedAgentCredential({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "rotation-001", agentCredential: token1,
+    });
+    assert.equal(supersededRetry.status, "superseded");
     const oldCredentialAck = await store.acknowledgeCommand({
       identity: { communityServerId: serverA, credentialId: rotation1.credentialId! },
       processGeneration: randomUUID(), commandId: commandBeforeRotation.commandId,
