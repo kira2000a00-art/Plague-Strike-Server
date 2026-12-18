@@ -480,6 +480,77 @@ export class PostgresCommunityAgentStore {
     }
   }
 
+  async listOwnedServers(accountId: string, limit = 50): Promise<Array<{
+    communityServerId: string; displayName: string; createdAt: string; lastSeenAt: string | null;
+    agentVersion: string | null; protocolVersion: number; processState: CommunityAgentProcessState;
+    build: string | null; map: string | null; mode: string | null; playerCount: number | null;
+    cpuPercent: number | null; memoryBytes: string | null; diskFreeBytes: string | null;
+  }>> {
+    if (!ACCOUNT.test(accountId) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new TypeError("Invalid owned community server list request.");
+    }
+    const result = await this.pool.query<{
+      community_server_id: string; display_name: string; created_at: Date; last_seen_at: Date | null;
+      agent_version: string | null; protocol_version: number; server_process_state: CommunityAgentProcessState;
+      server_build: string | null; current_map: string | null; current_mode: string | null;
+      player_count: number | null; cpu_percent: string | null; memory_bytes: string | null; disk_free_bytes: string | null;
+    }>(
+      "SELECT community_server_id, display_name, created_at, last_seen_at, agent_version, protocol_version, " +
+      "server_process_state, server_build, current_map, current_mode, player_count, cpu_percent::text, " +
+      "memory_bytes::text, disk_free_bytes::text FROM community_servers " +
+      "WHERE owner_account_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC, community_server_id DESC LIMIT $2",
+      [accountId, limit],
+    );
+    return result.rows.map(row => ({
+      communityServerId: row.community_server_id, displayName: row.display_name,
+      createdAt: row.created_at.toISOString(), lastSeenAt: row.last_seen_at?.toISOString() ?? null,
+      agentVersion: row.agent_version, protocolVersion: row.protocol_version,
+      processState: row.server_process_state, build: row.server_build, map: row.current_map,
+      mode: row.current_mode, playerCount: row.player_count, cpuPercent: row.cpu_percent === null ? null : Number(row.cpu_percent),
+      memoryBytes: row.memory_bytes, diskFreeBytes: row.disk_free_bytes,
+    }));
+  }
+
+  async getOwnedServer(accountId: string, communityServerId: string): Promise<{
+    communityServerId: string; displayName: string; createdAt: string; lastSeenAt: string | null;
+    agentVersion: string | null; protocolVersion: number; processState: CommunityAgentProcessState;
+    build: string | null; map: string | null; mode: string | null; playerCount: number | null;
+    cpuPercent: number | null; memoryBytes: string | null; diskFreeBytes: string | null;
+    credentialStatus: "active" | "revoked" | "missing";
+  } | null> {
+    if (!ACCOUNT.test(accountId) || !UUID.test(communityServerId)) {
+      throw new TypeError("Invalid owned community server detail request.");
+    }
+    const result = await this.pool.query<{
+      community_server_id: string; display_name: string; created_at: Date; last_seen_at: Date | null;
+      agent_version: string | null; protocol_version: number; server_process_state: CommunityAgentProcessState;
+      server_build: string | null; current_map: string | null; current_mode: string | null;
+      player_count: number | null; cpu_percent: string | null; memory_bytes: string | null; disk_free_bytes: string | null;
+      credential_status: "active" | "revoked" | "missing";
+    }>(
+      "SELECT server.community_server_id, server.display_name, server.created_at, server.last_seen_at, " +
+      "server.agent_version, server.protocol_version, server.server_process_state, server.server_build, " +
+      "server.current_map, server.current_mode, server.player_count, server.cpu_percent::text, " +
+      "server.memory_bytes::text, server.disk_free_bytes::text, " +
+      "CASE WHEN server.revoked_at IS NOT NULL THEN 'revoked' " +
+      "WHEN EXISTS (SELECT 1 FROM community_agent_credentials credential WHERE credential.community_server_id = server.community_server_id AND credential.revoked_at IS NULL) THEN 'active' " +
+      "ELSE 'missing' END AS credential_status " +
+      "FROM community_servers server WHERE server.community_server_id = $1::uuid " +
+      "AND server.owner_account_id = $2",
+      [communityServerId, accountId],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      communityServerId: row.community_server_id, displayName: row.display_name,
+      createdAt: row.created_at.toISOString(), lastSeenAt: row.last_seen_at?.toISOString() ?? null,
+      agentVersion: row.agent_version, protocolVersion: row.protocol_version,
+      processState: row.server_process_state, build: row.server_build, map: row.current_map,
+      mode: row.current_mode, playerCount: row.player_count, cpuPercent: row.cpu_percent === null ? null : Number(row.cpu_percent),
+      memoryBytes: row.memory_bytes, diskFreeBytes: row.disk_free_bytes, credentialStatus: row.credential_status,
+    };
+  }
+
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
