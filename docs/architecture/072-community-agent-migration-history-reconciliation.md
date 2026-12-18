@@ -5,19 +5,19 @@ Reviewed date: 2026-12-18.
 
 ## 1. Exact migration inventory in reviewed refs
 
-The migration directory was read from GitHub for `main`, `fix/community-agent-owner-api`, and `feature/community-agent-control-plane`.
+The migration directory was read from GitHub for `main`, `fix/community-agent-owner-api`, `feature/community-agent-control-plane`, `fix/community-agent-auth-rate-limit-order`, and `fix/community-agent-runtime-column-privileges`.
 
 | Version | `main` | `fix/community-agent-owner-api` | `feature/community-agent-control-plane` |
 |---|---|---|---|
 | 054 | present | present | present |
 | 055 | present | present | present |
 | 056 | present | present | present |
-| 057 | absent | absent | present |
-| 058 | absent | absent | present |
-| 059–066 | absent | absent | absent in these reviewed refs |
-| 067 | absent | present | absent |
-| 068 | absent | present | absent |
-| 069 | absent | present | absent |
+| 057 | absent | absent | present | absent | absent |
+| 058 | absent | absent | present | absent | absent |
+| 059–066 | absent | absent | absent in these reviewed refs | absent | absent |
+| 067 | absent | present | absent | present | present |
+| 068 | absent | present | absent | present | present |
+| 069 | absent | present | absent | present | present |
 
 This table describes only the three inspected refs, not every historical database or uninspected branch. It does not prove that versions 059–066 were never applied elsewhere.
 
@@ -36,7 +36,7 @@ This table describes only the three inspected refs, not every historical databas
 - partial index for delivered-command lease expiry;
 - recovery of pre-lease delivered commands by making their lease immediately eligible.
 
-This migration is not present in `main` or `fix/community-agent-owner-api`. It is not safe to infer that the delivery-lease feature is already in the current owner API branch. Before deciding whether to port it, inspect the old branch's matching Store code and tests, then port only the feature as a reviewed unit. Do not merge the old branch wholesale.
+This migration is not present in `main` or `fix/community-agent-owner-api`. The older feature branch does contain matching Store logic: `pollCommand` considers an expired delivered lease eligible for redelivery, increments `delivery_attempts`, issues a 30-second lease, and clears lease state on command transitions. Its Store test `src/postgres-community-agent-store.test.ts` exercises no duplicate delivery before expiry, no delivery to a new process generation before expiry, and redelivery after expiry. This is useful code, but it is only on the old feature branch and is not part of the current owner API branch. Before porting, audit all related ACK/result/expiry transitions and test fixtures as one feature. Port only the delivery-lease unit; do not merge the old branch wholesale.
 
 ## 4. Migration runner makes unknown historical versions a hard blocker
 
@@ -59,6 +59,13 @@ The runner also rejects duplicate version numbers and checksum/name drift. It so
 7. Only then assign new monotonic versions for future schema changes, including the installation-parent/child-server topology.
 8. Test the resulting migration set against clean PostgreSQL 19 and representative historical ledgers in isolated disposable databases. Never use a shared/production database for this validation.
 
-## 6. Release decision
+## 8. Release decision
 
 **Migration work is blocked.** Do not author or apply the installation topology SQL yet. First reconcile the migration ledger and decide whether command delivery leases from 058 are retained. This is independent of, and must precede, the new parent installation / child server schema.
+
+
+## 7. Additional branch review
+
+The other currently discoverable Community Agent branches, `fix/community-agent-auth-rate-limit-order` and `fix/community-agent-runtime-column-privileges`, have the same 054–056 and 067–069 migration inventory as `fix/community-agent-owner-api`; neither contains 057, 058 or 059–066. This narrows the known branch-level history gap but does not replace inspection of actual database ledgers.
+
+The old feature branch's Go protocol client remains on the incompatible enrollment contract documented in ADR 070. Delivery-lease support and protocol compatibility are separate workstreams: preserve the lease implementation only if its complete Store transition behavior is ported and tested; independently update the Go transport to the current Backend contract and later to the approved installation-scoped protocol.
