@@ -244,15 +244,35 @@ export class PostgresCommunityAgentStore {
     if (typeof token !== "string" || !TOKEN.test(token)) return null;
     const digest = sha256(token);
     const result = await this.pool.query<{ community_server_id: string; credential_id: string }>(
-      "UPDATE community_agent_credentials AS credential SET last_used_at = clock_timestamp() " +
-      "FROM community_servers AS server WHERE credential.token_digest = decode($1, 'hex') " +
-      "AND credential.community_server_id = server.community_server_id " +
-      "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL " +
-      "RETURNING credential.community_server_id, credential.credential_id",
+      "SELECT credential.community_server_id, credential.credential_id " +
+      "FROM community_agent_credentials AS credential " +
+      "JOIN community_servers AS server ON server.community_server_id = credential.community_server_id " +
+      "WHERE credential.token_digest = decode($1, 'hex') " +
+      "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL",
       [digest],
     );
     const row = result.rows[0];
     return row ? { communityServerId: row.community_server_id, credentialId: row.credential_id } : null;
+  }
+
+  /** Update last-used metadata only after request rate limiting and body validation. */
+  async touchAgentCredential(identity: {
+    communityServerId: string;
+    credentialId: string;
+  }): Promise<boolean> {
+    if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId)) {
+      throw new TypeError("Invalid Agent credential identity.");
+    }
+    const result = await this.pool.query(
+      "UPDATE community_agent_credentials AS credential SET last_used_at = clock_timestamp() " +
+      "FROM community_servers AS server WHERE credential.credential_id = $1::uuid " +
+      "AND credential.community_server_id = $2::uuid " +
+      "AND credential.community_server_id = server.community_server_id " +
+      "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL " +
+      "RETURNING credential.credential_id",
+      [identity.credentialId, identity.communityServerId],
+    );
+    return result.rowCount === 1;
   }
 
   async heartbeat(
