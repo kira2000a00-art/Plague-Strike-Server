@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,56 @@ const (
 )
 
 var (
+	pairingCodePattern = regexp.MustCompile(`^pszp_[A-Za-z0-9_-]{43}package protocol
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	maxResponseBytes = 64 << 10
+	defaultTimeout   = 35 * time.Second
+)
+
+)
+	agentCredentialPattern = regexp.MustCompile(`^psza_[A-Za-z0-9_-]{43}package protocol
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	maxResponseBytes = 64 << 10
+	defaultTimeout   = 35 * time.Second
+)
+
+)
 	ErrInvalidBaseURL = errors.New("backend URL must be an HTTPS origin")
 	ErrResponseTooBig = errors.New("backend response exceeds configured limit")
 )
@@ -58,7 +109,7 @@ func NewClient(baseURL, credential string, options ClientOptions) (*Client, erro
 		(parsed.Path != "" && parsed.Path != "/") {
 		return nil, ErrInvalidBaseURL
 	}
-	if strings.ContainsAny(credential, "\r\n ") {
+	if credential != "" && !agentCredentialPattern.MatchString(credential) {
 		return nil, errors.New("Agent credential is invalid")
 	}
 	timeout := options.Timeout
@@ -89,7 +140,7 @@ func NewClient(baseURL, credential string, options ClientOptions) (*Client, erro
 }
 
 func (c *Client) Enroll(ctx context.Context, pairingCode string) (*EnrollmentResponse, error) {
-	if pairingCode == "" || len(pairingCode) > 128 {
+	if !pairingCodePattern.MatchString(pairingCode) {
 		return nil, errors.New("pairing code is invalid")
 	}
 	body := EnrollmentRequest{ProtocolVersion: "1", PairingCode: pairingCode}
