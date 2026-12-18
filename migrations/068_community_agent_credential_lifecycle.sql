@@ -24,3 +24,22 @@ ALTER TABLE community_agent_rate_limit_buckets
 
 CREATE INDEX IF NOT EXISTS community_agent_credential_rotation_created_idx
   ON community_agent_credential_rotation_requests (created_at);
+
+-- Credential lifecycle and command cancellation audit records must remain append-only.
+CREATE OR REPLACE FUNCTION community_server_audit_events_reject_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'community_server_audit_events is append-only'
+    USING ERRCODE = '55000';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS community_server_audit_events_append_only
+  ON community_server_audit_events;
+
+CREATE TRIGGER community_server_audit_events_append_only
+  BEFORE UPDATE OR DELETE OR TRUNCATE ON community_server_audit_events
+  FOR EACH STATEMENT
+  EXECUTE FUNCTION community_server_audit_events_reject_mutation();
