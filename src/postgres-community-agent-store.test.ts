@@ -6,12 +6,14 @@ import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js
 const serverId = "10000000-0000-4000-8000-000000000001";
 const credentialId = "20000000-0000-4000-8000-000000000002";
 const generation = "30000000-0000-4000-8000-000000000003";
+const nextGeneration = "50000000-0000-4000-8000-000000000005";
 const commandId = "40000000-0000-4000-8000-000000000004";
 
 test("an unacknowledged command is redelivered after its delivery lease expires", async () => {
   let status: "queued" | "delivered" = "queued";
   let leaseExpiresAt = 0;
   let deliveryAttempts = 0;
+  let currentGeneration = generation;
   const command = {
     command_id: commandId,
     community_server_id: serverId,
@@ -30,7 +32,7 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
       }
       if (normalized.includes("SELECT server.process_generation")) {
         return {
-          rows: [{ process_generation: generation, server_revoked_at: null, credential_revoked_at: null }],
+          rows: [{ process_generation: currentGeneration, server_revoked_at: null, credential_revoked_at: null }],
           rowCount: 1,
         };
       }
@@ -47,7 +49,7 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
         assert.ok(normalized.includes("delivery_attempts = delivery_attempts + 1"));
         const eligible = status === "queued" || (status === "delivered" && leaseExpiresAt <= Date.now());
         assert.equal(values[0], commandId);
-        assert.equal(values[1], generation);
+        assert.equal(values[1], currentGeneration);
         assert.equal(values[2], 30);
         if (!eligible) return { rows: [], rowCount: 0 };
         status = "delivered";
@@ -75,7 +77,8 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
   assert.equal(deliveryAttempts, 1);
 
   leaseExpiresAt = 0;
-  const redelivered = await store.pollCommand(identity, generation);
+  currentGeneration = nextGeneration;
+  const redelivered = await store.pollCommand(identity, nextGeneration);
   assert.equal(redelivered && typeof redelivered === "object" ? redelivered.commandId : null, commandId);
   assert.equal(deliveryAttempts, 2);
 });
