@@ -324,13 +324,13 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
               (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
-        const deadline = Date.now() + POLL_MAX_WAIT_MS;
+        const deadline = performance.now() + POLL_MAX_WAIT_MS;
         while (true) {
           const command = await dependencies.store.pollCommand(identity, value.processGeneration);
           if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
           if (command === "credential_revoked") return json({ error: "AGENT_CREDENTIAL_INVALID" }, 401);
           if (command) return json({ commands: [command] }, 200);
-          const remaining = deadline - Date.now();
+          const remaining = deadline - performance.now();
           if (remaining <= 0) return json({ commands: [] }, 200);
           if (!(await waitForPollTick(request.signal, Math.min(POLL_CHECK_INTERVAL_MS, remaining)))) {
             return new Response(null, { status: 499 });
