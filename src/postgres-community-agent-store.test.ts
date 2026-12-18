@@ -76,8 +76,12 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
   assert.equal(beforeLeaseExpiry, null);
   assert.equal(deliveryAttempts, 1);
 
-  leaseExpiresAt = 0;
   currentGeneration = nextGeneration;
+  const afterRestartBeforeLeaseExpiry = await store.pollCommand(identity, nextGeneration);
+  assert.equal(afterRestartBeforeLeaseExpiry, null);
+  assert.equal(deliveryAttempts, 1);
+
+  leaseExpiresAt = 0;
   const redelivered = await store.pollCommand(identity, nextGeneration);
   assert.equal(redelivered && typeof redelivered === "object" ? redelivered.commandId : null, commandId);
   assert.equal(deliveryAttempts, 2);
