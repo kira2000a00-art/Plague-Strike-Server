@@ -100,8 +100,25 @@ export function createNodeApiServer(options: NodeApiServerOptions): Server {
       }
 
       const body = chunks.length > 0 ? new Blob([Buffer.concat(chunks)]) : undefined;
-      const request = new Request(url, { method, headers, ...(body ? { body } : {}) });
-      const response = await options.handler(request);
+      const abortController = new AbortController();
+      const abortOnIncoming = () => abortController.abort();
+      const abortOnResponseClose = () => {
+        if (!outgoing.writableEnded) abortController.abort();
+      };
+      incoming.once("aborted", abortOnIncoming);
+      outgoing.once("close", abortOnResponseClose);
+      if (incoming.aborted || outgoing.destroyed) abortController.abort();
+      const request = new Request(url, {
+        method, headers, signal: abortController.signal,
+        ...(body ? { body } : {}),
+      });
+      let response: Response;
+      try {
+        response = await options.handler(request);
+      } finally {
+        incoming.off("aborted", abortOnIncoming);
+        outgoing.off("close", abortOnResponseClose);
+      }
       outgoing.statusCode = response.status;
       response.headers.forEach((value, name) => {
         if (name.toLowerCase() !== "set-cookie") outgoing.setHeader(name, value);
