@@ -11,6 +11,7 @@ function makeHandler(options: {
   accountAllowed?: boolean;
   clientAllowed?: boolean;
   commandResult?: { commandId: string; status: "queued" | "existing" | "conflict" };
+  commandError?: string;
 } = {}) {
   const calls: Array<{ method: string; input?: unknown }> = [];
   const store = {
@@ -21,6 +22,7 @@ function makeHandler(options: {
     },
     createOwnerCommand: async (input: unknown) => {
       calls.push({ method: "command", input });
+      if (options.commandError) throw new Error(options.commandError);
       if (options.commandResult) return options.commandResult;
       return { commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", status: "queued" as const };
     },
@@ -96,9 +98,8 @@ test("enforces account and trusted-client rate limits before inserting commands"
 });
 
 test("maps ownership failure and idempotency conflicts to stable HTTP errors", async () => {
-  const ownership = makeHandler();
-  const store = (ownership as unknown as { handler: unknown }).handler;
-  void store;
+  const ownership = makeHandler({ commandError: "COMMUNITY_SERVER_NOT_FOUND" });
+  assert.equal((await ownership.handler(request({ operation: "server.start" }))).status, 404);
   const conflict = makeHandler({ commandResult: { commandId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: "conflict" } });
   assert.equal((await conflict.handler(request({ operation: "server.start" }))).status, 409);
 });
