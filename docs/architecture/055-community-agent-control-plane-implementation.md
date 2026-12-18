@@ -7,7 +7,10 @@ Status: partial Backend implementation committed; not release-ready. This docume
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
-- `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
+- `src/community-agent-http-handler.ts`: HTTPS-only routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
+- `src/community-server-owner-http-handler.ts`: authenticated owner list/detail, command queue, credential revoke and credential rotation routes.
+- `migrations/067_community_agent_owner_command_rate_limit.sql` and `migrations/068_community_agent_credential_lifecycle.sql`: provisional owner rate-limit actions, rotation idempotency records and append-only audit trigger. These migration numbers are temporary pending cross-branch migration reconciliation.
+- `ops/postgres/community-agent-runtime-grants.sql` and `ops/postgres/verify-community-agent-runtime-grants.sql`: least-privilege API-role grant fragment and database-admin-run privilege verifier. They are not yet integrated into the canonical runtime-role setup or CI.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
 - `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage added. These tests have not been executed in this change.
@@ -18,6 +21,10 @@ All routes require HTTPS and JSON POST bodies.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
 - `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
+- `GET /v1/community-servers` and `GET /v1/community-servers/{id}`: authenticated owner listing and details.
+- `POST /v1/community-servers/{id}/commands`: authenticated owner command queueing with idempotency.
+- `POST /v1/community-servers/{id}/agent-credential/revoke`: explicit owner credential revocation.
+- `POST /v1/community-servers/{id}/agent-credential/rotate`: owner credential rotation with idempotency and explicit confirmation.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
 - `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
@@ -48,10 +55,11 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
 2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
-3. Agent credential revocation and rotation routes are not implemented.
-4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
-5. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
-6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
-7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
+3. Enrollment is not recoverable after a lost successful HTTP response: the pairing challenge is consumed and the server-generated bearer credential is returned only once. There is no enrollment idempotency/recovery record. This must be fixed before real Agent rollout.
+4. Owner credential revocation/rotation exists in the current owner API branch, but runtime PostgreSQL role grants and restricted-login verification remain incomplete.
+5. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
+6. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
+7. The current heartbeat interval is fixed in the handler rather than centrally configurable.
+8. Concurrency, replay, migration, restricted-role, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
-GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
+GitHub Actions runs for recent branch commits are failing before reporting any job steps; the GitHub job metadata contains no steps and logs are unavailable. The cause cannot be confirmed from available evidence. No build, type-check, integration-test or load-test success is claimed.
