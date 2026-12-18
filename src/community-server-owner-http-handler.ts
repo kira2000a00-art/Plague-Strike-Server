@@ -23,7 +23,7 @@ function json(body: unknown, status: number): Response {
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
   const declared = request.headers.get("content-length");
-  if (declared !== null && (!/^\\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return null;
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return null;
   if (!request.body) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -86,7 +86,7 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
   return async function handleCommunityServerOwnerRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
-    const match = url.pathname.match(/^\\/v1\\/community-servers\\/([0-9a-f-]{36})\\/commands$/i);
+    const match = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
     if (!match || !UUID.test(match[1]!)) return json({ error: "NOT_FOUND" }, 404);
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
     const origin = request.headers.get("origin");
