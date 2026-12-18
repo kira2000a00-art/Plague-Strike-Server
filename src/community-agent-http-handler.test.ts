@@ -141,3 +141,27 @@ test("rate-limited Agent requests return the protocol error envelope and Retry-A
   assert.equal(body.errorCode, "RATE_LIMITED");
   assert.match(body.requestId, /^[0-9a-f-]{36}$/i);
 });
+
+
+test("enrollment advertises the current heartbeat interval", async () => {
+  const pairingCode = "pszp_" + "B".repeat(43);
+  const app = handler({
+    consumeRateLimit: async () => true,
+    createAgentToken: () => ({ token, digest, credentialId }),
+    redeemPairingChallenge: async () => ({
+      communityServerId: serverId,
+      credentialId,
+      ownerAccountId: ownerSession.accountId,
+    }),
+  });
+  const response = await app(request("/v1/community-agent/enroll", {
+    protocolVersion: "1",
+    pairingCode,
+  }));
+  assert.equal(response.status, 201);
+  const body = await response.json() as Record<string, unknown>;
+  assert.equal(body.protocolVersion, 1);
+  assert.equal(body.heartbeatIntervalSeconds, 15);
+  assert.equal(body.communityServerId, serverId);
+  assert.equal(body.agentCredential, token);
+});
