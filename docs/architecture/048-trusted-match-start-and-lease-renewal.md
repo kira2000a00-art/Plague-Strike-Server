@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This contract covers the server-authenticated Mutation Wars 5v5 lifecycle from match start through renewal and terminal completion. It records only the authoritative match outcome currently defined by the backend contract; it does not invent round scores, kills, deaths, or other gameplay statistics.
+This contract covers the server-authenticated Competitive Containment 5v5 lifecycle from match start through renewal and terminal completion. It records only the authoritative match outcome currently defined by the backend contract; it does not invent round scores, kills, deaths, or other gameplay statistics.
 
 ## Server authentication and request shape
 
