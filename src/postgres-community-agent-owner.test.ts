@@ -139,6 +139,66 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       concurrentEnrollment[1]?.credentialId,
     );
 
+    const lostAckPairing = store.createPairingCode();
+    await store.insertPairingChallenge({
+      challengeId: lostAckPairing.challengeId,
+      codeDigest: lostAckPairing.digest,
+      accountId: "enrollment-owner",
+      serverLabel: "Lost commit acknowledgement VPS",
+      expiresAt: lostAckPairing.expiresAt,
+    });
+    const lostAckKey = randomUUID();
+    const lostAckTokenDigest = createHash("sha256")
+      .update("psza_" + "j".repeat(43), "utf8").digest("hex");
+    let loseCommitAck = true;
+    const uncertainPool = {
+      connect: async () => {
+        const client = await pool.connect();
+        return {
+          query: async (query: string, values?: unknown[]) => {
+            const result = await client.query(query, values as never);
+            if (query === "COMMIT" && loseCommitAck) {
+              loseCommitAck = false;
+              throw new Error("simulated lost COMMIT acknowledgement");
+            }
+            return result;
+          },
+          release: () => client.release(),
+        };
+      },
+      query: pool.query.bind(pool),
+    } as unknown as Pool;
+    const uncertainStore = new PostgresCommunityAgentStore(uncertainPool, {
+      rateLimitPepper: "p".repeat(64),
+    });
+    await assert.rejects(
+      uncertainStore.redeemPairingChallenge({
+        codeDigest: lostAckPairing.digest,
+        enrollmentIdempotencyKey: lostAckKey,
+        communityServerId: randomUUID(),
+        credentialId: randomUUID(),
+        tokenDigest: lostAckTokenDigest,
+      }),
+      /simulated lost COMMIT acknowledgement/,
+    );
+    const committedEnrollment = await pool.query<{
+      community_server_id: string; credential_id: string;
+    }>(
+      "SELECT community_server_id, credential_id FROM community_agent_enrollment_requests WHERE idempotency_key = $1::uuid",
+      [lostAckKey],
+    );
+    assert.equal(committedEnrollment.rowCount, 1);
+    const recoveredAfterLostAck = await store.redeemPairingChallenge({
+      codeDigest: lostAckPairing.digest,
+      enrollmentIdempotencyKey: lostAckKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: lostAckTokenDigest,
+    });
+    assert.equal(recoveredAfterLostAck?.status, "existing");
+    assert.equal(recoveredAfterLostAck?.communityServerId, committedEnrollment.rows[0]?.community_server_id);
+    assert.equal(recoveredAfterLostAck?.credentialId, committedEnrollment.rows[0]?.credential_id);
+
     const oneTimePairing = store.createPairingCode();
     await store.insertPairingChallenge({
       challengeId: oneTimePairing.challengeId,
