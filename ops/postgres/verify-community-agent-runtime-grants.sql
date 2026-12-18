@@ -11,6 +11,30 @@ BEGIN
     RAISE EXCEPTION 'psz_runtime_api role does not exist';
   END IF;
 
+  -- The runtime role must not gain authority through superuser-like attributes
+  -- or by inheriting another role's privileges.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname = 'psz_runtime_api'
+      AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+  ) THEN
+    RAISE EXCEPTION 'psz_runtime_api has an elevated PostgreSQL role attribute';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_auth_members AS membership
+    JOIN pg_roles AS runtime_role ON runtime_role.oid = membership.member
+    WHERE runtime_role.rolname = 'psz_runtime_api'
+  ) THEN
+    RAISE EXCEPTION 'psz_runtime_api inherits another PostgreSQL role; remove its role memberships';
+  END IF;
+
+  IF has_schema_privilege('psz_runtime_api', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'psz_runtime_api unexpectedly has CREATE on schema public';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1 FROM pg_trigger
     WHERE tgrelid = 'public.community_server_audit_events'::regclass
@@ -87,6 +111,50 @@ BEGIN
     IF actual IS DISTINCT FROM item.expected THEN
       RAISE EXCEPTION 'unexpected effective privilege: psz_runtime_api %.% expected %, got %',
         item.table_name, item.privilege_name, item.expected, actual;
+    END IF;
+  END LOOP;
+
+  -- Column ACLs are independent from table ACLs. Check every column in
+  -- append-only tables so a column-level UPDATE/SELECT grant cannot bypass
+  -- the table-level assertions above.
+  FOR item IN
+    SELECT relation.relname AS table_name, attribute.attname AS column_name
+    FROM pg_class AS relation
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+    WHERE namespace.nspname = 'public'
+      AND relation.relname IN (
+        'community_server_audit_events',
+        'community_agent_credential_rotation_requests',
+        'community_agent_enrollment_requests'
+      )
+      AND relation.relkind IN ('r', 'p')
+      AND attribute.attnum > 0
+      AND NOT attribute.attisdropped
+  LOOP
+    IF has_column_privilege(
+      'psz_runtime_api',
+      format('public.%I', item.table_name),
+      item.column_name,
+      'UPDATE'
+    ) OR has_column_privilege(
+      'psz_runtime_api',
+      format('public.%I', item.table_name),
+      item.column_name,
+      'REFERENCES'
+    ) THEN
+      RAISE EXCEPTION 'psz_runtime_api has a forbidden column privilege on %.%',
+        item.table_name, item.column_name;
+    END IF;
+
+    IF item.table_name = 'community_server_audit_events'
+       AND has_column_privilege(
+         'psz_runtime_api',
+         format('public.%I', item.table_name),
+         item.column_name,
+         'SELECT'
+       ) THEN
+      RAISE EXCEPTION 'psz_runtime_api unexpectedly has column SELECT on audit events';
     END IF;
   END LOOP;
 
