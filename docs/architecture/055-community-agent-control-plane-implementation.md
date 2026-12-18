@@ -6,10 +6,10 @@ Status: partial Backend implementation committed; not release-ready. This docume
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
-- `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
+- `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, idempotent enrollment recovery, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/community-server-owner-http-handler.ts`: authenticated owner list/detail, command queue, credential revoke and credential rotation routes.
-- `migrations/067_community_agent_owner_command_rate_limit.sql` and `migrations/068_community_agent_credential_lifecycle.sql`: provisional owner rate-limit actions, rotation idempotency records and append-only audit trigger. These migration numbers are temporary pending cross-branch migration reconciliation.
+- `migrations/067_community_agent_owner_command_rate_limit.sql`, `068_community_agent_credential_lifecycle.sql` and `069_community_agent_enrollment_recovery.sql`: provisional owner rate-limit actions, credential rotation idempotency, append-only audit trigger, and enrollment recovery bindings. These migration numbers are temporary pending cross-branch migration reconciliation.
 - `ops/postgres/community-agent-runtime-grants.sql` and `ops/postgres/verify-community-agent-runtime-grants.sql`: least-privilege API-role grant fragment and database-admin-run privilege verifier. They are not yet integrated into the canonical runtime-role setup or CI.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
@@ -20,7 +20,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 All routes require HTTPS and JSON POST bodies.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
-- `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
+- `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. The Agent must durably store its credential before sending the request. The server persists only SHA-256 digests and returns the submitted credential with the stable server/credential IDs. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
 - `GET /v1/community-servers` and `GET /v1/community-servers/{id}`: authenticated owner listing and details.
 - `POST /v1/community-servers/{id}/commands`: authenticated owner command queueing with idempotency.
 - `POST /v1/community-servers/{id}/agent-credential/revoke`: explicit owner credential revocation.
@@ -32,8 +32,8 @@ All routes require HTTPS and JSON POST bodies.
 
 ## Security properties in the current code
 
-- Pairing codes and Agent credentials are generated with Node cryptographic randomness; PostgreSQL stores SHA-256 digests, not raw secrets.
-- Pairing redemption locks and consumes the challenge in one PostgreSQL transaction.
+- Pairing codes are generated with Node cryptographic randomness. The Agent generates its own bearer credential and must persist it securely before enrollment; PostgreSQL stores SHA-256 digests, never the plaintext credential.
+- Enrollment uses a transaction-scoped advisory lock per idempotency key, checks the existing recovery record before touching the challenge, and atomically inserts the server, credential, consumed challenge, recovery binding and audit event. The recovery binding stores the code/token digests and stable resource IDs only.
 - Agent credentials are scoped to one community server and checked against active credential/server rows.
 - Heartbeats are serialized per server; sequence numbers must increase within a generation. A previously retired generation cannot become current again.
 - Command polling uses a transaction and `FOR UPDATE SKIP LOCKED`; delivery records the process generation.
@@ -55,7 +55,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
 2. The authenticated owner command route is wired in this branch. End-to-end HTTP/PostgreSQL tests and restricted-role runtime verification still need to pass; `server.update` remains disabled.
-3. Enrollment is not recoverable after a lost successful HTTP response: the pairing challenge is consumed and the server-generated bearer credential is returned only once. There is no enrollment idempotency/recovery record. This must be fixed before real Agent rollout.
+3. Enrollment recovery is implemented in the API/store and migration 069, with digest-only idempotency bindings. The client-side Agent implementation must still prove it durably stores the generated credential before sending the request; concurrent retry, lost-commit-ack and PostgreSQL 19 integration tests must pass before rollout.
 4. Owner credential revocation/rotation exists in the current owner API branch, but runtime PostgreSQL role grants and restricted-login verification remain incomplete.
 5. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
 6. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
