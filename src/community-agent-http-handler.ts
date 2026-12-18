@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -132,6 +132,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
+      /^\/v1\/community-servers\/[0-9a-f-]{36}\/commands$/i.test(path) ? "owner_command" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
@@ -162,6 +163,33 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           accountId: owner.accountId, serverLabel: value.serverLabel.trim(), expiresAt: challenge.expiresAt,
         });
         return json({ challengeId: challenge.challengeId, pairingCode: challenge.code, expiresAt: challenge.expiresAt }, 201);
+      }
+
+      if (route === "owner_command") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const value = await readJson(request);
+        const serverId = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i)?.[1];
+        const idempotencyKey = request.headers.get("idempotency-key");
+        if (!value || !exactKeys(value, ["operation"]) || !serverId || !UUID.test(serverId) ||
+            typeof value.operation !== "string" ||
+            !["server.start", "server.stop", "server.restart", "server.status.refresh"].includes(value.operation) ||
+            !idempotencyKey || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const key = clientKey(request);
+        if (!(await rateLimit("owner_command", "account", owner.accountId, 60)) ||
+            !(await rateLimit("owner_command", "client", key, 120))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const result = await dependencies.store.createOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId: serverId,
+          idempotencyKey,
+          operation: value.operation as "server.start" | "server.stop" | "server.restart" | "server.status.refresh",
+        });
+        if (result.status === "conflict") return json({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
+        return json({ commandId: result.commandId, status: result.status }, result.status === "queued" ? 202 : 200);
       }
 
       if (route === "enroll") {
@@ -287,6 +315,9 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       return json({ status: status === "duplicate" ? "duplicate" : "accepted" }, 200);
     } catch (error) {
       if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") {
+        return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+      }
       return json({ error: "COMMUNITY_AGENT_UNAVAILABLE" }, 503);
     }
   };
