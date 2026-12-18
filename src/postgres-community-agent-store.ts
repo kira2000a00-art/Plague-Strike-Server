@@ -235,6 +235,16 @@ export class PostgresCommunityAgentStore {
       );
       const server = locked.rows[0];
       if (!server) { await client.query("ROLLBACK"); open = false; return { status: "not_found" }; }
+      // Recheck the credential in a fresh statement after acquiring the server lock.
+      // This closes the race where this request's initial JOIN snapshot predates revocation.
+      const activeCredential = await client.query(
+        "SELECT 1 FROM community_agent_credentials WHERE community_server_id = $1::uuid " +
+        "AND credential_id = $2::uuid AND revoked_at IS NULL",
+        [identity.communityServerId, identity.credentialId],
+      );
+      if (activeCredential.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return { status: "not_found" };
+      }
       const currentGeneration = server.process_generation?.toLowerCase() ?? null;
       const incomingGeneration = heartbeat.processGeneration.toLowerCase();
       const isNewGeneration = currentGeneration !== incomingGeneration;
@@ -311,6 +321,15 @@ export class PostgresCommunityAgentStore {
         [identity.communityServerId, identity.credentialId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
+      // Recheck after the server lock so credential revocation is linearized with polling.
+      const activeCredential = await client.query(
+        "SELECT 1 FROM community_agent_credentials WHERE community_server_id = $1::uuid " +
+        "AND credential_id = $2::uuid AND revoked_at IS NULL",
+        [identity.communityServerId, identity.credentialId],
+      );
+      if (activeCredential.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return null;
+      }
       if (server.rows[0]?.process_generation?.toLowerCase() !== processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
@@ -371,6 +390,23 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      // Global lock order is server -> credential -> command, matching owner revoke/rotate.
+      const serverLock = await client.query(
+        "SELECT process_generation FROM community_servers WHERE community_server_id = $1::uuid " +
+        "AND revoked_at IS NULL FOR UPDATE",
+        [input.identity.communityServerId],
+      );
+      if (serverLock.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
+      const activeCredential = await client.query(
+        "SELECT 1 FROM community_agent_credentials WHERE community_server_id = $1::uuid " +
+        "AND credential_id = $2::uuid AND revoked_at IS NULL",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeCredential.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
@@ -432,6 +468,23 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      // Acquire the server lock before any command row to avoid lock inversion with credential changes.
+      const serverLock = await client.query(
+        "SELECT process_generation FROM community_servers WHERE community_server_id = $1::uuid " +
+        "AND revoked_at IS NULL FOR UPDATE",
+        [input.identity.communityServerId],
+      );
+      if (serverLock.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
+      const activeCredential = await client.query(
+        "SELECT 1 FROM community_agent_credentials WHERE community_server_id = $1::uuid " +
+        "AND credential_id = $2::uuid AND revoked_at IS NULL",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeCredential.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
