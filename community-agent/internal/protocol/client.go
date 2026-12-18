@@ -135,11 +135,35 @@ func (c *Client) Poll(ctx context.Context, request PollRequest) (*PollResponse, 
 	for _, command := range response.Commands {
 		if command.ProtocolVersion != Version || command.CommandID == "" ||
 			command.CommunityServerID == "" || command.IdempotencyKey == "" ||
-			command.ExpiresAt.IsZero() || command.IssuedAt.IsZero() {
-			return nil, errors.New("backend returned an invalid command")
+			command.ExpiresAt.IsZero() || command.IssuedAt.IsZero() ||
+			!command.ExpiresAt.After(command.IssuedAt) || !validCommandParameters(command.Operation, command.Parameters) {
+			return nil, errors.New("backend returned an invalid or unsupported command")
 		}
 	}
 	return &response, nil
+}
+
+
+func validCommandParameters(operation string, parameters map[string]any) bool {
+	if parameters == nil {
+		parameters = map[string]any{}
+	}
+	switch operation {
+	case "server.start", "server.status.refresh":
+		return len(parameters) == 0
+	case "server.stop", "server.restart":
+		if len(parameters) != 1 {
+			return false
+		}
+		value, ok := parameters["gracefulTimeoutSeconds"]
+		if !ok {
+			return false
+		}
+		seconds, ok := value.(float64)
+		return ok && seconds >= 1 && seconds <= 120 && seconds == float64(int(seconds))
+	default:
+		return false
+	}
 }
 
 func (c *Client) Acknowledge(ctx context.Context, commandID string, request AckRequest) (*CommandResponse, error) {
