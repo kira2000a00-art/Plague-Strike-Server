@@ -24,3 +24,22 @@ CREATE TABLE IF NOT EXISTS community_agent_enrollment_requests (
 
 CREATE INDEX IF NOT EXISTS community_agent_enrollment_created_idx
   ON community_agent_enrollment_requests (created_at);
+
+-- Defense in depth: enrollment recovery bindings are immutable after commit.
+CREATE OR REPLACE FUNCTION community_agent_enrollment_requests_reject_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'community_agent_enrollment_requests is append-only'
+    USING ERRCODE = '55000';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS community_agent_enrollment_requests_append_only
+  ON community_agent_enrollment_requests;
+
+CREATE TRIGGER community_agent_enrollment_requests_append_only
+  BEFORE UPDATE OR DELETE OR TRUNCATE ON community_agent_enrollment_requests
+  FOR EACH STATEMENT
+  EXECUTE FUNCTION community_agent_enrollment_requests_reject_mutation();
