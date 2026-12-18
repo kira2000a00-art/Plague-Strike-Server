@@ -48,6 +48,19 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
   } catch { return null; }
 }
 
+function getClientRateLimitKey(
+  request: Request, accountId: string,
+  resolveTrustedClientKey: (request: Request) => string,
+): string {
+  try {
+    const key = resolveTrustedClientKey(request);
+    if (typeof key === "string" && key.length >= 1 && key.length <= 512) return "trusted-client:" + key;
+  } catch {
+    // A trusted client identifier is optional; account-level throttling remains mandatory.
+  }
+  return "account-fallback:" + accountId;
+}
+
 function validParameters(operation: CommunityAgentOperation, parameters: unknown): parameters is Record<string, unknown> {
   if (parameters === undefined) return operation === "server.start" || operation === "server.status.refresh";
   if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) return false;
@@ -146,12 +159,7 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
             !/^psza_[A-Za-z0-9_-]{43}$/.test(body.agentCredential)))) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
-      const clientKey = (() => {
-        try { return dependencies.getTrustedClientKey(request); } catch { return ""; }
-      })();
-      if (typeof clientKey !== "string" || clientKey.length < 1 || clientKey.length > 512) {
-        return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503);
-      }
+      const clientKey = getClientRateLimitKey(request, session.accountId, dependencies.getTrustedClientKey);
       const action = revokeMatch ? "owner_credential_revoke" : "owner_credential_rotate";
       const accountLimit = revokeMatch ? 5 : 3;
       const clientLimit = revokeMatch ? 10 : 6;
@@ -206,12 +214,7 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
       return json({ error: "INVALID_REQUEST_BODY" }, 400);
     }
 
-    let clientKey: string;
-    try { clientKey = dependencies.getTrustedClientKey(request); }
-    catch { return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503); }
-    if (typeof clientKey !== "string" || clientKey.length < 1 || clientKey.length > 512) {
-      return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503);
-    }
+    const clientKey = getClientRateLimitKey(request, session.accountId, dependencies.getTrustedClientKey);
 
     try {
       const accountAllowed = await dependencies.store.consumeRateLimit({
