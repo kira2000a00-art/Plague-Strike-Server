@@ -178,3 +178,9 @@ Add a bounded, repeatable command-expiry worker or maintenance operation that:
 Do not let a background expiry task claim that an already-running external process was forcibly stopped. Backend command expiry records control-plane state; actual process cancellation requires a separately authenticated Agent command/confirmation protocol.
 
 This worker is a design requirement, not implemented functionality. No migration or runtime code was changed by this supplemental audit.
+
+### Maintenance execution boundary
+
+The inspected `src/maintenance.ts` is a one-shot CLI requiring an explicit `--dry-run` or `--apply` invocation and database configuration. The inspected source does not establish an automatic scheduler or recurring execution for this command. Therefore even existing maintenance operations must not be described as continuously running based on this CLI alone.
+
+For a future command-expiry worker, avoid a query plan that locks command rows first and then server rows: that would invert the current server -> command lock order. A safer bounded pattern is to claim/lock a bounded set of server rows first (with `SKIP LOCKED`), then for each locked server select and lock its expired command rows, update them and append audit events in the same transaction. Validate the final plan against the actual revoke/rotate, poll, ACK and result lock graphs before implementation.
