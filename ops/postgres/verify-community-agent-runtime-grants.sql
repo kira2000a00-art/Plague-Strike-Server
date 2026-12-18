@@ -192,7 +192,7 @@ BEGIN
 
   BEGIN
     DELETE FROM community_agent_credential_rotation_requests
-      WHERE community_server_id = server_id;
+      WHERE community_server_id = v_server_id;
     RAISE EXCEPTION 'API role unexpectedly deleted rotation idempotency records';
   EXCEPTION WHEN insufficient_privilege THEN
     NULL;
