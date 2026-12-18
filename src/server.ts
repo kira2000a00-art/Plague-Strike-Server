@@ -32,6 +32,7 @@ async function main(): Promise<void> {
       steamRateLimitPepper: config.steamRateLimitPepper,
       sessionRateLimitPepper: config.sessionRateLimitPepper,
       accountLinkRateLimitPepper: config.accountLinkRateLimitPepper,
+      communityAgentRateLimitPepper: config.communityAgentRateLimitPepper,
       admissionGrantPrivateKeyPem: config.admissionGrantPrivateKeyPem,
       admissionGrantKeyId: config.admissionGrantKeyId,
       admissionGrantIssuer: config.admissionGrantIssuer,
