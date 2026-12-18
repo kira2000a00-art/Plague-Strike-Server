@@ -139,3 +139,42 @@ The current focused old test is insufficient as the only acceptance evidence. A 
 **Not approved by this audit:** SQL migration creation/application, runtime changes, wholesale merge of `feature/community-agent-control-plane`, or production deployment.
 
 No database migration was created or applied. No tests were executed as part of this source audit.
+
+## 10. Supplemental audit: expiry after ACK and background maintenance
+
+A follow-up source inspection checked `src/postgres-maintenance.ts`, `src/maintenance.ts`, and the Community Agent Store in both audited branches.
+
+### Finding
+
+No Community Agent command-expiry task exists in the inspected maintenance allowlist or maintenance runner.
+
+Observed lazy-expiry behavior:
+
+- `queued`: expired by `pollCommand` when that server polls.
+- `delivered`: expired by `pollCommand` when that server polls; ACK/result handlers also expire the addressed command.
+- `accepted` / `running`: expired only when an ACK/result request for that command reaches the Store.
+- terminal states: no further expiry transition is expected.
+
+The poll sweep in the old lease branch only targets `queued` and `delivered`. ACK/result paths expire `delivered`, `accepted`, and `running` for the addressed command. The current owner API retains the same lazy-expiry pattern (without lease fields).
+
+The general PostgreSQL maintenance task list is a conservative cleanup allowlist for unrelated records; it does not update `community_server_commands`. The reviewed source therefore provides no evidence of an independent background command-expiry worker.
+
+### Consequence
+
+An `accepted` or `running` command can remain nonterminal in the database after `expires_at` if the Agent stops sending ACK/result requests. This is a state-reconciliation and audit completeness issue. It is not evidence that an expired command can automatically be redelivered: the lease is cleared on ACK, and the poll query does not select accepted/running commands.
+
+### Required future design
+
+Add a bounded, repeatable command-expiry worker or maintenance operation that:
+
+1. selects only expired nonterminal commands;
+2. uses bounded batches and row-level locking (e.g. `FOR UPDATE SKIP LOCKED`);
+3. respects the same server -> credential -> command lock order where credential/server lifecycle interactions require it;
+4. atomically transitions eligible rows to `expired`, clears delivery lease fields, and writes an audit event;
+5. distinguishes queued/not-started from delivered/accepted/running/execution-unknown outcomes in audit data;
+6. is safe under multiple worker replicas and repeated execution;
+7. has database-backed concurrency tests against revoke/rotate and ACK/result races.
+
+Do not let a background expiry task claim that an already-running external process was forcibly stopped. Backend command expiry records control-plane state; actual process cancellation requires a separately authenticated Agent command/confirmation protocol.
+
+This worker is a design requirement, not implemented functionality. No migration or runtime code was changed by this supplemental audit.
