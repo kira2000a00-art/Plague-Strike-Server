@@ -706,8 +706,9 @@ export class PostgresCommunityAgentStore {
         "credential.revoked_at AS credential_revoked_at " +
         "FROM community_agent_credential_rotation_requests request " +
         "JOIN community_agent_credentials credential ON credential.credential_id = request.credential_id " +
-        "WHERE request.community_server_id = $1::uuid AND request.idempotency_key = $2 " +
-        "FOR UPDATE OF request",
+        // The server row is already locked above, serializing all rotations for this server.
+        // Avoid SELECT FOR UPDATE here so the API role needs no UPDATE privilege on this append-only table.
+        "WHERE request.community_server_id = $1::uuid AND request.idempotency_key = $2",
         [input.communityServerId, input.idempotencyKey],
       );
       const previous = prior.rows[0];
