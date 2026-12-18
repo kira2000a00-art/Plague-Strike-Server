@@ -135,6 +135,27 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       concurrentEnrollment[1]?.credentialId,
     );
 
+    const oneTimePairing = store.createPairingCode();
+    await store.insertPairingChallenge({
+      challengeId: oneTimePairing.challengeId,
+      codeDigest: oneTimePairing.digest,
+      accountId: "enrollment-owner",
+      serverLabel: "Single redemption VPS",
+      expiresAt: oneTimePairing.expiresAt,
+    });
+    const competingEnrollments = await Promise.all([0, 1].map(index =>
+      store.redeemPairingChallenge({
+        codeDigest: oneTimePairing.digest,
+        enrollmentIdempotencyKey: randomUUID(),
+        communityServerId: randomUUID(),
+        credentialId: randomUUID(),
+        tokenDigest: createHash("sha256")
+          .update("psza_" + String(index).repeat(43), "utf8").digest("hex"),
+      }),
+    ));
+    assert.equal(competingEnrollments.filter(result => result?.status === "enrolled").length, 1);
+    assert.equal(competingEnrollments.filter(result => result === null).length, 1);
+
     const ownerA = "owner-a";
     const ownerB = "owner-b";
     const serverA = randomUUID();
