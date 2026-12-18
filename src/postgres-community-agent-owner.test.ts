@@ -195,6 +195,14 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       { event_type: "agent.credential.rotated", count: 2 },
       { event_type: "command.cancelled", count: 2 },
     ]);
+    await assert.rejects(
+      pool.query("UPDATE community_server_audit_events SET event_type = 'tampered.event' WHERE community_server_id = $1::uuid", [serverA]),
+      /append-only/,
+    );
+    await assert.rejects(
+      pool.query("DELETE FROM community_server_audit_events WHERE community_server_id = $1::uuid", [serverA]),
+      /append-only/,
+    );
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
