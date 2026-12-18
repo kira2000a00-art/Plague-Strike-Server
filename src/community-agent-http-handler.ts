@@ -7,6 +7,8 @@ const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
+const POLL_MAX_WAIT_MS = 25_000;
+const POLL_CHECK_INTERVAL_MS = 500;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
 type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
@@ -55,6 +57,19 @@ function exactKeys(value: Record<string, unknown>, required: string[], optional:
   const keys = Object.keys(value);
   return required.every(key => Object.hasOwn(value, key)) &&
     keys.every(key => required.includes(key) || optional.includes(key));
+}
+async function waitForPollTick(signal: AbortSignal, milliseconds: number): Promise<boolean> {
+  if (signal.aborted) return false;
+  return new Promise(resolve => {
+    const finish = (continued: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(continued);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(true), milliseconds);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -132,6 +147,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
+      /^\/v1\/community-servers\/[0-9a-f-]{36}\/agent-credential\/(revoke|rotate)$/i.test(path) ? "credential_manage" :
       /^\/v1\/community-servers\/[0-9a-f-]{36}\/commands$/i.test(path) ? "owner_command" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
@@ -163,6 +179,33 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           accountId: owner.accountId, serverLabel: value.serverLabel.trim(), expiresAt: challenge.expiresAt,
         });
         return json({ challengeId: challenge.challengeId, pairingCode: challenge.code, expiresAt: challenge.expiresAt }, 201);
+      }
+
+      if (route === "credential_manage") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const serverId = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/(revoke|rotate)$/i)?.[1];
+        const body = await readJson(request);
+        if (!serverId || !UUID.test(serverId) || !body || !exactKeys(body, ["confirm"]) || body.confirm !== true) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const key = clientKey(request);
+        if (!(await rateLimit("owner_command", "account", owner.accountId, 20)) ||
+            !(await rateLimit("owner_command", "client", key, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        if (path.endsWith("/revoke")) {
+          const status = await dependencies.store.revokeAgentCredential({ accountId: owner.accountId, communityServerId: serverId });
+          if (status === "not_found") return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+          return json({ status }, 200);
+        }
+        const token = dependencies.store.createAgentToken();
+        const status = await dependencies.store.rotateAgentCredential({
+          accountId: owner.accountId, communityServerId: serverId,
+          credentialId: token.credentialId, tokenDigest: token.digest,
+        });
+        if (status === "not_found") return json({ error: "ACTIVE_AGENT_CREDENTIAL_NOT_FOUND" }, 409);
+        return json({ status: "rotated", credentialId: token.credentialId, agentCredential: token.token, protocolVersion: 1 }, 201);
       }
 
       if (route === "owner_command") {
@@ -267,9 +310,18 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
               (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
-        const command = await dependencies.store.pollCommand(identity, value.processGeneration);
-        if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
-        return json({ commands: command ? [command] : [] }, 200);
+        const deadline = Date.now() + POLL_MAX_WAIT_MS;
+        while (true) {
+          const command = await dependencies.store.pollCommand(identity, value.processGeneration);
+          if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
+          if (command === "credential_revoked") return json({ error: "AGENT_CREDENTIAL_INVALID" }, 401);
+          if (command) return json({ commands: [command] }, 200);
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return json({ commands: [] }, 200);
+          if (!(await waitForPollTick(request.signal, Math.min(POLL_CHECK_INTERVAL_MS, remaining)))) {
+            return new Response(null, { status: 499 });
+          }
+        }
       }
 
       const commandId = path.match(/\/commands\/([0-9a-f-]{36})\/(ack|result)$/i)?.[1];
