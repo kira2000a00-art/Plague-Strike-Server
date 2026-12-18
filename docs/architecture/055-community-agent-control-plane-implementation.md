@@ -20,7 +20,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 All routes require HTTPS and JSON POST bodies.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
-- `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. The Agent must durably store its credential before sending the request. The server persists only SHA-256 digests and returns the submitted credential with the stable server/credential IDs. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
+- `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. The Agent must durably store its credential before sending the request. The server persists only SHA-256 digests and returns stable server/credential IDs; it never echoes the credential. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
 - `GET /v1/community-servers` and `GET /v1/community-servers/{id}`: authenticated owner listing and details.
 - `POST /v1/community-servers/{id}/commands`: authenticated owner command queueing with idempotency.
 - `POST /v1/community-servers/{id}/agent-credential/revoke`: explicit owner credential revocation.
