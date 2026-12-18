@@ -222,6 +222,16 @@ export class PostgresCommunityAgentStore {
       const currentGeneration = server.process_generation?.toLowerCase() ?? null;
       const incomingGeneration = heartbeat.processGeneration.toLowerCase();
       const isNewGeneration = currentGeneration !== incomingGeneration;
+      if (isNewGeneration) {
+        const priorGeneration = await client.query(
+          "SELECT 1 FROM community_agent_process_generations " +
+          "WHERE community_server_id = $1::uuid AND process_generation = $2::uuid AND retired_at IS NOT NULL",
+          [identity.communityServerId, incomingGeneration],
+        );
+        if (priorGeneration.rowCount === 1) {
+          await client.query("ROLLBACK"); open = false; return "stale_generation";
+        }
+      }
       if (!isNewGeneration && BigInt(heartbeat.sequence) <= BigInt(server.heartbeat_sequence)) {
         await client.query("ROLLBACK"); open = false; return "stale_sequence";
       }
@@ -246,12 +256,12 @@ export class PostgresCommunityAgentStore {
         );
       }
       await client.query(
-        "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $3, protocol_version = 1, " +
-        "process_generation = $4::uuid, heartbeat_sequence = $5, server_process_state = $6, " +
-        "server_build = $7, current_map = $8, current_mode = $9, player_count = $10, " +
-        "cpu_percent = $11, memory_bytes = $12, disk_free_bytes = $13 " +
+        "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $2, protocol_version = 1, " +
+        "process_generation = $3::uuid, heartbeat_sequence = $4, server_process_state = $5, " +
+        "server_build = $6, current_map = $7, current_mode = $8, player_count = $9, " +
+        "cpu_percent = $10, memory_bytes = $11, disk_free_bytes = $12 " +
         "WHERE community_server_id = $1::uuid",
-        [identity.communityServerId, identity.credentialId, heartbeat.agentVersion, incomingGeneration,
+        [identity.communityServerId, heartbeat.agentVersion, incomingGeneration,
           heartbeat.sequence, heartbeat.processState, heartbeat.build ?? null, heartbeat.map ?? null,
           heartbeat.mode ?? null, heartbeat.playerCount ?? null, heartbeat.cpuPercent ?? null,
           heartbeat.memoryBytes ?? null, heartbeat.diskFreeBytes ?? null],
