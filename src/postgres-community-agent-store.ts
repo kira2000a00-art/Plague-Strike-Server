@@ -47,6 +47,7 @@ const BUILD = /^[A-Za-z0-9._+-]{1,64}$/;
 const MAP = /^[A-Za-z0-9._-]{1,96}$/;
 const MODE = /^[A-Za-z0-9._-]{1,48}$/;
 const RESULT_CODE = /^[a-z0-9_]{1,64}$/;
+const COMMAND_DELIVERY_LEASE_SECONDS = 30;
 
 function validOperationParameters(operation: CommunityAgentOperation, parameters: Record<string, unknown> | undefined): boolean {
   const value = parameters ?? {};
@@ -400,7 +401,51 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status = 'queued' AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
+        [identity.communityServerId],
+      );
+      const queued = await client.query<{
+        command_id: string; community_server_id: string; idempotency_key: string;
+        operation: CommunityAgentOperation; parameters: Record<string, unknown>; created_at: Date; expires_at: Date;
+      }>(
+        "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid AND " +
+        "(status = 'queued' OR (status = 'delivered' AND delivery_lease_expires_at <= clock_timestamp())) " +
+        "AND expires_at > clock_timestamp() ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+        [identity.communityServerId],
+      );
+      const command = queued.rows[0];
+      if (!command) { await client.query("COMMIT"); open = false; return null; }
+      const delivered = await client.query(
+        "UPDATE community_server_commands SET status = 'delivered', delivered_at = clock_timestamp(), " +
+        "delivery_lease_expires_at = clock_timestamp() + ($3::integer * INTERVAL '1 second'), " +
+        "delivery_attempts = delivery_attempts + 1, delivered_process_generation = $2::uuid, " +
+        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid " +
+        "AND status IN ('queued','delivered') AND expires_at > clock_timestamp() " +
+        "AND (status = 'queued' OR delivery_lease_expires_at <= clock_timestamp())",
+        [command.command_id, processGeneration, COMMAND_DELIVERY_LEASE_SECONDS],
+      );
+      if (delivered.rowCount !== 1) throw new Error("Command delivery state changed while locked.");
+      await client.query("COMMIT"); open = false;
+      return {
+        commandId: command.command_id,
+        communityServerId: command.community_server_id,
+        operation: command.operation,
+        issuedAt: new Date(command.created_at).toISOString(),
+        expiresAt: new Date(command.expires_at).toISOString(),
+        idempotencyKey: command.idempotency_key,
+        parameters: command.parameters,
+        protocolVersion: 1,
+      };
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  
         [identity.communityServerId],
       );
       const queued = await client.query<{
