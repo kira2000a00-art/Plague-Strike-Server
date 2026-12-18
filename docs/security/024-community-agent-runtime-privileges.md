@@ -15,7 +15,7 @@ The current API runtime composes both the Community Agent endpoints and the owne
 | `community_server_commands` | SELECT, INSERT, UPDATE | Queue, poll, acknowledge, report results, expire and cancel commands |
 | `community_server_audit_events` | INSERT | Append enrollment, command and credential lifecycle audit events |
 | `community_agent_rate_limit_buckets` | SELECT, INSERT, UPDATE | Atomic `INSERT ... ON CONFLICT DO UPDATE` rate limiting |
-| `community_agent_credential_rotation_requests` | SELECT, INSERT | Idempotent credential-rotation records |
+| `community_agent_credential_rotation_requests` | SELECT, INSERT | Idempotent credential-rotation records; per-server lock serializes writers, so row-level UPDATE lock is unnecessary |
 
 The identity sequence for `community_server_audit_events.event_id` also needs the minimum sequence privilege required by PostgreSQL for inserts that use its identity default (normally `USAGE`). Verify the actual sequence name from the migrated database rather than assuming it.
 
@@ -34,7 +34,7 @@ This branch now contains `ops/postgres/community-agent-runtime-grants.sql` and `
 
 The existing owner PostgreSQL integration test creates its schema and runs migrations using the test connection. It does not switch to a restricted API login, so it does not verify this privilege matrix.
 
-Before deployment, reconcile the fragment into the canonical role-management script, integrate the catalog verifier into the restricted-login CI test, and run it against PostgreSQL 19 after applying the reconciled migrations. The SQL verifier checks effective table/sequence privileges (including inherited grants), but does not yet prove real API operations through a restricted login. CI runs associated with the recent commits report failure with empty job-step metadata and unavailable logs; no test result can be attributed to these SQL files. Production runtime permissions remain **unverified**.
+Before deployment, reconcile the fragment into the canonical role-management script, integrate the catalog verifier into the restricted-login CI test, and run it against PostgreSQL 19 after applying the reconciled migrations. The SQL verifier checks effective table/sequence privileges (including inherited grants), rejects DELETE/TRUNCATE/REFERENCES/TRIGGER across the Community Agent tables, and rejects UPDATE/DELETE on rotation records. The rotation Store read no longer requests `FOR UPDATE` on the append-only rotation table: the server row lock already serializes rotations for one server. The verifier still does not prove real API operations through a restricted login. CI runs associated with the recent commits report failure with empty job-step metadata and unavailable logs; no test result can be attributed to these SQL files. Production runtime permissions remain **unverified**.
 
 ## Related concurrency review
 
