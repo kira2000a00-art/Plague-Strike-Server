@@ -54,7 +54,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 ## Remaining release blockers
 
 1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
-2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
+2. The authenticated owner command route is wired in this branch. End-to-end HTTP/PostgreSQL tests and restricted-role runtime verification still need to pass; `server.update` remains disabled.
 3. Enrollment is not recoverable after a lost successful HTTP response: the pairing challenge is consumed and the server-generated bearer credential is returned only once. There is no enrollment idempotency/recovery record. This must be fixed before real Agent rollout.
 4. Owner credential revocation/rotation exists in the current owner API branch, but runtime PostgreSQL role grants and restricted-login verification remain incomplete.
 5. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
