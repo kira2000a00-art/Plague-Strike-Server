@@ -24,6 +24,42 @@ BEGIN
 END
 $$;
 
+-- Remove direct column-level grants as well as table-level grants. PostgreSQL
+-- keeps column ACLs separate; REVOKE ALL ON TABLE alone does not clear them.
+DO $
+DECLARE
+  item record;
+BEGIN
+  FOR item IN
+    SELECT relation.relname AS table_name, attribute.attname AS column_name
+    FROM pg_class AS relation
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+    WHERE namespace.nspname = 'public'
+      AND relation.relname IN (
+        'community_agent_pairing_challenges',
+        'community_servers',
+        'community_agent_credentials',
+        'community_server_commands',
+        'community_server_audit_events',
+        'community_agent_process_generations',
+        'community_agent_rate_limit_buckets',
+        'community_agent_credential_rotation_requests',
+        'community_agent_enrollment_requests'
+      )
+      AND relation.relkind IN ('r', 'p')
+      AND attribute.attnum > 0
+      AND NOT attribute.attisdropped
+  LOOP
+    EXECUTE format(
+      'REVOKE SELECT (%1$I), INSERT (%1$I), UPDATE (%1$I), REFERENCES (%1$I) ON TABLE public.%2$I FROM psz_runtime_api',
+      item.column_name,
+      item.table_name
+    );
+  END LOOP;
+END
+$;
+
 -- Pairing challenge create/redeem and owner listing/detail require read access.
 REVOKE ALL PRIVILEGES ON TABLE public.community_agent_pairing_challenges FROM psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.community_agent_pairing_challenges TO psz_runtime_api;
