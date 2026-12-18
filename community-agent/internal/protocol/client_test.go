@@ -65,18 +65,18 @@ func TestEnrollDoesNotSendBearerCredential(t *testing.T) {
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.ProtocolVersion != "1" || body.PairingCode != "pszp_test" {
+		if body.ProtocolVersion != "1" || body.PairingCode != "pszp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" {
 			t.Fatalf("unexpected enrollment body: %#v", body)
 		}
 		return response(http.StatusCreated, `{
 			"communityServerId":"11111111-1111-4111-8111-111111111111",
 			"credentialId":"22222222-2222-4222-8222-222222222222",
-			"agentCredential":"psza_test",
+			"agentCredential":"psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 			"protocolVersion":1,
 			"heartbeatIntervalSeconds":15
 		}`, nil), nil
 	})
-	result, err := client.Enroll(context.Background(), "pszp_test")
+	result, err := client.Enroll(context.Background(), "pszp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,11 +86,11 @@ func TestEnrollDoesNotSendBearerCredential(t *testing.T) {
 }
 
 func TestAuthenticatedRequestUsesBearerAndExactHeartbeatPath(t *testing.T) {
-	client := testClient(t, "psza_secret", func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, "psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path != "/v1/community-agent/heartbeat" {
 			t.Fatalf("unexpected path: %s", request.URL.Path)
 		}
-		if request.Header.Get("Authorization") != "Bearer psza_secret" {
+		if request.Header.Get("Authorization") != "Bearer psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
 			t.Fatalf("unexpected Authorization header: %q", request.Header.Get("Authorization"))
 		}
 		return response(http.StatusOK, `{
@@ -114,7 +114,7 @@ func TestAuthenticatedRequestUsesBearerAndExactHeartbeatPath(t *testing.T) {
 }
 
 func TestPollRejectsMoreThanOneCommand(t *testing.T) {
-	client := testClient(t, "psza_secret", func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, "psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", func(request *http.Request) (*http.Response, error) {
 		return response(http.StatusOK, `{"commands":[{},{}]}`, nil), nil
 	})
 	_, err := client.Poll(context.Background(), PollRequest{
@@ -129,7 +129,7 @@ func TestPollRejectsMoreThanOneCommand(t *testing.T) {
 func TestAPIErrorIsStructuredAndRetryAfterIsParsed(t *testing.T) {
 	headers := make(http.Header)
 	headers.Set("Retry-After", "60")
-	client := testClient(t, "psza_secret", func(_ *http.Request) (*http.Response, error) {
+	client := testClient(t, "psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", func(_ *http.Request) (*http.Response, error) {
 		return response(http.StatusTooManyRequests,
 			`{"errorCode":"RATE_LIMITED","message":"Slow down","requestId":"req-123"}`, headers), nil
 	})
@@ -151,7 +151,7 @@ func TestAPIErrorIsStructuredAndRetryAfterIsParsed(t *testing.T) {
 }
 
 func TestResponseBodyIsBounded(t *testing.T) {
-	client := testClient(t, "psza_secret", func(_ *http.Request) (*http.Response, error) {
+	client := testClient(t, "psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", func(_ *http.Request) (*http.Response, error) {
 		return response(http.StatusOK, strings.Repeat("x", maxResponseBytes+1), nil), nil
 	})
 	_, err := client.Heartbeat(context.Background(), HeartbeatRequest{
@@ -186,7 +186,7 @@ func TestPollRejectsUnsupportedOperationAndUnsafeParameters(t *testing.T) {
 		`{"commands":[{"commandId":"44444444-4444-4444-8444-444444444444","communityServerId":"11111111-1111-4111-8111-111111111111","operation":"server.start","issuedAt":"2026-12-18T12:00:00Z","expiresAt":"2026-12-18T12:05:00Z","idempotencyKey":"k","parameters":{"shell":"echo unsafe"},"protocolVersion":1}]}`,
 	}
 	for _, body := range cases {
-		client := testClient(t, "psza_secret", func(_ *http.Request) (*http.Response, error) {
+		client := testClient(t, "psza_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", func(_ *http.Request) (*http.Response, error) {
 			return response(http.StatusOK, body, nil), nil
 		})
 		_, err := client.Poll(context.Background(), PollRequest{
