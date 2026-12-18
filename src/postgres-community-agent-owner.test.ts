@@ -110,6 +110,12 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
     });
     assert.equal(rotation2.status, "rotated");
     assert.equal(rotation2.cancelledCommands, 1);
+    const oldCredentialAck = await store.acknowledgeCommand({
+      identity: { communityServerId: serverA, credentialId: rotation1.credentialId! },
+      processGeneration: randomUUID(), commandId: commandBeforeRotation.commandId,
+      accepted: true,
+    });
+    assert.equal(oldCredentialAck, "not_found");
     const cancelledByRotation = await pool.query<{ status: string; result_code: string }>(
       "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
       [commandBeforeRotation.commandId],
@@ -127,6 +133,13 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
     assert.equal(revoked.cancelledCommands, 1);
     const repeatedRevoke = await store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA });
     assert.equal(repeatedRevoke.status, "already_revoked");
+    assert.equal(await store.authenticateAgent(token2), null);
+    const revokedCredentialResult = await store.reportCommandResult({
+      identity: { communityServerId: serverA, credentialId: rotation2.credentialId! },
+      processGeneration: randomUUID(), commandId: commandBeforeRevoke.commandId,
+      state: "succeeded",
+    });
+    assert.equal(revokedCredentialResult, "not_found");
     assert.equal((await store.getOwnedServer(ownerA, serverA))?.credentialStatus, "revoked");
     const cancelledByRevoke = await pool.query<{ status: string; result_code: string }>(
       "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
