@@ -27,9 +27,13 @@ export interface CommunityAgentHeartbeat {
 }
 export interface CommunityAgentCommand {
   commandId: string;
+  communityServerId: string;
   operation: CommunityAgentOperation;
-  parameters: Record<string, unknown>;
+  issuedAt: string;
   expiresAt: string;
+  idempotencyKey: string;
+  parameters: Record<string, unknown>;
+  protocolVersion: 1;
 }
 export type CommunityAgentAckResult = "updated" | "duplicate" | "not_found" | "conflict";
 
@@ -199,7 +203,7 @@ export class PostgresCommunityAgentStore {
   async heartbeat(
     identity: { communityServerId: string; credentialId: string },
     heartbeat: CommunityAgentHeartbeat,
-  ): Promise<"accepted" | "stale_generation" | "stale_sequence" | "not_found"> {
+  ): Promise<{ status: "accepted" | "stale_generation" | "stale_sequence" | "not_found"; serverTime?: string }> {
     if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId) || !validHeartbeat(heartbeat)) {
       throw new TypeError("Invalid community Agent heartbeat.");
     }
@@ -255,19 +259,19 @@ export class PostgresCommunityAgentStore {
           [identity.communityServerId, incomingGeneration, heartbeat.sequence],
         );
       }
-      await client.query(
+      const updated = await client.query<{ last_seen_at: Date }>(
         "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $2, protocol_version = 1, " +
         "process_generation = $3::uuid, heartbeat_sequence = $4, server_process_state = $5, " +
         "server_build = $6, current_map = $7, current_mode = $8, player_count = $9, " +
         "cpu_percent = $10, memory_bytes = $11, disk_free_bytes = $12 " +
-        "WHERE community_server_id = $1::uuid",
+        "WHERE community_server_id = $1::uuid RETURNING last_seen_at",
         [identity.communityServerId, heartbeat.agentVersion, incomingGeneration,
           heartbeat.sequence, heartbeat.processState, heartbeat.build ?? null, heartbeat.map ?? null,
           heartbeat.mode ?? null, heartbeat.playerCount ?? null, heartbeat.cpuPercent ?? null,
           heartbeat.memoryBytes ?? null, heartbeat.diskFreeBytes ?? null],
       );
       await client.query("COMMIT"); open = false;
-      return "accepted";
+      return { status: "accepted", serverTime: new Date(updated.rows[0]!.last_seen_at).toISOString() };
     } catch (error) {
       if (open) await client.query("ROLLBACK").catch(() => undefined);
       throw error;
@@ -305,9 +309,10 @@ export class PostgresCommunityAgentStore {
         [identity.communityServerId],
       );
       const queued = await client.query<{
-        command_id: string; operation: CommunityAgentOperation; parameters: Record<string, unknown>; expires_at: Date;
+        command_id: string; community_server_id: string; idempotency_key: string;
+        operation: CommunityAgentOperation; parameters: Record<string, unknown>; created_at: Date; expires_at: Date;
       }>(
-        "SELECT command_id, operation, parameters, expires_at FROM community_server_commands " +
+        "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND status = 'queued' AND expires_at > clock_timestamp() " +
         "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
         [identity.communityServerId],
@@ -324,9 +329,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return {
         commandId: command.command_id,
+        communityServerId: command.community_server_id,
         operation: command.operation,
-        parameters: command.parameters,
+        issuedAt: new Date(command.created_at).toISOString(),
         expiresAt: new Date(command.expires_at).toISOString(),
+        idempotencyKey: command.idempotency_key,
+        parameters: command.parameters,
+        protocolVersion: 1,
       };
     } catch (error) {
       if (open) await client.query("ROLLBACK").catch(() => undefined);
