@@ -48,6 +48,15 @@ const MAP = /^[A-Za-z0-9._-]{1,96}$/;
 const MODE = /^[A-Za-z0-9._-]{1,48}$/;
 const RESULT_CODE = /^[a-z0-9_]{1,64}$/;
 
+function validOperationParameters(operation: CommunityAgentOperation, parameters: Record<string, unknown> | undefined): boolean {
+  const value = parameters ?? {};
+  if (operation === "server.start" || operation === "server.status.refresh") return Object.keys(value).length === 0;
+  if (operation === "server.stop" || operation === "server.restart") {
+    return Object.keys(value).length === 1 && Number.isSafeInteger(value.gracefulTimeoutSeconds) &&
+      (value.gracefulTimeoutSeconds as number) >= 1 && (value.gracefulTimeoutSeconds as number) <= 120;
+  }
+  return false;
+}
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
@@ -589,7 +598,8 @@ export class PostgresCommunityAgentStore {
     if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId) ||
         !/^[A-Za-z0-9._:-]{1,128}$/.test(input.idempotencyKey) ||
         !["server.start", "server.stop", "server.restart", "server.update", "server.status.refresh"].includes(input.operation) ||
-        (input.parameters !== undefined && (typeof input.parameters !== "object" || input.parameters === null || Array.isArray(input.parameters)))) {
+        (input.parameters !== undefined && (typeof input.parameters !== "object" || input.parameters === null || Array.isArray(input.parameters))) ||
+        !validOperationParameters(input.operation, input.parameters)) {
       throw new TypeError("Invalid owner command.");
     }
     if (input.operation === "server.update") {
