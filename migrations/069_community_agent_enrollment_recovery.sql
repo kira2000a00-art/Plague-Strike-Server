@@ -6,7 +6,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS community_agent_pairing_challenge_id_digest_id
   ON community_agent_pairing_challenges (challenge_id, code_digest);
 
 CREATE UNIQUE INDEX IF NOT EXISTS community_agent_credentials_id_server_idx
-  ON community_agent_credentials (credential_id, community_server_id);
+  ON community_agent_credentials (credential_id, community_server_id, token_digest);
 
 CREATE TABLE IF NOT EXISTS community_agent_enrollment_requests (
   idempotency_key UUID PRIMARY KEY,
@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS community_agent_enrollment_requests (
   created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   FOREIGN KEY (challenge_id, code_digest)
     REFERENCES community_agent_pairing_challenges(challenge_id, code_digest) ON DELETE RESTRICT,
-  FOREIGN KEY (credential_id, community_server_id)
-    REFERENCES community_agent_credentials(credential_id, community_server_id) ON DELETE RESTRICT
+  FOREIGN KEY (credential_id, community_server_id, token_digest)
+    REFERENCES community_agent_credentials(credential_id, community_server_id, token_digest) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS community_agent_enrollment_created_idx
