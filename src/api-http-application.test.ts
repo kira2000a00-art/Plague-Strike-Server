@@ -222,3 +222,36 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
 });
+
+
+test("routes Community Server owner commands and permits the idempotency header in CORS preflight", async () => {
+  const calls: string[] = [];
+  const app = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    communityServerOwner: async request => {
+      calls.push(new URL(request.url).pathname);
+      return new Response("owner-command");
+    },
+  });
+  const preflight = await app(new Request("https://api.example/v1/community-servers/id/commands", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://game.example",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type, idempotency-key",
+    },
+  }));
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /Idempotency-Key/i);
+  const response = await app(new Request("https://api.example/v1/community-servers/id/commands", {
+    method: "POST",
+    headers: { origin: "https://game.example" },
+  }));
+  assert.equal(await response.text(), "owner-command");
+  assert.deepEqual(calls, ["/v1/community-servers/id/commands"]);
+});
