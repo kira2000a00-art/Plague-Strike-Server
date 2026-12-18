@@ -1,6 +1,6 @@
 # Community Agent PostgreSQL runtime privileges
 
-Status: **required deployment work; not yet implemented or verified on this branch**.
+Status: **grant fragment and catalog verifier added on this branch; effective permissions remain unverified**.
 
 The current API runtime composes both the Community Agent endpoints and the owner-facing Community Server endpoints through one `PostgresCommunityAgentStore` and one PostgreSQL pool. The API login therefore needs the union of the operations below. Do not grant these privileges to a generic worker role.
 
@@ -30,11 +30,11 @@ The append-only audit trigger is defense in depth, not a replacement for privile
 
 ## Deployment and verification gap
 
-At the audited branch head, the repository has no `ops/postgres/runtime-roles.sql` or runtime-role verifier. A different historical branch contains those files, but its role allow-list predates the current Community Agent objects and cannot be copied as-is without reconciling its complete migration/schema baseline.
+This branch now contains `ops/postgres/community-agent-runtime-grants.sql` and `ops/postgres/verify-community-agent-runtime-grants.sql`. The grant fragment requires the canonical `psz_runtime_api` role to exist and the complete Community Agent schema to be applied. It intentionally does not create login roles, role memberships, or replace the canonical role-management script. A different historical branch contains a broader role model, but its allow-list predates the current Community Agent objects and cannot be copied as-is without reconciling its complete migration/schema baseline.
 
 The existing owner PostgreSQL integration test creates its schema and runs migrations using the test connection. It does not switch to a restricted API login, so it does not verify this privilege matrix.
 
-Before deployment, add the grants to the canonical role-management script, update its least-privilege verifier to test both allowed and denied operations, and run that verifier against PostgreSQL 19 after applying the reconciled migrations. Until then, production runtime permissions are **unverified**.
+Before deployment, reconcile the fragment into the canonical role-management script, integrate the catalog verifier into the restricted-login CI test, and run it against PostgreSQL 19 after applying the reconciled migrations. The SQL verifier checks effective table/sequence privileges (including inherited grants), but does not yet prove real API operations through a restricted login. CI runs associated with the recent commits report failure with empty job-step metadata and unavailable logs; no test result can be attributed to these SQL files. Production runtime permissions remain **unverified**.
 
 ## Related concurrency review
 
