@@ -67,6 +67,32 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Reject dangerous privileges even if inherited through another role.
+  FOR item IN
+    SELECT table_name FROM (VALUES
+      ('community_agent_pairing_challenges'),
+      ('community_servers'),
+      ('community_agent_credentials'),
+      ('community_server_commands'),
+      ('community_server_audit_events'),
+      ('community_agent_process_generations'),
+      ('community_agent_rate_limit_buckets'),
+      ('community_agent_credential_rotation_requests')
+    ) AS community_tables(table_name)
+  LOOP
+    FOREACH privilege_name IN ARRAY ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
+    LOOP
+      IF has_table_privilege(
+        'psz_runtime_api',
+        format('public.%I', item.table_name),
+        privilege_name
+      ) THEN
+        RAISE EXCEPTION 'psz_runtime_api unexpectedly has %.% privilege',
+          item.table_name, privilege_name;
+      END IF;
+    END LOOP;
+  END LOOP;
+
   IF NOT has_sequence_privilege(
     'psz_runtime_api',
     pg_get_serial_sequence('public.community_server_audit_events', 'event_id'),
@@ -79,8 +105,12 @@ BEGIN
     'psz_runtime_api',
     pg_get_serial_sequence('public.community_server_audit_events', 'event_id'),
     'UPDATE'
+  ) OR has_sequence_privilege(
+    'psz_runtime_api',
+    pg_get_serial_sequence('public.community_server_audit_events', 'event_id'),
+    'SELECT'
   ) THEN
-    RAISE EXCEPTION 'psz_runtime_api unexpectedly has UPDATE on audit identity sequence';
+    RAISE EXCEPTION 'psz_runtime_api unexpectedly has SELECT or UPDATE on audit identity sequence';
   END IF;
 END
 $$;
