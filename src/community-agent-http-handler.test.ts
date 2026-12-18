@@ -68,7 +68,10 @@ test("command poll stops when the credential is revoked during a long poll", asy
     processGeneration: generation,
   }, { authorization: "Bearer " + token }));
   assert.equal(response.status, 401);
-  assert.deepEqual(await response.json(), { error: "AGENT_CREDENTIAL_INVALID" });
+  const body = await response.json() as { errorCode: string; message: string; requestId: string };
+  assert.equal(body.errorCode, "AGENT_CREDENTIAL_INVALID");
+  assert.equal(body.message, "The request could not be completed.");
+  assert.match(body.requestId, /^[0-9a-f-]{36}$/i);
 });
 
 test("owner can rotate an Agent credential and receives the new secret once", async () => {
@@ -120,4 +123,21 @@ test("owner command requires a bounded graceful timeout for stop and restart", a
   ));
   assert.equal(valid.status, 202);
   assert.deepEqual((command as { parameters: unknown }).parameters, { gracefulTimeoutSeconds: 30 });
+});
+
+
+test("rate-limited Agent requests return the protocol error envelope and Retry-After", async () => {
+  const app = handler({
+    consumeRateLimit: async () => false,
+    authenticateAgent: async () => ({ communityServerId: serverId, credentialId }),
+  });
+  const response = await app(request("/v1/community-agent/commands/poll", {
+    protocolVersion: 1,
+    processGeneration: generation,
+  }, { authorization: "Bearer " + token }));
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "60");
+  const body = await response.json() as { errorCode: string; requestId: string };
+  assert.equal(body.errorCode, "RATE_LIMITED");
+  assert.match(body.requestId, /^[0-9a-f-]{36}$/i);
 });
