@@ -46,6 +46,7 @@ import { PostgresProviderOperationStore } from "./postgres-provider-operation-st
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
+import { createCommunityServerOwnerHttpHandler } from "./community-server-owner-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -128,6 +129,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     rateLimitPepper: config.communityAgentRateLimitPepper,
   });
   const communityAgentHandler = createCommunityAgentHttpHandler({
+    store: communityAgentStore,
+    authenticate,
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
+    allowedOrigins: origins,
+    getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
+  });
+  const communityServerOwnerHandler = createCommunityServerOwnerHttpHandler({
     store: communityAgentStore,
     authenticate,
     verifyCsrf: async (request, session) => csrf.verify(request, session),
@@ -368,6 +376,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     dedicatedServerControl: dedicatedServerControlHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     communityAgent: communityAgentHandler,
+    communityServerOwner: communityServerOwnerHandler,
     authenticate,
     csrf,
     allowedOrigins: origins,
