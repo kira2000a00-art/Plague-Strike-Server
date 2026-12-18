@@ -47,11 +47,9 @@ CREATE TABLE IF NOT EXISTS community_agent_credentials (
   token_digest BYTEA NOT NULL UNIQUE CHECK (octet_length(token_digest) = 32),
   created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   last_used_at TIMESTAMPTZ,
-  revoked_at TIMESTAMPTZ,
-  CONSTRAINT community_agent_credentials_one_active_per_server
-    UNIQUE (community_server_id, revoked_at)
+  revoked_at TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS community_agent_credentials_active_server_idx
+CREATE UNIQUE INDEX IF NOT EXISTS community_agent_credentials_one_active_per_server_idx
   ON community_agent_credentials (community_server_id)
   WHERE revoked_at IS NULL;
 
