@@ -200,6 +200,86 @@ export class PostgresCommunityAgentStore {
     return row ? { communityServerId: row.community_server_id, credentialId: row.credential_id } : null;
   }
 
+  async revokeAgentCredential(input: {
+    accountId: string; communityServerId: string;
+  }): Promise<"revoked" | "already_revoked" | "not_found"> {
+    if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId)) {
+      throw new TypeError("Invalid Agent credential revocation request.");
+    }
+    const client = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN"); open = true;
+      const server = await client.query(
+        "SELECT community_server_id FROM community_servers WHERE community_server_id = $1::uuid " +
+        "AND owner_account_id = $2 AND revoked_at IS NULL FOR UPDATE",
+        [input.communityServerId, input.accountId],
+      );
+      if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      const revoked = await client.query(
+        "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND revoked_at IS NULL RETURNING credential_id",
+        [input.communityServerId],
+      );
+      if (revoked.rowCount === 0) { await client.query("COMMIT"); open = false; return "already_revoked"; }
+      await client.query(
+        "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type) " +
+        "VALUES ($1::uuid, $2, 'agent.credential.revoked')",
+        [input.communityServerId, input.accountId],
+      );
+      await client.query("COMMIT"); open = false;
+      return "revoked";
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async rotateAgentCredential(input: {
+    accountId: string; communityServerId: string; credentialId: string; tokenDigest: string;
+  }): Promise<"rotated" | "not_found"> {
+    if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId) ||
+        !UUID.test(input.credentialId) || !DIGEST.test(input.tokenDigest)) {
+      throw new TypeError("Invalid Agent credential rotation request.");
+    }
+    const client = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN"); open = true;
+      const server = await client.query(
+        "SELECT community_server_id FROM community_servers WHERE community_server_id = $1::uuid " +
+        "AND owner_account_id = $2 AND revoked_at IS NULL FOR UPDATE",
+        [input.communityServerId, input.accountId],
+      );
+      if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      const revoked = await client.query(
+        "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND revoked_at IS NULL RETURNING credential_id",
+        [input.communityServerId],
+      );
+      if (revoked.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      await client.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [input.credentialId, input.communityServerId, input.tokenDigest],
+      );
+      await client.query(
+        "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type) " +
+        "VALUES ($1::uuid, $2, 'agent.credential.rotated')",
+        [input.communityServerId, input.accountId],
+      );
+      await client.query("COMMIT"); open = false;
+      return "rotated";
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async heartbeat(
     identity: { communityServerId: string; credentialId: string },
     heartbeat: CommunityAgentHeartbeat,
@@ -283,7 +363,7 @@ export class PostgresCommunityAgentStore {
   async pollCommand(
     identity: { communityServerId: string; credentialId: string },
     processGeneration: string,
-  ): Promise<CommunityAgentCommand | "stale_generation" | null> {
+  ): Promise<CommunityAgentCommand | "stale_generation" | "credential_revoked" | null> {
     if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId) || !UUID.test(processGeneration)) {
       throw new TypeError("Invalid Agent command poll identity.");
     }
@@ -291,14 +371,20 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
-      const server = await client.query<{ process_generation: string | null }>(
-        "SELECT server.process_generation FROM community_servers AS server JOIN community_agent_credentials AS credential " +
-        "ON credential.community_server_id = server.community_server_id " +
+      const server = await client.query<{
+        process_generation: string | null; server_revoked_at: Date | null; credential_revoked_at: Date | null;
+      }>(
+        "SELECT server.process_generation, server.revoked_at AS server_revoked_at, " +
+        "credential.revoked_at AS credential_revoked_at FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "FOR UPDATE OF server, credential",
         [identity.communityServerId, identity.credentialId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
+      if (server.rows[0]?.server_revoked_at || server.rows[0]?.credential_revoked_at) {
+        await client.query("ROLLBACK"); open = false; return "credential_revoked";
+      }
       if (server.rows[0]?.process_generation?.toLowerCase() !== processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
@@ -471,11 +557,11 @@ export class PostgresCommunityAgentStore {
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
-    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
     maxRequests: number;
   }): Promise<boolean> {
     if (!["account", "client", "credential"].includes(input.scopeType) ||
-        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result"].includes(input.action) ||
+        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command"].includes(input.action) ||
         typeof input.scopeValue !== "string" || input.scopeValue.length < 1 || input.scopeValue.length > 512 ||
         !Number.isSafeInteger(input.maxRequests) || input.maxRequests < 1 || input.maxRequests > 10000) {
       throw new TypeError("Invalid Community Agent rate-limit request.");
