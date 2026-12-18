@@ -21,7 +21,18 @@ function json(body: unknown, status: number, extraHeaders: HeadersInit = {}): Re
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "no-referrer");
   headers.set("cross-origin-resource-policy", "same-origin");
-  return new Response(JSON.stringify(body), { status, headers });
+  if (status === 429 && !headers.has("retry-after")) headers.set("retry-after", "60");
+
+  let responseBody = body;
+  if (typeof body === "object" && body !== null && !Array.isArray(body) &&
+      typeof (body as { error?: unknown }).error === "string") {
+    responseBody = {
+      errorCode: (body as { error: string }).error,
+      message: "The request could not be completed.",
+      requestId: randomUUID(),
+    };
+  }
+  return new Response(JSON.stringify(responseBody), { status, headers });
 }
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
