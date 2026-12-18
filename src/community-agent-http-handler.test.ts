@@ -59,7 +59,7 @@ test("Community Agent enrollment requires a client-persisted credential and idem
   const first = await handler(request(body));
   assert.equal(first.status, 201);
   const firstJson = await first.json() as Record<string, unknown>;
-  assert.equal(firstJson.agentCredential, agentCredential);
+  assert.equal(Object.hasOwn(firstJson, "agentCredential"), false);
   assert.equal(firstJson.communityServerId, "a1b2c3d4-e5f6-4789-8123-456789abcdef");
 
   const retry = await handler(request(body));
