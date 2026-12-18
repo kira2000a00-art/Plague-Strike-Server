@@ -12,6 +12,7 @@ function makeHandler(options: {
   clientAllowed?: boolean;
   commandResult?: { commandId: string; status: "queued" | "existing" | "conflict" };
   commandError?: string;
+  trustedClientKey?: string;
 } = {}) {
   const calls: Array<{ method: string; input?: unknown }> = [];
   const store = {
@@ -48,7 +49,7 @@ function makeHandler(options: {
     authenticate: async () => options.authenticated === false ? null : session,
     verifyCsrf: async () => options.csrfValid !== false,
     allowedOrigins: ["https://manager.example"],
-    getTrustedClientKey: () => "trusted-client-1",
+    getTrustedClientKey: () => options.trustedClientKey ?? "trusted-client-1",
   });
   return { handler, calls };
 }
@@ -190,4 +191,13 @@ test("rejects malformed rotation token and missing idempotency key", async () =>
   assert.equal((await handler(new Request(base, { method: "POST", headers, body: JSON.stringify({ confirm: true, agentCredential: "bad" }) }))).status, 400);
   assert.equal((await handler(new Request(base, { method: "POST", headers: { ...headers, "idempotency-key": "rotate-002" }, body: JSON.stringify({ confirm: true, agentCredential: "bad" }) }))).status, 400);
   assert.equal(calls.some(call => call.method === "rotate"), false);
+});
+
+
+test("keeps account-scoped owner throttling when no trusted client key is supplied", async () => {
+  const { handler, calls } = makeHandler({ trustedClientKey: "" });
+  const response = await handler(request({ operation: "server.start" }));
+  assert.equal(response.status, 202);
+  const clientLimit = calls.filter(call => call.method === "rate")[1]?.input as { scopeValue: string };
+  assert.equal(clientLimit.scopeValue, "account-fallback:owner-1");
 });
