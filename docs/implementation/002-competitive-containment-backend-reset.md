@@ -115,7 +115,7 @@ The current matchmaking implementation is only a foundation: the existing ticket
 
 ## 7. Required implementation order
 
-1. Stabilize and verify the current `main` baseline. Investigate the latest failed CI run before stacking more changes.
+1. Stabilize the current `main` baseline with manual source, migration and test review. GitHub Actions CI is intentionally paused until 1 January 2027 because the configured monthly Actions budget is exhausted; do not rerun workflows or treat CI as available before that date. On or after 1 January, first verify the actual billing reset and available Actions budget, then investigate the latest failed CI run before relying on CI results.
 2. Replace the old Mutation Wars playlist terminology with the canonical `containment` ID using a forward migration. Historical migrations remain immutable.
 3. Reconcile the existing ticket/match/allocation code with the new 5v5 Humans-versus-Zombies contract. Preserve transactional formation and allocation primitives; replace incompatible policy.
 4. Implement Redis-backed party coordination and party-safe queue intake, with PostgreSQL durability and recovery.
