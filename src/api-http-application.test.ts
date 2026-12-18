@@ -253,5 +253,10 @@ test("routes Community Server owner commands and permits the idempotency header 
     headers: { origin: "https://game.example" },
   }));
   assert.equal(await response.text(), "owner-command");
-  assert.deepEqual(calls, ["/v1/community-servers/id/commands"]);
+  const listResponse = await app(new Request("https://api.example/v1/community-servers", {
+    method: "GET",
+    headers: { origin: "https://game.example" },
+  }));
+  assert.equal(await listResponse.text(), "owner-command");
+  assert.deepEqual(calls, ["/v1/community-servers/id/commands", "/v1/community-servers"]);
 });
