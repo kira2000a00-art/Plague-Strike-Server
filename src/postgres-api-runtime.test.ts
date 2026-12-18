@@ -406,3 +406,21 @@ test("Community Agent routes are mounted and reject unauthenticated or malformed
   assert.equal(heartbeat.status, 401);
   assert.deepEqual(await heartbeat.json(), { error: "AGENT_AUTH_REQUIRED" });
 });
+
+test("Community Server owner command route requires an authenticated owner session", async () => {
+  const runtime = await createPostgresApiRuntime(config());
+  const response = await runtime.application(new Request(
+    "https://api.example/v1/community-servers/10000000-0000-4000-8000-000000000001/commands",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "test-owner-command-1",
+        origin: "https://game.example",
+      },
+      body: JSON.stringify({ operation: "server.restart" }),
+    },
+  ));
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "AUTHENTICATION_REQUIRED" });
+});
