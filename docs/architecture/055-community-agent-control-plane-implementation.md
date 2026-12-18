@@ -13,7 +13,9 @@ Status: partial Backend implementation committed; not release-ready. This docume
 - `ops/postgres/community-agent-runtime-grants.sql` and `ops/postgres/verify-community-agent-runtime-grants.sql`: least-privilege API-role grant fragment and database-admin-run privilege verifier. They are not yet integrated into the canonical runtime-role setup or CI.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
-- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage added. These tests have not been executed in this change.
+- `src/community-agent-http-handler.test.ts`: enrollment request validation, first-response/retry status, stable identity response and no credential echo.
+- `src/postgres-community-agent-owner.test.ts`: PostgreSQL enrollment retry, conflicting idempotency values, one-time challenge replay, concurrent retries, simulated lost COMMIT acknowledgement, append-only recovery records, owner isolation and credential/command concurrency coverage.
+- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage. The new and existing tests have not been executed successfully in this change.
 
 ## HTTP routes currently registered
 
