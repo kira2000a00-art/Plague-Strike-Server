@@ -11,6 +11,24 @@ BEGIN
     RAISE EXCEPTION 'psz_runtime_api role does not exist';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid = 'public.community_server_audit_events'::regclass
+      AND tgname = 'community_server_audit_events_append_only'
+      AND NOT tgisinternal
+  ) THEN
+    RAISE EXCEPTION 'Community Server audit append-only trigger is missing';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid = 'public.community_agent_enrollment_requests'::regclass
+      AND tgname = 'community_agent_enrollment_requests_append_only'
+      AND NOT tgisinternal
+  ) THEN
+    RAISE EXCEPTION 'Community Agent enrollment append-only trigger is missing';
+  END IF;
+
   FOR item IN
     SELECT * FROM (VALUES
       ('community_agent_pairing_challenges', 'SELECT', true),
