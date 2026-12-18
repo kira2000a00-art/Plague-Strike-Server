@@ -1,5 +1,7 @@
 # Plague-Strike Zombie — Server Directory
 
+- `src/postgres-community-agent-store.ts` and `src/community-agent-http-handler.ts`: partial PostgreSQL-backed Community VPS Agent pairing, one-time enrollment, bearer authentication, heartbeat, command polling and acknowledgement; see `docs/architecture/055-community-agent-control-plane-implementation.md` for security boundaries and remaining release blockers.
+
 Initial backend foundation for the community dedicated-server browser.
 
 ## Current scope
