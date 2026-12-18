@@ -48,6 +48,18 @@ const MAP = /^[A-Za-z0-9._-]{1,96}$/;
 const MODE = /^[A-Za-z0-9._-]{1,48}$/;
 const RESULT_CODE = /^[a-z0-9_]{1,64}$/;
 
+function validOwnerCommandParameters(operation: CommunityAgentOperation, parameters?: Record<string, unknown>): boolean {
+  const value = parameters ?? {};
+  const keys = Object.keys(value);
+  if (operation === "server.start" || operation === "server.status.refresh") return keys.length === 0;
+  if (operation === "server.stop" || operation === "server.restart") {
+    return keys.length === 1 && keys[0] === "gracefulTimeoutSeconds" &&
+      Number.isSafeInteger(value.gracefulTimeoutSeconds) &&
+      (value.gracefulTimeoutSeconds as number) >= 1 && (value.gracefulTimeoutSeconds as number) <= 120;
+  }
+  return false;
+}
+
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
@@ -471,11 +483,11 @@ export class PostgresCommunityAgentStore {
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
-    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
     maxRequests: number;
   }): Promise<boolean> {
     if (!["account", "client", "credential"].includes(input.scopeType) ||
-        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result"].includes(input.action) ||
+        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command"].includes(input.action) ||
         typeof input.scopeValue !== "string" || input.scopeValue.length < 1 || input.scopeValue.length > 512 ||
         !Number.isSafeInteger(input.maxRequests) || input.maxRequests < 1 || input.maxRequests > 10000) {
       throw new TypeError("Invalid Community Agent rate-limit request.");
@@ -508,6 +520,9 @@ export class PostgresCommunityAgentStore {
     }
     if (input.operation === "server.update") {
       throw new TypeError("server.update is disabled until signed artifact verification and rollback are implemented.");
+    }
+    if (!validOwnerCommandParameters(input.operation, input.parameters)) {
+      throw new TypeError("Invalid parameters for community server operation.");
     }
     const client = await this.pool.connect();
     let open = false;
