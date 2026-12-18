@@ -27,7 +27,7 @@ The identity sequence for `community_server_audit_events.event_id` also needs th
 - UPDATE or DELETE on `community_agent_credential_rotation_requests` or `community_agent_enrollment_requests`.
 - CREATE on schema `public`, database CREATE, CREATEROLE, SUPERUSER, BYPASSRLS or membership in unrelated runtime roles.
 
-The append-only audit trigger is defense in depth, not a replacement for privilege isolation. In particular, the API login must not receive TRUNCATE or TRIGGER privileges.
+The append-only audit and enrollment-recovery triggers are defense in depth, not a replacement for privilege isolation. In particular, the API login must not receive TRUNCATE or TRIGGER privileges.
 
 ## Deployment and verification gap
 
@@ -35,7 +35,7 @@ This branch now contains `ops/postgres/community-agent-runtime-grants.sql` and `
 
 The existing owner PostgreSQL integration test creates its schema and runs migrations using the test connection. It does not switch to a restricted API login, so it does not verify this privilege matrix.
 
-Before deployment, reconcile the fragment into the canonical role-management script, integrate the catalog verifier into the restricted-login CI test, and run it against PostgreSQL 19 after applying the reconciled migrations. The SQL verifier checks effective table/sequence privileges (including inherited grants), rejects DELETE/TRUNCATE/REFERENCES/TRIGGER across the Community Agent tables, and rejects UPDATE/DELETE on rotation and enrollment recovery records. It also switches to `psz_runtime_api` inside a rollback-only transaction and exercises representative INSERT/UPDATE operations plus audit-sequence usage and denied audit/rotation/enrollment-record mutations. It is a database-admin-run smoke test, not yet wired into CI and not a full HTTP/API test through a restricted login. The rotation Store read no longer requests `FOR UPDATE` on the append-only rotation table: the server row lock already serializes rotations for one server. CI runs associated with the recent commits report failure with empty job-step metadata and unavailable logs; no test result can be attributed to these SQL files. Production runtime permissions remain **unverified**.
+Before deployment, reconcile the fragment into the canonical role-management script, integrate the catalog verifier into the restricted-login CI test, and run it against PostgreSQL 19 after applying the reconciled migrations. The SQL verifier checks effective table/sequence privileges (including inherited grants), requires the audit and enrollment append-only triggers, rejects DELETE/TRUNCATE/REFERENCES/TRIGGER across the Community Agent tables, and rejects UPDATE/DELETE on rotation and enrollment recovery records. It also switches to `psz_runtime_api` inside a rollback-only transaction and exercises representative INSERT/UPDATE operations plus audit-sequence usage and denied audit/rotation/enrollment-record mutations. It is a database-admin-run smoke test, not yet wired into CI and not a full HTTP/API test through a restricted login. The rotation Store read no longer requests `FOR UPDATE` on the append-only rotation table: the server row lock already serializes rotations for one server. CI runs associated with the recent commits report failure with empty job-step metadata and unavailable logs; no test result can be attributed to these SQL files. Production runtime permissions remain **unverified**.
 
 ## Related concurrency review
 
