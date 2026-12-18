@@ -17,7 +17,8 @@ BEGIN
      OR to_regclass('public.community_server_audit_events') IS NULL
      OR to_regclass('public.community_agent_process_generations') IS NULL
      OR to_regclass('public.community_agent_rate_limit_buckets') IS NULL
-     OR to_regclass('public.community_agent_credential_rotation_requests') IS NULL THEN
+     OR to_regclass('public.community_agent_credential_rotation_requests') IS NULL
+     OR to_regclass('public.community_agent_enrollment_requests') IS NULL THEN
     RAISE EXCEPTION 'Community Agent schema is incomplete; apply reconciled migrations first';
   END IF;
 END
@@ -45,6 +46,10 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.community_agent_process_generations
 
 REVOKE ALL PRIVILEGES ON TABLE public.community_agent_rate_limit_buckets FROM psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.community_agent_rate_limit_buckets TO psz_runtime_api;
+
+-- Enrollment recovery records are append-only and contain only token/code digests.
+REVOKE ALL PRIVILEGES ON TABLE public.community_agent_enrollment_requests FROM psz_runtime_api;
+GRANT SELECT, INSERT ON TABLE public.community_agent_enrollment_requests TO psz_runtime_api;
 
 -- Rotation idempotency records are append-only from the API's perspective.
 REVOKE ALL PRIVILEGES ON TABLE public.community_agent_credential_rotation_requests FROM psz_runtime_api;
