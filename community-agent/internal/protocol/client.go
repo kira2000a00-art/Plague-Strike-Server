@@ -23,58 +23,10 @@ const (
 )
 
 var (
-	pairingCodePattern = regexp.MustCompile(`^pszp_[A-Za-z0-9_-]{43}package protocol
-
-import (
-	"bytes"
-	"context"
-	"crypto/tls"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
-)
-
-const (
-	maxResponseBytes = 64 << 10
-	defaultTimeout   = 35 * time.Second
-)
-
-)
-	agentCredentialPattern = regexp.MustCompile(`^psza_[A-Za-z0-9_-]{43}package protocol
-
-import (
-	"bytes"
-	"context"
-	"crypto/tls"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
-)
-
-const (
-	maxResponseBytes = 64 << 10
-	defaultTimeout   = 35 * time.Second
-)
-
-)
-	ErrInvalidBaseURL = errors.New("backend URL must be an HTTPS origin")
-	ErrResponseTooBig = errors.New("backend response exceeds configured limit")
+	pairingCodePattern      = regexp.MustCompile("^pszp_[A-Za-z0-9_-]{43}$")
+	agentCredentialPattern = regexp.MustCompile("^psza_[A-Za-z0-9_-]{43}$")
+	ErrInvalidBaseURL      = errors.New("backend URL must be an HTTPS origin")
+	ErrResponseTooBig      = errors.New("backend response exceeds configured limit")
 )
 
 type APIError struct {
@@ -150,6 +102,7 @@ func (c *Client) Enroll(ctx context.Context, pairingCode string) (*EnrollmentRes
 	}
 	if response.ProtocolVersion != Version || response.CommunityServerID == "" ||
 		response.CredentialID == "" || response.AgentCredential == "" ||
+		!agentCredentialPattern.MatchString(response.AgentCredential) ||
 		response.HeartbeatIntervalSeconds < 1 || response.HeartbeatIntervalSeconds > 3600 {
 		return nil, errors.New("backend returned an invalid enrollment response")
 	}
@@ -187,13 +140,13 @@ func (c *Client) Poll(ctx context.Context, request PollRequest) (*PollResponse, 
 		if command.ProtocolVersion != Version || command.CommandID == "" ||
 			command.CommunityServerID == "" || command.IdempotencyKey == "" ||
 			command.ExpiresAt.IsZero() || command.IssuedAt.IsZero() ||
-			!command.ExpiresAt.After(command.IssuedAt) || !validCommandParameters(command.Operation, command.Parameters) {
+			!command.ExpiresAt.After(command.IssuedAt) ||
+			!validCommandParameters(command.Operation, command.Parameters) {
 			return nil, errors.New("backend returned an invalid or unsupported command")
 		}
 	}
 	return &response, nil
 }
-
 
 func validCommandParameters(operation string, parameters map[string]any) bool {
 	if parameters == nil {
