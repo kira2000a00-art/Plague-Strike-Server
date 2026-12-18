@@ -53,13 +53,13 @@ function sha256(value: string): string {
 }
 function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
   return value.protocolVersion === 1 &&
-    AGENT_VERSION.test(value.agentVersion) &&
+    typeof value.agentVersion === "string" && AGENT_VERSION.test(value.agentVersion) &&
     UUID.test(value.processGeneration) &&
     Number.isSafeInteger(value.sequence) && value.sequence >= 0 &&
     ["stopped", "starting", "running", "stopping", "failed", "unknown"].includes(value.processState) &&
-    (value.build === undefined || BUILD.test(value.build)) &&
-    (value.map === undefined || MAP.test(value.map)) &&
-    (value.mode === undefined || MODE.test(value.mode)) &&
+    (value.build === undefined || (typeof value.build === "string" && BUILD.test(value.build))) &&
+    (value.map === undefined || (typeof value.map === "string" && MAP.test(value.map))) &&
+    (value.mode === undefined || (typeof value.mode === "string" && MODE.test(value.mode))) &&
     (value.playerCount === undefined || (Number.isSafeInteger(value.playerCount) && value.playerCount >= 0 && value.playerCount <= 512)) &&
     (value.cpuPercent === undefined || (Number.isFinite(value.cpuPercent) && value.cpuPercent >= 0 && value.cpuPercent <= 100)) &&
     (value.memoryBytes === undefined || (Number.isSafeInteger(value.memoryBytes) && value.memoryBytes >= 0)) &&
@@ -351,7 +351,7 @@ export class PostgresCommunityAgentStore {
   }): Promise<CommunityAgentAckResult> {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
         !UUID.test(input.processGeneration) || !UUID.test(input.commandId) || typeof input.accepted !== "boolean" ||
-        (input.reasonCode !== undefined && !RESULT_CODE.test(input.reasonCode))) {
+        (input.reasonCode !== undefined && (typeof input.reasonCode !== "string" || !RESULT_CODE.test(input.reasonCode)))) {
       throw new TypeError("Invalid command acknowledgement.");
     }
     const next = input.accepted ? "accepted" : "rejected";
@@ -406,7 +406,7 @@ export class PostgresCommunityAgentStore {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
         !UUID.test(input.processGeneration) || !UUID.test(input.commandId) ||
         !["running", "succeeded", "failed"].includes(input.state) ||
-        (input.resultCode !== undefined && !RESULT_CODE.test(input.resultCode)) ||
+        (input.resultCode !== undefined && (typeof input.resultCode !== "string" || !RESULT_CODE.test(input.resultCode))) ||
         (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/.test(input.safeMessage)))) {
       throw new TypeError("Invalid command result.");
     }
