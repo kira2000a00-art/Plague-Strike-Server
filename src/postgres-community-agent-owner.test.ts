@@ -140,7 +140,23 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       idempotencyKey: "queued-before-revoke", operation: "server.start",
     });
     assert.equal(commandBeforeRevoke.status, "queued");
-    const revoked = await store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA });
+    const processGeneration = randomUUID();
+    await pool.query(
+      "UPDATE community_servers SET process_generation = $2::uuid WHERE community_server_id = $1::uuid",
+      [serverA, processGeneration],
+    );
+    const delivered = await store.pollCommand(
+      { communityServerId: serverA, credentialId: rotation2.credentialId! }, processGeneration,
+    );
+    assert.equal(delivered && typeof delivered === "object" ? delivered.commandId : null, commandBeforeRevoke.commandId);
+    const [ackDuringRevoke, revoked] = await Promise.all([
+      store.acknowledgeCommand({
+        identity: { communityServerId: serverA, credentialId: rotation2.credentialId! },
+        processGeneration, commandId: commandBeforeRevoke.commandId, accepted: true,
+      }),
+      store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA }),
+    ]);
+    assert.ok(ackDuringRevoke === "updated" || ackDuringRevoke === "not_found");
     assert.equal(revoked.status, "revoked");
     assert.equal(revoked.cancelledCommands, 1);
     const repeatedRevoke = await store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA });
