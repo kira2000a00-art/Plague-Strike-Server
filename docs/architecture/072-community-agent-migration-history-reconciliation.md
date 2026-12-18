@@ -25,7 +25,7 @@ This table describes only the three inspected refs, not every historical databas
 
 - `feature/community-agent-control-plane:migrations/057_community_agent_owner_command_rate_limit.sql` extends the rate-limit action constraint to include `owner_command`.
 - `fix/community-agent-owner-api:migrations/067_community_agent_owner_command_rate_limit.sql` performs the same logical change with the same allowed action set.
-- These are duplicate logical migrations under different version numbers. They must not both be shipped as independent migrations. The canonical version must be chosen only after inspecting deployed migration ledgers and reconciling branch history.
+- These are duplicate logical changes under different version numbers. Do not invent a third copy or treat them as two separate feature requirements. However, if different target databases have recorded different versions, the canonical migration directory may need to retain both exact historical files so the runner recognizes each ledger. The migration runner uses version, filename and checksum; it does not understand semantic equivalence. Choose the retained history only after inspecting every target ledger.
 
 ## 3. Feature present only in the older branch: migration 058
 
@@ -54,7 +54,7 @@ The runner also rejects duplicate version numbers and checksum/name drift. It so
 2. Obtain read-only `schema_migrations` snapshots from each real target environment when such environments exist. No database was queried in this audit.
 3. Determine whether 057 was ever applied and whether its SQL checksum/name matches the 057 blob from the feature branch.
 4. Determine whether 058 was applied; if yes, retain its exact migration file and matching Store behavior/tests in the canonical branch.
-5. Reconcile 067 with 057 as one logical migration. Do not renumber an already-applied migration or edit its SQL/checksum.
+5. Reconcile 067 with 057 as one logical change. Preserve the exact file and checksum for every version already recorded in any supported target ledger; if both versions are recorded across environments, keep both historical migration entries but document their semantic duplication. Do not renumber an already-applied migration or edit its SQL/checksum.
 6. Keep 068 and 069 provisional until every intervening branch and target ledger is reconciled.
 7. Only then assign new monotonic versions for future schema changes, including the installation-parent/child-server topology.
 8. Test the resulting migration set against clean PostgreSQL 19 and representative historical ledgers in isolated disposable databases. Never use a shared/production database for this validation.
