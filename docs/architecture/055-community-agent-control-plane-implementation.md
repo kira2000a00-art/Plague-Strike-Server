@@ -19,7 +19,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 
 ## HTTP routes currently registered
 
-All routes require HTTPS and JSON POST bodies.
+All routes require HTTPS. Agent and owner mutation routes use JSON POST bodies; owner listing/detail routes use GET.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
 - `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. Before the first request, the Agent must durably store the pairing code, a UUID idempotency key, and a client-generated credential (`psza_` + 32 cryptographically random bytes encoded as base64url). It must retry with exactly the same three values until it receives a successful response, then discard the pairing code and idempotency key while retaining the credential. The server persists only SHA-256 digests and returns stable server/credential IDs; it never echoes the credential. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
