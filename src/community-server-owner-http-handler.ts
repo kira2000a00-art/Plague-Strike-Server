@@ -1,0 +1,156 @@
+import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
+import type { CommunityAgentOperation, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const MAX_BODY_BYTES = 16 * 1024;
+
+function json(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      pragma: "no-cache",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cross-origin-resource-policy": "same-origin",
+    },
+  });
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
+  const declared = request.headers.get("content-length");
+  if (declared !== null && (!/^\\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return null;
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) { await reader.cancel().catch(() => undefined); return null; }
+      chunks.push(value);
+    }
+  } catch { await reader.cancel().catch(() => undefined); return null; }
+  if (total === 0) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? value as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+function validParameters(operation: CommunityAgentOperation, parameters: unknown): parameters is Record<string, unknown> {
+  if (parameters === undefined) return operation === "server.start" || operation === "server.status.refresh";
+  if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) return false;
+  const value = parameters as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (operation === "server.start" || operation === "server.status.refresh") return keys.length === 0;
+  if (operation === "server.stop" || operation === "server.restart") {
+    return keys.length === 1 && keys[0] === "gracefulTimeoutSeconds" &&
+      Number.isSafeInteger(value.gracefulTimeoutSeconds) &&
+      (value.gracefulTimeoutSeconds as number) >= 1 && (value.gracefulTimeoutSeconds as number) <= 120;
+  }
+  return false;
+}
+
+export interface CommunityServerOwnerHttpHandlerDependencies {
+  store: Pick<PostgresCommunityAgentStore, "createOwnerCommand" | "consumeRateLimit">;
+  authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
+  verifyCsrf(request: Request, session: AuthenticatedSessionRequest): Promise<boolean>;
+  allowedOrigins: readonly string[];
+  getTrustedClientKey(request: Request): string;
+}
+
+export function createCommunityServerOwnerHttpHandler(dependencies: CommunityServerOwnerHttpHandlerDependencies) {
+  const origins = new Set<string>();
+  for (const value of dependencies.allowedOrigins) {
+    let parsed: URL;
+    try { parsed = new URL(value); } catch { throw new TypeError("Invalid Community Server Owner Origin allowlist."); }
+    if (parsed.protocol !== "https:" || parsed.origin !== value || parsed.pathname !== "/" ||
+        parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw new TypeError("Community Server Owner Origins must be exact HTTPS origins.");
+    }
+    origins.add(parsed.origin);
+  }
+  if (origins.size === 0) throw new TypeError("At least one allowed HTTPS Origin is required.");
+
+  return async function handleCommunityServerOwnerRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
+    const match = url.pathname.match(/^\\/v1\\/community-servers\\/([0-9a-f-]{36})\\/commands$/i);
+    if (!match || !UUID.test(match[1]!)) return json({ error: "NOT_FOUND" }, 404);
+    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    const origin = request.headers.get("origin");
+    if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+
+    let session: AuthenticatedSessionRequest | null;
+    try { session = await dependencies.authenticate(request); }
+    catch { return json({ error: "AUTHENTICATION_UNAVAILABLE" }, 503); }
+    if (!session || !ACCOUNT.test(session.accountId) ||
+        typeof session.sessionBindingSecret !== "string" || session.sessionBindingSecret.length < 32 ||
+        (session.transport !== "cookie" && session.transport !== "bearer")) {
+      return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
+    }
+    if (session.transport === "cookie") {
+      if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
+      let valid = false;
+      try { valid = await dependencies.verifyCsrf(request, session); }
+      catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
+      if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+    }
+
+    const idempotencyKey = request.headers.get("idempotency-key");
+    if (!idempotencyKey || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+      return json({ error: "IDEMPOTENCY_KEY_REQUIRED" }, 400);
+    }
+    const value = await readJson(request);
+    if (!value || Object.keys(value).some(key => !["operation", "parameters"].includes(key)) ||
+        typeof value.operation !== "string" ||
+        !["server.start", "server.stop", "server.restart", "server.status.refresh"].includes(value.operation) ||
+        !validParameters(value.operation as CommunityAgentOperation, value.parameters)) {
+      return json({ error: "INVALID_REQUEST_BODY" }, 400);
+    }
+
+    let clientKey: string;
+    try { clientKey = dependencies.getTrustedClientKey(request); }
+    catch { return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503); }
+    if (typeof clientKey !== "string" || clientKey.length < 1 || clientKey.length > 512) {
+      return json({ error: "CLIENT_IDENTITY_UNAVAILABLE" }, 503);
+    }
+
+    try {
+      const accountAllowed = await dependencies.store.consumeRateLimit({
+        scopeType: "account", scopeValue: session.accountId, action: "owner_command", maxRequests: 30,
+      });
+      const clientAllowed = accountAllowed && await dependencies.store.consumeRateLimit({
+        scopeType: "client", scopeValue: clientKey, action: "owner_command", maxRequests: 60,
+      });
+      if (!accountAllowed || !clientAllowed) return json({ error: "RATE_LIMITED" }, 429);
+
+      const result = await dependencies.store.createOwnerCommand({
+        accountId: session.accountId,
+        communityServerId: match[1]!,
+        idempotencyKey,
+        operation: value.operation as CommunityAgentOperation,
+        ...(value.parameters === undefined ? {} : { parameters: value.parameters as Record<string, unknown> }),
+      });
+      if (result.status === "conflict") return json({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
+      return json({ commandId: result.commandId, status: result.status }, result.status === "queued" ? 202 : 200);
+    } catch (error) {
+      if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") {
+        return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+      }
+      return json({ error: "COMMUNITY_SERVER_COMMAND_UNAVAILABLE" }, 503);
+    }
+  };
+}
