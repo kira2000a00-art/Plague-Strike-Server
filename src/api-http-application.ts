@@ -138,7 +138,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname.startsWith("/v1/community-servers/")) {
+    if (url.pathname === "/v1/community-servers" || url.pathname.startsWith("/v1/community-servers/")) {
       if (!dependencies.communityServerOwner) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityServerOwner(request));
     }
