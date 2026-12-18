@@ -81,6 +81,18 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       scopeType: "account", scopeValue: ownerA, action: "owner_command", maxRequests: 30,
     }), true);
 
+    await assert.rejects(
+      store.revokeOwnedAgentCredential({ accountId: ownerB, communityServerId: serverA }),
+      /COMMUNITY_SERVER_NOT_FOUND/,
+    );
+    await assert.rejects(
+      store.rotateOwnedAgentCredential({
+        accountId: ownerA, communityServerId: serverB,
+        idempotencyKey: "cross-owner-rotation", agentCredential: "psza_" + "c".repeat(43),
+      }),
+      /COMMUNITY_SERVER_NOT_FOUND/,
+    );
+
     const token1 = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "a"), "hex").toString("base64url").slice(0, 43);
     const token2 = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "b"), "hex").toString("base64url").slice(0, 43);
     const rotation1 = await store.rotateOwnedAgentCredential({
@@ -156,6 +168,17 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       [serverA],
     );
     assert.equal(rotationRows.rows[0]?.count, 2);
+    const credentialAudit = await pool.query<{ event_type: string; count: number }>(
+      "SELECT event_type, count(*)::integer AS count FROM community_server_audit_events " +
+      "WHERE community_server_id = $1::uuid AND event_type IN ('agent.credential.rotated','agent.credential.revoked','command.cancelled') " +
+      "GROUP BY event_type ORDER BY event_type",
+      [serverA],
+    );
+    assert.deepEqual(credentialAudit.rows, [
+      { event_type: "agent.credential.revoked", count: 1 },
+      { event_type: "agent.credential.rotated", count: 2 },
+      { event_type: "command.cancelled", count: 2 },
+    ]);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
