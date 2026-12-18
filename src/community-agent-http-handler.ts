@@ -194,7 +194,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
             !(await rateLimit("owner_command", "client", key, 60))) {
           return json({ error: "RATE_LIMITED" }, 429);
         }
-        if (path.endsWith("/revoke")) {
+        if (path.toLowerCase().endsWith("/revoke")) {
           const status = await dependencies.store.revokeAgentCredential({ accountId: owner.accountId, communityServerId: serverId });
           if (status === "not_found") return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
           return json({ status }, 200);
@@ -214,12 +214,25 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const value = await readJson(request);
         const serverId = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i)?.[1];
         const idempotencyKey = request.headers.get("idempotency-key");
-        if (!value || !exactKeys(value, ["operation"]) || !serverId || !UUID.test(serverId) ||
+        if (!value || !exactKeys(value, ["operation"], ["parameters"]) || !serverId || !UUID.test(serverId) ||
             typeof value.operation !== "string" ||
             !["server.start", "server.stop", "server.restart", "server.status.refresh"].includes(value.operation) ||
             !idempotencyKey || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
+        const parameters = value.parameters === undefined ? {} : value.parameters;
+        if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) {
+          return json({ error: "INVALID_COMMAND_PARAMETERS" }, 400);
+        }
+        const commandParameters = parameters as Record<string, unknown>;
+        const parameterKeys = Object.keys(commandParameters);
+        const validParameters = value.operation === "server.stop" || value.operation === "server.restart"
+          ? parameterKeys.length === 1 && parameterKeys[0] === "gracefulTimeoutSeconds" &&
+            Number.isSafeInteger(commandParameters.gracefulTimeoutSeconds) &&
+            (commandParameters.gracefulTimeoutSeconds as number) >= 1 &&
+            (commandParameters.gracefulTimeoutSeconds as number) <= 120
+          : parameterKeys.length === 0;
+        if (!validParameters) return json({ error: "INVALID_COMMAND_PARAMETERS" }, 400);
         const key = clientKey(request);
         if (!(await rateLimit("owner_command", "account", owner.accountId, 60)) ||
             !(await rateLimit("owner_command", "client", key, 120))) {
@@ -230,6 +243,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           communityServerId: serverId,
           idempotencyKey,
           operation: value.operation as "server.start" | "server.stop" | "server.restart" | "server.status.refresh",
+          parameters: commandParameters,
         });
         if (result.status === "conflict") return json({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
         return json({ commandId: result.commandId, status: result.status }, result.status === "queued" ? 202 : 200);
