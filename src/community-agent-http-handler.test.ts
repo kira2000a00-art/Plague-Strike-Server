@@ -101,3 +101,59 @@ test("Community Agent enrollment rejects idempotency conflicts and superseded cr
     );
   }
 });
+
+test("Agent last-used metadata is written only after rate limiting and body validation", async () => {
+  const events: string[] = [];
+  const store = {
+    authenticateAgent: async () => {
+      events.push("authenticate");
+      return {
+        communityServerId: "a1b2c3d4-e5f6-4789-8123-456789abcdef",
+        credentialId: "b1c2d3e4-f5a6-4789-8123-456789abcdef",
+      };
+    },
+    consumeRateLimit: async () => {
+      events.push("rate-limit");
+      return true;
+    },
+    touchAgentCredential: async () => {
+      events.push("touch");
+      return true;
+    },
+    heartbeat: async () => {
+      events.push("heartbeat");
+      return { status: "accepted", serverTime: "2026-12-18T20:00:00.000Z" };
+    },
+  };
+  const handler = handlerWithStore(store);
+  const valid = new Request("https://api.example.test/v1/community-agent/heartbeat", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${agentCredential}`,
+    },
+    body: JSON.stringify({
+      protocolVersion: 1,
+      agentVersion: "1.0.0",
+      processGeneration: "c1b2c3d4-e5f6-4789-8123-456789abcdef",
+      sequence: 1,
+      serverProcessState: "running",
+    }),
+  });
+  const response = await handler(valid);
+  assert.equal(response.status, 200);
+  assert.deepEqual(events, ["authenticate", "rate-limit", "touch", "heartbeat"]);
+
+  events.length = 0;
+  const invalid = new Request("https://api.example.test/v1/community-agent/heartbeat", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${agentCredential}`,
+    },
+    body: JSON.stringify({ protocolVersion: 1 }),
+  });
+  const invalidResponse = await handler(invalid);
+  assert.equal(invalidResponse.status, 400);
+  assert.deepEqual(events, ["authenticate", "rate-limit"]);
+});
