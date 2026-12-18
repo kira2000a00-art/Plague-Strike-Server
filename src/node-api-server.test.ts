@@ -57,3 +57,39 @@ test("Node HTTP adapter rejects insecure public origins and oversized bodies", a
     await once(server, "close");
   }
 });
+
+test("Node HTTP adapter aborts the Fetch request when the client disconnects", async () => {
+  let startedResolve!: () => void;
+  let abortedResolve!: () => void;
+  const started = new Promise<void>(resolve => { startedResolve = resolve; });
+  const aborted = new Promise<void>(resolve => { abortedResolve = resolve; });
+  const server = createNodeApiServer({
+    publicOrigin: "https://api.example",
+    getTrustedClientKey: () => "client",
+    handler: async request => {
+      startedResolve();
+      await new Promise<void>(resolve => {
+        request.signal.addEventListener("abort", () => {
+          abortedResolve();
+          resolve();
+        }, { once: true });
+      });
+      return new Response(null, { status: 499 });
+    },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const controller = new AbortController();
+  const pending = fetch(`http://127.0.0.1:${address.port}/long-poll`, { signal: controller.signal });
+  try {
+    await started;
+    controller.abort();
+    await assert.rejects(pending);
+    await aborted;
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
