@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -23,11 +23,72 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       "056_community_agent_fencing_and_rate_limits.sql",
       "067_community_agent_owner_command_rate_limit.sql",
       "068_community_agent_credential_lifecycle.sql",
+      "069_community_agent_enrollment_recovery.sql",
     ]) {
       const sql = await readFile(new URL("../migrations/" + name, import.meta.url), "utf8");
       await pool.query(sql);
     }
     const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(64) });
+    const enrollmentPairing = store.createPairingCode();
+    await store.insertPairingChallenge({
+      challengeId: enrollmentPairing.challengeId,
+      codeDigest: enrollmentPairing.digest,
+      accountId: "enrollment-owner",
+      serverLabel: "Recoverable enrollment VPS",
+      expiresAt: enrollmentPairing.expiresAt,
+    });
+    const enrollmentKey = randomUUID();
+    const enrollmentToken = "psza_" + "e".repeat(43);
+    const enrollmentTokenDigest = createHash("sha256").update(enrollmentToken, "utf8").digest("hex");
+    const enrollmentCodeDigest = createHash("sha256").update(enrollmentPairing.code, "utf8").digest("hex");
+    const firstEnrollment = await store.redeemPairingChallenge({
+      codeDigest: enrollmentCodeDigest,
+      enrollmentIdempotencyKey: enrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: enrollmentTokenDigest,
+    });
+    assert.equal(firstEnrollment?.status, "enrolled");
+    const recoveredEnrollment = await store.redeemPairingChallenge({
+      codeDigest: enrollmentCodeDigest,
+      enrollmentIdempotencyKey: enrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: enrollmentTokenDigest,
+    });
+    assert.equal(recoveredEnrollment?.status, "existing");
+    assert.equal(recoveredEnrollment?.communityServerId, firstEnrollment?.communityServerId);
+    assert.equal(recoveredEnrollment?.credentialId, firstEnrollment?.credentialId);
+    const conflictingTokenRetry = await store.redeemPairingChallenge({
+      codeDigest: enrollmentCodeDigest,
+      enrollmentIdempotencyKey: enrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: createHash("sha256").update("psza_" + "f".repeat(43), "utf8").digest("hex"),
+    });
+    assert.equal(conflictingTokenRetry?.status, "conflict");
+    const conflictingCodeRetry = await store.redeemPairingChallenge({
+      codeDigest: createHash("sha256").update("pszp_" + "g".repeat(43), "utf8").digest("hex"),
+      enrollmentIdempotencyKey: enrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: enrollmentTokenDigest,
+    });
+    assert.equal(conflictingCodeRetry?.status, "conflict");
+    const replayWithDifferentKey = await store.redeemPairingChallenge({
+      codeDigest: enrollmentCodeDigest,
+      enrollmentIdempotencyKey: randomUUID(),
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: enrollmentTokenDigest,
+    });
+    assert.equal(replayWithDifferentKey, null);
+    const enrollmentRows = await pool.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM community_agent_enrollment_requests WHERE idempotency_key = $1::uuid",
+      [enrollmentKey],
+    );
+    assert.equal(enrollmentRows.rows[0]?.count, 1);
+
     const ownerA = "owner-a";
     const ownerB = "owner-b";
     const serverA = randomUUID();
