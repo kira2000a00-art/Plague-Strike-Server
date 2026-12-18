@@ -28,6 +28,14 @@ function makeHandler(options: {
       calls.push({ method: "detail", input: { accountId, communityServerId } });
       return { communityServerId, displayName: "Test VPS", credentialStatus: "active" };
     },
+    revokeOwnedAgentCredential: async (input: unknown) => {
+      calls.push({ method: "revoke", input });
+      return { status: "revoked" as const, cancelledCommands: 2 };
+    },
+    rotateOwnedAgentCredential: async (input: unknown) => {
+      calls.push({ method: "rotate", input });
+      return { status: "rotated" as const, credentialId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", cancelledCommands: 1 };
+    },
     createOwnerCommand: async (input: unknown) => {
       calls.push({ method: "command", input });
       if (options.commandError) throw new Error(options.commandError);
@@ -137,4 +145,49 @@ test("rejects invalid list limits", async () => {
     method: "GET", headers: { origin: "https://manager.example", cookie: "session=present" },
   }));
   assert.equal(response.status, 400);
+});
+
+
+test("revokes the credential through owner-scoped endpoint with explicit confirmation", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/agent-credential/revoke`, {
+    method: "POST",
+    headers: {
+      origin: "https://manager.example", cookie: "session=present",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ confirm: true }),
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.find(call => call.method === "revoke")?.input, {
+    accountId: "owner-1", communityServerId: serverId,
+  });
+  assert.equal((await response.json()).cancelledCommands, 2);
+});
+
+test("rotates credentials with caller-generated token and idempotency key", async () => {
+  const { handler, calls } = makeHandler();
+  const token = "psza_" + "a".repeat(43);
+  const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/agent-credential/rotate`, {
+    method: "POST",
+    headers: {
+      origin: "https://manager.example", cookie: "session=present",
+      "content-type": "application/json", "idempotency-key": "rotate-001",
+    },
+    body: JSON.stringify({ confirm: true, agentCredential: token }),
+  }));
+  assert.equal(response.status, 201);
+  assert.deepEqual(calls.find(call => call.method === "rotate")?.input, {
+    accountId: "owner-1", communityServerId: serverId,
+    idempotencyKey: "rotate-001", agentCredential: token,
+  });
+});
+
+test("rejects malformed rotation token and missing idempotency key", async () => {
+  const { handler, calls } = makeHandler();
+  const base = `https://api.example/v1/community-servers/${serverId}/agent-credential/rotate`;
+  const headers = { origin: "https://manager.example", cookie: "session=present", "content-type": "application/json" };
+  assert.equal((await handler(new Request(base, { method: "POST", headers, body: JSON.stringify({ confirm: true, agentCredential: "bad" }) }))).status, 400);
+  assert.equal((await handler(new Request(base, { method: "POST", headers: { ...headers, "idempotency-key": "rotate-002" }, body: JSON.stringify({ confirm: true, agentCredential: "bad" }) }))).status, 400);
+  assert.equal(calls.some(call => call.method === "rotate"), false);
 });
