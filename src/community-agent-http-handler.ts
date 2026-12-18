@@ -189,7 +189,6 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         return json({
           communityServerId: result.communityServerId,
           credentialId: result.credentialId,
-          agentCredential: value.agentCredential,
           protocolVersion: 1,
         }, result.status === "enrolled" ? 201 : 200);
       }
