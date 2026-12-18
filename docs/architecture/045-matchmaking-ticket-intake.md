@@ -29,7 +29,7 @@ JSON body has exactly these fields:
 {
   "requestId": "client-generated-idempotency-key",
   "region": "europe",
-  "playlist": "mutation-wars",
+  "playlist": "containment",
   "buildId": "psz-0.1.0"
 }
 ```
@@ -38,7 +38,7 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
-Only `mutation-wars` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+Only `containment` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
 
 Responses:
 - `201 created`: a new ticket was persisted.
@@ -97,4 +97,4 @@ A future matcher must:
 - Only then call the existing trusted `POST /internal/matches/allocate` route with a complete roster.
 - Never accept player-supplied account, match, server, or allocation identities as authority.
 
-Party composition, playlist definitions, minimum/maximum team sizes, region fallback, skill and latency policy, queue priority, reconnect grace, and cancellation penalties remain product decisions. This ticket schema intentionally does not invent them.
+Competitive Containment is the only official competitive playlist. Parties of up to five are required by the approved product contract and must remain indivisible, but party-aware queue intake is not implemented in this stage. MMR/rank balancing, Low Priority isolation, ready checks and abandon penalties are specified in [the Backend contract](../implementation/002-competitive-containment-backend-reset.md) and remain unimplemented. Region fallback and reconnect grace still require explicit policy decisions.
