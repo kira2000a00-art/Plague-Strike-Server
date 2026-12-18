@@ -177,3 +177,24 @@ func TestAuthenticatedCallRequiresEnrollment(t *testing.T) {
 		t.Fatalf("Poll error = %v, want not-enrolled error", err)
 	}
 }
+
+
+func TestPollRejectsUnsupportedOperationAndUnsafeParameters(t *testing.T) {
+	cases := []string{
+		`{"commands":[{"commandId":"44444444-4444-4444-8444-444444444444","communityServerId":"11111111-1111-4111-8111-111111111111","operation":"server.update","issuedAt":"2026-12-18T12:00:00Z","expiresAt":"2026-12-18T12:05:00Z","idempotencyKey":"k","parameters":{},"protocolVersion":1}]}`,
+		`{"commands":[{"commandId":"44444444-4444-4444-8444-444444444444","communityServerId":"11111111-1111-4111-8111-111111111111","operation":"server.stop","issuedAt":"2026-12-18T12:00:00Z","expiresAt":"2026-12-18T12:05:00Z","idempotencyKey":"k","parameters":{"gracefulTimeoutSeconds":121},"protocolVersion":1}]}`,
+		`{"commands":[{"commandId":"44444444-4444-4444-8444-444444444444","communityServerId":"11111111-1111-4111-8111-111111111111","operation":"server.start","issuedAt":"2026-12-18T12:00:00Z","expiresAt":"2026-12-18T12:05:00Z","idempotencyKey":"k","parameters":{"shell":"echo unsafe"},"protocolVersion":1}]}`,
+	}
+	for _, body := range cases {
+		client := testClient(t, "psza_secret", func(_ *http.Request) (*http.Response, error) {
+			return response(http.StatusOK, body, nil), nil
+		})
+		_, err := client.Poll(context.Background(), PollRequest{
+			ProtocolVersion: Version,
+			ProcessGeneration: "33333333-3333-4333-8333-333333333333",
+		})
+		if err == nil {
+			t.Fatalf("Poll accepted unsafe command response: %s", body)
+		}
+	}
+}
