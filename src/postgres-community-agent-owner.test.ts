@@ -22,6 +22,7 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       "055_community_agent_control_plane.sql",
       "056_community_agent_fencing_and_rate_limits.sql",
       "067_community_agent_owner_command_rate_limit.sql",
+      "068_community_agent_credential_lifecycle.sql",
     ]) {
       const sql = await readFile(new URL("../migrations/" + name, import.meta.url), "utf8");
       await pool.query(sql);
@@ -79,6 +80,69 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
     assert.equal(await store.consumeRateLimit({
       scopeType: "account", scopeValue: ownerA, action: "owner_command", maxRequests: 30,
     }), true);
+
+    const token1 = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "a"), "hex").toString("base64url").slice(0, 43);
+    const token2 = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "b"), "hex").toString("base64url").slice(0, 43);
+    const rotation1 = await store.rotateOwnedAgentCredential({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "rotation-001", agentCredential: token1,
+    });
+    assert.equal(rotation1.status, "rotated");
+    const retryRotation = await store.rotateOwnedAgentCredential({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "rotation-001", agentCredential: token1,
+    });
+    assert.equal(retryRotation.status, "existing");
+    const conflictingRetry = await store.rotateOwnedAgentCredential({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "rotation-001", agentCredential: token2,
+    });
+    assert.equal(conflictingRetry.status, "conflict");
+
+    const commandBeforeRotation = await store.createOwnerCommand({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "queued-before-rotation", operation: "server.start",
+    });
+    assert.equal(commandBeforeRotation.status, "queued");
+    const rotation2 = await store.rotateOwnedAgentCredential({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "rotation-002", agentCredential: token2,
+    });
+    assert.equal(rotation2.status, "rotated");
+    assert.equal(rotation2.cancelledCommands, 1);
+    const cancelledByRotation = await pool.query<{ status: string; result_code: string }>(
+      "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandBeforeRotation.commandId],
+    );
+    assert.deepEqual(cancelledByRotation.rows[0], { status: "cancelled", result_code: "credential_revoked" });
+    assert.equal((await store.getOwnedServer(ownerA, serverA))?.credentialStatus, "active");
+
+    const commandBeforeRevoke = await store.createOwnerCommand({
+      accountId: ownerA, communityServerId: serverA,
+      idempotencyKey: "queued-before-revoke", operation: "server.start",
+    });
+    assert.equal(commandBeforeRevoke.status, "queued");
+    const revoked = await store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA });
+    assert.equal(revoked.status, "revoked");
+    assert.equal(revoked.cancelledCommands, 1);
+    const repeatedRevoke = await store.revokeOwnedAgentCredential({ accountId: ownerA, communityServerId: serverA });
+    assert.equal(repeatedRevoke.status, "already_revoked");
+    assert.equal((await store.getOwnedServer(ownerA, serverA))?.credentialStatus, "revoked");
+    const cancelledByRevoke = await pool.query<{ status: string; result_code: string }>(
+      "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandBeforeRevoke.commandId],
+    );
+    assert.deepEqual(cancelledByRevoke.rows[0], { status: "cancelled", result_code: "credential_revoked" });
+    const activeCredentials = await pool.query(
+      "SELECT credential_id FROM community_agent_credentials WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
+      [serverA],
+    );
+    assert.equal(activeCredentials.rowCount, 0);
+    const rotationRows = await pool.query(
+      "SELECT count(*)::integer AS count FROM community_agent_credential_rotation_requests WHERE community_server_id = $1::uuid",
+      [serverA],
+    );
+    assert.equal(rotationRows.rows[0]?.count, 2);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
