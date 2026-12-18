@@ -6,11 +6,12 @@ Status: partial Backend implementation committed; not release-ready. This docume
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
-- `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
-- `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
+- `migrations/057_community_agent_owner_command_rate_limit.sql`: adds the authenticated owner-command rate-limit action.
+- `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, owner-authorized credential revocation/rotation, heartbeat updates, command polling, acknowledgements, results, rate limiting and idempotent owner command insertion.
+- `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for pairing, enrollment, owner command insertion, credential revocation/rotation, heartbeat, 25-second command long polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
-- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage added. These tests have not been executed in this change.
+- `src/postgres-api-runtime.test.ts`, `src/community-agent-http-handler.test.ts` and `src/server-config.test.ts`: route-mount/authentication, long-poll response, credential rotation and command-parameter coverage added. These tests have not been executed in this change.
 
 ## HTTP routes currently registered
 
@@ -19,9 +20,12 @@ All routes require HTTPS and JSON POST bodies.
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
 - `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
-- `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
+- `POST /v1/community-agent/commands/poll`: Agent bearer credential; holds the request for up to 25 seconds, checking PostgreSQL for a command every 500 ms; returns zero or one queued command.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
 - `POST /v1/community-agent/commands/{commandId}/result`: records running/succeeded/failed state and bounded diagnostic fields.
+- `POST /v1/community-servers/{serverId}/commands`: authenticated owner command insertion with `Idempotency-Key`; Stop/Restart require `gracefulTimeoutSeconds` from 1 to 120. `server.update` remains unavailable.
+- `POST /v1/community-servers/{serverId}/agent-credential/revoke`: revokes the active Agent credential; repeated revocation is idempotent.
+- `POST /v1/community-servers/{serverId}/agent-credential/rotate`: atomically revokes the previous credential and returns a replacement secret once. Existing long polls detect revocation on their next database check.
 
 ## Security properties in the current code
 
@@ -46,12 +50,13 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 ## Remaining release blockers
 
-1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
-2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
-3. Agent credential revocation and rotation routes are not implemented.
+1. `lastAcknowledgedSequence` is accepted and range-validated by the poll endpoint but is not yet connected to a persisted command sequence/acknowledgement cursor. The protocol field must be reconciled before Agent release.
+2. The 25-second long poll currently checks PostgreSQL every 500 ms. This is a bounded implementation, not a proven scaling strategy; load testing or a notification-based design may be needed.
+3. The Backend does not yet enforce one outstanding HTTP poll per Agent identity. The Agent must maintain one poll connection per registered server as specified by the protocol.
 4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
 5. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
-7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
+7. The trusted-client-key path depends on the Node API listener stripping any inbound `x-psz-runtime-client-key` and injecting the value resolved from the socket/trusted-proxy chain; deployment must use that listener path.
+8. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
 GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
