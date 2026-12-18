@@ -400,7 +400,7 @@ export class PostgresCommunityAgentStore {
       }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
+        "delivery_lease_expires_at = NULL, last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
         "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
       );
@@ -445,45 +445,6 @@ export class PostgresCommunityAgentStore {
     }
   }
 
-  
-        [identity.communityServerId],
-      );
-      const queued = await client.query<{
-        command_id: string; community_server_id: string; idempotency_key: string;
-        operation: CommunityAgentOperation; parameters: Record<string, unknown>; created_at: Date; expires_at: Date;
-      }>(
-        "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
-        "WHERE community_server_id = $1::uuid AND status = 'queued' AND expires_at > clock_timestamp() " +
-        "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
-        [identity.communityServerId],
-      );
-      const command = queued.rows[0];
-      if (!command) { await client.query("COMMIT"); open = false; return null; }
-      const delivered = await client.query(
-        "UPDATE community_server_commands SET status = 'delivered', delivered_at = clock_timestamp(), " +
-        "delivered_process_generation = $2::uuid, last_transition_at = clock_timestamp() " +
-        "WHERE command_id = $1::uuid AND status = 'queued'",
-        [command.command_id, processGeneration],
-      );
-      if (delivered.rowCount !== 1) throw new Error("Command delivery state changed while locked.");
-      await client.query("COMMIT"); open = false;
-      return {
-        commandId: command.command_id,
-        communityServerId: command.community_server_id,
-        operation: command.operation,
-        issuedAt: new Date(command.created_at).toISOString(),
-        expiresAt: new Date(command.expires_at).toISOString(),
-        idempotencyKey: command.idempotency_key,
-        parameters: command.parameters,
-        protocolVersion: 1,
-      };
-    } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
 
   async acknowledgeCommand(input: {
     identity: { communityServerId: string; credentialId: string };
@@ -501,7 +462,7 @@ export class PostgresCommunityAgentStore {
       await client.query("BEGIN"); open = true;
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "delivery_lease_expires_at = NULL, last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
         "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
@@ -524,7 +485,7 @@ export class PostgresCommunityAgentStore {
       if (row.status !== "delivered") { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, acknowledged_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp(), completed_at = CASE WHEN $2 = 'rejected' THEN clock_timestamp() ELSE completed_at END " +
+        "delivery_lease_expires_at = NULL, last_transition_at = clock_timestamp(), completed_at = CASE WHEN $2 = 'rejected' THEN clock_timestamp() ELSE completed_at END " +
         "WHERE command_id = $1::uuid",
         [input.commandId, next, input.reasonCode ?? null],
       );
@@ -562,7 +523,7 @@ export class PostgresCommunityAgentStore {
       await client.query("BEGIN"); open = true;
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "delivery_lease_expires_at = NULL, last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
         "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
@@ -588,7 +549,7 @@ export class PostgresCommunityAgentStore {
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
-        "started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
+        "delivery_lease_expires_at = NULL, started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
         "completed_at = CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE completed_at END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid",
         [input.commandId, input.state, input.resultCode ?? null, input.safeMessage ?? null],
