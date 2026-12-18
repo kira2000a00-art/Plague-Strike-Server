@@ -114,3 +114,96 @@ BEGIN
   END IF;
 END
 $$;
+
+
+-- Exercise the actual API DML surface as the restricted role. The transaction is
+-- rolled back, so this creates no persistent probe data.
+BEGIN;
+SET LOCAL ROLE psz_runtime_api;
+DO $$
+DECLARE
+  server_id uuid := gen_random_uuid();
+  credential_id uuid := gen_random_uuid();
+  command_id uuid := gen_random_uuid();
+  generation_id uuid := gen_random_uuid();
+  challenge_id uuid := gen_random_uuid();
+  rotation_key text := 'privilege-probe-' || gen_random_uuid()::text;
+BEGIN
+  INSERT INTO community_servers (community_server_id, owner_account_id, display_name)
+  VALUES (server_id, 'runtime-privilege-probe', 'Runtime privilege probe');
+
+  INSERT INTO community_agent_pairing_challenges
+    (challenge_id, code_digest, account_id, server_label, expires_at)
+  VALUES
+    (challenge_id, decode(repeat('b', 64), 'hex'), 'runtime-privilege-probe',
+     'Runtime privilege probe', clock_timestamp() + interval '10 minutes');
+
+  INSERT INTO community_agent_credentials
+    (credential_id, community_server_id, token_digest)
+  VALUES (credential_id, server_id, decode(repeat('a', 64), 'hex'));
+
+  INSERT INTO community_agent_process_generations
+    (community_server_id, process_generation, last_sequence)
+  VALUES (server_id, generation_id, 0);
+
+  INSERT INTO community_server_commands
+    (command_id, community_server_id, actor_account_id, idempotency_key, operation, expires_at)
+  VALUES
+    (command_id, server_id, 'runtime-privilege-probe', 'privilege-probe',
+     'server.start', clock_timestamp() + interval '1 minute');
+
+  INSERT INTO community_server_audit_events
+    (community_server_id, actor_account_id, event_type)
+  VALUES (server_id, 'runtime-privilege-probe', 'ci.probe');
+
+  INSERT INTO community_agent_rate_limit_buckets
+    (scope_type, scope_hash, action, window_started_at, request_count)
+  VALUES ('account', repeat('c', 64), 'heartbeat', clock_timestamp(), 1)
+  ON CONFLICT (scope_type, scope_hash, action, window_started_at)
+  DO UPDATE SET request_count = community_agent_rate_limit_buckets.request_count + 1;
+
+  INSERT INTO community_agent_credential_rotation_requests
+    (community_server_id, idempotency_key, credential_id, token_digest, actor_account_id)
+  VALUES
+    (server_id, rotation_key, credential_id, decode(repeat('a', 64), 'hex'),
+     'runtime-privilege-probe');
+
+  UPDATE community_agent_pairing_challenges
+    SET consumed_at = clock_timestamp()
+    WHERE challenge_id = challenge_id;
+  UPDATE community_servers SET last_seen_at = clock_timestamp()
+    WHERE community_server_id = server_id;
+  UPDATE community_agent_credentials SET last_used_at = clock_timestamp()
+    WHERE credential_id = credential_id;
+  UPDATE community_agent_process_generations
+    SET last_seen_at = clock_timestamp(), last_sequence = 1
+    WHERE community_server_id = server_id AND process_generation = generation_id;
+  UPDATE community_server_commands
+    SET status = 'delivered', delivered_at = clock_timestamp(), last_transition_at = clock_timestamp()
+    WHERE command_id = command_id;
+
+  BEGIN
+    UPDATE community_server_audit_events SET actor_account_id = 'mutated'
+      WHERE community_server_id = server_id;
+    RAISE EXCEPTION 'API role unexpectedly updated append-only audit events';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  BEGIN
+    DELETE FROM community_agent_credential_rotation_requests
+      WHERE community_server_id = server_id;
+    RAISE EXCEPTION 'API role unexpectedly deleted rotation idempotency records';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  BEGIN
+    EXECUTE 'TRUNCATE TABLE community_server_audit_events';
+    RAISE EXCEPTION 'API role unexpectedly truncated append-only audit events';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+END
+$$;
+ROLLBACK;
