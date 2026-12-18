@@ -325,11 +325,9 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (route === "poll") {
         if (!(await rateLimit("poll", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
         const value = await readJson(request);
-        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"], ["lastAcknowledgedSequence"]) ||
+        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"]) ||
             value.protocolVersion !== 1 ||
-            typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
-            (value.lastAcknowledgedSequence !== undefined &&
-              (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
+            typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration)) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const deadline = performance.now() + POLL_MAX_WAIT_MS;
