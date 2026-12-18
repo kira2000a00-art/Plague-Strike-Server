@@ -24,7 +24,7 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
 
   const client = {
     async query(sql: string, values: unknown[] = []) {
-      const normalized = sql.replace(/\\s+/g, " ");
+      const normalized = sql.replace(/\s+/g, " ");
       if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
         return { rows: [], rowCount: 0 };
       }
