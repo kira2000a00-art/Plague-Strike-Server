@@ -1,16 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
-import type {
-  CommunityAgentHeartbeat,
-  CommunityAgentProcessState,
-  PostgresCommunityAgentStore,
-} from "./postgres-community-agent-store.js";
+import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
 const CODE = /^pszp_[A-Za-z0-9_-]{43}$/;
 const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
-const LABEL = /^[^\\u0000-\\u001f\\u007f]{1,80}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
@@ -32,7 +27,7 @@ function json(body: unknown, status: number): Response {
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
   const declared = request.headers.get("content-length");
-  if (declared !== null && (!/^\\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return null;
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return null;
   if (!request.body) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -56,8 +51,10 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
     return value as Record<string, unknown>;
   } catch { return null; }
 }
-function exactKeys(value: Record<string, unknown>, expected: string[]): boolean {
-  return Object.keys(value).sort().join(",") === [...expected].sort().join(",");
+function exactKeys(value: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
+  const keys = Object.keys(value);
+  return required.every(key => Object.hasOwn(value, key)) &&
+    keys.every(key => required.includes(key) || optional.includes(key));
 }
 function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -89,12 +86,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
   }
   if (origins.size === 0) throw new TypeError("At least one allowed HTTPS Origin is required.");
 
-  async function rateLimit(
-    action: RateAction,
-    scopeType: "account" | "client" | "credential",
-    scopeValue: string,
-    maxRequests: number,
-  ): Promise<boolean> {
+  async function rateLimit(action: RateAction, scopeType: "account" | "client" | "credential",
+    scopeValue: string, maxRequests: number): Promise<boolean> {
     return dependencies.store.consumeRateLimit({ scopeType, scopeValue, action, maxRequests });
   }
   function clientKey(request: Request): string {
@@ -141,8 +134,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
-      /^\\/v1\\/community-agent\\/commands\\/[0-9a-f-]{36}\\/ack$/i.test(path) ? "ack" :
-      /^\\/v1\\/community-agent\\/commands\\/[0-9a-f-]{36}\\/result$/i.test(path) ? "result" : null;
+      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
+      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
     const origin = request.headers.get("origin");
@@ -154,8 +147,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         if (owner instanceof Response) return owner;
         const value = await readJson(request);
         if (!value || !exactKeys(value, ["serverLabel"]) ||
-            typeof value.serverLabel !== "string" || !LABEL.test(value.serverLabel.trim()) ||
-            value.serverLabel.trim().length < 1 || value.serverLabel.trim().length > 80) {
+            typeof value.serverLabel !== "string" || value.serverLabel.trim().length < 1 ||
+            value.serverLabel.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(value.serverLabel)) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const key = clientKey(request);
@@ -165,17 +158,10 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         }
         const challenge = dependencies.store.createPairingCode();
         await dependencies.store.insertPairingChallenge({
-          challengeId: challenge.challengeId,
-          codeDigest: challenge.digest,
-          accountId: owner.accountId,
-          serverLabel: value.serverLabel.trim(),
-          expiresAt: challenge.expiresAt,
+          challengeId: challenge.challengeId, codeDigest: challenge.digest,
+          accountId: owner.accountId, serverLabel: value.serverLabel.trim(), expiresAt: challenge.expiresAt,
         });
-        return json({
-          challengeId: challenge.challengeId,
-          pairingCode: challenge.code,
-          expiresAt: challenge.expiresAt,
-        }, 201);
+        return json({ challengeId: challenge.challengeId, pairingCode: challenge.code, expiresAt: challenge.expiresAt }, 201);
       }
 
       if (route === "enroll") {
@@ -188,36 +174,29 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         if (!(await rateLimit("pairing_redeem", "client", key, 10))) return json({ error: "RATE_LIMITED" }, 429);
         const token = dependencies.store.createAgentToken();
         const result = await dependencies.store.redeemPairingChallenge({
-          codeDigest: digest(value.pairingCode),
-          communityServerId: crypto.randomUUID(),
-          credentialId: token.credentialId,
-          tokenDigest: token.digest,
+          codeDigest: digest(value.pairingCode), communityServerId: randomUUID(),
+          credentialId: token.credentialId, tokenDigest: token.digest,
         });
         if (!result) return json({ error: "PAIRING_CODE_INVALID_OR_EXPIRED" }, 401);
         return json({
-          communityServerId: result.communityServerId,
-          credentialId: result.credentialId,
-          agentCredential: token.token,
-          protocolVersion: 1,
+          communityServerId: result.communityServerId, credentialId: result.credentialId,
+          agentCredential: token.token, protocolVersion: 1,
         }, 201);
       }
 
       const identity = await authenticateAgent(request);
       if (identity instanceof Response) return identity;
       const credentialScope = identity.credentialId;
-      const key = clientKey(request);
 
       if (route === "heartbeat") {
         if (!(await rateLimit("heartbeat", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
         const value = await readJson(request);
-        if (!value || !exactKeys(value, [
-          "protocolVersion", "agentVersion", "processGeneration", "sequence", "processState",
-          "build", "map", "mode", "playerCount", "cpuPercent", "memoryBytes", "diskFreeBytes",
-        ].filter(keyName => value[keyName] !== undefined))) {
+        if (!value || !exactKeys(value,
+          ["protocolVersion", "agentVersion", "processGeneration", "sequence", "processState"],
+          ["build", "map", "mode", "playerCount", "cpuPercent", "memoryBytes", "diskFreeBytes"])) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
-        const heartbeat = value as unknown as CommunityAgentHeartbeat;
-        const status = await dependencies.store.heartbeat(identity, heartbeat);
+        const status = await dependencies.store.heartbeat(identity, value as unknown as CommunityAgentHeartbeat);
         if (status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
         if (status === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
         if (status === "stale_sequence") return json({ error: "STALE_HEARTBEAT_SEQUENCE" }, 409);
@@ -229,14 +208,15 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const value = await readJson(request);
         if (!value || !exactKeys(value, ["processGeneration", "lastAcknowledgedSequence"]) ||
             typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
-            !Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < -1) {
+            !Number.isSafeInteger(value.lastAcknowledgedSequence) ||
+            (value.lastAcknowledgedSequence as number) < -1) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const command = await dependencies.store.pollCommand(identity, value.processGeneration);
         return json({ command }, 200);
       }
 
-      const commandId = path.match(/\\/commands\\/([0-9a-f-]{36})\\/(ack|result)$/i)?.[1];
+      const commandId = path.match(/\/commands\/([0-9a-f-]{36})\/(ack|result)$/i)?.[1];
       if (!commandId || !UUID.test(commandId)) return json({ error: "INVALID_COMMAND_ID" }, 400);
       if (route === "ack") {
         if (!(await rateLimit("ack", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
@@ -254,8 +234,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
 
       if (!(await rateLimit("result", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
       const value = await readJson(request);
-      if (!value || !exactKeys(value, ["processGeneration", "state", "resultCode", "safeMessage"]
-        .filter(keyName => value[keyName] !== undefined)) ||
+      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
@@ -263,9 +242,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
-        identity,
-        processGeneration: value.processGeneration,
-        commandId,
+        identity, processGeneration: value.processGeneration, commandId,
         state: value.state as "running" | "succeeded" | "failed",
         ...(typeof value.resultCode === "string" ? { resultCode: value.resultCode } : {}),
         ...(typeof value.safeMessage === "string" ? { safeMessage: value.safeMessage } : {}),
