@@ -1,4 +1,5 @@
 -- Owner credential rotation idempotency and dedicated credential lifecycle rate-limit actions.
+-- Provisional migration number: renumber during the cross-branch 057-066 reconciliation.
 -- Only token digests are persisted. The caller supplies a cryptographically random
 -- replacement token and retains it for safe retry after a lost HTTP response.
 CREATE TABLE IF NOT EXISTS community_agent_credential_rotation_requests (
