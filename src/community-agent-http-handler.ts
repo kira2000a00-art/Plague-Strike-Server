@@ -124,6 +124,14 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (!identity) return json({ error: "AGENT_CREDENTIAL_INVALID" }, 401);
     return identity;
   }
+  async function touchAgent(identity: AgentIdentity): Promise<Response | null> {
+    try {
+      const active = await dependencies.store.touchAgentCredential(identity);
+      return active ? null : json({ error: "AGENT_CREDENTIAL_INVALID" }, 401);
+    } catch {
+      return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503);
+    }
+  }
 
   return async function handleCommunityAgentRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -226,6 +234,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ...(typeof telemetry.memoryBytes === "number" ? { memoryBytes: telemetry.memoryBytes } : {}),
           ...(typeof telemetry.diskFreeBytes === "number" ? { diskFreeBytes: telemetry.diskFreeBytes } : {}),
         };
+        const touched = await touchAgent(identity);
+        if (touched) return touched;
         const result = await dependencies.store.heartbeat(identity, heartbeat);
         if (result.status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
         if (result.status === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
@@ -248,6 +258,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
               (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
+        const touched = await touchAgent(identity);
+        if (touched) return touched;
         const command = await dependencies.store.pollCommand(identity, value.processGeneration);
         if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
         return json({ commands: command ? [command] : [] }, 200);
@@ -264,6 +276,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
             (value.reasonCode !== undefined && typeof value.reasonCode !== "string")) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
+        const touched = await touchAgent(identity);
+        if (touched) return touched;
         const status = await dependencies.store.acknowledgeCommand({
           identity, processGeneration: value.processGeneration, commandId,
           accepted: value.state === "accepted",
@@ -285,6 +299,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
+      const touched = await touchAgent(identity);
+      if (touched) return touched;
       const status = await dependencies.store.reportCommandResult({
         identity, processGeneration: value.processGeneration, commandId,
         state: value.state as "running" | "succeeded" | "failed",
