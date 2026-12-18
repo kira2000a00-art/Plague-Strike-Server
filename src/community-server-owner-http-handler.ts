@@ -63,7 +63,7 @@ function validParameters(operation: CommunityAgentOperation, parameters: unknown
 }
 
 export interface CommunityServerOwnerHttpHandlerDependencies {
-  store: Pick<PostgresCommunityAgentStore, "createOwnerCommand" | "consumeRateLimit">;
+  store: Pick<PostgresCommunityAgentStore, "createOwnerCommand" | "consumeRateLimit" | "listOwnedServers" | "getOwnedServer">;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   verifyCsrf(request: Request, session: AuthenticatedSessionRequest): Promise<boolean>;
   allowedOrigins: readonly string[];
@@ -86,9 +86,16 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
   return async function handleCommunityServerOwnerRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
-    const match = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
-    if (!match || !UUID.test(match[1]!)) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    const listRoute = url.pathname === "/v1/community-servers";
+    const detailMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})$/i);
+    const commandMatch = url.pathname.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
+    if (!listRoute && !detailMatch && !commandMatch) return json({ error: "NOT_FOUND" }, 404);
+    const readOnly = listRoute || detailMatch !== null;
+    if ((readOnly && request.method !== "GET") || (!readOnly && request.method !== "POST")) {
+      return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    }
+    if (detailMatch && !UUID.test(detailMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
+    if (commandMatch && !UUID.test(commandMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
@@ -100,12 +107,30 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
         (session.transport !== "cookie" && session.transport !== "bearer")) {
       return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
     }
-    if (session.transport === "cookie") {
+    if (!readOnly && session.transport === "cookie") {
       if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
       let valid = false;
       try { valid = await dependencies.verifyCsrf(request, session); }
       catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
       if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+    }
+
+    if (readOnly) {
+      try {
+        if (listRoute) {
+          const rawLimit = url.searchParams.get("limit");
+          const limit = rawLimit === null ? 50 : Number(rawLimit);
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+            return json({ error: "INVALID_LIMIT" }, 400);
+          }
+          const servers = await dependencies.store.listOwnedServers(session.accountId, limit);
+          return json({ servers }, 200);
+        }
+        const server = await dependencies.store.getOwnedServer(session.accountId, detailMatch![1]!);
+        return server ? json({ server }, 200) : json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+      } catch {
+        return json({ error: "COMMUNITY_SERVER_QUERY_UNAVAILABLE" }, 503);
+      }
     }
 
     const idempotencyKey = request.headers.get("idempotency-key");
@@ -138,7 +163,7 @@ export function createCommunityServerOwnerHttpHandler(dependencies: CommunitySer
 
       const result = await dependencies.store.createOwnerCommand({
         accountId: session.accountId,
-        communityServerId: match[1]!,
+        communityServerId: commandMatch![1]!,
         idempotencyKey,
         operation: value.operation as CommunityAgentOperation,
         ...(value.parameters === undefined ? {} : { parameters: value.parameters as Record<string, unknown> }),
