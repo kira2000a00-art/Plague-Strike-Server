@@ -359,6 +359,12 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      await client.query(
+        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
+        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        [input.commandId, input.identity.communityServerId],
+      );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -414,6 +420,12 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      await client.query(
+        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
+        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        [input.commandId, input.identity.communityServerId],
+      );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
