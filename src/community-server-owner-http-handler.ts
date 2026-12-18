@@ -54,7 +54,7 @@ function getClientRateLimitKey(
 ): string {
   try {
     const key = resolveTrustedClientKey(request);
-    if (typeof key === "string" && key.length >= 1 && key.length <= 512) return "trusted-client:" + key;
+    if (typeof key === "string" && key.length >= 1 && key.length <= 496) return "trusted-client:" + key;
   } catch {
     // A trusted client identifier is optional; account-level throttling remains mandatory.
   }
