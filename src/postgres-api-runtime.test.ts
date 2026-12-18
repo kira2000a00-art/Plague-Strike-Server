@@ -23,6 +23,7 @@ function config() {
     steamRateLimitPepper: secret,
     sessionRateLimitPepper: secret,
     accountLinkRateLimitPepper: secret,
+    communityAgentRateLimitPepper: secret,
     admissionGrantPrivateKeyPem: admissionKey,
     admissionGrantKeyId: "admission-v1",
     admissionGrantIssuer: "https://api.example",
