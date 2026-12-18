@@ -13,18 +13,15 @@ const POLL_CHECK_INTERVAL_MS = 500;
 type AgentIdentity = { communityServerId: string; credentialId: string };
 type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
 
-function json(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      pragma: "no-cache",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "no-referrer",
-      "cross-origin-resource-policy": "same-origin",
-    },
-  });
+function json(body: unknown, status: number, extraHeaders: HeadersInit = {}): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set("content-type", "application/json; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("pragma", "no-cache");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("cross-origin-resource-policy", "same-origin");
+  return new Response(JSON.stringify(body), { status, headers });
 }
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
@@ -171,7 +168,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const key = clientKey(request);
         if (!(await rateLimit("pairing_create", "account", owner.accountId, 3)) ||
             !(await rateLimit("pairing_create", "client", key, 20))) {
-          return json({ error: "RATE_LIMITED" }, 429);
+          return json({ error: "RATE_LIMITED" }, 429, { "retry-after": "60" });
         }
         const challenge = dependencies.store.createPairingCode();
         await dependencies.store.insertPairingChallenge({
