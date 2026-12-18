@@ -88,6 +88,52 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       [enrollmentKey],
     );
     assert.equal(enrollmentRows.rows[0]?.count, 1);
+    await pool.query(
+      "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() WHERE credential_id = $1::uuid",
+      [firstEnrollment?.credentialId],
+    );
+    const supersededEnrollmentRetry = await store.redeemPairingChallenge({
+      codeDigest: enrollmentCodeDigest,
+      enrollmentIdempotencyKey: enrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: enrollmentTokenDigest,
+    });
+    assert.equal(supersededEnrollmentRetry?.status, "superseded");
+
+    const concurrentPairing = store.createPairingCode();
+    await store.insertPairingChallenge({
+      challengeId: concurrentPairing.challengeId,
+      codeDigest: concurrentPairing.digest,
+      accountId: "enrollment-owner",
+      serverLabel: "Concurrent enrollment VPS",
+      expiresAt: concurrentPairing.expiresAt,
+    });
+    const concurrentEnrollmentKey = randomUUID();
+    const concurrentEnrollmentTokenDigest = createHash("sha256")
+      .update("psza_" + "h".repeat(43), "utf8").digest("hex");
+    const concurrentEnrollmentInputs = [0, 1].map(() => ({
+      codeDigest: concurrentPairing.digest,
+      enrollmentIdempotencyKey: concurrentEnrollmentKey,
+      communityServerId: randomUUID(),
+      credentialId: randomUUID(),
+      tokenDigest: concurrentEnrollmentTokenDigest,
+    }));
+    const concurrentEnrollment = await Promise.all(
+      concurrentEnrollmentInputs.map(input => store.redeemPairingChallenge(input)),
+    );
+    assert.deepEqual(
+      concurrentEnrollment.map(result => result?.status).sort(),
+      ["enrolled", "existing"],
+    );
+    assert.equal(
+      concurrentEnrollment[0]?.communityServerId,
+      concurrentEnrollment[1]?.communityServerId,
+    );
+    assert.equal(
+      concurrentEnrollment[0]?.credentialId,
+      concurrentEnrollment[1]?.credentialId,
+    );
 
     const ownerA = "owner-a";
     const ownerB = "owner-b";
