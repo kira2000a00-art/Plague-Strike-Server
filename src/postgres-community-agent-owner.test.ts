@@ -7,7 +7,7 @@ import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js
 
 const databaseUrl = process.env.DATABASE_URL;
 
-test("PostgreSQL Community Server owner queries and commands enforce account isolation", { skip: !databaseUrl }, async () => {
+test("PostgreSQL Community Agent enrollment recovery and owner APIs enforce their invariants", { skip: !databaseUrl }, async () => {
   const schema = "psz_community_owner_test_" + randomUUID().replaceAll("-", "");
   const admin = new Pool({ connectionString: databaseUrl, max: 2 });
   await admin.query('CREATE SCHEMA "' + schema + '"');
@@ -92,6 +92,18 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       [enrollmentKey],
     );
     assert.equal(enrollmentRows.rows[0]?.count, 1);
+    await assert.rejects(
+      pool.query("UPDATE community_agent_enrollment_requests SET token_digest = decode(repeat('d', 64), 'hex') WHERE idempotency_key = $1::uuid", [enrollmentKey]),
+      /append-only/,
+    );
+    await assert.rejects(
+      pool.query("DELETE FROM community_agent_enrollment_requests WHERE idempotency_key = $1::uuid", [enrollmentKey]),
+      /append-only/,
+    );
+    await assert.rejects(
+      pool.query("TRUNCATE community_agent_enrollment_requests"),
+      /append-only/,
+    );
     await pool.query(
       "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() WHERE credential_id = $1::uuid",
       [firstEnrollment?.credentialId],
