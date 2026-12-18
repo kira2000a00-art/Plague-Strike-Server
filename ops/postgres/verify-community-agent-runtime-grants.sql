@@ -53,7 +53,12 @@ BEGIN
       ('community_agent_credential_rotation_requests', 'INSERT', true),
       ('community_agent_credential_rotation_requests', 'UPDATE', false),
       ('community_agent_credential_rotation_requests', 'DELETE', false),
-      ('community_agent_credential_rotation_requests', 'TRUNCATE', false)
+      ('community_agent_credential_rotation_requests', 'TRUNCATE', false),
+      ('community_agent_enrollment_requests', 'SELECT', true),
+      ('community_agent_enrollment_requests', 'INSERT', true),
+      ('community_agent_enrollment_requests', 'UPDATE', false),
+      ('community_agent_enrollment_requests', 'DELETE', false),
+      ('community_agent_enrollment_requests', 'TRUNCATE', false)
     ) AS expected_grants(table_name, privilege_name, expected)
   LOOP
     actual := has_table_privilege(
@@ -77,7 +82,8 @@ BEGIN
       ('community_server_audit_events'),
       ('community_agent_process_generations'),
       ('community_agent_rate_limit_buckets'),
-      ('community_agent_credential_rotation_requests')
+      ('community_agent_credential_rotation_requests'),
+      ('community_agent_enrollment_requests')
     ) AS community_tables(table_name)
   LOOP
     FOREACH privilege_name IN ARRAY ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
@@ -168,6 +174,12 @@ BEGIN
     (v_server_id, v_rotation_key, v_credential_id, decode(repeat('a', 64), 'hex'),
      'runtime-privilege-probe');
 
+  INSERT INTO community_agent_enrollment_requests
+    (idempotency_key, challenge_id, code_digest, token_digest, community_server_id, credential_id)
+  VALUES
+    (gen_random_uuid(), v_challenge_id, decode(repeat('b', 64), 'hex'),
+     decode(repeat('a', 64), 'hex'), v_server_id, v_credential_id);
+
   UPDATE community_agent_pairing_challenges
     SET consumed_at = clock_timestamp()
     WHERE challenge_id = v_challenge_id;
@@ -201,6 +213,22 @@ BEGIN
   BEGIN
     EXECUTE 'TRUNCATE TABLE community_server_audit_events';
     RAISE EXCEPTION 'API role unexpectedly truncated append-only audit events';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE community_agent_enrollment_requests SET token_digest = decode(repeat('d', 64), 'hex')
+      WHERE community_server_id = v_server_id;
+    RAISE EXCEPTION 'API role unexpectedly updated enrollment recovery records';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  BEGIN
+    DELETE FROM community_agent_enrollment_requests
+      WHERE community_server_id = v_server_id;
+    RAISE EXCEPTION 'API role unexpectedly deleted enrollment recovery records';
   EXCEPTION WHEN insufficient_privilege THEN
     NULL;
   END;
