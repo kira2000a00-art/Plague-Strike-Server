@@ -1,6 +1,6 @@
 # Plague-Strike Server Architecture
 
-This file is the repository-level architecture index. Detailed behavior and contracts live in the linked documents and executable code. Update this index whenever an endpoint, persistent table, migration, worker command or required environment variable is added or removed. CI is configured to validate pull requests targeting both `main` and the staged `integration/stage-2-on-stage-1` branch.
+This file is the repository-level architecture index. Detailed behavior and contracts live in the linked documents and executable code. Update this index whenever an endpoint, persistent table, migration, worker command or required environment variable is added or removed. CI is configured to validate pull requests targeting both `main` and the staged `integration/stage-2-on-stage-1` branch. The approved product/backend requirements are indexed in `docs/implementation/002-competitive-containment-backend-reset.md`; implementation status must be read from that contract, not inferred from design documentation.
 
 ## Database platform
 
@@ -65,12 +65,12 @@ The public player admission issuance route is `POST /v1/admission/grant`. It use
 | `server_registration_outbox` | Encrypted orchestrator registration requests, leases and retry state | 025 |
 | `provider_provisioning_operations` | Durable provider create intents, immutable resource spec, recovery phase and registration handoff | 026 |
 | `server_process_bootstrap_operations` | Non-secret process credential delivery receipts, start receipts, generation and readiness phase | 027 |
-| `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028 |
-| `matchmaking_matches` | Formed Competitive Containment 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence/completion | 029, 030, 031 |
+| `matchmaking_tickets` | Durable per-account queue requests, idempotency, expiry and ticket state | 028, 033 |
+| `matchmaking_matches` | Formed Competitive Containment 5v5 match state, allocation lease/retries, assigned server and trusted lifecycle sequence/completion | 029, 030, 031, 033 |
 | `matchmaking_match_players` | Immutable ten-player roster, allocation request IDs and randomized team slots | 029 |
 | `matchmaking_match_results` | One terminal server-authenticated outcome per completed match | 031 |
 
-Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, cancellation of still-reserved admission grants, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment. A server remains allocator-owned until a subsequent fresh heartbeat confirms zero players and no active allocations or reservations.
+Migration 033 moves the prototype playlist value `mutation-wars` to the canonical `containment` identifier without rewriting historical migration 029. Migration 030 adds the `in_progress` match state and rolling 120-second lease. Migration 031 adds terminal completion, one outcome record per match, cancellation of still-reserved admission grants, and atomic transition of all ten allocations to `released`. A completed match is no longer treated as an active queue assignment. A server remains allocator-owned until a subsequent fresh heartbeat confirms zero players and no active allocations or reservations.
 
 The registration outbox stores AES-256-GCM ciphertext for the heartbeat and process admission credentials. The dedicated encryption key is not stored in PostgreSQL or source control.
 
