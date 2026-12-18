@@ -58,7 +58,7 @@ func NewClient(baseURL, credential string, options ClientOptions) (*Client, erro
 		(parsed.Path != "" && parsed.Path != "/") {
 		return nil, ErrInvalidBaseURL
 	}
-	if credential == "" || strings.ContainsAny(credential, "\r\n ") {
+	if strings.ContainsAny(credential, "\r\n ") {
 		return nil, errors.New("Agent credential is invalid")
 	}
 	timeout := options.Timeout
@@ -182,6 +182,9 @@ func (c *Client) do(ctx context.Context, method, path string, payload any, authe
 	request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	request.Header.Set("Accept", "application/json")
 	if authenticated {
+		if c.credential == "" {
+			return errors.New("Agent credential is not enrolled")
+		}
 		request.Header.Set("Authorization", "Bearer "+c.credential)
 	}
 	response, err := c.httpClient.Do(request)
