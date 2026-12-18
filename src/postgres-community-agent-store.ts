@@ -120,32 +120,21 @@ export class PostgresCommunityAgentStore {
     };
   }
 
-  createAgentToken(): { token: string; digest: string; credentialId: string } {
-    const token = "psza_" + randomBytes(32).toString("base64url");
-    return { token, digest: sha256(token), credentialId: randomUUID() };
-  }
-
-  async insertPairingChallenge(input: {
-    challengeId: string; codeDigest: string; accountId: string; serverLabel: string; expiresAt: string;
-  }): Promise<void> {
-    if (!UUID.test(input.challengeId) || !DIGEST.test(input.codeDigest) ||
-        !ACCOUNT.test(input.accountId) || !LABEL.test(input.serverLabel.trim()) ||
-        input.serverLabel.trim().length < 1 || !Number.isFinite(Date.parse(input.expiresAt))) {
-      throw new TypeError("Invalid community Agent pairing challenge.");
-    }
-    await this.pool.query(
-      "INSERT INTO community_agent_pairing_challenges " +
-      "(challenge_id, code_digest, account_id, server_label, expires_at) " +
-      "VALUES ($1::uuid, decode($2, 'hex'), $3, $4, $5)",
-      [input.challengeId, input.codeDigest, input.accountId, input.serverLabel.trim(), input.expiresAt],
-    );
-  }
-
   async redeemPairingChallenge(input: {
-    codeDigest: string; communityServerId: string; credentialId: string; tokenDigest: string;
-  }): Promise<{ communityServerId: string; credentialId: string; ownerAccountId: string } | null> {
-    if (!DIGEST.test(input.codeDigest) || !UUID.test(input.communityServerId) ||
-        !UUID.test(input.credentialId) || !DIGEST.test(input.tokenDigest)) {
+    codeDigest: string;
+    enrollmentIdempotencyKey: string;
+    communityServerId: string;
+    credentialId: string;
+    tokenDigest: string;
+  }): Promise<{
+    status: "enrolled" | "existing" | "conflict" | "superseded";
+    communityServerId: string;
+    credentialId: string;
+    ownerAccountId: string;
+  } | null> {
+    if (!DIGEST.test(input.codeDigest) || !UUID.test(input.enrollmentIdempotencyKey) ||
+        !UUID.test(input.communityServerId) || !UUID.test(input.credentialId) ||
+        !DIGEST.test(input.tokenDigest)) {
       throw new TypeError("Invalid Agent enrollment input.");
     }
     const client = await this.pool.connect();
@@ -153,10 +142,50 @@ export class PostgresCommunityAgentStore {
     try {
       await client.query("BEGIN");
       open = true;
-      const challenge = await client.query<{
-        account_id: string; server_label: string;
+
+      // Serialize retries using the same idempotency key before reading or locking
+      // either the idempotency record or the one-time pairing challenge.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [input.enrollmentIdempotencyKey],
+      );
+
+      const prior = await client.query<{
+        community_server_id: string;
+        credential_id: string;
+        owner_account_id: string;
+        code_digest: string;
+        token_digest: string;
+        credential_revoked_at: string | null;
+        server_revoked_at: string | null;
       }>(
-        "SELECT account_id, server_label FROM community_agent_pairing_challenges " +
+        "SELECT request.community_server_id, request.credential_id, server.owner_account_id, " +
+        "encode(request.code_digest, 'hex') AS code_digest, encode(request.token_digest, 'hex') AS token_digest, " +
+        "credential.revoked_at AS credential_revoked_at, server.revoked_at AS server_revoked_at " +
+        "FROM community_agent_enrollment_requests AS request " +
+        "JOIN community_servers AS server ON server.community_server_id = request.community_server_id " +
+        "JOIN community_agent_credentials AS credential ON credential.credential_id = request.credential_id " +
+        "WHERE request.idempotency_key = $1::uuid",
+        [input.enrollmentIdempotencyKey],
+      );
+      const existing = prior.rows[0];
+      if (existing) {
+        const sameRequest = existing.code_digest === input.codeDigest &&
+          existing.token_digest === input.tokenDigest;
+        const active = existing.credential_revoked_at === null && existing.server_revoked_at === null;
+        await client.query("COMMIT"); open = false;
+        return {
+          status: !sameRequest ? "conflict" : !active ? "superseded" : "existing",
+          communityServerId: existing.community_server_id,
+          credentialId: existing.credential_id,
+          ownerAccountId: existing.owner_account_id,
+        };
+      }
+
+      const challenge = await client.query<{
+        account_id: string; server_label: string; challenge_id: string;
+      }>(
+        "SELECT challenge_id, account_id, server_label FROM community_agent_pairing_challenges " +
         "WHERE code_digest = decode($1, 'hex') AND consumed_at IS NULL AND revoked_at IS NULL " +
         "AND expires_at > clock_timestamp() FOR UPDATE",
         [input.codeDigest],
@@ -166,6 +195,7 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false;
         return null;
       }
+
       await client.query(
         "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) VALUES ($1::uuid, $2, $3)",
         [input.communityServerId, row.account_id, row.server_label],
@@ -177,18 +207,31 @@ export class PostgresCommunityAgentStore {
       );
       const consumed = await client.query(
         "UPDATE community_agent_pairing_challenges SET consumed_at = clock_timestamp() " +
-        "WHERE code_digest = decode($1, 'hex') AND consumed_at IS NULL AND revoked_at IS NULL " +
+        "WHERE challenge_id = $1::uuid AND consumed_at IS NULL AND revoked_at IS NULL " +
         "AND expires_at > clock_timestamp()",
-        [input.codeDigest],
+        [row.challenge_id],
       );
       if (consumed.rowCount !== 1) throw new Error("Pairing challenge redemption lost its lock.");
+
+      await client.query(
+        "INSERT INTO community_agent_enrollment_requests " +
+        "(idempotency_key, challenge_id, code_digest, token_digest, community_server_id, credential_id) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'), decode($4, 'hex'), $5::uuid, $6::uuid)",
+        [input.enrollmentIdempotencyKey, row.challenge_id, input.codeDigest, input.tokenDigest,
+          input.communityServerId, input.credentialId],
+      );
       await client.query(
         "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type) " +
         "VALUES ($1::uuid, $2, 'agent.enrolled')",
         [input.communityServerId, row.account_id],
       );
       await client.query("COMMIT"); open = false;
-      return { communityServerId: input.communityServerId, credentialId: input.credentialId, ownerAccountId: row.account_id };
+      return {
+        status: "enrolled",
+        communityServerId: input.communityServerId,
+        credentialId: input.credentialId,
+        ownerAccountId: row.account_id,
+      };
     } catch (error) {
       if (open) await client.query("ROLLBACK").catch(() => undefined);
       throw error;
