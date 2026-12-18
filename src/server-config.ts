@@ -26,6 +26,7 @@ export interface ServerEnvironment {
   steamRateLimitPepper: string;
   sessionRateLimitPepper: string;
   accountLinkRateLimitPepper: string;
+  communityAgentRateLimitPepper: string;
   admissionGrantPrivateKeyPem: string;
   admissionGrantKeyId: string;
   admissionGrantIssuer: string;
@@ -227,6 +228,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     steamRateLimitPepper: secret(env, "STEAM_RATE_LIMIT_PEPPER"),
     sessionRateLimitPepper: secret(env, "SESSION_RATE_LIMIT_PEPPER"),
     accountLinkRateLimitPepper: secret(env, "ACCOUNT_LINK_RATE_LIMIT_PEPPER"),
+    communityAgentRateLimitPepper: secret(env, "COMMUNITY_AGENT_RATE_LIMIT_PEPPER"),
     admissionGrantPrivateKeyPem: grantPrivateKeyPem,
     admissionGrantKeyId,
     admissionGrantIssuer: exactHttpsOrigin(required(env, "ADMISSION_GRANT_ISSUER"), "ADMISSION_GRANT_ISSUER"),
