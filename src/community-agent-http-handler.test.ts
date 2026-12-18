@@ -165,3 +165,20 @@ test("enrollment advertises the current heartbeat interval", async () => {
   assert.equal(body.communityServerId, serverId);
   assert.equal(body.agentCredential, token);
 });
+
+
+test("command poll rejects the removed acknowledgement cursor field", async () => {
+  const app = handler({
+    consumeRateLimit: async () => true,
+    authenticateAgent: async () => ({ communityServerId: serverId, credentialId }),
+  });
+  const response = await app(request("/v1/community-agent/commands/poll", {
+    protocolVersion: 1,
+    processGeneration: generation,
+    lastAcknowledgedSequence: 0,
+  }, { authorization: "Bearer " + token }));
+  assert.equal(response.status, 400);
+  const body = await response.json() as { errorCode: string; requestId: string };
+  assert.equal(body.errorCode, "INVALID_REQUEST_BODY");
+  assert.match(body.requestId, /^[0-9a-f-]{36}$/i);
+});
