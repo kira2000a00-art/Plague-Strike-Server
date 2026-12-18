@@ -34,7 +34,7 @@ export interface CommunityAgentCommand {
 export type CommunityAgentAckResult = "updated" | "duplicate" | "not_found" | "conflict";
 
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
-const LABEL = /^[^\\u0000-\\u001f\\u007f]{1,80}$/;
+const LABEL = /^[^\u0000-\u001f\u007f]{1,80}$/;
 const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -279,7 +279,7 @@ export class PostgresCommunityAgentStore {
   async pollCommand(
     identity: { communityServerId: string; credentialId: string },
     processGeneration: string,
-  ): Promise<CommunityAgentCommand | null> {
+  ): Promise<CommunityAgentCommand | "stale_generation" | null> {
     if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId) || !UUID.test(processGeneration)) {
       throw new TypeError("Invalid Agent command poll identity.");
     }
@@ -287,15 +287,17 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
-      const server = await client.query(
-        "SELECT 1 FROM community_servers AS server JOIN community_agent_credentials AS credential " +
+      const server = await client.query<{ process_generation: string | null }>(
+        "SELECT server.process_generation FROM community_servers AS server JOIN community_agent_credentials AS credential " +
         "ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL " +
-        "AND server.process_generation = $3::uuid FOR UPDATE OF server",
-        [identity.communityServerId, identity.credentialId, processGeneration],
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        [identity.communityServerId, identity.credentialId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
+      if (server.rows[0]?.process_generation?.toLowerCase() !== processGeneration.toLowerCase()) {
+        await client.query("ROLLBACK"); open = false; return "stale_generation";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
@@ -457,7 +459,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("Invalid Community Agent rate-limit request.");
     }
     const scopeHash = createHash("sha256").update(this.config.rateLimitPepper, "utf8")
-      .update("\\0").update(input.scopeValue, "utf8").digest("hex");
+      .update("\0").update(input.scopeValue, "utf8").digest("hex");
     const result = await this.pool.query<{ allowed: boolean }>(
       "WITH bucket AS (SELECT date_bin(make_interval(secs => $4::integer), clock_timestamp(), " +
       "TIMESTAMPTZ '1970-01-01 00:00:00+00') AS window_started_at), " +
