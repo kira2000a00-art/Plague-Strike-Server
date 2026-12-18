@@ -38,13 +38,13 @@ test("an unacknowledged command is redelivered after its delivery lease expires"
         return { rows: [], rowCount: 0 };
       }
       if (normalized.includes("SELECT command_id, community_server_id, idempotency_key")) {
-        assert.match(normalized, /status = 'queued' OR \\(status = 'delivered' AND delivery_lease_expires_at <= clock_timestamp\\(\\)\\)/);
+        assert.ok(normalized.includes("status = 'queued' OR (status = 'delivered' AND delivery_lease_expires_at <= clock_timestamp())"));
         const eligible = status === "queued" || (status === "delivered" && leaseExpiresAt <= Date.now());
         return { rows: eligible ? [command] : [], rowCount: eligible ? 1 : 0 };
       }
       if (normalized.includes("UPDATE community_server_commands SET status = 'delivered'")) {
-        assert.match(normalized, /delivery_lease_expires_at = clock_timestamp\\(\\) \\+ \\($3::integer \\* INTERVAL '1 second'\\)/);
-        assert.match(normalized, /delivery_attempts = delivery_attempts \\+ 1/);
+        assert.ok(normalized.includes("delivery_lease_expires_at = clock_timestamp() + ($3::integer * INTERVAL '1 second')"));
+        assert.ok(normalized.includes("delivery_attempts = delivery_attempts + 1"));
         const eligible = status === "queued" || (status === "delivered" && leaseExpiresAt <= Date.now());
         assert.equal(values[0], commandId);
         assert.equal(values[1], generation);
