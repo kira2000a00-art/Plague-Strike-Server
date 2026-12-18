@@ -11,7 +11,8 @@ Status: partial Backend implementation committed; not release-ready. This docume
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for pairing, enrollment, owner command insertion, credential revocation/rotation, heartbeat, 25-second command long polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
-- `src/postgres-api-runtime.test.ts`, `src/community-agent-http-handler.test.ts` and `src/server-config.test.ts`: route-mount/authentication, long-poll response, credential rotation and command-parameter coverage added. These tests have not been executed in this change.
+- `src/node-api-server.ts`: propagates client disconnects into the Fetch `Request.signal`, allowing a long poll to stop when its HTTP client goes away.
+- `src/postgres-api-runtime.test.ts`, `src/community-agent-http-handler.test.ts`, `src/node-api-server.test.ts` and `src/server-config.test.ts`: route-mount/authentication, immediate command delivery, revoked-credential handling, credential rotation, command-parameter validation and disconnect-abort coverage added. These tests have not been executed in this change.
 
 ## HTTP routes currently registered
 
@@ -51,7 +52,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 ## Remaining release blockers
 
 1. `lastAcknowledgedSequence` is accepted and range-validated by the poll endpoint but is not yet connected to a persisted command sequence/acknowledgement cursor. The protocol field must be reconciled before Agent release.
-2. The 25-second long poll currently checks PostgreSQL every 500 ms. This is a bounded implementation, not a proven scaling strategy; load testing or a notification-based design may be needed.
+2. The 25-second long poll currently checks PostgreSQL every 500 ms and stops when the Node HTTP adapter detects a disconnected client. This is a bounded implementation, not a proven scaling strategy; load testing or a notification-based design may be needed.
 3. The Backend does not yet enforce one outstanding HTTP poll per Agent identity. The Agent must maintain one poll connection per registered server as specified by the protocol.
 4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
 5. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
