@@ -166,22 +166,32 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
 
       if (route === "enroll") {
         const value = await readJson(request);
-        if (!value || !exactKeys(value, ["protocolVersion", "pairingCode"]) ||
-            value.protocolVersion !== "1" || typeof value.pairingCode !== "string" || !CODE.test(value.pairingCode)) {
+        if (!value || !exactKeys(value, [
+          "protocolVersion", "pairingCode", "enrollmentIdempotencyKey", "agentCredential",
+        ]) || value.protocolVersion !== "1" ||
+            typeof value.pairingCode !== "string" || !CODE.test(value.pairingCode) ||
+            typeof value.enrollmentIdempotencyKey !== "string" || !UUID.test(value.enrollmentIdempotencyKey) ||
+            typeof value.agentCredential !== "string" || !TOKEN.test(value.agentCredential)) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const key = clientKey(request);
         if (!(await rateLimit("pairing_redeem", "client", key, 10))) return json({ error: "RATE_LIMITED" }, 429);
-        const token = dependencies.store.createAgentToken();
         const result = await dependencies.store.redeemPairingChallenge({
-          codeDigest: digest(value.pairingCode), communityServerId: randomUUID(),
-          credentialId: token.credentialId, tokenDigest: token.digest,
+          codeDigest: digest(value.pairingCode),
+          enrollmentIdempotencyKey: value.enrollmentIdempotencyKey,
+          communityServerId: randomUUID(),
+          credentialId: randomUUID(),
+          tokenDigest: digest(value.agentCredential),
         });
         if (!result) return json({ error: "PAIRING_CODE_INVALID_OR_EXPIRED" }, 401);
+        if (result.status === "conflict") return json({ error: "ENROLLMENT_IDEMPOTENCY_CONFLICT" }, 409);
+        if (result.status === "superseded") return json({ error: "ENROLLMENT_CREDENTIAL_SUPERSEDED" }, 409);
         return json({
-          communityServerId: result.communityServerId, credentialId: result.credentialId,
-          agentCredential: token.token, protocolVersion: 1,
-        }, 201);
+          communityServerId: result.communityServerId,
+          credentialId: result.credentialId,
+          agentCredential: value.agentCredential,
+          protocolVersion: 1,
+        }, result.status === "enrolled" ? 201 : 200);
       }
 
       const identity = await authenticateAgent(request);
