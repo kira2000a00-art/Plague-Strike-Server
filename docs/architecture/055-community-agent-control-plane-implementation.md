@@ -20,7 +20,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 All routes require HTTPS and JSON POST bodies.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
-- `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. The Agent must durably store its credential before sending the request. The server persists only SHA-256 digests and returns stable server/credential IDs; it never echoes the credential. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
+- `POST /v1/community-agent/enroll`: idempotent pairing redemption. Body: `protocolVersion: "1"`, `pairingCode`, UUID `enrollmentIdempotencyKey`, and client-generated `agentCredential`. Before the first request, the Agent must durably store the pairing code, a UUID idempotency key, and a client-generated credential (`psza_` + 32 cryptographically random bytes encoded as base64url). It must retry with exactly the same three values until it receives a successful response, then discard the pairing code and idempotency key while retaining the credential. The server persists only SHA-256 digests and returns stable server/credential IDs; it never echoes the credential. Same key + same pairing/token digests returns the original IDs; changed values return 409. A retry after revocation returns 409 and does not reactivate the credential.
 - `GET /v1/community-servers` and `GET /v1/community-servers/{id}`: authenticated owner listing and details.
 - `POST /v1/community-servers/{id}/commands`: authenticated owner command queueing with idempotency.
 - `POST /v1/community-servers/{id}/agent-credential/revoke`: explicit owner credential revocation.
@@ -32,7 +32,7 @@ All routes require HTTPS and JSON POST bodies.
 
 ## Security properties in the current code
 
-- Pairing codes are generated with Node cryptographic randomness. The Agent generates its own bearer credential and must persist it securely before enrollment; PostgreSQL stores SHA-256 digests, never the plaintext credential.
+- Pairing codes are generated with Node cryptographic randomness. The Agent generates its own bearer credential and must persist it securely together with the enrollment idempotency key and pairing code before enrollment; PostgreSQL stores SHA-256 digests, never the plaintext credential.
 - Enrollment uses a transaction-scoped advisory lock per idempotency key, checks the existing recovery record before touching the challenge, and atomically inserts the server, credential, consumed challenge, recovery binding and audit event. The recovery binding stores the code/token digests and stable resource IDs only.
 - Agent credentials are scoped to one community server and checked against active credential/server rows.
 - Heartbeats are serialized per server; sequence numbers must increase within a generation. A previously retired generation cannot become current again.
