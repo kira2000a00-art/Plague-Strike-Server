@@ -44,6 +44,8 @@ import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-he
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -60,6 +62,7 @@ export interface PostgresApiRuntimeConfig {
   steamRateLimitPepper: string;
   sessionRateLimitPepper: string;
   accountLinkRateLimitPepper: string;
+  communityAgentRateLimitPepper: string;
   admissionGrantPrivateKeyPem: string;
   admissionGrantKeyId: string;
   admissionGrantIssuer: string;
@@ -118,6 +121,17 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
 
   const sessionRateLimit = new PostgresSessionRateLimiter(config.pool, {
     clientKeyHashPepper: config.sessionRateLimitPepper,
+    getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
+  });
+
+  const communityAgentStore = new PostgresCommunityAgentStore(config.pool, {
+    rateLimitPepper: config.communityAgentRateLimitPepper,
+  });
+  const communityAgentHandler = createCommunityAgentHttpHandler({
+    store: communityAgentStore,
+    authenticate,
+    verifyCsrf: async (request, session) => csrf.verify(request, session),
+    allowedOrigins: origins,
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
   });
 
@@ -353,6 +367,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     dedicatedServerHeartbeat: dedicatedServerHeartbeatHandler,
     dedicatedServerControl: dedicatedServerControlHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
+    communityAgent: communityAgentHandler,
     authenticate,
     csrf,
     allowedOrigins: origins,
@@ -368,6 +383,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts },
+    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
   };
 }
