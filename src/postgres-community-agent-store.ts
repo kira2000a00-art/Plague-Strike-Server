@@ -222,7 +222,7 @@ export class PostgresCommunityAgentStore {
         [identity.communityServerId, identity.credentialId],
       );
       const server = locked.rows[0];
-      if (!server) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      if (!server) { await client.query("ROLLBACK"); open = false; return { status: "not_found" }; }
       const currentGeneration = server.process_generation?.toLowerCase() ?? null;
       const incomingGeneration = heartbeat.processGeneration.toLowerCase();
       const isNewGeneration = currentGeneration !== incomingGeneration;
@@ -233,11 +233,11 @@ export class PostgresCommunityAgentStore {
           [identity.communityServerId, incomingGeneration],
         );
         if (priorGeneration.rowCount === 1) {
-          await client.query("ROLLBACK"); open = false; return "stale_generation";
+          await client.query("ROLLBACK"); open = false; return { status: "stale_generation" };
         }
       }
       if (!isNewGeneration && BigInt(heartbeat.sequence) <= BigInt(server.heartbeat_sequence)) {
-        await client.query("ROLLBACK"); open = false; return "stale_sequence";
+        await client.query("ROLLBACK"); open = false; return { status: "stale_sequence" };
       }
       if (isNewGeneration) {
         await client.query(
@@ -347,10 +347,11 @@ export class PostgresCommunityAgentStore {
 
   async acknowledgeCommand(input: {
     identity: { communityServerId: string; credentialId: string };
-    processGeneration: string; commandId: string; accepted: boolean;
+    processGeneration: string; commandId: string; accepted: boolean; reasonCode?: string;
   }): Promise<CommunityAgentAckResult> {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
-        !UUID.test(input.processGeneration) || !UUID.test(input.commandId) || typeof input.accepted !== "boolean") {
+        !UUID.test(input.processGeneration) || !UUID.test(input.commandId) || typeof input.accepted !== "boolean" ||
+        (input.reasonCode !== undefined && !RESULT_CODE.test(input.reasonCode))) {
       throw new TypeError("Invalid command acknowledgement.");
     }
     const next = input.accepted ? "accepted" : "rejected";
@@ -376,10 +377,10 @@ export class PostgresCommunityAgentStore {
       if (row.status === next) { await client.query("COMMIT"); open = false; return "duplicate"; }
       if (row.status !== "delivered") { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
-        "UPDATE community_server_commands SET status = $2, acknowledged_at = clock_timestamp(), " +
+        "UPDATE community_server_commands SET status = $2, result_code = $3, acknowledged_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp(), completed_at = CASE WHEN $2 = 'rejected' THEN clock_timestamp() ELSE completed_at END " +
         "WHERE command_id = $1::uuid",
-        [input.commandId, next],
+        [input.commandId, next, input.reasonCode ?? null],
       );
       await client.query(
         "INSERT INTO community_server_audit_events (community_server_id, event_type, command_id, outcome_code) " +
