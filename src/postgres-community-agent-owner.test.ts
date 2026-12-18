@@ -446,6 +446,60 @@ test("PostgreSQL Community Agent enrollment recovery and owner APIs enforce thei
       [concurrentServer],
     );
     assert.equal(concurrentHistory.rows[0]?.count, 2);
+
+    const resultRaceServer = randomUUID();
+    await pool.query(
+      "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) VALUES ($1::uuid, $2, 'Concurrent result revoke VPS')",
+      [resultRaceServer, ownerA],
+    );
+    const resultRaceToken = "psza_" + "r".repeat(43);
+    const resultRaceCredential = await store.rotateOwnedAgentCredential({
+      accountId: ownerA,
+      communityServerId: resultRaceServer,
+      idempotencyKey: "result-revoke-race",
+      agentCredential: resultRaceToken,
+    });
+    assert.equal(resultRaceCredential.status, "rotated");
+    const resultRaceGeneration = randomUUID();
+    await pool.query(
+      "UPDATE community_servers SET process_generation = $2::uuid WHERE community_server_id = $1::uuid",
+      [resultRaceServer, resultRaceGeneration],
+    );
+    const resultRaceCommand = await store.createOwnerCommand({
+      accountId: ownerA,
+      communityServerId: resultRaceServer,
+      idempotencyKey: "result-revoke-race-command",
+      operation: "server.start",
+    });
+    const resultRaceDelivery = await store.pollCommand(
+      { communityServerId: resultRaceServer, credentialId: resultRaceCredential.credentialId! },
+      resultRaceGeneration,
+    );
+    assert.equal(
+      resultRaceDelivery && typeof resultRaceDelivery === "object" ? resultRaceDelivery.commandId : null,
+      resultRaceCommand.commandId,
+    );
+    assert.equal(await store.acknowledgeCommand({
+      identity: { communityServerId: resultRaceServer, credentialId: resultRaceCredential.credentialId! },
+      processGeneration: resultRaceGeneration,
+      commandId: resultRaceCommand.commandId,
+      accepted: true,
+    }), "updated");
+    const [resultDuringRevoke, revokeDuringResult] = await Promise.all([
+      store.reportCommandResult({
+        identity: { communityServerId: resultRaceServer, credentialId: resultRaceCredential.credentialId! },
+        processGeneration: resultRaceGeneration,
+        commandId: resultRaceCommand.commandId,
+        state: "running",
+      }),
+      store.revokeOwnedAgentCredential({
+        accountId: ownerA,
+        communityServerId: resultRaceServer,
+      }),
+    ]);
+    assert.ok(resultDuringRevoke === "updated" || resultDuringRevoke === "not_found");
+    assert.equal(revokeDuringResult.status, "revoked");
+    assert.equal(revokeDuringResult.cancelledCommands, 1);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
