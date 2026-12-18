@@ -208,6 +208,40 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       pool.query("DELETE FROM community_server_audit_events WHERE community_server_id = $1::uuid", [serverA]),
       /append-only/,
     );
+
+    await assert.rejects(
+      pool.query("TRUNCATE community_server_audit_events"),
+      /append-only/,
+    );
+
+    const concurrentServer = randomUUID();
+    await pool.query(
+      "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) VALUES ($1::uuid, $2, 'Concurrent rotation VPS')",
+      [concurrentServer, ownerA],
+    );
+    const concurrentTokenA = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "c"), "hex").toString("base64url").slice(0, 43);
+    const concurrentTokenB = "psza_" + Buffer.from(randomUUID().replaceAll("-", "").padEnd(64, "d"), "hex").toString("base64url").slice(0, 43);
+    const concurrentRotations = await Promise.all([
+      store.rotateOwnedAgentCredential({
+        accountId: ownerA, communityServerId: concurrentServer,
+        idempotencyKey: "concurrent-rotation-a", agentCredential: concurrentTokenA,
+      }),
+      store.rotateOwnedAgentCredential({
+        accountId: ownerA, communityServerId: concurrentServer,
+        idempotencyKey: "concurrent-rotation-b", agentCredential: concurrentTokenB,
+      }),
+    ]);
+    assert.deepEqual(concurrentRotations.map(result => result.status).sort(), ["rotated", "rotated"]);
+    const concurrentActive = await pool.query<{ credential_id: string }>(
+      "SELECT credential_id FROM community_agent_credentials WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
+      [concurrentServer],
+    );
+    assert.equal(concurrentActive.rowCount, 1);
+    const concurrentHistory = await pool.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM community_agent_credentials WHERE community_server_id = $1::uuid",
+      [concurrentServer],
+    );
+    assert.equal(concurrentHistory.rows[0]?.count, 2);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
