@@ -184,3 +184,16 @@ This worker is a design requirement, not implemented functionality. No migration
 The inspected `src/maintenance.ts` is a one-shot CLI requiring an explicit `--dry-run` or `--apply` invocation and database configuration. The inspected source does not establish an automatic scheduler or recurring execution for this command. Therefore even existing maintenance operations must not be described as continuously running based on this CLI alone.
 
 For a future command-expiry worker, avoid a query plan that locks command rows first and then server rows: that would invert the current server -> command lock order. A safer bounded pattern is to claim/lock a bounded set of server rows first (with `SKIP LOCKED`), then for each locked server select and lock its expired command rows, update them and append audit events in the same transaction. Validate the final plan against the actual revoke/rotate, poll, ACK and result lock graphs before implementation.
+
+### Restart after ACK: accepted/running commands can become permanently unreportable
+
+The current ACK/result queries require `server.process_generation = input.processGeneration` and also require the command's `delivered_process_generation` to match the caller. After a new Agent process generation is registered:
+
+- an old Agent generation is rejected by the server-generation check;
+- a new Agent generation cannot report the old command's result because the command retains its old `delivered_process_generation`;
+- accepted/running commands are not eligible for lease redelivery (the lease was cleared at ACK);
+- the inspected Backend has no independent command-expiry worker.
+
+Consequently, an accepted/running command can remain stuck indefinitely after an Agent restart, even after `expires_at`. This is stronger than ordinary lazy-expiry delay: neither the old nor new process generation can complete the normal result transition.
+
+A future recovery design must explicitly reconcile commands belonging to a superseded process generation. It must not guess whether an external operation succeeded. Record a terminal control-plane outcome that communicates execution uncertainty (for example, an explicit `execution_unknown` result/audit classification) and retain the distinction between command lifecycle status and audit outcome. Do not silently requeue an accepted/running operation. Any retry must be a new owner-authorized command with a new idempotency key after reconciliation.
