@@ -20,6 +20,14 @@ function makeHandler(options: {
       const scope = (input as { scopeType: string }).scopeType;
       return scope === "account" ? options.accountAllowed !== false : options.clientAllowed !== false;
     },
+    listOwnedServers: async (accountId: string, limit: number) => {
+      calls.push({ method: "list", input: { accountId, limit } });
+      return [{ communityServerId: serverId, displayName: "Test VPS" }];
+    },
+    getOwnedServer: async (accountId: string, communityServerId: string) => {
+      calls.push({ method: "detail", input: { accountId, communityServerId } });
+      return { communityServerId, displayName: "Test VPS", credentialStatus: "active" };
+    },
     createOwnerCommand: async (input: unknown) => {
       calls.push({ method: "command", input });
       if (options.commandError) throw new Error(options.commandError);
@@ -102,4 +110,31 @@ test("maps ownership failure and idempotency conflicts to stable HTTP errors", a
   assert.equal((await ownership.handler(request({ operation: "server.start" }))).status, 404);
   const conflict = makeHandler({ commandResult: { commandId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: "conflict" } });
   assert.equal((await conflict.handler(request({ operation: "server.start" }))).status, 409);
+});
+
+
+test("lists only servers returned for the authenticated owner with bounded limit", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(new Request("https://api.example/v1/community-servers?limit=25", {
+    method: "GET", headers: { origin: "https://manager.example", cookie: "session=present" },
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls[0], { method: "list", input: { accountId: "owner-1", limit: 25 } });
+});
+
+test("returns only the authenticated owner's server detail", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}`, {
+    method: "GET", headers: { origin: "https://manager.example", cookie: "session=present" },
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls[0], { method: "detail", input: { accountId: "owner-1", communityServerId: serverId } });
+});
+
+test("rejects invalid list limits", async () => {
+  const { handler } = makeHandler();
+  const response = await handler(new Request("https://api.example/v1/community-servers?limit=1000", {
+    method: "GET", headers: { origin: "https://manager.example", cookie: "session=present" },
+  }));
+  assert.equal(response.status, 400);
 });
