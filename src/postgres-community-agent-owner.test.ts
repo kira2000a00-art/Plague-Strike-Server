@@ -49,6 +49,10 @@ test("PostgreSQL Community Server owner queries and commands enforce account iso
       tokenDigest: enrollmentTokenDigest,
     });
     assert.equal(firstEnrollment?.status, "enrolled");
+    assert.deepEqual(await store.authenticateAgent(enrollmentToken), {
+      communityServerId: firstEnrollment?.communityServerId,
+      credentialId: firstEnrollment?.credentialId,
+    });
     const recoveredEnrollment = await store.redeemPairingChallenge({
       codeDigest: enrollmentCodeDigest,
       enrollmentIdempotencyKey: enrollmentKey,
