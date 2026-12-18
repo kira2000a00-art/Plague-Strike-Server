@@ -273,7 +273,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         if (!result) return json({ error: "PAIRING_CODE_INVALID_OR_EXPIRED" }, 401);
         return json({
           communityServerId: result.communityServerId, credentialId: result.credentialId,
-          agentCredential: token.token, protocolVersion: 1,
+          agentCredential: token.token, protocolVersion: 1, heartbeatIntervalSeconds: 15,
         }, 201);
       }
 
