@@ -19,7 +19,8 @@
     "worker:matchmaking": "node dist/matchmaking-worker-main.js",
     "worker:provider-provisioning": "node dist/provider-provisioning-worker-main.js",
     "verify:deployment": "node scripts/verify-provider-worker-deployment.mjs",
-    "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh"
+    "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh",
+    "check:migrations": "node scripts/check-migration-versions.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
