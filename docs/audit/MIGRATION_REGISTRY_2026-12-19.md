@@ -100,3 +100,9 @@ Consequently, version reuse, renaming, or editing an already-applied migration i
 - Whether Community Agent migrations 067–069 are compatible with the current main schema and permissions.
 
 **Snapshot base:** `main` at `d6df4ed51b2f29f36efe818c7e4d3dbea68bf59f`.
+
+## Automated guard added on the audit branch
+
+The audit branch adds `scripts/check-migration-versions.mjs`, exposed as `npm run check:migrations` and invoked by `.github/workflows/ci.yml`. It fails CI if a SQL migration has an invalid filename or if two migration files claim the same numeric version. This catches collisions when conflicting candidate migrations are proposed together.
+
+This check validates repository filenames only. It does **not** establish which migrations were applied to any external database, validate SQL semantics, or make renumbering safe for an existing database. Those require database-history inspection and migration-specific review.
