@@ -1,0 +1,47 @@
+name: One-time full Git history secret scan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Scan all branches and tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout complete repository history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install verified Gitleaks release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="8.30.1"
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+          curl --fail --location --silent --show-error "${base}/${archive}" -o /tmp/gitleaks.tar.gz
+          curl --fail --location --silent --show-error "${base}/gitleaks_${version}_checksums.txt" -o /tmp/gitleaks-checksums.txt
+          grep -F "${archive}" /tmp/gitleaks-checksums.txt | sha256sum --check --status
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks version
+
+      - name: Scan every reachable commit on every fetched ref
+        shell: bash
+        run: |
+          set +e
+          /tmp/gitleaks git --log-opts="--all" --redact --no-banner
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            echo "Gitleaks found no matches in the scanned Git history."
+          elif [ "$result" -eq 1 ]; then
+            echo "::error::Gitleaks reported one or more findings. Secret values were redacted."
+          else
+            echo "::error::Gitleaks scan failed with exit code $result."
+          fi
+          exit "$result"
