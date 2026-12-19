@@ -11,7 +11,7 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - Process generation rotates when the Dedicated Server process ID changes, fencing stale lifecycle commands across service restarts.
 - State journal is capped at 500 completed command IDs; command phase is persisted before execution. A crash during execution is reported as `execution_interrupted`, not blindly repeated.
-- The installer protects the data directory for SYSTEM, Administrators, and LocalService. Keep the Agent binary and config writable only by administrators/SYSTEM.
+- The installer grants SYSTEM and Administrators full control of the config, and LocalService read-only access. The state directory grants LocalService full control so the Agent can persist its journal; the binary is read/execute-only for the service identity.
 - No ARM64 target.
 
 ## Important Windows service permission requirement
@@ -41,8 +41,8 @@ go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
 
 4. Review and apply the target service DACL for LocalService. Then start and verify `psz-community-agent` manually.
 
-The installer refuses to overwrite an existing Agent service and requires the target Dedicated Server service to exist. Uninstall with `scripts\\uninstall.ps1`; persistent data is preserved unless `-RemoveData` is supplied.
+The installer refuses to overwrite an existing Agent service or data directory and requires the target Dedicated Server service to exist. On setup failure it attempts to delete only the service and directories created by that run; if SCM deletion remains pending, it preserves the files rather than removing a possibly referenced binary. This rollback path has CI syntax coverage only and still needs a real Windows runtime test. Uninstall with `scripts\\uninstall.ps1`; persistent data is preserved unless `-RemoveData` is supplied.
 
 ## Not production-certified
 
-No real Windows VPS, Windows Dedicated Server, Backend enrollment, service DACL, installer rollback, or end-to-end lifecycle test has been performed. Do not issue production credentials or expose this Agent publicly until those checks pass.
+No real Windows VPS, Windows Dedicated Server, Backend enrollment, service DACL, installer rollback runtime, or end-to-end lifecycle test has been performed. Do not issue production credentials or expose this Agent publicly until those checks pass.
