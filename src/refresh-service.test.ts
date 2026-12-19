@@ -7,7 +7,7 @@ import {
 } from "./refresh-service.js";
 
 const server: PSServer = {
-  steamId: "76561198000000001",
+  serverId: "76561198000000001",
   name: "Alpha",
   address: "203.0.113.10",
   gamePort: 27015,
@@ -63,7 +63,7 @@ test("successful refresh validates and saves a normalized snapshot", async () =>
   });
   assert.equal(store.snapshot?.stale, false);
   assert.equal(store.snapshot?.truncated, true);
-  assert.equal(store.snapshot?.servers[0]?.steamId, server.steamId);
+  assert.equal(store.snapshot?.servers[0]?.serverId, server.serverId);
   assert.equal(store.saves, 1);
 });
 
