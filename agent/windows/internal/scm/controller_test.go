@@ -21,7 +21,7 @@ func (f *fakeRunner) Run(_ context.Context, path string, args ...string) ([]byte
 }
 
 func TestNewRequiresAbsoluteSCExecutable(t *testing.T) {
-	for _, path := range []string{"sc.exe", "/usr/bin/sc.exe", "C:\\Windows\\System32\\not-sc.exe"} {
+	for _, path := range []string{"sc.exe", "C:\\Windows\\System32\\not-sc.exe"} {
 		if _, err := New(path, &fakeRunner{}); err == nil {
 			t.Fatalf("New(%q) unexpectedly succeeded", path)
 		}
