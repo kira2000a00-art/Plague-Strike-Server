@@ -94,6 +94,7 @@ GRANT SELECT (
 GRANT SELECT (
   server_instance_id,
   provider_server_id,
+  provider_server_id,
   process_generation,
   status,
   last_heartbeat_at,
