@@ -12,6 +12,7 @@ The repository preserves its Steam integration code, but the public API does not
 - `POST /v1/auth/steam` returns `404 NOT_FOUND`; it does not create a session or accept an unverified identity.
 - Steam is not included in the enabled account-link providers. The account-link route is unavailable (`404`) if no other verified provider (Apple or Google) is configured.
 - The Steam-backed internal reservation-proof route is not registered (`404`). No fallback or trusted-client bypass is provided.
+- Player admission does not select legacy Steam identity rows while this flag is false; it can use the other configured/retained identity providers instead.
 - Existing Steam implementation files, database tables, migrations, and tests are retained. This change does not delete or rewrite historical Steam data.
 - Apple and Google login remain independently optional and are enabled only when their respective OIDC audience is configured. Disabling Steam does not imply that another login provider is configured.
 
@@ -35,6 +36,7 @@ Do not enable this integration until a real Steamworks application exists and it
    - Steam account linking and unlinking, including the last-login-identity protection;
    - Steam-backed reservation proof verification and account/allocation matching;
    - invalid, expired, replayed, and provider-unavailable ticket cases;
+   - player admission provider selection with both Steam and non-Steam linked identities.
    - rate limits, CORS/origin handling, and session/CSRF behavior.
 8. Confirm that the Steam login and internal reservation routes are active only in the enabled deployment, and that disabling the flag returns them to the fail-closed state.
 9. Review migration compatibility and existing Steam identity rows before production rollout. Do not delete legacy identity data.
