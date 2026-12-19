@@ -250,3 +250,16 @@ test("routes the owner Community Server list to the Community Agent handler", as
   assert.equal(await response.text(), "community-agent");
   assert.deepEqual(calls, ["community-agent:/v1/community-servers/owned"]);
 });
+
+
+test("routes owner community command status reads to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request(
+    "https://api.example/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands/a2b8c9d0-1111-4111-8111-111111111111",
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, [
+    "community-agent:/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands/a2b8c9d0-1111-4111-8111-111111111111",
+  ]);
+});
