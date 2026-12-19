@@ -9,6 +9,7 @@ export interface CommunityDirectoryProvider {
 export interface DirectoryServiceConfig {
   maxServers?: number;
   staleAfterSeconds?: number;
+  refreshIntervalSeconds?: number;
   now?: () => number;
 }
 
@@ -22,7 +23,9 @@ export class DirectoryUnavailableError extends Error {
 export class CommunityDirectoryService {
   private readonly maxServers: number;
   private readonly staleAfterMs: number;
+  private readonly refreshIntervalMs: number;
   private readonly now: () => number;
+  private lastRefreshAttemptAt: number | null = null;
   private refreshInFlight: Promise<PSServerDirectoryResponse> | null = null;
   private refreshFailed = false;
 
@@ -33,6 +36,7 @@ export class CommunityDirectoryService {
   ) {
     this.maxServers = config.maxServers ?? 5000;
     this.staleAfterMs = (config.staleAfterSeconds ?? 300) * 1000;
+    this.refreshIntervalMs = (config.refreshIntervalSeconds ?? 15) * 1000;
     this.now = config.now ?? Date.now;
     if (!Number.isSafeInteger(this.maxServers) || this.maxServers < 1 || this.maxServers > 50000) {
       throw new TypeError("maxServers must be an integer from 1 to 50000.");
@@ -41,6 +45,20 @@ export class CommunityDirectoryService {
         (config.staleAfterSeconds ?? 300) < 1 || (config.staleAfterSeconds ?? 300) > 86400) {
       throw new TypeError("staleAfterSeconds must be an integer from 1 to 86400.");
     }
+    if (!Number.isSafeInteger(config.refreshIntervalSeconds ?? 15) ||
+        (config.refreshIntervalSeconds ?? 15) < 1 || (config.refreshIntervalSeconds ?? 15) > 3600) {
+      throw new TypeError("refreshIntervalSeconds must be an integer from 1 to 3600.");
+    }
+  }
+
+  async refreshIfDue(): Promise<PSServerDirectoryResponse> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const now = this.now();
+    if (this.lastRefreshAttemptAt !== null && now - this.lastRefreshAttemptAt < this.refreshIntervalMs) {
+      return this.getSnapshot();
+    }
+    this.lastRefreshAttemptAt = now;
+    return this.refresh();
   }
 
   async refresh(): Promise<PSServerDirectoryResponse> {
