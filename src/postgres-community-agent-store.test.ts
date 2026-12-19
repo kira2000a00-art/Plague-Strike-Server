@@ -93,3 +93,24 @@ test("Community Agent store enforces owner command parameter schemas before data
     TypeError,
   );
 });
+
+
+test("Community Agent store validates owner credential management identities before database access", async () => {
+  const store = storeThatMustNotConnect();
+  await assert.rejects(
+    () => store.revokeOwnerAgentCredential({
+      accountId: "invalid account",
+      communityServerId: identity.communityServerId,
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => store.rotateOwnerAgentCredential({
+      accountId: "psz-account-owner-1",
+      communityServerId: identity.communityServerId,
+      credentialId: identity.credentialId,
+      tokenDigest: "not-a-digest",
+    }),
+    TypeError,
+  );
+});
