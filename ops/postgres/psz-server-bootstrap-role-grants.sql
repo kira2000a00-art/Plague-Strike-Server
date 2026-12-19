@@ -14,18 +14,47 @@ DECLARE
   bootstrap_role_oid OID;
   role_is_privileged BOOLEAN;
   role_inherits_other_roles BOOLEAN;
+  bootstrap_role_inherits BOOLEAN;
+  bootstrap_member_count INTEGER;
 BEGIN
   SELECT oid,
-         rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
-    INTO bootstrap_role_oid, role_is_privileged
+         rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls,
+         rolinherit
+    INTO bootstrap_role_oid, role_is_privileged, bootstrap_role_inherits
     FROM pg_roles
    WHERE rolname = 'psz_server_bootstrap';
 
   IF bootstrap_role_oid IS NULL THEN
     RAISE EXCEPTION 'Required role psz_server_bootstrap does not exist; provision its login/secret first';
   END IF;
-  IF role_is_privileged THEN
-    RAISE EXCEPTION 'psz_server_bootstrap has elevated PostgreSQL role attributes';
+  IF role_is_privileged OR NOT bootstrap_role_inherits THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must be non-privileged and INHERIT';
+  END IF;
+
+  SELECT count(*) INTO bootstrap_member_count
+    FROM pg_auth_members WHERE roleid = bootstrap_role_oid;
+  IF bootstrap_member_count = 0 THEN
+    RAISE EXCEPTION 'psz_server_bootstrap requires a dedicated LOGIN member';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+      FROM pg_auth_members membership
+      JOIN pg_roles login_role ON login_role.oid = membership.member
+     WHERE membership.roleid = bootstrap_role_oid
+       AND (NOT login_role.rolcanlogin OR NOT login_role.rolinherit
+         OR login_role.rolsuper OR login_role.rolcreatedb OR login_role.rolcreaterole
+         OR login_role.rolreplication OR login_role.rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'Every psz_server_bootstrap member must be a restricted INHERIT LOGIN role';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+      FROM pg_auth_members membership
+      JOIN pg_auth_members other_membership ON other_membership.member = membership.member
+     WHERE membership.roleid = bootstrap_role_oid
+       AND other_membership.roleid <> bootstrap_role_oid
+  ) THEN
+    RAISE EXCEPTION 'A psz_server_bootstrap login member inherits another PostgreSQL role';
   END IF;
 
   SELECT EXISTS (
@@ -47,17 +76,26 @@ BEGIN
     RAISE EXCEPTION 'psz_server_bootstrap must not own schema public';
   END IF;
   IF EXISTS (
-    SELECT 1 FROM pg_class
-     WHERE relnamespace = 'public'::regnamespace
-       AND relowner = bootstrap_role_oid
-       AND relname IN (
-         'provider_provisioning_operations',
-         'server_registration_outbox',
-         'server_instances',
-         'server_process_bootstrap_operations'
+    SELECT 1
+      FROM pg_auth_members membership
+     WHERE membership.roleid = bootstrap_role_oid
+       AND (
+         EXISTS (SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = membership.member)
+         OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'public' AND nspowner = membership.member)
+         OR EXISTS (
+           SELECT 1 FROM pg_class
+            WHERE relnamespace = 'public'::regnamespace
+              AND relowner = membership.member
+              AND relname IN (
+                'provider_provisioning_operations',
+                'server_registration_outbox',
+                'server_instances',
+                'server_process_bootstrap_operations'
+              )
+         )
        )
   ) THEN
-    RAISE EXCEPTION 'psz_server_bootstrap must not own any bootstrap reference or queue table';
+    RAISE EXCEPTION 'A psz_server_bootstrap login member must not own the database, public schema or worker tables';
   END IF;
 
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO psz_server_bootstrap', current_database());
