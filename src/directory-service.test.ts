@@ -121,3 +121,40 @@ test("file snapshot store persists and validates snapshots atomically", async ()
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test("refresh enforces the configured maximum before parsing the snapshot", async () => {
+  const store = new MemorySnapshotStore();
+  const service = new CommunityDirectoryService(
+    { fetchServers: async () => [server({ steamId: "1" }), server({ steamId: "2" })] },
+    store,
+    { maxServers: 1 },
+  );
+  const snapshot = await service.refresh();
+  assert.equal(snapshot.truncated, true);
+  assert.equal(snapshot.servers.length, 1);
+});
+
+test("concurrent refresh calls share one provider request", async () => {
+  const store = new MemorySnapshotStore();
+  let calls = 0;
+  const service = new CommunityDirectoryService({
+    fetchServers: async () => {
+      calls += 1;
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return [server()];
+    },
+  }, store);
+  const [first, second] = await Promise.all([service.refresh(), service.refresh()]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, second);
+});
+
+test("HTTP handler rejects repeated query parameters", async () => {
+  const store = new MemorySnapshotStore();
+  await store.save({ schemaVersion: 1, generatedAt: 1000, stale: false, truncated: false, servers: [server()] });
+  const service = new CommunityDirectoryService({ fetchServers: async () => [] }, store);
+  const handler = createCommunityDirectoryHttpHandler({ service });
+  const response = await handler(new Request("https://api.example.test/v1/community-servers?hideEmpty=true&hideEmpty=false"));
+  assert.equal(response.status, 400);
+});
