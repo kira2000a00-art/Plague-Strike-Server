@@ -76,12 +76,15 @@ catch {
     & $sc stop $serviceName 2>$null | Out-Null
     & $sc delete $serviceName 2>$null | Out-Null
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-      if (-not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { break }
+      & $sc query $serviceName 2>$null | Out-Null
+      if ($LASTEXITCODE -eq 1060) {
+        $serviceRemoved = $true
+        break
+      }
       Start-Sleep -Milliseconds 500
     }
-    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
-      $serviceRemoved = $false
-      Write-Warning "Agent service deletion is still pending; preserving its files and data directory."
+    if (-not $serviceRemoved) {
+      Write-Warning "Agent service deletion is still pending or could not be verified; preserving its files and data directory."
     }
   }
   if ($serviceRemoved -and $installCreated) { Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue }
