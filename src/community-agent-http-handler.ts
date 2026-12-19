@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -132,6 +132,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const ownerCommandMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
     const ownerCredentialMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/(revoke|rotate)$/);
     const route =
+      path === "/v1/community-servers/owned" ? "owner_list" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
@@ -141,11 +142,32 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       ownerCommandMatch ? "owner_command" :
       ownerCredentialMatch ? (ownerCredentialMatch[2] === "rotate" ? "owner_credential_rotate" : "owner_credential_revoke") : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    if (route === "owner_list") {
+      if (request.method !== "GET") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "GET");
+        return response;
+      }
+    } else if (request.method !== "POST") {
+      const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+      response.headers.set("allow", "POST");
+      return response;
+    }
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_list") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        if (new URL(request.url).search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_list", "account", owner.accountId, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const servers = await dependencies.store.listOwnerServers(owner.accountId);
+        return json({ servers }, 200);
+      }
+
       if (route === "owner_credential_revoke" || route === "owner_credential_rotate") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
