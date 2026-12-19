@@ -38,7 +38,7 @@ func TestQueryMapsServiceStates(t *testing.T) {
 		if err != nil { t.Fatal(err) }
 		got, err := c.Query(context.Background())
 		if err != nil || got != tc.want { t.Fatalf("code %s: got %q, err %v", tc.code, got, err) }
-		if !reflect.DeepEqual(r.args, []string{"query", DedicatedServerService}) { t.Fatalf("unexpected args: %#v", r.args) }
+		if !reflect.DeepEqual(r.args, []string{"queryex", DedicatedServerService}) { t.Fatalf("unexpected args: %#v", r.args) }
 	}
 }
 
@@ -56,4 +56,12 @@ func TestQueryRejectsMalformedAndFailedResponses(t *testing.T) {
 		c, _ := New("C:\\Windows\\System32\\sc.exe", r)
 		if _, err := c.Query(context.Background()); err == nil { t.Fatal("expected query failure") }
 	}
+}
+
+func TestInspectReadsProcessID(t *testing.T) {
+	r := &fakeRunner{output:"SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : 4  RUNNING\n        PID                : 2468"}
+	c,err:=New("C:\\Windows\\System32\\sc.exe",r);if err!=nil{t.Fatal(err)}
+	s,err:=c.Inspect(context.Background());if err!=nil{t.Fatal(err)}
+	if s.State!="running"||s.ProcessID!=2468{t.Fatalf("unexpected snapshot: %#v",s)}
+	if !reflect.DeepEqual(r.args,[]string{"queryex",DedicatedServerService}){t.Fatalf("unexpected args: %#v",r.args)}
 }
