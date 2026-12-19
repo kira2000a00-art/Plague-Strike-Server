@@ -213,3 +213,91 @@ test("owner command endpoint returns 404 when the server is not owned by the acc
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "COMMUNITY_SERVER_NOT_FOUND" });
 });
+
+
+test("owner can rotate the Agent credential and receives the replacement once", async () => {
+  const rotations: unknown[] = [];
+  const store = {
+    async consumeRateLimit() { return true; },
+    createAgentToken() {
+      return {
+        token: "psza_" + "B".repeat(43),
+        digest: "a".repeat(64),
+        credentialId: "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a",
+      };
+    },
+    async rotateOwnerAgentCredential(input: unknown) { rotations.push(input); },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/agent-credential/rotate`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    },
+  ));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    communityServerId: serverId,
+    credentialId: "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a",
+    agentCredential: "psza_" + "B".repeat(43),
+    protocolVersion: 1,
+  });
+  assert.deepEqual(rotations, [{
+    accountId: "psz-account-owner-1",
+    communityServerId: serverId,
+    credentialId: "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a",
+    tokenDigest: "a".repeat(64),
+  }]);
+});
+
+test("owner can revoke the Agent credential and destructive actions require confirmation", async () => {
+  let revocations = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async revokeOwnerAgentCredential() { revocations += 1; return true; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const missingConfirmation = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/agent-credential/revoke`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: false }),
+    },
+  ));
+  assert.equal(missingConfirmation.status, 400);
+  assert.equal(revocations, 0);
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/agent-credential/revoke`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    },
+  ));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { revoked: true });
+  assert.equal(revocations, 1);
+});
