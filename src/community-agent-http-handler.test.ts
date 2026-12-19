@@ -456,3 +456,39 @@ test("owner command status hides commands belonging to another account", async (
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "COMMAND_NOT_FOUND" });
 });
+
+test("owner credential rotation rejects cross-site cookie requests before changing credentials", async () => {
+  let rotations = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    createAgentToken() {
+      return { token: "psza_" + "C".repeat(43), digest: "c".repeat(64), credentialId: "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a" };
+    },
+    async rotateOwnerAgentCredential() { rotations += 1; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "cookie" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/agent-credential/rotate`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://manager.example",
+        "sec-fetch-site": "cross-site",
+      },
+      body: JSON.stringify({ confirm: true }),
+    },
+  ));
+  assert.equal(response.status, 403);
+  assert.equal(rotations, 0);
+});
