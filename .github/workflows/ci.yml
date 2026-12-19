@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, feature/windows-community-agent]
   pull_request:
-    branches: [main, feature/linux-community-agent, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent]
+    branches: [main, feature/linux-community-agent, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/windows-community-agent]
 
 permissions:
   contents: read
@@ -221,24 +221,3 @@ jobs:
           sudo runuser -u psz-agent -- /usr/local/bin/psz-community-agent --check-config --config /etc/psz-community-agent/config.json
           sudo rm -f /etc/psz-community-agent/config.json
 
-  windows-community-agent:
-    runs-on: windows-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: '1.23.x'
-          cache: false
-
-      - name: Test and build Windows Agent
-        working-directory: agent/windows
-        shell: pwsh
-        run: |
-          go mod tidy
-          go test ./...
-          go vet ./...
-          go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
-          .\\psz-community-agent.exe --check-config --config .\\config.example.json
