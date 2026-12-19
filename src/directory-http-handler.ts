@@ -25,7 +25,7 @@ function booleanParameter(params: URLSearchParams, key: string): boolean | undef
   if (value === null) return undefined;
   if (value === "true") return true;
   if (value === "false") return false;
-  throw new TypeError(\`${key} must be true or false.\`);
+  throw new TypeError(`${key} must be true or false.`);
 }
 
 function parseQuery(params: URLSearchParams): PSServerDirectoryQuery {
@@ -44,7 +44,7 @@ function parseQuery(params: URLSearchParams): PSServerDirectoryQuery {
     const value = params.get(key);
     if (value !== null) {
       if (value.length < 1 || value.length > 96 || value.trim() !== value ||
-          /[\u0000-\u001f\u007f]/.test(value)) throw new TypeError(\`${key} is invalid.\`);
+          /[\u0000-\u001f\u007f]/.test(value)) throw new TypeError(`${key} is invalid.`);
       query[key] = value;
     }
   }
