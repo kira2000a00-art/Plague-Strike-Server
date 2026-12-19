@@ -1,0 +1,40 @@
+[Unit]
+Description=Plague-Strike Zombie Dedicated Server process bootstrap worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-bootstrap
+Group=psz-bootstrap
+WorkingDirectory=/opt/plague-strike/current
+EnvironmentFile=/etc/plague-strike/server-process-bootstrap-worker.env
+ExecStart=/usr/bin/node /opt/plague-strike/current/dist/server-process-bootstrap-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+KillSignal=SIGTERM
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-server-bootstrap
+
+[Install]
+WantedBy=multi-user.target
