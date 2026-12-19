@@ -81,12 +81,12 @@ func(s *State)mark(id string){if s.done(id){return};s.Completed=append(s.Complet
 
 type Client struct{base,token string;http *http.Client}
 func newClient(c Config)*Client{return &Client{strings.TrimRight(c.APIBaseURL,"/"),c.AgentCredential,&http.Client{Timeout:10*time.Second,Transport:&http.Transport{TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}}}
-func(c *Client)post(ctx context.Context,path string,in,out any)error{
+type HTTPStatusError struct{Code int}\nfunc(e *HTTPStatusError)Error()string{return fmt.Sprintf("backend returned HTTP %d",e.Code)}\nfunc terminalCommandError(err error)bool{var status *HTTPStatusError;return errors.As(err,&status)&&(status.Code==404||status.Code==409)}\nfunc(c *Client)post(ctx context.Context,path string,in,out any)error{
  b,e:=json.Marshal(in);if e!=nil{return e};r,e:=http.NewRequestWithContext(ctx,"POST",c.base+path,bytes.NewReader(b));if e!=nil{return e}
  r.Header.Set("Content-Type","application/json");r.Header.Set("Authorization","Bearer "+c.token)
  resp,e:=c.http.Do(r);if e!=nil{return errors.New("backend request failed")};defer resp.Body.Close()
  data,e:=io.ReadAll(io.LimitReader(resp.Body,1024*1024+1));if e!=nil||len(data)>1024*1024{return errors.New("invalid or oversized backend response")}
- if resp.StatusCode<200||resp.StatusCode>=300{return fmt.Errorf("backend returned HTTP %d",resp.StatusCode)}
+ if resp.StatusCode<200||resp.StatusCode>=300{return &HTTPStatusError{Code:resp.StatusCode}}
  if out!=nil{if e=json.Unmarshal(data,out);e!=nil{return errors.New("invalid backend JSON")}};return nil
 }
 type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ServerProcessState string `json:"serverProcessState"`}
@@ -128,22 +128,22 @@ func(a *Agent)handle(ctx context.Context,c Command,g string)error{
  if e:=a.save();e!=nil{return e}
  return a.processPending(ctx)
 }
-func(a *Agent)processPending(ctx context.Context)error{
+func(a *Agent)discardPending(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}\nfunc(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil};c:=p.Command;g:=p.Generation
  if p.Phase=="received"{
   reason:=""
   if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()}
-  if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1||c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){reason="invalid_or_expired"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
+  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){a.state.Pending=nil;return a.save()}\n  if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
   if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.processPending(ctx)}
-  if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{return e}
+  if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="rejected"{
-  if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{return e}
+  if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{if terminalCommandError(e){a.state.Pending=nil;return a.save()};return e}
   a.state.Pending=nil;return a.save()
  }
  if p.Phase=="accepted"{
-  if e:=a.client.result(ctx,c.CommandID,g,"running","","");e!=nil{return e}
+  if e:=a.client.result(ctx,c.CommandID,g,"running","","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   p.Phase="running";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="running"{
@@ -159,7 +159,7 @@ func(a *Agent)processPending(ctx context.Context)error{
   if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e}
   state,code,message:="succeeded","completed","Systemd operation completed."
   if p.Phase=="failed"{state="failed";code=p.ErrorCode;if code==""{code="operation_failed"};message="Operation did not complete cleanly; inspect the server before retrying."}
-  if e:=a.client.result(ctx,c.CommandID,g,state,code,message);e!=nil{return e}
+  if e:=a.client.result(ctx,c.CommandID,g,state,code,message);e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   a.state.mark(c.CommandID);a.state.Pending=nil
   if e:=a.save();e!=nil{return e}
   return a.heartbeat(ctx)
