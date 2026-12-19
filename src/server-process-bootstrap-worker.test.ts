@@ -112,6 +112,33 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     bootstrapOperationId = row.rows[0]?.operation_id;
     assert.ok(bootstrapOperationId);
 
+    // Lease fencing: once another worker reclaims an expired lease, the old
+    // worker's token must not be able to mutate or release the operation.
+    const firstLease = (await bootstrap.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId,
+    }))[0];
+    assert.ok(firstLease);
+    await pool.query(
+      "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    const secondLease = (await bootstrap.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId,
+    }))[0];
+    assert.ok(secondLease);
+    assert.notEqual(secondLease.leaseToken, firstLease.leaseToken);
+    assert.equal(await bootstrap.defer({
+      operationId: bootstrapOperationId, leaseToken: firstLease.leaseToken, delaySeconds: 1,
+    }), false, "stale worker cannot release a lease reclaimed by another worker");
+    assert.equal(await bootstrap.fail({
+      operationId: bootstrapOperationId, leaseToken: firstLease.leaseToken,
+      errorCode: "stale_worker_test", retryable: true, retryDelaySeconds: 1,
+    }), "lease_lost", "stale worker cannot record a failure");
+    assert.equal(await bootstrap.defer({
+      operationId: bootstrapOperationId, leaseToken: secondLease.leaseToken, delaySeconds: 1,
+    }), true, "current worker can release its own lease");
+    await makeAvailable(pool, bootstrapOperationId);
+
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Q".repeat(43),
