@@ -27,6 +27,18 @@ test("routes authentication, sessions and account linking through one applicatio
   assert.equal(await (await app(new Request("https://api.example/v1/matchmaking/tickets", { method: "POST" }))).text(), "matchmaking");
   assert.deepEqual(calls, ["steam", "sessions", "account-links", "account-links", "matchmaking"]);
 });
+test("disabled platform integrations fail closed with 404 routes", async () => {
+  const app = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    sessions: async () => new Response("sessions"),
+  });
+  assert.equal((await app(new Request("https://api.example/v1/auth/steam", { method: "POST" }))).status, 404);
+  assert.equal((await app(new Request("https://api.example/v1/account-links", { method: "GET" }))).status, 404);
+  assert.equal((await app(new Request("https://api.example/internal/reservations", { method: "POST" }))).status, 404);
+});
+
 test("issues CSRF token only to an authenticated same-origin browser session", async () => {
   const { app } = makeApp();
   const response = await app(new Request("https://api.example/v1/session/csrf", {
