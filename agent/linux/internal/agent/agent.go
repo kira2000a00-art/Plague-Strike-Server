@@ -131,7 +131,8 @@ func(a *Agent)handle(ctx context.Context,c Command,g string)error{
  if e:=a.save();e!=nil{return e}
  return a.processPending(ctx)
 }
-func(a *Agent)discardPending(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}\nfunc(a *Agent)processPending(ctx context.Context)error{
+func(a *Agent)discardPending(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
+func(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil};c:=p.Command;g:=p.Generation
  if p.Phase=="received"{
   reason:=""
