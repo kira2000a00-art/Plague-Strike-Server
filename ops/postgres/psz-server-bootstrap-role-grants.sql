@@ -216,9 +216,9 @@ BEGIN
         ))
       ) privilege
      WHERE membership.roleid = 'psz_server_bootstrap'::regrole
-       AND privilege.grantee = membership.member
+       AND (privilege.grantee = membership.member OR privilege.grantee = 0)
   ) THEN
-    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct relation privileges; grant access only through psz_server_bootstrap';
+    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct or PUBLIC relation privileges; grant access only through psz_server_bootstrap';
   END IF;
 
   IF EXISTS (
@@ -234,7 +234,7 @@ BEGIN
      WHERE membership.roleid = 'psz_server_bootstrap'::regrole
        AND privilege.grantee = membership.member
   ) THEN
-    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct column privileges; grant access only through psz_server_bootstrap';
+    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct or PUBLIC column privileges; grant access only through psz_server_bootstrap';
   END IF;
 END
 $bootstrap_member_acl_check$;
