@@ -9,15 +9,14 @@
 -- The application uses unqualified table names and therefore expects public
 -- in its search_path. Adjust the schema consistently if the deployment differs.
 
-DO $$
+DO $
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'psz_server_bootstrap') THEN
     RAISE EXCEPTION 'Required role psz_server_bootstrap does not exist; provision its login/secret first';
   END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO psz_server_bootstrap', current_database());
 END
-$$;
-
-GRANT CONNECT ON DATABASE CURRENT_DATABASE() TO psz_server_bootstrap;
+$;
 GRANT USAGE ON SCHEMA public TO psz_server_bootstrap;
 REVOKE CREATE ON SCHEMA public FROM psz_server_bootstrap;
 
