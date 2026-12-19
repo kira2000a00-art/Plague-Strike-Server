@@ -96,7 +96,7 @@ function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
     (value.cpuPercent === undefined || (Number.isFinite(value.cpuPercent) && value.cpuPercent >= 0 && value.cpuPercent <= 100)) &&
     (value.memoryBytes === undefined || (Number.isSafeInteger(value.memoryBytes) && value.memoryBytes >= 0)) &&
     (value.diskFreeBytes === undefined || (Number.isSafeInteger(value.diskFreeBytes) && value.diskFreeBytes >= 0)) &&
-    (value.publicListing === undefined || validPublicListing(value.publicListing));
+    (value.publicListing === undefined || (validPublicListing(value.publicListing) &&\n      (value.playerCount === undefined || value.playerCount <= value.publicListing.maxPlayers)));
 }
 
 export interface CommunityAgentStoreConfig {
@@ -301,7 +301,7 @@ export class PostgresCommunityAgentStore {
         "query_port = CASE WHEN $13::text IS NULL THEN query_port ELSE $15::integer END, " +
         "max_players = COALESCE($16, max_players), region = COALESCE($17, region), " +
         "password_protected = COALESCE($18, password_protected), tags = COALESCE($19::text[], tags), " +
-        "is_listed = COALESCE($20, is_listed) " +
+        "is_listed = COALESCE($20, FALSE) " +
         "WHERE community_server_id = $1::uuid RETURNING last_seen_at",
         [identity.communityServerId, heartbeat.agentVersion, incomingGeneration,
           heartbeat.sequence, heartbeat.processState, heartbeat.build ?? null, heartbeat.map ?? null,
