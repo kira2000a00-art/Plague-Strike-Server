@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+import type { CommunityAgentHeartbeat } from "./postgres-community-agent-store.js";
 
 const identity = {
   communityServerId: "b5a64d52-65bc-4d37-a86e-ef55d2475e1a",
@@ -26,7 +27,7 @@ function storeThatMustNotConnect() {
   return new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
 }
 
-function heartbeat(overrides: Record<string, unknown> = {}) {
+function heartbeat(overrides: Partial<CommunityAgentHeartbeat> = {}): CommunityAgentHeartbeat {
   return {
     protocolVersion: 1 as const,
     agentVersion: "0.1.0",
