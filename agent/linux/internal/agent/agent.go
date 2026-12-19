@@ -81,7 +81,10 @@ func(s *State)mark(id string){if s.done(id){return};s.Completed=append(s.Complet
 
 type Client struct{base,token string;http *http.Client}
 func newClient(c Config)*Client{return &Client{strings.TrimRight(c.APIBaseURL,"/"),c.AgentCredential,&http.Client{Timeout:10*time.Second,Transport:&http.Transport{TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}}}
-type HTTPStatusError struct{Code int}\nfunc(e *HTTPStatusError)Error()string{return fmt.Sprintf("backend returned HTTP %d",e.Code)}\nfunc terminalCommandError(err error)bool{var status *HTTPStatusError;return errors.As(err,&status)&&(status.Code==404||status.Code==409)}\nfunc(c *Client)post(ctx context.Context,path string,in,out any)error{
+type HTTPStatusError struct{Code int}
+func(e *HTTPStatusError)Error()string{return fmt.Sprintf("backend returned HTTP %d",e.Code)}
+func terminalCommandError(err error)bool{var status *HTTPStatusError;return errors.As(err,&status)&&(status.Code==404||status.Code==409)}
+func(c *Client)post(ctx context.Context,path string,in,out any)error{
  b,e:=json.Marshal(in);if e!=nil{return e};r,e:=http.NewRequestWithContext(ctx,"POST",c.base+path,bytes.NewReader(b));if e!=nil{return e}
  r.Header.Set("Content-Type","application/json");r.Header.Set("Authorization","Bearer "+c.token)
  resp,e:=c.http.Do(r);if e!=nil{return errors.New("backend request failed")};defer resp.Body.Close()
@@ -133,7 +136,8 @@ func(a *Agent)discardPending(ctx context.Context)error{a.state.Pending=nil;if e:
  if p.Phase=="received"{
   reason:=""
   if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()}
-  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){a.state.Pending=nil;return a.save()}\n  if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
+  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){a.state.Pending=nil;return a.save()}
+  if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
   if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.processPending(ctx)}
   if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
