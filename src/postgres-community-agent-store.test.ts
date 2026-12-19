@@ -233,3 +233,38 @@ test("Community Agent store returns command status only through the owning serve
   assert.equal(command?.status, "running");
   assert.equal(command?.completedAt, null);
 });
+
+
+test("Community Agent credential rotation revokes the prior token before inserting its replacement in one transaction", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push({ sql, values });
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const replacementId = "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a";
+  const digest = "a".repeat(64);
+  await store.rotateOwnerAgentCredential({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+    credentialId: replacementId,
+    tokenDigest: digest,
+  });
+  const revokeIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_agent_credentials SET revoked_at"));
+  const insertIndex = statements.findIndex(entry => entry.sql.includes("INSERT INTO community_agent_credentials"));
+  const auditIndex = statements.findIndex(entry => entry.sql.includes("agent.credential.rotated"));
+  const commitIndex = statements.findIndex(entry => entry.sql === "COMMIT");
+  assert.ok(statements[0]?.sql === "BEGIN");
+  assert.ok(revokeIndex > 0);
+  assert.ok(insertIndex > revokeIndex);
+  assert.ok(auditIndex > insertIndex);
+  assert.ok(commitIndex > auditIndex);
+  assert.deepEqual(statements[insertIndex]?.values, [replacementId, identity.communityServerId, digest]);
+});
