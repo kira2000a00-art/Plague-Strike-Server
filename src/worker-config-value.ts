@@ -44,3 +44,21 @@ export function requiredConfigValue(env: NodeJS.ProcessEnv, name: string): strin
   if (!value) throw new Error(`Missing required environment variable or credential: ${name}`);
   return value;
 }
+
+/**
+ * Requires a systemd-delivered credential whenever systemd provides
+ * CREDENTIALS_DIRECTORY. Environment/file fallback is retained only for
+ * non-systemd development and test launches.
+ */
+export function requiredSystemdCredentialValue(env: NodeJS.ProcessEnv, name: string): string {
+  const credentialsDirectory = env.CREDENTIALS_DIRECTORY?.trim();
+  if (credentialsDirectory) {
+    if (!isAbsolute(credentialsDirectory)) {
+      throw new Error("CREDENTIALS_DIRECTORY must be an absolute path.");
+    }
+    if (!existsSync(join(credentialsDirectory, name))) {
+      throw new Error(`Missing required systemd credential: ${name}`);
+    }
+  }
+  return requiredConfigValue(env, name);
+}
