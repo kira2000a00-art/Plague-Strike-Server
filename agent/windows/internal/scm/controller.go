@@ -45,33 +45,31 @@ func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func (c *Controller) Query(ctx context.Context) (string, error) {
-	out, err := c.run(ctx, "query", DedicatedServerService)
-	if err != nil {
-		return "unknown", err
-	}
+type Snapshot struct { State string; ProcessID uint32 }
+
+func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
+	out, err := c.run(ctx, "queryex", DedicatedServerService)
+	if err != nil { return Snapshot{State:"unknown"}, err }
+	var snap Snapshot
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
 			code := fields[1]
 			if code == ":" && len(fields) >= 4 { code = fields[2] }
-			switch code {
-			case "1":
-				return "stopped", nil
-			case "2":
-				return "starting", nil
-			case "3":
-				return "stopping", nil
-			case "4":
-				return "running", nil
-			case "7":
-				return "paused", nil
-			default:
-				return "unknown", nil
-			}
+			switch code { case "1": snap.State="stopped"; case "2": snap.State="starting"; case "3": snap.State="stopping"; case "4": snap.State="running"; case "7": snap.State="paused"; default: snap.State="unknown" }
+		}
+		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "PID") {
+			value := fields[1]; if value == ":" { value=fields[2] }
+			var pid uint64
+			if _, scanErr := fmt.Sscanf(value,"%d",&pid); scanErr == nil && pid <= 4294967295 { snap.ProcessID=uint32(pid) }
 		}
 	}
-	return "unknown", errors.New("SCM response did not contain a service state")
+	if snap.State=="" { return snap, errors.New("SCM response did not contain a service state") }
+	return snap,nil
+}
+
+func (c *Controller) Query(ctx context.Context) (string,error) {
+	s,err:=c.Inspect(ctx); return s.State,err
 }
 
 func (c *Controller) Start(ctx context.Context) error {
