@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -130,6 +130,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const ownerCommandMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
+    const ownerCredentialMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/(revoke|rotate)$/i);
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
@@ -137,13 +138,50 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       path === "/v1/community-agent/commands/poll" ? "poll" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" :
-      ownerCommandMatch ? "owner_command" : null;
+      ownerCommandMatch ? "owner_command" :
+      ownerCredentialMatch ? (ownerCredentialMatch[2] === "rotate" ? "owner_credential_rotate" : "owner_credential_revoke") : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_credential_revoke" || route === "owner_credential_rotate") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCredentialMatch?.[1];
+        if (!communityServerId || !UUID.test(communityServerId)) {
+          return json({ error: "INVALID_COMMUNITY_SERVER_ID" }, 400);
+        }
+        if (!(await rateLimit("owner_credential", "account", owner.accountId, 5))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, ["confirm"]) || value.confirm !== true) {
+          return json({ error: "CONFIRMATION_REQUIRED" }, 400);
+        }
+        if (route === "owner_credential_revoke") {
+          const revoked = await dependencies.store.revokeOwnerAgentCredential({
+            accountId: owner.accountId,
+            communityServerId,
+          });
+          return json({ revoked }, 200);
+        }
+        const replacement = dependencies.store.createAgentToken();
+        await dependencies.store.rotateOwnerAgentCredential({
+          accountId: owner.accountId,
+          communityServerId,
+          credentialId: replacement.credentialId,
+          tokenDigest: replacement.digest,
+        });
+        return json({
+          communityServerId,
+          credentialId: replacement.credentialId,
+          agentCredential: replacement.token,
+          protocolVersion: 1,
+        }, 200);
+      }
+
       if (route === "owner_command") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
