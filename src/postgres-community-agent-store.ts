@@ -539,6 +539,51 @@ export class PostgresCommunityAgentStore {
     return result.rows[0]?.allowed === true;
   }
 
+  async getOwnerCommand(input: {
+    accountId: string; communityServerId: string; commandId: string;
+  }): Promise<{
+    commandId: string; operation: CommunityAgentOperation; parameters: Record<string, unknown>;
+    status: "queued" | "delivered" | "accepted" | "running" | "succeeded" | "failed" | "rejected" | "expired" | "cancelled";
+    resultCode: string | null; safeMessage: string | null; createdAt: string; expiresAt: string;
+    deliveredAt: string | null; startedAt: string | null; completedAt: string | null;
+  } | null> {
+    if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId) || !UUID.test(input.commandId)) {
+      throw new TypeError("Invalid owner command status request.");
+    }
+    const result = await this.pool.query<{
+      command_id: string; operation: CommunityAgentOperation; parameters: Record<string, unknown>;
+      status: "queued" | "delivered" | "accepted" | "running" | "succeeded" | "failed" | "rejected" | "expired" | "cancelled";
+      result_code: string | null; safe_message: string | null; created_at: Date | string; expires_at: Date | string;
+      delivered_at: Date | string | null; started_at: Date | string | null; completed_at: Date | string | null;
+    }>(
+      "SELECT command.command_id::text, command.operation, command.parameters, command.status, " +
+      "command.result_code, command.safe_message, command.created_at, command.expires_at, " +
+      "command.delivered_at, command.started_at, command.completed_at " +
+      "FROM community_server_commands AS command " +
+      "JOIN community_servers AS server ON server.community_server_id = command.community_server_id " +
+      "WHERE command.command_id = $1::uuid AND command.community_server_id = $2::uuid " +
+      "AND server.owner_account_id = $3",
+      [input.commandId, input.communityServerId, input.accountId],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    const iso = (value: Date | string | null): string | null =>
+      value === null ? null : new Date(value).toISOString();
+    return {
+      commandId: row.command_id,
+      operation: row.operation,
+      parameters: row.parameters,
+      status: row.status,
+      resultCode: row.result_code,
+      safeMessage: row.safe_message,
+      createdAt: new Date(row.created_at).toISOString(),
+      expiresAt: new Date(row.expires_at).toISOString(),
+      deliveredAt: iso(row.delivered_at),
+      startedAt: iso(row.started_at),
+      completedAt: iso(row.completed_at),
+    };
+  }
+
   async createOwnerCommand(input: {
     accountId: string; communityServerId: string; idempotencyKey: string;
     operation: CommunityAgentOperation; parameters?: Record<string, unknown>;
