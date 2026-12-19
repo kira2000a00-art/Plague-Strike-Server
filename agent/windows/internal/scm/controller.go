@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const DedicatedServerService = "PlagueStrikeDedicatedServer"
@@ -81,4 +82,20 @@ func (c *Controller) Start(ctx context.Context) error {
 func (c *Controller) Stop(ctx context.Context) error {
 	_, err := c.run(ctx, "stop", DedicatedServerService)
 	return err
+}
+
+func (c *Controller) WaitForState(ctx context.Context, desired string, timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		state, err := c.Query(ctx)
+		if err == nil && state == desired { return nil }
+		select {
+		case <-ctx.Done(): return ctx.Err()
+		case <-deadline.C: return fmt.Errorf("Dedicated Server service did not reach %s state", desired)
+		case <-ticker.C:
+		}
+	}
 }
