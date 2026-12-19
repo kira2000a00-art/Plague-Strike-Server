@@ -163,3 +163,30 @@ test("Community Agent store lists only the authenticated owner's servers without
   assert.equal(servers[0]?.publicListing.enabled, false);
   assert.equal(servers[0]?.publicListing.address, null);
 });
+
+
+test("Community Agent heartbeat fails closed and hides a server when publicListing is omitted", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push({ sql, values });
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation, heartbeat_sequence: "0" }], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE community_servers SET last_seen_at")) {
+        return { rows: [{ last_seen_at: new Date("2026-12-19T12:00:00.000Z") }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.heartbeat(identity, heartbeat({ publicListing: undefined }));
+  assert.equal(result.status, "accepted");
+  const update = statements.find(entry => entry.sql.includes("UPDATE community_servers SET last_seen_at"));
+  assert.ok(update, "heartbeat must persist server state");
+  assert.match(update.sql, /is_listed = COALESCE\(\$20, FALSE\)/);
+  assert.equal(update.values[19], null);
+  assert.ok(statements.some(entry => entry.sql === "COMMIT"));
+});
