@@ -16,8 +16,8 @@ Create the common credential directory and restrict source-file access:
 
 ```sh
 sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
-sudo chown root:root /etc/plague-strike/credentials/*
-sudo chmod 0600 /etc/plague-strike/credentials/*
+sudo find /etc/plague-strike/credentials -mindepth 1 -type d -exec chown root:root {} + -exec chmod 0700 {} +
+sudo find /etc/plague-strike/credentials -type f -exec chown root:root {} + -exec chmod 0600 {} +
 ```
 
 Create each credential file using your secret manager or a secure provisioning
