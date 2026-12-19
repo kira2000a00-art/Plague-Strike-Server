@@ -33,7 +33,10 @@ test("systemd credential reader rejects relative directories and missing files",
   const directory = await mkdtemp(join(tmpdir(), "psz-bootstrap-credentials-empty-"));
   try {
     await assert.rejects(
-      readRequiredSecret("DATABASE_URL", { CREDENTIALS_DIRECTORY: directory }),
+      readRequiredSecret("DATABASE_URL", {
+        CREDENTIALS_DIRECTORY: directory,
+        DATABASE_URL: "postgresql://must-not-fallback@localhost/production",
+      }),
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
