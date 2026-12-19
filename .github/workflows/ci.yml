@@ -134,3 +134,35 @@ jobs:
               psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
               echo "Backup archive restored and verified in disposable database."
             '
+
+  linux-community-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Test Linux Community Agent
+        working-directory: agent/linux
+        run: |
+          go test ./...
+          go vet ./...
+          go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
+
+      - name: Verify Agent systemd unit and sudoers policy
+        run: |
+          if ! getent passwd psz-agent >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-agent
+          fi
+          sudo install -d -o psz-agent -g psz-agent -m 0700 /var/lib/psz-community-agent
+          sudo install -d -o root -g root -m 0755 /etc/psz-community-agent
+          sudo install -o root -g root -m 0755 agent/linux/psz-community-agent /usr/local/bin/psz-community-agent
+          sudo install -o root -g root -m 0644 agent/linux/systemd/psz-community-agent.service /etc/systemd/system/psz-community-agent.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-community-agent.service
+          sudo install -o root -g root -m 0440 agent/linux/sudoers/psz-community-agent /etc/sudoers.d/psz-community-agent
+          sudo visudo -cf /etc/sudoers.d/psz-community-agent
