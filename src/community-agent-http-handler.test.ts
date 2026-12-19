@@ -184,3 +184,32 @@ test("owner command endpoint rejects unsafe parameters and disabled update opera
   assert.equal(disabledUpdate.status, 400);
   assert.equal(calls, 0);
 });
+
+
+test("owner command endpoint returns 404 when the server is not owned by the account", async () => {
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand() { throw new Error("COMMUNITY_SERVER_NOT_FOUND"); },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "start-1" },
+      body: JSON.stringify({ operation: "server.start" }),
+    },
+  ));
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "COMMUNITY_SERVER_NOT_FOUND" });
+});
