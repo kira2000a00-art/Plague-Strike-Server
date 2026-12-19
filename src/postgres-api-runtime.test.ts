@@ -450,7 +450,7 @@ test("runtime exposes only the PostgreSQL-backed public directory route", async 
   const response = await runtime.application(new Request("https://api.example/v1/community-servers"));
   assert.equal(response.status, 200);
   const body = await response.json() as {
-    schemaVersion: number; stale: boolean; servers: Array<{ serverId: string; address: string; gamePort: number }>;
+    schemaVersion: number; stale: boolean; servers: Array<{ serverId: string; address: string; gamePort: number; lastSeenAt: number }>;
   };
   assert.equal(body.schemaVersion, 1);
   assert.equal(body.stale, false);
