@@ -34,6 +34,7 @@ async function makeAvailable(pool: Pool, operationId: string): Promise<void> {
 test("process bootstrap replays lost secret/start responses and requires a fresh authenticated ready heartbeat", {
   skip: !databaseUrl || !adminDatabaseUrl,
 }, async () => {
+  if (!databaseUrl || !adminDatabaseUrl) return;
   const pool = new Pool({ connectionString: adminDatabaseUrl, max: 8 });
   let workerPool: Pool | undefined;
   let loginRole: string | undefined;
