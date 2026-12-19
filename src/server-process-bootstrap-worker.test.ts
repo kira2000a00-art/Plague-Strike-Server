@@ -168,6 +168,32 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       /permission denied/i,
     );
 
+    // Direct grants to the LOGIN member are additive to inherited group-role
+    // grants and must be rejected, even when the direct grant is column-scoped.
+    const directTableGrant = await pool.query<{ sql: string }>(
+      "SELECT format('GRANT SELECT ON TABLE public.provider_provisioning_operations TO %I', $1) AS sql",
+      [loginRole],
+    );
+    await pool.query(directTableGrant.rows[0]!.sql);
+    await assert.rejects(pool.query(grants), /direct relation privileges/i);
+    const revokeDirectTableGrant = await pool.query<{ sql: string }>(
+      "SELECT format('REVOKE SELECT ON TABLE public.provider_provisioning_operations FROM %I', $1) AS sql",
+      [loginRole],
+    );
+    await pool.query(revokeDirectTableGrant.rows[0]!.sql);
+
+    const directColumnGrant = await pool.query<{ sql: string }>(
+      "SELECT format('GRANT SELECT (immutable_spec) ON TABLE public.provider_provisioning_operations TO %I', $1) AS sql",
+      [loginRole],
+    );
+    await pool.query(directColumnGrant.rows[0]!.sql);
+    await assert.rejects(pool.query(grants), /direct column privileges/i);
+    const revokeDirectColumnGrant = await pool.query<{ sql: string }>(
+      "SELECT format('REVOKE SELECT (immutable_spec) ON TABLE public.provider_provisioning_operations FROM %I', $1) AS sql",
+      [loginRole],
+    );
+    await pool.query(revokeDirectColumnGrant.rows[0]!.sql);
+
     const enqueued = await adminRegistrations.enqueue({
       providerServerId,
       region: "europe",
