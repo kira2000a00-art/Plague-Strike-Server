@@ -158,3 +158,25 @@ test("HTTP handler rejects repeated query parameters", async () => {
   const response = await handler(new Request("https://api.example.test/v1/community-servers?hideEmpty=true&hideEmpty=false"));
   assert.equal(response.status, 400);
 });
+
+
+test("refreshIfDue throttles repeated public reads without serving an overdue snapshot", async () => {
+  const store = new MemorySnapshotStore();
+  let now = 1_000;
+  let calls = 0;
+  const service = new CommunityDirectoryService({
+    fetchServers: async () => {
+      calls += 1;
+      return [server()];
+    },
+  }, store, { now: () => now, refreshIntervalSeconds: 15, staleAfterSeconds: 60 });
+
+  await service.refreshIfDue();
+  assert.equal(calls, 1);
+  now = 5_000;
+  await service.refreshIfDue();
+  assert.equal(calls, 1);
+  now = 16_000;
+  await service.refreshIfDue();
+  assert.equal(calls, 2);
+});
