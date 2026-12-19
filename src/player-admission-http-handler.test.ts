@@ -81,6 +81,27 @@ test("issues a grant using only the authenticated PSZ account and preferred link
   assert.equal(calls.some(call => call.includes(":apple")), false);
 });
 
+test("does not consult legacy Steam identities when Steamworks is disabled", async () => {
+  const { handler, calls } = makeHandler({
+    identityProviders: ["apple", "google", "eos"],
+    identities: {
+      findIdentityForAccount: async (accountId: string, provider: string) => {
+        calls.push("identity:" + accountId + ":" + provider);
+        if (provider === "steam") return { provider: "steam" as const, providerSubject: "76561198000000001" };
+        if (provider === "apple") return { provider: "apple" as const, providerSubject: "apple-subject-123" };
+        return null;
+      },
+    },
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.equal(calls.some(call => call.endsWith(":steam")), false);
+  assert.ok(calls.includes("identity:psz-account-1:apple"));
+  assert.ok(calls.some(call => call.startsWith("issue:" + JSON.stringify({
+    accountId: "psz-account-1", provider: "apple", providerSubject: "apple-subject-123",
+  }) + ":")));
+});
+
 test("issues admission to an Apple-only account without requiring a SteamID", async () => {
   const { handler, calls } = makeHandler({
     identities: {
