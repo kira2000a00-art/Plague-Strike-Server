@@ -143,7 +143,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.communityDirectory(request));
     }
 
-    if (url.pathname.startsWith("/v1/community-agent/")) {
+    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname.startsWith("/v1/community-servers/")) {
       if (!dependencies.communityAgent) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityAgent(request));
     }
