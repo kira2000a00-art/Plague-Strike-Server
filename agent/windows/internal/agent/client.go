@@ -1,0 +1,14 @@
+package agent
+import("bytes";"context";"crypto/tls";"encoding/json";"errors";"fmt";"io";"net/http";"strings";"time")
+type Client struct{base,token string;http *http.Client}
+func NewClient(c Config)*Client{return &Client{strings.TrimRight(c.APIBaseURL,"/"),c.AgentCredential,&http.Client{Timeout:10*time.Second,Transport:&http.Transport{TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}}}
+type HTTPStatusError struct{Code int}
+func(e *HTTPStatusError)Error()string{return fmt.Sprintf("backend returned HTTP %d",e.Code)}
+func terminal(err error)bool{var e *HTTPStatusError;return errors.As(err,&e)&&(e.Code==404||e.Code==409)}
+func(c *Client)post(ctx context.Context,path string,in,out any)error{b,e:=json.Marshal(in);if e!=nil{return e};r,e:=http.NewRequestWithContext(ctx,"POST",c.base+path,bytes.NewReader(b));if e!=nil{return e};r.Header.Set("Content-Type","application/json");r.Header.Set("Authorization","Bearer "+c.token);resp,e:=c.http.Do(r);if e!=nil{return errors.New("backend request failed")};defer resp.Body.Close();data,e:=io.ReadAll(io.LimitReader(resp.Body,1024*1024+1));if e!=nil||len(data)>1024*1024{return errors.New("invalid or oversized backend response")};if resp.StatusCode<200||resp.StatusCode>=300{return &HTTPStatusError{resp.StatusCode}};if out!=nil{if e=json.Unmarshal(data,out);e!=nil{return errors.New("invalid backend JSON")}};return nil}
+type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ServerProcessState string `json:"serverProcessState"`}
+type Command struct{CommandID string `json:"commandId"`;CommunityServerID string `json:"communityServerId"`;Operation string `json:"operation"`;ExpiresAt time.Time `json:"expiresAt"`;Parameters map[string]any `json:"parameters"`;ProtocolVersion int `json:"protocolVersion"`}
+func(c *Client)Heartbeat(ctx context.Context,h Heartbeat)error{return c.post(ctx,"/v1/community-agent/heartbeat",h,nil)}
+func(c *Client)Poll(ctx context.Context,g string)([]Command,error){var x struct{Commands []Command `json:"commands"`};e:=c.post(ctx,"/v1/community-agent/commands/poll",map[string]any{"protocolVersion":1,"processGeneration":g},&x);return x.Commands,e}
+func(c *Client)Ack(ctx context.Context,id,g,state,reason string)error{x:=map[string]any{"processGeneration":g,"state":state};if reason!=""{x["reasonCode"]=reason};return c.post(ctx,"/v1/community-agent/commands/"+id+"/ack",x,nil)}
+func(c *Client)Result(ctx context.Context,id,g,state,code,msg string)error{x:=map[string]any{"processGeneration":g,"state":state};if code!=""{x["resultCode"]=code};if msg!=""{x["safeMessage"]=msg};return c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,nil)}
