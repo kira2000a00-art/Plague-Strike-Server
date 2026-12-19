@@ -241,3 +241,12 @@ test("routes owner community server command endpoints to the Community Agent han
     "community-agent:/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands",
   ]);
 });
+
+
+test("routes the owner Community Server list to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request("https://api.example/v1/community-servers/owned"));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, ["community-agent:/v1/community-servers/owned"]);
+});
