@@ -47,6 +47,19 @@ Populate the two credential files through the host's approved secret manager.
 The database URL must use the dedicated `psz_server_bootstrap_login` identity.
 Do not reuse API, provider-worker, migration-owner, or schema-owner credentials.
 
+If the PostgreSQL service uses a private CA, install the public CA certificate
+in a separate readable path; this certificate is not a secret credential:
+
+```sh
+sudo install -d -o root -g psz-bootstrap -m 0750 /etc/plague-strike/ca
+sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/ca/database-ca.pem
+```
+
+Set `DATABASE_SSL_CA_FILE=/etc/plague-strike/ca/database-ca.pem` in the
+non-secret environment file. Do not place this file in the root-only
+systemd-credential source directory because the worker reads the CA file
+directly.
+
 Copy the non-secret environment template:
 
 ```sh
