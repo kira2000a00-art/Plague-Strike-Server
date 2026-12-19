@@ -4,12 +4,28 @@ import {
   randomUUID,
 } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { isIP } from "node:net";
 
 export type CommunityAgentOperation =
   | "server.start" | "server.stop" | "server.restart"
   | "server.update" | "server.status.refresh";
 export type CommunityAgentProcessState =
   | "stopped" | "starting" | "running" | "stopping" | "failed" | "unknown";
+
+export type CommunityServerRegion =
+  | "europe" | "north_america" | "south_america" | "asia"
+  | "oceania" | "middle_east" | "africa" | "unknown";
+
+export interface CommunityAgentPublicListing {
+  enabled: boolean;
+  address: string;
+  gamePort: number;
+  queryPort: number | null;
+  maxPlayers: number;
+  region: CommunityServerRegion;
+  passwordProtected: boolean;
+  tags: string[];
+}
 
 export interface CommunityAgentHeartbeat {
   protocolVersion: 1;
@@ -24,6 +40,7 @@ export interface CommunityAgentHeartbeat {
   cpuPercent?: number;
   memoryBytes?: number;
   diskFreeBytes?: number;
+  publicListing?: CommunityAgentPublicListing;
 }
 export interface CommunityAgentCommand {
   commandId: string;
@@ -51,6 +68,21 @@ const RESULT_CODE = /^[a-z0-9_]{1,64}$/;
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
+function validPublicListing(value: CommunityAgentPublicListing): boolean {
+  const address = value.address;
+  const validAddress = typeof address === "string" && address.length <= 253 &&
+    (isIP(address) !== 0 || /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$/.test(address));
+  const regions: readonly string[] = ["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa", "unknown"];
+  return typeof value.enabled === "boolean" && validAddress &&
+    Number.isInteger(value.gamePort) && value.gamePort >= 1 && value.gamePort <= 65535 &&
+    (value.queryPort === null || (Number.isInteger(value.queryPort) && value.queryPort >= 1 && value.queryPort <= 65535)) &&
+    Number.isInteger(value.maxPlayers) && value.maxPlayers >= 1 && value.maxPlayers <= 512 &&
+    regions.includes(value.region) && typeof value.passwordProtected === "boolean" &&
+    Array.isArray(value.tags) && value.tags.length <= 32 &&
+    value.tags.every(tag => typeof tag === "string" && tag.length >= 1 && tag.length <= 32 && /^[A-Za-z0-9._-]+$/.test(tag)) &&
+    new Set(value.tags).size === value.tags.length;
+}
+
 function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
   return value.protocolVersion === 1 &&
     typeof value.agentVersion === "string" && AGENT_VERSION.test(value.agentVersion) &&
@@ -63,7 +95,8 @@ function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
     (value.playerCount === undefined || (Number.isSafeInteger(value.playerCount) && value.playerCount >= 0 && value.playerCount <= 512)) &&
     (value.cpuPercent === undefined || (Number.isFinite(value.cpuPercent) && value.cpuPercent >= 0 && value.cpuPercent <= 100)) &&
     (value.memoryBytes === undefined || (Number.isSafeInteger(value.memoryBytes) && value.memoryBytes >= 0)) &&
-    (value.diskFreeBytes === undefined || (Number.isSafeInteger(value.diskFreeBytes) && value.diskFreeBytes >= 0));
+    (value.diskFreeBytes === undefined || (Number.isSafeInteger(value.diskFreeBytes) && value.diskFreeBytes >= 0)) &&
+    (value.publicListing === undefined || validPublicListing(value.publicListing));
 }
 
 export interface CommunityAgentStoreConfig {
@@ -263,12 +296,21 @@ export class PostgresCommunityAgentStore {
         "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $2, protocol_version = 1, " +
         "process_generation = $3::uuid, heartbeat_sequence = $4, server_process_state = $5, " +
         "server_build = $6, current_map = $7, current_mode = $8, player_count = $9, " +
-        "cpu_percent = $10, memory_bytes = $11, disk_free_bytes = $12 " +
+        "cpu_percent = $10, memory_bytes = $11, disk_free_bytes = $12, " +
+        "public_address = COALESCE($13, public_address), game_port = COALESCE($14, game_port), " +
+        "query_port = CASE WHEN $13::text IS NULL THEN query_port ELSE $15::integer END, " +
+        "max_players = COALESCE($16, max_players), region = COALESCE($17, region), " +
+        "password_protected = COALESCE($18, password_protected), tags = COALESCE($19::text[], tags), " +
+        "is_listed = COALESCE($20, is_listed) " +
         "WHERE community_server_id = $1::uuid RETURNING last_seen_at",
         [identity.communityServerId, heartbeat.agentVersion, incomingGeneration,
           heartbeat.sequence, heartbeat.processState, heartbeat.build ?? null, heartbeat.map ?? null,
           heartbeat.mode ?? null, heartbeat.playerCount ?? null, heartbeat.cpuPercent ?? null,
-          heartbeat.memoryBytes ?? null, heartbeat.diskFreeBytes ?? null],
+          heartbeat.memoryBytes ?? null, heartbeat.diskFreeBytes ?? null,
+          heartbeat.publicListing?.address ?? null, heartbeat.publicListing?.gamePort ?? null,
+          heartbeat.publicListing?.queryPort ?? null, heartbeat.publicListing?.maxPlayers ?? null,
+          heartbeat.publicListing?.region ?? null, heartbeat.publicListing?.passwordProtected ?? null,
+          heartbeat.publicListing?.tags ?? null, heartbeat.publicListing?.enabled ?? null],
       );
       await client.query("COMMIT"); open = false;
       return { status: "accepted", serverTime: new Date(updated.rows[0]!.last_seen_at).toISOString() };
