@@ -137,6 +137,7 @@ test("Community Agent store lists only the authenticated owner's servers without
           player_count: 4,
           last_seen_at: new Date("2026-12-19T12:00:00.000Z"),
           heartbeat_fresh: true,
+          agent_credential_active: true,
           is_listed: false,
           public_address: null,
           game_port: null,
@@ -160,6 +161,7 @@ test("Community Agent store lists only the authenticated owner's servers without
   assert.equal(servers.length, 1);
   assert.equal(servers[0]?.communityServerId, identity.communityServerId);
   assert.equal(servers[0]?.heartbeatFresh, true);
+  assert.equal(servers[0]?.agentCredentialActive, true);
   assert.equal(servers[0]?.publicListing.enabled, false);
   assert.equal(servers[0]?.publicListing.address, null);
 });
@@ -258,13 +260,42 @@ test("Community Agent credential rotation revokes the prior token before inserti
     tokenDigest: digest,
   });
   const revokeIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_agent_credentials SET revoked_at"));
+  const unlistIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_servers SET is_listed = FALSE"));
   const insertIndex = statements.findIndex(entry => entry.sql.includes("INSERT INTO community_agent_credentials"));
   const auditIndex = statements.findIndex(entry => entry.sql.includes("agent.credential.rotated"));
   const commitIndex = statements.findIndex(entry => entry.sql === "COMMIT");
   assert.ok(statements[0]?.sql === "BEGIN");
   assert.ok(revokeIndex > 0);
-  assert.ok(insertIndex > revokeIndex);
+  assert.ok(unlistIndex > revokeIndex);
+  assert.ok(insertIndex > unlistIndex);
   assert.ok(auditIndex > insertIndex);
   assert.ok(commitIndex > auditIndex);
   assert.deepEqual(statements[insertIndex]?.values, [replacementId, identity.communityServerId, digest]);
+});
+
+
+test("Community Agent credential revocation immediately unlists the server in the same transaction", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE community_agent_credentials")) return { rows: [{ credential_id: identity.credentialId }], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const revoked = await store.revokeOwnerAgentCredential({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+  });
+  const unlistIndex = statements.findIndex(sql => sql.includes("UPDATE community_servers SET is_listed = FALSE"));
+  const commitIndex = statements.findIndex(sql => sql === "COMMIT");
+  assert.equal(revoked, true);
+  assert.ok(unlistIndex > 0);
+  assert.ok(commitIndex > unlistIndex);
 });
