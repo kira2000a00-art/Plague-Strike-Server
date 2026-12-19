@@ -46,6 +46,9 @@ import { PostgresProviderOperationStore } from "./postgres-provider-operation-st
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
+import { CommunityDirectoryService } from "./directory-service.js";
+import { createCommunityDirectoryHttpHandler } from "./directory-http-handler.js";
+import { PostgresCommunityDirectoryProvider, PostgresCommunityDirectorySnapshotStore } from "./postgres-community-directory.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -63,6 +66,7 @@ export interface PostgresApiRuntimeConfig {
   sessionRateLimitPepper: string;
   accountLinkRateLimitPepper: string;
   communityAgentRateLimitPepper: string;
+  communityDirectoryStaleAfterSeconds?: number;
   admissionGrantPrivateKeyPem: string;
   admissionGrantKeyId: string;
   admissionGrantIssuer: string;
@@ -134,6 +138,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     allowedOrigins: origins,
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
   });
+  const communityDirectorySnapshotStore = new PostgresCommunityDirectorySnapshotStore(config.pool);
+  const communityDirectoryService = new CommunityDirectoryService(
+    new PostgresCommunityDirectoryProvider(config.pool, config.communityDirectoryStaleAfterSeconds ?? 90),
+    communityDirectorySnapshotStore,
+    { staleAfterSeconds: config.communityDirectoryStaleAfterSeconds ?? 90 },
+  );
+  const communityDirectoryHandler = createCommunityDirectoryHttpHandler({ service: communityDirectoryService });
 
   const accountLinkRateLimit = new PostgresAccountLinkRateLimiter(config.pool, {
     clientKeyHashPepper: config.accountLinkRateLimitPepper,
@@ -368,6 +379,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     dedicatedServerControl: dedicatedServerControlHandler,
     dedicatedServerAdmission: dedicatedServerAdmissionHandler,
     communityAgent: communityAgentHandler,
+    communityDirectory: communityDirectoryHandler,
     authenticate,
     csrf,
     allowedOrigins: origins,
@@ -383,6 +395,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
+    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore, communityDirectorySnapshotStore },
   };
 }
