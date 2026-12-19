@@ -1,13 +1,13 @@
 -- READ-ONLY psql script: inspect migration history before any renumbering.
 -- Run against EVERY PostgreSQL database that may have been used with this backend.
--- Requires psql (uses \\gset, \\if, and \\echo meta-commands).
+-- Requires psql (uses \gset, \if, and \echo meta-commands).
 -- No schema or data is modified.
 
 BEGIN READ ONLY;
 
-SELECT (to_regclass('public.schema_migrations') IS NOT NULL) AS migration_ledger_exists \\gset
+SELECT (to_regclass('public.schema_migrations') IS NOT NULL) AS migration_ledger_exists \gset
 
-\\if :migration_ledger_exists
+\if :migration_ledger_exists
   SELECT
     version,
     name,
@@ -28,8 +28,8 @@ SELECT (to_regclass('public.schema_migrations') IS NOT NULL) AS migration_ledger
   GROUP BY version
   HAVING COUNT(*) > 1
   ORDER BY version;
-\\else
-  \\echo 'No public.schema_migrations table exists in this database. No migration history was returned.'
-\\endif
+\else
+  \echo 'No public.schema_migrations table exists in this database. No migration history was returned.'
+\endif
 
 ROLLBACK;
