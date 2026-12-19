@@ -35,3 +35,10 @@ COMMENT ON COLUMN community_servers.is_listed IS
   'Owner-controlled public directory visibility; defaults to hidden.';
 COMMENT ON COLUMN community_servers.public_address IS
   'Public IPv4, IPv6, or DNS hostname advertised by the enrolled community Agent.';
+
+-- Shared last-known-good snapshot so multiple API instances serve one directory view.
+CREATE TABLE IF NOT EXISTS community_directory_snapshots (
+  snapshot_id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (snapshot_id = 1),
+  snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
