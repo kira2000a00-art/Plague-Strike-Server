@@ -4,4 +4,4 @@ ALTER TABLE community_agent_rate_limit_buckets
 
 ALTER TABLE community_agent_rate_limit_buckets
   ADD CONSTRAINT community_agent_rate_limit_buckets_action_check
-  CHECK (action IN ('pairing_create', 'pairing_redeem', 'heartbeat', 'poll', 'ack', 'result', 'owner_command', 'owner_credential'));
+  CHECK (action IN ('pairing_create', 'pairing_redeem', 'heartbeat', 'poll', 'ack', 'result', 'owner_command', 'owner_credential', 'owner_list'));
