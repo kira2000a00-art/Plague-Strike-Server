@@ -7,7 +7,7 @@ Linux VPS implementation in Go 1.23. It authenticates to the Community Agent HTT
 - Linux/systemd only; Windows is a later target.
 - HTTPS only, TLS 1.2 minimum, redirects disabled, response bodies capped at 1 MiB.
 - Agent credential is read from a regular file owned by the Agent service account with exact mode 0600.
-- Heartbeat sequence, systemd invocation mapping, process generation and a bounded 500-command completion journal are atomically persisted with mode 0600.
+- Heartbeat sequence, systemd invocation mapping, process generation, the active command phase and a bounded 500-command completion journal are atomically persisted with mode 0600. A command is journaled before acknowledgement; interrupted execution is reported as failed rather than blindly re-executed.
 - Controls one configured systemd unit using narrowly scoped sudoers rules. No shell, command, executable path or unit name is accepted from Backend.
 - Supports start, stop, restart and status refresh only; command parameters must be empty. server.update is not supported.
 
@@ -48,4 +48,4 @@ Enroll through the authenticated owner pairing flow; the credential is returned 
 
 ## Explicit limitations
 
-This is an initial implementation, not a production-certified installer. It does not implement signed server updates, arbitrary configuration editing, Steam/Valve server queries, public listing metadata, firewall changes or Windows support. The completed-command journal is bounded to 500 IDs. End-to-end testing against the deployed Backend and a real Linux VPS remains required before public use.
+This is an initial implementation, not a production-certified installer. It does not implement signed server updates, arbitrary configuration editing, Steam/Valve server queries, public listing metadata, firewall changes or Windows support. The completed-command journal is bounded to 500 IDs. If the Agent crashes after entering the execution phase, it reports `execution_interrupted` and does not repeat a potentially non-idempotent restart. An owner must inspect the server before issuing another command. End-to-end testing against the deployed Backend and a real Linux VPS remains required before public use.
