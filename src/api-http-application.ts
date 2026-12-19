@@ -17,6 +17,7 @@ export interface ApiHttpApplicationDependencies {
   dedicatedServerControl?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
   communityAgent?(request: Request): Promise<Response>;
+  communityDirectory?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
   allowedOrigins: readonly string[];
@@ -135,6 +136,11 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
         return finish(json({ error: "AUTHENTICATION_REQUIRED" }, 401));
       }
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
+    }
+
+    if (url.pathname === "/v1/community-servers") {
+      if (!dependencies.communityDirectory) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.communityDirectory(request));
     }
 
     if (url.pathname.startsWith("/v1/community-agent/")) {
