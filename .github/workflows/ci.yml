@@ -39,6 +39,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      - name: Validate migration filenames and unique version numbers
+        run: npm run check:migrations
+
       - name: Verify API systemd unit syntax and referenced paths
         run: |
           command -v systemd-analyze
