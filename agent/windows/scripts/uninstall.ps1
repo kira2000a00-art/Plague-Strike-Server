@@ -8,7 +8,8 @@ $sc = "$env:WINDIR\System32\sc.exe"
 if ($LASTEXITCODE -ne 0) { throw "Could not delete Agent service; files and data were preserved." }
 $serviceRemoved = $false
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
-  if (-not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+  & $sc query $serviceName 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 1060) {
     $serviceRemoved = $true
     break
   }
