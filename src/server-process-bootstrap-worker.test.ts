@@ -114,9 +114,12 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
 
     // Lease fencing: once another worker reclaims an expired lease, the old
     // worker's token must not be able to mutate or release the operation.
-    const firstLease = (await bootstrap.claim({
-      workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId,
-    }))[0];
+    const [claimA, claimB] = await Promise.all([
+      bootstrap.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId }),
+      bootstrap.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId }),
+    ]);
+    assert.equal(claimA.length + claimB.length, 1, "concurrent workers must not claim the same live lease");
+    const firstLease = claimA[0] ?? claimB[0];
     assert.ok(firstLease);
     await pool.query(
       "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
