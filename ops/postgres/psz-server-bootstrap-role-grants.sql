@@ -183,8 +183,9 @@ GRANT UPDATE (
 ) ON TABLE public.server_process_bootstrap_operations TO psz_server_bootstrap;
 
 -- No DELETE, TRUNCATE, REFERENCES, TRIGGER, schema CREATE, or ownership rights
--- are granted by this script. Existing grants inherited through other roles
--- must be reviewed separately; PostgreSQL privileges are additive.
+-- are granted by this script. PostgreSQL privileges are additive, so login members
+-- must receive object access only through this group role. Reject direct ACL entries
+-- on public relations (including column-level ACLs) that could widen that access.
 
 DO $bootstrap_schema_check$
 BEGIN
@@ -199,3 +200,41 @@ BEGIN
   END IF;
 END
 $bootstrap_schema_check$;
+
+DO $bootstrap_member_acl_check$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM pg_auth_members membership
+      JOIN pg_class relation
+        ON relation.relnamespace = 'public'::regnamespace
+       AND relation.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(relation.relacl, acldefault(
+          CASE WHEN relation.relkind = 'S' THEN 'S' ELSE 'r' END,
+          relation.relowner
+        ))
+      ) privilege
+     WHERE membership.roleid = 'psz_server_bootstrap'::regrole
+       AND privilege.grantee = membership.member
+  ) THEN
+    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct relation privileges; grant access only through psz_server_bootstrap';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM pg_auth_members membership
+      JOIN pg_class relation
+        ON relation.relnamespace = 'public'::regnamespace
+      JOIN pg_attribute attribute
+        ON attribute.attrelid = relation.oid
+       AND attribute.attnum > 0
+       AND NOT attribute.attisdropped
+      CROSS JOIN LATERAL aclexplode(attribute.attacl) privilege
+     WHERE membership.roleid = 'psz_server_bootstrap'::regrole
+       AND privilege.grantee = membership.member
+  ) THEN
+    RAISE EXCEPTION 'A psz_server_bootstrap login member has direct column privileges; grant access only through psz_server_bootstrap';
+  END IF;
+END
+$bootstrap_member_acl_check$;
