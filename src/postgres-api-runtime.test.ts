@@ -16,6 +16,7 @@ function config() {
     pool: {} as Pool,
     publicOrigin: "https://api.example",
     allowedOrigins: ["https://game.example"],
+    steamAuthEnabled: true,
     steamPublisherApiKey: "steam-publisher-api-key-at-least-20",
     steamAppId: 480,
     sessionBindingPepper: secret,
@@ -63,6 +64,28 @@ test("PostgreSQL runtime composes all routes and can start its Node listener", a
     runtime.server.close();
     await once(runtime.server, "close");
   }
+});
+
+test("runtime omits Steam-backed routes and services when Steamworks is disabled", async () => {
+  const disabled = config() as ReturnType<typeof config> & {
+    steamAuthEnabled?: boolean;
+    steamPublisherApiKey?: string;
+    steamAppId?: number;
+  };
+  disabled.steamAuthEnabled = false;
+  delete disabled.steamPublisherApiKey;
+  delete disabled.steamAppId;
+  const runtime = await createPostgresApiRuntime(disabled);
+  assert.equal("steamAuth" in runtime.services, false);
+  assert.equal((await runtime.application(new Request("https://api.example/v1/auth/steam", {
+    method: "POST",
+  }))).status, 404);
+  assert.equal((await runtime.application(new Request("https://api.example/v1/account-links", {
+    method: "GET",
+  }))).status, 404);
+  assert.equal((await runtime.application(new Request("https://api.example/internal/reservations", {
+    method: "POST",
+  }))).status, 404);
 });
 
 test("runtime rejects missing production secrets and non-HTTPS origins", async () => {
