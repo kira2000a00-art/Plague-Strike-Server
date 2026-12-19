@@ -154,7 +154,20 @@ jobs:
           go test ./...
           go vet ./...
           go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
-          .\\psz-community-agent.exe --check-config --config .\\config.example.json
+          $config = @{
+            apiBaseUrl = "https://api.example.test"
+            agentCredential = "psza_$(('A' * 43))"
+            communityServerId = "123e4567-e89b-42d3-a456-426614174000"
+            serviceName = "PlagueStrikeDedicatedServer"
+            scPath = "C:\\Windows\\System32\\sc.exe"
+            statePath = "C:\\ProgramData\\PlagueStrike\\Agent\\state.json"
+            heartbeatSeconds = 15
+            pollSeconds = 3
+          } | ConvertTo-Json
+          $configPath = Join-Path $env:RUNNER_TEMP "psz-agent-config.json"
+          Set-Content -LiteralPath $configPath -Value $config -Encoding utf8
+          .\\psz-community-agent.exe --check-config --config $configPath
+          if ($LASTEXITCODE -ne 0) { throw "Windows Agent config validation failed." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
