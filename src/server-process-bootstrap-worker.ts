@@ -45,6 +45,7 @@ async function processOne(input: {
       if (!material || material.providerServerId !== operation.providerServerId) {
         throw new ProcessBootstrapProviderError("bootstrap_credentials_unavailable", false);
       }
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const receipt = await provider.deliverProcessCredentials({
         idempotencyKey: `${operation.operationId}:secrets:${operation.processGeneration}`,
         operationId: operation.operationId,
@@ -66,6 +67,7 @@ async function processOne(input: {
     }
 
     if (operation.phase === "secrets_delivered") {
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const receipt = await provider.startDedicatedServer({
         idempotencyKey: `${operation.operationId}:start:${operation.processGeneration}`,
         operationId: operation.operationId,
@@ -85,6 +87,7 @@ async function processOne(input: {
     }
 
     if (operation.phase === "start_requested") {
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const process = await provider.inspectDedicatedServer({
         providerServerId: operation.providerServerId,
         serverInstanceId: operation.serverInstanceId,
