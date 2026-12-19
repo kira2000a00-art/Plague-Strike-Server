@@ -19,8 +19,11 @@ function required(name: string): string {
   return value;
 }
 
-async function requiredSecret(name: "DATABASE_URL" | "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"): Promise<string> {
-  const credentialsDirectory = process.env.CREDENTIALS_DIRECTORY?.trim();
+export async function readRequiredSecret(
+  name: "DATABASE_URL" | "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64",
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  const credentialsDirectory = env.CREDENTIALS_DIRECTORY?.trim();
   if (credentialsDirectory) {
     if (!isAbsolute(credentialsDirectory)) {
       throw new Error("CREDENTIALS_DIRECTORY must be an absolute path.");
@@ -31,7 +34,9 @@ async function requiredSecret(name: "DATABASE_URL" | "SERVER_REGISTRATION_ENCRYP
   }
   // Environment fallback supports non-systemd development/test launches.
   // Production systemd units use LoadCredential for both values.
-  return required(name);
+  const value = env[name]?.trim();
+  if (!value) throw new Error("Missing required secret: " + name);
+  return value;
 }
 
 function integer(name: string, fallback: number, min: number, max: number): number {
@@ -72,7 +77,7 @@ async function main(): Promise<void> {
   process.once("SIGTERM", onSignal);
   let pool: Pool | undefined;
   try {
-    const databaseUrl = await requiredSecret("DATABASE_URL");
+    const databaseUrl = await readRequiredSecret("DATABASE_URL");
     const parsed = new URL(databaseUrl);
     if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
       throw new Error("DATABASE_URL must use PostgreSQL.");
@@ -81,7 +86,7 @@ async function main(): Promise<void> {
     if (sslRaw !== "true" && sslRaw !== "false") throw new Error("DATABASE_SSL must be explicitly true or false.");
     const ca = process.env.DATABASE_SSL_CA?.trim();
     if (ca && sslRaw !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-    const key = encryptionKey(await requiredSecret("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
+    const key = encryptionKey(await readRequiredSecret("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
     const provider = await loadProvider(required("SERVER_PROCESS_BOOTSTRAP_ADAPTER_MODULE"), abort.signal);
     if (abort.signal.aborted) return;
     pool = new Pool({
