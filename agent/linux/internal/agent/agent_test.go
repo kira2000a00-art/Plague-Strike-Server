@@ -5,7 +5,7 @@ import (
  "os"
  "path/filepath"
  "strings"
- "testing"
+ "testing"\n "time"
 )
 
 func testConfig()Config{return Config{APIBaseURL:"https://api.example.test",AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:"123e4567-e89b-42d3-a456-426614174000",SystemdUnit:"psz-dedicated-server.service"}}
@@ -20,4 +20,15 @@ func TestStateIsAtomicAndPrivate(t *testing.T){
  p:=filepath.Join(t.TempDir(),"state","state.json");s:=State{Sequence:12,Generation:"123e4567-e89b-42d3-a456-426614174000",Completed:[]string{"cmd-1"}}
  if e:=saveState(p,s);e!=nil{t.Fatal(e)};got,e:=loadState(p);if e!=nil{t.Fatal(e)};if got.Sequence!=12||len(got.Completed)!=1{t.Fatalf("state mismatch: %+v",got)}
  fi,e:=os.Stat(p);if e!=nil{t.Fatal(e)};if fi.Mode().Perm()!=0600{t.Fatalf("mode %o",fi.Mode().Perm())}
+}
+
+func TestPendingCommandPhaseSurvivesAgentRestart(t *testing.T) {
+ p:=filepath.Join(t.TempDir(),"state","state.json")
+ s:=State{Sequence:7,Generation:"123e4567-e89b-42d3-a456-426614174000",Pending:&PendingCommand{
+  Command:Command{CommandID:"123e4567-e89b-42d3-a456-426614174001",CommunityServerID:"123e4567-e89b-42d3-a456-426614174000",Operation:"server.restart",ExpiresAt:time.Date(2030,1,1,0,0,0,0,time.UTC),Parameters:map[string]any{},ProtocolVersion:1},
+  Generation:"123e4567-e89b-42d3-a456-426614174000",Phase:"executing",
+ }}
+ if e:=saveState(p,s);e!=nil{t.Fatal(e)}
+ got,e:=loadState(p);if e!=nil{t.Fatal(e)}
+ if got.Pending==nil||got.Pending.Phase!="executing"||got.Pending.Command.Operation!="server.restart"{t.Fatalf("pending command not restored: %+v",got.Pending)}
 }
