@@ -18,6 +18,7 @@ async function processOne(input: {
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProcessBootstrapProvider;
   signal: AbortSignal;
+  shutdownSignal: AbortSignal;
   maxAttempts?: number;
 }): Promise<"secrets_delivered" | "start_requested" | "ready" | "deferred" | "failed" | "lease_lost"> {
   const { operation, bootstrap, registrations, provider, signal } = input;
@@ -106,6 +107,14 @@ async function processOne(input: {
 
     throw new ProcessBootstrapProviderError("unsupported_bootstrap_phase", false);
   } catch (error) {
+    if (input.shutdownSignal.aborted) {
+      const released = await bootstrap.defer({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+        delaySeconds: 1,
+      }).catch(() => false);
+      return released ? "deferred" : "lease_lost";
+    }
     const failure = safeError(error);
     const outcome = await bootstrap.fail({
       operationId: operation.operationId,
@@ -162,12 +171,13 @@ export async function processServerProcessBootstrapBatch(input: {
     enqueued, claimed: operations.length, secretsDelivered: 0, startsRequested: 0,
     ready: 0, deferred: 0, failed: 0, leaseLost: 0,
   };
+  const shutdownSignal = input.signal ?? new AbortController().signal;
   await Promise.all(operations.map(async operation => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+    const signal = AbortSignal.any([shutdownSignal, timeoutSignal]);
     const outcome = await processOne({
       operation, bootstrap: input.bootstrap, registrations: input.registrations,
-      provider: input.provider, signal, maxAttempts: input.maxAttempts,
+      provider: input.provider, signal, shutdownSignal, maxAttempts: input.maxAttempts,
     });
     if (outcome === "secrets_delivered") result.secretsDelivered += 1;
     else if (outcome === "start_requested") result.startsRequested += 1;
