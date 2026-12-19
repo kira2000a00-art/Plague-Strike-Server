@@ -112,6 +112,36 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     bootstrapOperationId = row.rows[0]?.operation_id;
     assert.ok(bootstrapOperationId);
 
+    // Lease fencing: once another worker reclaims an expired lease, the old
+    // worker's token must not be able to mutate or release the operation.
+    const [claimA, claimB] = await Promise.all([
+      bootstrap.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId }),
+      bootstrap.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId }),
+    ]);
+    assert.equal(claimA.length + claimB.length, 1, "concurrent workers must not claim the same live lease");
+    const firstLease = claimA[0] ?? claimB[0];
+    assert.ok(firstLease);
+    await pool.query(
+      "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    const secondLease = (await bootstrap.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 15, operationId: bootstrapOperationId,
+    }))[0];
+    assert.ok(secondLease);
+    assert.notEqual(secondLease.leaseToken, firstLease.leaseToken);
+    assert.equal(await bootstrap.defer({
+      operationId: bootstrapOperationId, leaseToken: firstLease.leaseToken, delaySeconds: 1,
+    }), false, "stale worker cannot release a lease reclaimed by another worker");
+    assert.equal(await bootstrap.fail({
+      operationId: bootstrapOperationId, leaseToken: firstLease.leaseToken,
+      errorCode: "stale_worker_test", retryable: true, retryDelaySeconds: 1,
+    }), "lease_lost", "stale worker cannot record a failure");
+    assert.equal(await bootstrap.defer({
+      operationId: bootstrapOperationId, leaseToken: secondLease.leaseToken, delaySeconds: 1,
+    }), true, "current worker can release its own lease");
+    await makeAvailable(pool, bootstrapOperationId);
+
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Q".repeat(43),
@@ -123,6 +153,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       processGeneration: 2,
     });
     assert.equal(wrongGeneration, null, "credentials must not be released for a different process generation");
+
+    // A normal service shutdown releases the lease without consuming a provider retry.
+    const shutdown = new AbortController();
+    shutdown.abort();
+    const stopped = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId,
+      limit: 1, signal: shutdown.signal,
+    });
+    assert.equal(stopped.deferred, 1);
+    assert.equal(stopped.failed, 0);
+    assert.equal(provider.getDeliveredCredentials(serverInstanceId, 1), null);
+    const afterShutdown = await pool.query<{ status: string; failure_attempts: number }>(
+      "SELECT status, failure_attempts FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.equal(afterShutdown.rows[0]?.status, "pending");
+    assert.equal(afterShutdown.rows[0]?.failure_attempts, 0);
+    await makeAvailable(pool, bootstrapOperationId);
 
     provider.loseDeliveryResponseOnce = true;
     const lostDelivery = await processServerProcessBootstrapBatch({

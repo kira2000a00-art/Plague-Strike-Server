@@ -1,3 +1,16 @@
+/**
+ * Contract for a trusted provider adapter.
+ *
+ * Implementations MUST provide durable, atomic idempotency for each supplied
+ * idempotencyKey across concurrent requests and adapter/process restarts:
+ * - the same key and same immutable request must return the original receipt;
+ * - the same key with different request data must be rejected;
+ * - a timeout or lost response must not cause the provider-side effect to run twice.
+ *
+ * The in-memory fake below is test-only and does not prove that a real provider
+ * offers these guarantees. A production adapter must document the provider's
+ * idempotency scope and retention period before it can be enabled.
+ */
 export interface DedicatedServerProcessBootstrapProvider {
   deliverProcessCredentials(input: {
     idempotencyKey: string;

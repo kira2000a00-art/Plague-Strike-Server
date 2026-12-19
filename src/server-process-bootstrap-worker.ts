@@ -12,15 +12,29 @@ function safeError(error: unknown): { code: string; retryable: boolean } {
   return { code: "bootstrap_error", retryable: true };
 }
 
+async function releaseForShutdown(
+  operation: ClaimedProcessBootstrapOperation,
+  bootstrap: PostgresServerProcessBootstrapStore,
+): Promise<"deferred" | "lease_lost"> {
+  const released = await bootstrap.defer({
+    operationId: operation.operationId,
+    leaseToken: operation.leaseToken,
+    delaySeconds: 1,
+  }).catch(() => false);
+  return released ? "deferred" : "lease_lost";
+}
+
 async function processOne(input: {
   operation: ClaimedProcessBootstrapOperation;
   bootstrap: PostgresServerProcessBootstrapStore;
   registrations: PostgresServerRegistrationStore;
   provider: DedicatedServerProcessBootstrapProvider;
   signal: AbortSignal;
+  shutdownSignal: AbortSignal;
   maxAttempts?: number;
 }): Promise<"secrets_delivered" | "start_requested" | "ready" | "deferred" | "failed" | "lease_lost"> {
   const { operation, bootstrap, registrations, provider, signal } = input;
+  if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
   try {
     if (operation.phase === "pending") {
       const material = await registrations.getBootstrapMaterial({
@@ -31,6 +45,7 @@ async function processOne(input: {
       if (!material || material.providerServerId !== operation.providerServerId) {
         throw new ProcessBootstrapProviderError("bootstrap_credentials_unavailable", false);
       }
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const receipt = await provider.deliverProcessCredentials({
         idempotencyKey: `${operation.operationId}:secrets:${operation.processGeneration}`,
         operationId: operation.operationId,
@@ -52,6 +67,7 @@ async function processOne(input: {
     }
 
     if (operation.phase === "secrets_delivered") {
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const receipt = await provider.startDedicatedServer({
         idempotencyKey: `${operation.operationId}:start:${operation.processGeneration}`,
         operationId: operation.operationId,
@@ -71,6 +87,7 @@ async function processOne(input: {
     }
 
     if (operation.phase === "start_requested") {
+      if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
       const process = await provider.inspectDedicatedServer({
         providerServerId: operation.providerServerId,
         serverInstanceId: operation.serverInstanceId,
@@ -106,6 +123,7 @@ async function processOne(input: {
 
     throw new ProcessBootstrapProviderError("unsupported_bootstrap_phase", false);
   } catch (error) {
+    if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
     const failure = safeError(error);
     const outcome = await bootstrap.fail({
       operationId: operation.operationId,
@@ -162,12 +180,13 @@ export async function processServerProcessBootstrapBatch(input: {
     enqueued, claimed: operations.length, secretsDelivered: 0, startsRequested: 0,
     ready: 0, deferred: 0, failed: 0, leaseLost: 0,
   };
+  const shutdownSignal = input.signal ?? new AbortController().signal;
   await Promise.all(operations.map(async operation => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+    const signal = AbortSignal.any([shutdownSignal, timeoutSignal]);
     const outcome = await processOne({
       operation, bootstrap: input.bootstrap, registrations: input.registrations,
-      provider: input.provider, signal, maxAttempts: input.maxAttempts,
+      provider: input.provider, signal, shutdownSignal, maxAttempts: input.maxAttempts,
     });
     if (outcome === "secrets_delivered") result.secretsDelivered += 1;
     else if (outcome === "start_requested") result.startsRequested += 1;
