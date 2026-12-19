@@ -101,8 +101,12 @@ export class PostgresCommunityDirectorySnapshotStore implements DirectorySnapsho
       "INSERT INTO community_directory_snapshots (snapshot_id, snapshot, updated_at) " +
       "VALUES (1, $1::jsonb, clock_timestamp()) " +
       "ON CONFLICT (snapshot_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = EXCLUDED.updated_at " +
-      "WHERE (community_directory_snapshots.snapshot->>'generatedAt')::numeric <= " +
-      "(EXCLUDED.snapshot->>'generatedAt')::numeric",
+      "WHERE (community_directory_snapshots.snapshot->>'generatedAt')::numeric < " +
+      "(EXCLUDED.snapshot->>'generatedAt')::numeric OR (" +
+      "(community_directory_snapshots.snapshot->>'generatedAt')::numeric = " +
+      "(EXCLUDED.snapshot->>'generatedAt')::numeric AND " +
+      "(community_directory_snapshots.snapshot->>'stale')::boolean = TRUE AND " +
+      "(EXCLUDED.snapshot->>'stale')::boolean = FALSE)",
       [JSON.stringify(validated)],
     );
   }
