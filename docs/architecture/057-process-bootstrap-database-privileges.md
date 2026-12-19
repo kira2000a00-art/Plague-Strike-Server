@@ -10,10 +10,14 @@ instance in this repository.
 
 ## Runtime identity
 
-Use a dedicated role named `psz_server_bootstrap`. Do not reuse the API,
+Use `psz_server_bootstrap` as a dedicated `NOLOGIN` privilege group role and
+`psz_server_bootstrap_login` (or an equivalently restricted login) as its
+credential-bearing member. The grant script requires the group role to be
+`NOLOGIN`, non-privileged and `INHERIT`; every member must be a restricted
+`LOGIN INHERIT` role and must not inherit any other role. Do not reuse the API,
 provider-provisioning worker, migration owner, backup identity, or table owner.
-The role must not be a superuser, database/schema owner, or member of a role
-that has broader write privileges.
+Neither the group nor its login may be a superuser, database/schema owner, or
+member of a role that has broader privileges.
 
 Provision the login and its authentication secret through the selected
 PostgreSQL provider's secret-management process. Never commit a real password
@@ -50,8 +54,8 @@ decrypted only in worker memory.
 ## Apply procedure
 
 1. Apply migrations 014, 022, 025, 026 and 027 using the migration owner.
-2. Create/provision `psz_server_bootstrap` as a restricted runtime login
-   (or a NOLOGIN group role with a separately managed login member).
+2. Create `psz_server_bootstrap` as a NOLOGIN privilege group role and create
+   a separate restricted LOGIN member, following `ops/postgres/README.md`.
 3. Review inherited memberships and existing grants. PostgreSQL privileges are
    additive; this script cannot remove privileges inherited from other roles.
 4. As the database owner, run
@@ -62,9 +66,11 @@ decrypted only in worker memory.
 6. Verify effective privileges using `has_table_privilege` and
    `has_column_privilege` before enabling the service.
 
-The grant script expects the role to exist and fails closed if it does not.
-It grants CONNECT to the current database, USAGE on schema `public`, and
-revokes CREATE on that schema from the worker role. If the application is
+The grant script expects the NOLOGIN group role and at least one restricted
+LOGIN member to exist, and fails closed if role attributes, memberships,
+ownership, or schema privileges are unsafe. It grants CONNECT to the current
+database, USAGE on schema `public`, and revokes CREATE on that schema from
+the worker role. If the application is
 deployed into a schema other than `public`, the unqualified SQL and
 grant script must be changed together and reviewed.
 
@@ -84,3 +90,18 @@ PostgreSQL 19:
 This repository change is a privilege specification and grant script only.
 It is not evidence that a production database role, service, provider adapter,
 or Dedicated Server has been deployed.
+
+
+## Automated integration test
+
+The PostgreSQL 19 CI job supplies both `DATABASE_URL` and
+`DATABASE_ADMIN_URL` pointing at its disposable `psz_test` database. The
+Process Bootstrap Worker integration test creates a temporary restricted
+login, applies this grant script, and executes the complete fake-provider
+bootstrap lifecycle through that login. It also asserts that unrelated
+columns, writes to reference tables, queue deletion, and schema CREATE are
+denied. The test refuses to run unless the admin connection targets a database
+whose name ends in `_test`.
+
+The test code and CI wiring are present, but the workflow has not been run in
+this environment; passing status is not claimed.
