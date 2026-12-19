@@ -60,7 +60,7 @@ EOS Sessions can represent and find dedicated-server sessions, but Epic document
 7. Mobile clients query our backend's normalized directory API. The backend does not expose the Steam Publisher API key or raw upstream payload.
 8. Client requests join authorization; server checks password, capacity, ban policy and join credential before admission.
 
-The current repository already contains the beginning of the community directory path: a Valve server-list adapter, normalized directory contracts, refresh orchestration, last-known-good snapshots and a read-only HTTP handler. It is not yet a complete registration, heartbeat, join-authentication or production hosting system.
+The repository contains normalized directory contracts and filter/sort helpers. The `feature/community-directory-read-api` implementation branch adds provider-neutral refresh orchestration, a file-backed last-known-good snapshot store and a read-only HTTP handler. A concrete upstream provider and runtime composition are still required before the route is available. Steam's `ISteamMatchmakingServers` browser API is part of the Steamworks SDK; the Web API `ISteamApps/GetServerList` requires a publisher Web API key and must be called from a secure server. Do not describe a Valve adapter or a live directory as implemented until those integrations are present and verified. This remains separate from Community Agent registration and is not yet a complete join-authentication or production hosting system.
 
 ## 4. Ownership boundaries
 
