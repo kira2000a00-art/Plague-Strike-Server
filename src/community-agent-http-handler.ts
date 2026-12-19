@@ -112,6 +112,9 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
         }
       } else {
+        if (request.headers.get("sec-fetch-site") === "cross-site") {
+          return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
+        }
         if (!request.headers.has("origin")) return json({ error: "ORIGIN_REQUIRED" }, 403);
         let valid = false;
         try { valid = await dependencies.verifyCsrf(request, session); }
