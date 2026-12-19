@@ -144,7 +144,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     communityDirectorySnapshotStore,
     { staleAfterSeconds: config.communityDirectoryStaleAfterSeconds ?? 90 },
   );
-  const communityDirectoryHandler = createCommunityDirectoryHttpHandler({ service: communityDirectoryService });
+  const communityDirectoryHandler = createCommunityDirectoryHttpHandler({ service: communityDirectoryService, refreshBeforeRead: true });
 
   const accountLinkRateLimit = new PostgresAccountLinkRateLimiter(config.pool, {
     clientKeyHashPepper: config.accountLinkRateLimitPepper,
