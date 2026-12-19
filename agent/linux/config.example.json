@@ -1,0 +1,11 @@
+{
+  "apiBaseUrl": "https://api.example.com",
+  "agentCredential": "REPLACE_WITH_ONE_TIME_ENROLLMENT_TOKEN",
+  "communityServerId": "00000000-0000-4000-8000-000000000000",
+  "systemdUnit": "psz-dedicated-server.service",
+  "systemctlPath": "/usr/bin/systemctl",
+  "sudoPath": "/usr/bin/sudo",
+  "statePath": "/var/lib/psz-community-agent/state.json",
+  "heartbeatSeconds": 15,
+  "pollSeconds": 3
+}
