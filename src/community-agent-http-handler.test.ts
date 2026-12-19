@@ -94,3 +94,93 @@ test("Community Agent heartbeat rejects malformed public listing values", async 
   assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
   assert.equal(calls.length, 0);
 });
+
+
+test("owner command endpoint authorizes the account and validates typed lifecycle parameters", async () => {
+  const commands: unknown[] = [];
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand(input: unknown) {
+      commands.push(input);
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "restart-1" },
+      body: JSON.stringify({
+        operation: "server.restart",
+        parameters: { gracefulTimeoutSeconds: 30 },
+      }),
+    },
+  ));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), {
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+    status: "queued",
+  });
+  assert.deepEqual(commands, [{
+    accountId: "psz-account-owner-1",
+    communityServerId: serverId,
+    idempotencyKey: "restart-1",
+    operation: "server.restart",
+    parameters: { gracefulTimeoutSeconds: 30 },
+  }]);
+});
+
+test("owner command endpoint rejects unsafe parameters and disabled update operations", async () => {
+  let calls = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand() {
+      calls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const invalidParameters = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "restart-2" },
+      body: JSON.stringify({
+        operation: "server.restart",
+        parameters: { gracefulTimeoutSeconds: 121 },
+      }),
+    },
+  ));
+  const disabledUpdate = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "update-1" },
+      body: JSON.stringify({ operation: "server.update" }),
+    },
+  ));
+  assert.equal(invalidParameters.status, 400);
+  assert.equal(disabledUpdate.status, 400);
+  assert.equal(calls, 0);
+});
