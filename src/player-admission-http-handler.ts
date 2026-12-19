@@ -122,8 +122,10 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
     ): Promise<ReservationIssueResult>;
   };
   protocolVersion: number;
+  identityProviders?: readonly AdmissionIdentityProvider[];
 }) {
   const allowedOrigins = parseAllowedOrigins(dependencies.allowedOrigins);
+  const identityPreference = dependencies.identityProviders ?? IDENTITY_PREFERENCE;
   if (!Number.isSafeInteger(dependencies.protocolVersion) || dependencies.protocolVersion < 1) {
     throw new TypeError("Admission protocol version must be a positive integer.");
   }
@@ -180,7 +182,7 @@ export function createPlayerAdmissionHttpHandler(dependencies: {
 
     try {
       let linkedIdentity: AuthenticatedPlayerIdentity | null = null;
-      for (const provider of IDENTITY_PREFERENCE) {
+      for (const provider of identityPreference) {
         const candidate = await dependencies.identities.findIdentityForAccount(session.accountId, provider);
         if (candidate && candidate.provider === provider &&
             SUBJECT_PATTERN.test(candidate.providerSubject)) {
