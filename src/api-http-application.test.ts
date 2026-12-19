@@ -81,13 +81,14 @@ test("CORS preflight permits only configured origins, methods and headers", asyn
     headers: {
       origin: "https://game.example",
       "access-control-request-method": "POST",
-      "access-control-request-headers": "authorization, content-type, x-psz-csrf",
+      "access-control-request-headers": "authorization, content-type, x-psz-csrf, idempotency-key",
     },
   }));
   assert.equal(response.status, 204);
   assert.equal(response.headers.get("access-control-allow-origin"), "https://game.example");
   assert.equal(response.headers.get("access-control-allow-credentials"), "true");
   assert.match(response.headers.get("access-control-allow-headers") ?? "", /X-PSZ-CSRF/i);
+  assert.match(response.headers.get("access-control-allow-headers") ?? "", /Idempotency-Key/i);
   assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
     method: "OPTIONS",
     headers: { origin: "https://game.example", "access-control-request-method": "DELETE" },
