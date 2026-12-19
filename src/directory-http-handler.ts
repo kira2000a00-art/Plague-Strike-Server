@@ -69,6 +69,7 @@ function parseQuery(params: URLSearchParams): PSServerDirectoryQuery {
 
 export function createCommunityDirectoryHttpHandler(dependencies: {
   service: CommunityDirectoryService;
+  refreshBeforeRead?: boolean;
 }) {
   return async function handleCommunityDirectory(request: Request): Promise<Response> {
     if (request.method !== "GET") {
@@ -81,7 +82,7 @@ export function createCommunityDirectoryHttpHandler(dependencies: {
     try { query = parseQuery(url.searchParams); }
     catch { return error("INVALID_QUERY", 400); }
     try {
-      await dependencies.service.refresh();
+      if (dependencies.refreshBeforeRead) await dependencies.service.refresh();
       const snapshot = await dependencies.service.getSnapshot();
       const servers = filterAndSortServers(snapshot.servers, query);
       return new Response(JSON.stringify({ ...snapshot, servers }), {
