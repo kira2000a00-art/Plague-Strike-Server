@@ -32,6 +32,7 @@ function parseQuery(params: URLSearchParams): PSServerDirectoryQuery {
   const allowed = new Set(["region", "gameMode", "map", "hideEmpty", "hideFull", "minFreeSlots", "sort"]);
   for (const key of params.keys()) {
     if (!allowed.has(key)) throw new TypeError("Unknown directory query parameter.");
+    if (params.getAll(key).length !== 1) throw new TypeError("Duplicate directory query parameter.");
   }
   const query: PSServerDirectoryQuery = {};
   const region = params.get("region");
@@ -70,7 +71,11 @@ export function createCommunityDirectoryHttpHandler(dependencies: {
   service: CommunityDirectoryService;
 }) {
   return async function handleCommunityDirectory(request: Request): Promise<Response> {
-    if (request.method !== "GET") return error("METHOD_NOT_ALLOWED", 405);
+    if (request.method !== "GET") {
+      const response = error("METHOD_NOT_ALLOWED", 405);
+      response.headers.set("allow", "GET");
+      return response;
+    }
     const url = new URL(request.url);
     let query: PSServerDirectoryQuery;
     try { query = parseQuery(url.searchParams); }
