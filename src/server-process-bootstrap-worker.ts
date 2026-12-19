@@ -12,6 +12,18 @@ function safeError(error: unknown): { code: string; retryable: boolean } {
   return { code: "bootstrap_error", retryable: true };
 }
 
+async function releaseForShutdown(
+  operation: ClaimedProcessBootstrapOperation,
+  bootstrap: PostgresServerProcessBootstrapStore,
+): Promise<"deferred" | "lease_lost"> {
+  const released = await bootstrap.defer({
+    operationId: operation.operationId,
+    leaseToken: operation.leaseToken,
+    delaySeconds: 1,
+  }).catch(() => false);
+  return released ? "deferred" : "lease_lost";
+}
+
 async function processOne(input: {
   operation: ClaimedProcessBootstrapOperation;
   bootstrap: PostgresServerProcessBootstrapStore;
@@ -22,6 +34,7 @@ async function processOne(input: {
   maxAttempts?: number;
 }): Promise<"secrets_delivered" | "start_requested" | "ready" | "deferred" | "failed" | "lease_lost"> {
   const { operation, bootstrap, registrations, provider, signal } = input;
+  if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
   try {
     if (operation.phase === "pending") {
       const material = await registrations.getBootstrapMaterial({
@@ -107,14 +120,7 @@ async function processOne(input: {
 
     throw new ProcessBootstrapProviderError("unsupported_bootstrap_phase", false);
   } catch (error) {
-    if (input.shutdownSignal.aborted) {
-      const released = await bootstrap.defer({
-        operationId: operation.operationId,
-        leaseToken: operation.leaseToken,
-        delaySeconds: 1,
-      }).catch(() => false);
-      return released ? "deferred" : "lease_lost";
-    }
+    if (input.shutdownSignal.aborted) return releaseForShutdown(operation, bootstrap);
     const failure = safeError(error);
     const outcome = await bootstrap.fail({
       operationId: operation.operationId,
