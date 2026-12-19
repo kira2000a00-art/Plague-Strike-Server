@@ -80,22 +80,28 @@ jobs:
           if ! getent passwd psz-worker >/dev/null; then
             sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-worker
           fi
+          if ! getent passwd psz-bootstrap >/dev/null; then
+            sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-bootstrap
+          fi
           sudo install -d -o root -g root -m 0755 /opt/plague-strike/current/dist
           sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
           for env_file in \
             provider-worker \
             matchmaking-worker \
             provider-provisioning-worker \
-            server-registration-worker \
-            server-process-bootstrap-worker; do
+            server-registration-worker; do
             sudo install -o root -g root -m 0640 /dev/null "/etc/plague-strike/$env_file.env"
           done
+          sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/server-process-bootstrap-worker.env
           for credential in \
             DATABASE_URL \
             SERVER_ORCHESTRATOR_SERVICE_SECRET \
             SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64; do
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
+          sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/psz-server-bootstrap
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/DATABASE_URL
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
           for unit in \
             psz-provider-worker.service \
             psz-matchmaking-worker.service \
