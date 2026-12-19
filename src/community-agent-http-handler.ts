@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -129,19 +129,68 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
+    const ownerCommandMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
-      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" : null;
+      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" :
+      ownerCommandMatch ? "owner_command" : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_command") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCommandMatch?.[1];
+        if (!communityServerId || !UUID.test(communityServerId)) {
+          return json({ error: "INVALID_COMMUNITY_SERVER_ID" }, 400);
+        }
+        if (!(await rateLimit("owner_command", "account", owner.accountId, 30))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const idempotencyKey = request.headers.get("idempotency-key");
+        if (!idempotencyKey || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+          return json({ error: "IDEMPOTENCY_KEY_REQUIRED" }, 400);
+        }
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, ["operation"], ["parameters"]) ||
+            typeof value.operation !== "string" ||
+            !["server.start", "server.stop", "server.restart", "server.status.refresh"].includes(value.operation)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const parameters = value.parameters ?? {};
+        if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const parameterRecord = parameters as Record<string, unknown>;
+        if (value.operation === "server.stop" || value.operation === "server.restart") {
+          if (!exactKeys(parameterRecord, ["gracefulTimeoutSeconds"]) ||
+              !Number.isSafeInteger(parameterRecord.gracefulTimeoutSeconds) ||
+              (parameterRecord.gracefulTimeoutSeconds as number) < 1 ||
+              (parameterRecord.gracefulTimeoutSeconds as number) > 120) {
+            return json({ error: "INVALID_REQUEST_BODY" }, 400);
+          }
+        } else if (!exactKeys(parameterRecord, [])) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const result = await dependencies.store.createOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId,
+          idempotencyKey,
+          operation: value.operation as "server.start" | "server.stop" | "server.restart" | "server.status.refresh",
+          parameters: parameterRecord,
+        });
+        if (result.status === "conflict") return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+        return json({ commandId: result.commandId, status: result.status },
+          result.status === "queued" ? 202 : 200);
+      }
+
       if (route === "pairing_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
