@@ -62,7 +62,7 @@ func(c *Config)Validate()error{
  return nil
 }
 
-type State struct{Sequence uint64 `json:"sequence"`;InvocationID string `json:"systemdInvocationId"`;Generation string `json:"processGeneration"`;Completed []string `json:"completedCommands"`}
+type State struct{Sequence uint64 `json:"sequence"`;InvocationID string `json:"systemdInvocationId"`;Generation string `json:"processGeneration"`;Completed []string `json:"completedCommands"`;Pending *PendingCommand `json:"pendingCommand,omitempty"`}
 func uuid() (string,error){b:=make([]byte,16);if _,e:=rand.Read(b);e!=nil{return "",e};b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;h:=hex.EncodeToString(b);return h[:8]+"-"+h[8:12]+"-"+h[12:16]+"-"+h[16:20]+"-"+h[20:],nil}
 func loadState(p string)(State,error){
  var s State;fi,e:=os.Lstat(p)
@@ -90,7 +90,7 @@ func(c *Client)post(ctx context.Context,path string,in,out any)error{
  if out!=nil{if e=json.Unmarshal(data,out);e!=nil{return errors.New("invalid backend JSON")}};return nil
 }
 type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ServerProcessState string `json:"serverProcessState"`}
-type Command struct{CommandID string `json:"commandId"`;CommunityServerID string `json:"communityServerId"`;Operation string `json:"operation"`;ExpiresAt time.Time `json:"expiresAt"`;Parameters map[string]any `json:"parameters"`;ProtocolVersion int `json:"protocolVersion"`}
+type Command struct{CommandID string `json:"commandId"`;CommunityServerID string `json:"communityServerId"`;Operation string `json:"operation"`;ExpiresAt time.Time `json:"expiresAt"`;Parameters map[string]any `json:"parameters"`;ProtocolVersion int `json:"protocolVersion"`}\ntype PendingCommand struct{Command Command `json:"command"`;Generation string `json:"generation"`;Phase string `json:"phase"`;Reason string `json:"reason,omitempty"`;ErrorCode string `json:"errorCode,omitempty"`}
 func(c *Client)heartbeat(ctx context.Context,h Heartbeat)error{return c.post(ctx,"/v1/community-agent/heartbeat",h,nil)}
 func(c *Client)poll(ctx context.Context,g string)([]Command,error){var x struct{Commands []Command `json:"commands"`};e:=c.post(ctx,"/v1/community-agent/commands/poll",map[string]any{"protocolVersion":1,"processGeneration":g},&x);return x.Commands,e}
 func(c *Client)ack(ctx context.Context,id,g,state,reason string)error{x:=map[string]any{"processGeneration":g,"state":state};if reason!=""{x["reasonCode"]=reason};return c.post(ctx,"/v1/community-agent/commands/"+id+"/ack",x,nil)}
@@ -114,20 +114,69 @@ func(a *Agent)generation(ctx context.Context)(string,string,error){
  if a.state.Generation==""{g,x:=uuid();if x!=nil{return "unknown","",x};a.state.Generation=g};return ps,a.state.Generation,nil
 }
 func(a *Agent)heartbeat(ctx context.Context)error{ps,g,e:=a.generation(ctx);if e!=nil{return e};a.state.Sequence++;if e=a.save();e!=nil{return e};return a.client.heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps})}
-func(a *Agent)poll(ctx context.Context)error{_,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e};commands,e:=a.client.poll(ctx,g);if e!=nil{return e};for _,c:=range commands{if e=a.handle(ctx,c,g);e!=nil{return e}};return nil}
+func(a *Agent)poll(ctx context.Context)error{
+ if a.state.Pending!=nil{return a.processPending(ctx)}
+ _,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e}
+ commands,e:=a.client.poll(ctx,g);if e!=nil{return e}
+ for _,command:=range commands{if e=a.handle(ctx,command,g);e!=nil{return e};if a.state.Pending!=nil{return nil}}
+ return nil
+}
 func(a *Agent)handle(ctx context.Context,c Command,g string)error{
- if !uuidRE.MatchString(c.CommandID)||!strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1||c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){if uuidRE.MatchString(c.CommandID){_ = a.client.ack(ctx,c.CommandID,g,"rejected","invalid_or_expired")};return nil}
- if a.state.done(c.CommandID){_ = a.client.ack(ctx,c.CommandID,g,"accepted","");return a.client.result(ctx,c.CommandID,g,"succeeded","duplicate_ignored","Previously completed command was not re-executed.")}
- if len(c.Parameters)!=0{_ = a.client.ack(ctx,c.CommandID,g,"rejected","unsupported_parameters");return nil}
- if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{_ = a.client.ack(ctx,c.CommandID,g,"rejected","unsupported_operation");return nil}
- if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{return e};if e:=a.client.result(ctx,c.CommandID,g,"running","","");e!=nil{return e}
- if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{_ = a.client.result(ctx,c.CommandID,g,"failed","systemd_operation_failed","Configured systemd operation failed.");return errors.New("command execution failed")}}
- if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e}
- if e:=a.client.result(ctx,c.CommandID,g,"succeeded","completed","Systemd operation completed.");e!=nil{return e};a.state.mark(c.CommandID);return a.save()
+ if a.state.Pending!=nil{return errors.New("another command is already pending")}
+ a.state.Pending=&PendingCommand{Command:c,Generation:g,Phase:"received"}
+ if e:=a.save();e!=nil{return e}
+ return a.processPending(ctx)
+}
+func(a *Agent)processPending(ctx context.Context)error{
+ p:=a.state.Pending;if p==nil{return nil};c:=p.Command;g:=p.Generation
+ if p.Phase=="received"{
+  reason:=""
+  if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()}
+  if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1||c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){reason="invalid_or_expired"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
+  if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.processPending(ctx)}
+  if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{return e}
+  p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
+ }
+ if p.Phase=="rejected"{
+  if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{return e}
+  a.state.Pending=nil;return a.save()
+ }
+ if p.Phase=="accepted"{
+  if e:=a.client.result(ctx,c.CommandID,g,"running","","");e!=nil{return e}
+  p.Phase="running";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
+ }
+ if p.Phase=="running"{
+  p.Phase="executing";if e:=a.save();e!=nil{return e}
+  if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="systemd_operation_failed";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
+  p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
+ }
+ if p.Phase=="executing"{
+  p.Phase="failed";p.ErrorCode="execution_interrupted"
+  if e:=a.save();e!=nil{return e};return a.processPending(ctx)
+ }
+ if p.Phase=="executed"||p.Phase=="failed"{
+  if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e}
+  state,code,message:="succeeded","completed","Systemd operation completed."
+  if p.Phase=="failed"{state="failed";code=p.ErrorCode;if code==""{code="operation_failed"};message="Operation did not complete cleanly; inspect the server before retrying."}
+  if e:=a.client.result(ctx,c.CommandID,g,state,code,message);e!=nil{return e}
+  a.state.mark(c.CommandID);a.state.Pending=nil
+  if e:=a.save();e!=nil{return e}
+  return a.heartbeat(ctx)
+ }
+ return errors.New("unknown persisted command phase")
 }
 func(a *Agent)Run(ctx context.Context)error{
  hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop()
  poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop()
- if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\n",e)};if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll failed: %v\n",e)}
- for{select{case<-ctx.Done():return nil;case<-hb.C:if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\n",e)};case<-poll.C:if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll failed: %v\n",e)}}}
+ if a.state.Pending!=nil{if e:=a.processPending(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}
+ if a.state.Pending==nil{if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\\n",e)};if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll failed: %v\\n",e)}}
+ for{select{
+ case<-ctx.Done():return nil
+ case<-hb.C:
+  var e error;if a.state.Pending!=nil{e=a.processPending(ctx)}else{e=a.heartbeat(ctx)}
+  if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\\n",e)}
+ case<-poll.C:
+  var e error;if a.state.Pending!=nil{e=a.processPending(ctx)}else{e=a.poll(ctx)}
+  if e!=nil{fmt.Printf("command poll/recovery failed: %v\\n",e)}
+ }}
 }
