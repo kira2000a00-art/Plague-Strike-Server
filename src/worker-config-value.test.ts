@@ -61,13 +61,16 @@ test("required systemd credentials fail closed instead of using environment fall
   const dir = mkdtempSync(join(tmpdir(), "psz-required-credentials-"));
   try {
     assert.throws(() => requiredSystemdCredentialValue({
-      SECRET: "must-not-be-used",
       CREDENTIALS_DIRECTORY: dir,
     }, "SECRET"), /Missing required systemd credential/);
     assert.throws(() => requiredSystemdCredentialValue({
+      SECRET: "must-not-be-used",
+      CREDENTIALS_DIRECTORY: dir,
+    }, "SECRET"), /only by its systemd credential/);
+    assert.throws(() => requiredSystemdCredentialValue({
       SECRET_FILE: join(dir, "fallback"),
       CREDENTIALS_DIRECTORY: dir,
-    }, "SECRET"), /Missing required systemd credential/);
+    }, "SECRET"), /only by its systemd credential/);
 
     writeFileSync(join(dir, "SECRET"), "systemd-secret");
     assert.equal(requiredSystemdCredentialValue({
@@ -76,7 +79,7 @@ test("required systemd credentials fail closed instead of using environment fall
     assert.throws(() => requiredSystemdCredentialValue({
       SECRET: "conflicting-value",
       CREDENTIALS_DIRECTORY: dir,
-    }, "SECRET"), /exactly one source/);
+    }, "SECRET"), /only by its systemd credential/);
 
     writeFileSync(join(dir, "SECRET"), "  ");
     assert.throws(() => requiredSystemdCredentialValue({
