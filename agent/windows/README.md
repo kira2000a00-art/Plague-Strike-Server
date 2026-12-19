@@ -41,7 +41,7 @@ go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
 
 4. Review and apply the target service DACL for LocalService. Then start and verify `psz-community-agent` manually.
 
-The installer refuses to overwrite an existing Agent service or data directory and requires the target Dedicated Server service to exist. On setup failure it attempts to delete only the service and directories created by that run; if SCM deletion remains pending, it preserves the files rather than removing a possibly referenced binary. This rollback path has CI syntax coverage only and still needs a real Windows runtime test. Uninstall with `scripts\\uninstall.ps1`; persistent data is preserved unless `-RemoveData` is supplied.
+The installer refuses to overwrite an existing Agent service or data directory and requires the target Dedicated Server service to exist. On setup failure it attempts to delete only the service and directories created by that run; if SCM deletion remains pending, it preserves the files rather than removing a possibly referenced binary. This rollback path has CI syntax coverage only and still needs a real Windows runtime test. Uninstall with `scripts\\uninstall.ps1`; it waits for SCM to release the service before deleting binaries and preserves files if deletion is still pending. Persistent data is preserved unless `-RemoveData` is supplied.
 
 ## Not production-certified
 
