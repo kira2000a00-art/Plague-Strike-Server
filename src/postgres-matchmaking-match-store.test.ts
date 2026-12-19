@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -109,6 +110,23 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
       );
+
+      // A live lease and a valid server are insufficient: completion must
+      // reject the match until all ten roster-bound allocations exist.
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
+
+      const allocationStore = new PostgresMatchAllocationStore(pool, 60);
+      const allocated = await allocationStore.allocateMatch({
+        matchId: claimed.matchId,
+        region: claimed.region,
+        buildId: claimed.buildId,
+        accountIds: claimed.players.map(player => player.accountId),
+        allocationRequestIds: claimed.players.map(player => player.allocationRequestId),
+        expiresAtSeconds: Math.floor(Date.now() / 1000) + 600,
+      });
+      assert.equal(allocated.status, "allocated");
+      if (allocated.status !== "allocated") throw new Error("Expected complete match allocations.");
+      assert.equal(allocated.serverInstanceId, serverId);
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
