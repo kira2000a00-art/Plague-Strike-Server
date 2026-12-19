@@ -137,7 +137,7 @@ func(a *Agent)processPending(ctx context.Context)error{
  if p.Phase=="received"{
   reason:=""
   if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()}
-  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){a.state.Pending=nil;return a.save()}
+  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){if uuidRE.MatchString(c.CommandID){e:=a.client.ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminalCommandError(e){return e}};a.state.Pending=nil;return a.save()}
   if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
   if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.processPending(ctx)}
   if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
