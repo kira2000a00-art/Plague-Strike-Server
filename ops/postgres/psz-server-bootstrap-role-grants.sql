@@ -34,6 +34,31 @@ BEGIN
   IF role_inherits_other_roles THEN
     RAISE EXCEPTION 'psz_server_bootstrap is a member of another role; remove inherited memberships before granting';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_database
+     WHERE datname = current_database() AND datdba = bootstrap_role_oid
+  ) THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must not own the target database';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_namespace
+     WHERE nspname = 'public' AND nspowner = bootstrap_role_oid
+  ) THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must not own schema public';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_class
+     WHERE relnamespace = 'public'::regnamespace
+       AND relowner = bootstrap_role_oid
+       AND relname IN (
+         'provider_provisioning_operations',
+         'server_registration_outbox',
+         'server_instances',
+         'server_process_bootstrap_operations'
+       )
+  ) THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must not own any bootstrap reference or queue table';
+  END IF;
 
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO psz_server_bootstrap', current_database());
 END
@@ -105,3 +130,11 @@ GRANT UPDATE (
 -- No DELETE, TRUNCATE, REFERENCES, TRIGGER, schema CREATE, or ownership rights
 -- are granted by this script. Existing grants inherited through other roles
 -- must be reviewed separately; PostgreSQL privileges are additive.
+
+DO $bootstrap_schema_check$
+BEGIN
+  IF has_schema_privilege('psz_server_bootstrap', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'psz_server_bootstrap still has CREATE privilege on schema public';
+  END IF;
+END
+$bootstrap_schema_check$;
