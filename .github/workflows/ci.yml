@@ -39,7 +39,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      - name: Verify API systemd unit syntax and referenced paths
+      - name: Verify API and process bootstrap systemd units
         run: |
           command -v systemd-analyze
           systemd-analyze --version
@@ -50,6 +50,9 @@ jobs:
           test -x /usr/bin/node
           if ! getent passwd psz-api >/dev/null; then
             sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-api
+          fi
+          if ! getent passwd psz-bootstrap >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-bootstrap
           fi
           sudo install -d -o root -g root -m 0755 /opt/plague-strike-api/current
           sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
@@ -67,14 +70,14 @@ jobs:
             MATCHMAKER_SERVICE_SECRET; do
             sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
           done
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike/current/dist
+          sudo install -o root -g root -m 0644 /dev/null /opt/plague-strike/current/dist/server-process-bootstrap-worker-main.js
+          sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/server-process-bootstrap-worker.env
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
-          if sudo systemd-analyze verify /etc/systemd/system/psz-api.service; then
-            echo "systemd-analyze verify passed"
-          else
-            verify_status=$?
-            echo "systemd-analyze verify failed with exit status $verify_status"
-            exit "$verify_status"
-          fi
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-server-process-bootstrap-worker.service" /etc/systemd/system/psz-server-process-bootstrap-worker.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-api.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-server-process-bootstrap-worker.service
+          echo "systemd-analyze verify passed for both units"
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
