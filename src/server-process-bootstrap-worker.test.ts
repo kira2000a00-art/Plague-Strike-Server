@@ -140,6 +140,14 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       /permission denied/i,
     );
     await assert.rejects(
+      workerPool.query("TRUNCATE TABLE server_process_bootstrap_operations"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("INSERT INTO provider_provisioning_operations (operation_id) VALUES ($1::uuid)", [randomUUID()]),
+      /permission denied/i,
+    );
+    await assert.rejects(
       workerPool.query("CREATE TABLE public.psz_bootstrap_forbidden_test (id integer)"),
       /permission denied/i,
     );
