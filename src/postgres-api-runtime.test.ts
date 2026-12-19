@@ -67,15 +67,17 @@ test("PostgreSQL runtime composes all routes and can start its Node listener", a
 });
 
 test("runtime omits Steam-backed routes and services when Steamworks is disabled", async () => {
-  const disabled = config() as ReturnType<typeof config> & {
-    steamAuthEnabled?: boolean;
-    steamPublisherApiKey?: string;
-    steamAppId?: number;
-  };
-  disabled.steamAuthEnabled = false;
-  delete disabled.steamPublisherApiKey;
-  delete disabled.steamAppId;
-  const runtime = await createPostgresApiRuntime(disabled);
+  const {
+    steamPublisherApiKey: ignoredSteamKey,
+    steamAppId: ignoredSteamAppId,
+    ...withoutSteamCredentials
+  } = config();
+  void ignoredSteamKey;
+  void ignoredSteamAppId;
+  const runtime = await createPostgresApiRuntime({
+    ...withoutSteamCredentials,
+    steamAuthEnabled: false,
+  });
   assert.equal("steamAuth" in runtime.services, false);
   assert.equal((await runtime.application(new Request("https://api.example/v1/auth/steam", {
     method: "POST",
