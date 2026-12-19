@@ -725,6 +725,11 @@ export class PostgresCommunityAgentStore {
         "WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
         [input.communityServerId],
       );
+      // A replacement credential requires a fresh authenticated heartbeat before public listing resumes.
+      await client.query(
+        "UPDATE community_servers SET is_listed = FALSE WHERE community_server_id = $1::uuid",
+        [input.communityServerId],
+      );
       await client.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
