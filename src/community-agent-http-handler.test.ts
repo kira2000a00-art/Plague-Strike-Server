@@ -390,3 +390,69 @@ test("owner server list allows same-site cookie GET without a CSRF token but rej
   assert.equal(crossSite.status, 403);
   assert.equal(csrfChecks, 0);
 });
+
+
+test("owner can read the status of a command for their own server", async () => {
+  const command = {
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+    operation: "server.restart",
+    parameters: { gracefulTimeoutSeconds: 30 },
+    status: "running",
+    resultCode: null,
+    safeMessage: null,
+    createdAt: "2026-12-19T12:00:00.000Z",
+    expiresAt: "2026-12-19T12:02:00.000Z",
+    deliveredAt: "2026-12-19T12:00:01.000Z",
+    startedAt: "2026-12-19T12:00:02.000Z",
+    completedAt: null,
+  };
+  let lookup: unknown;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async getOwnerCommand(input: unknown) { lookup = input; return command; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands/${command.commandId}`,
+  ));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { command });
+  assert.deepEqual(lookup, {
+    accountId: "psz-account-owner-1",
+    communityServerId: serverId,
+    commandId: command.commandId,
+  });
+});
+
+test("owner command status hides commands belonging to another account", async () => {
+  const store = {
+    async consumeRateLimit() { return true; },
+    async getOwnerCommand() { return null; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-2",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands/a2b8c9d0-1111-4111-8111-111111111111`,
+  ));
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "COMMAND_NOT_FOUND" });
+});
