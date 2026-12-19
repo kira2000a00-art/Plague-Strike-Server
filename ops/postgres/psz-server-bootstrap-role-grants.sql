@@ -211,7 +211,7 @@ BEGIN
        AND relation.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
       CROSS JOIN LATERAL aclexplode(
         COALESCE(relation.relacl, acldefault(
-          CASE WHEN relation.relkind = 'S' THEN 'S' ELSE 'r' END,
+          (CASE WHEN relation.relkind = 'S' THEN 'S' ELSE 'r' END)::"char",
           relation.relowner
         ))
       ) privilege
