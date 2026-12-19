@@ -24,6 +24,13 @@ foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SE
   $acl.AddAccessRule($rule)
 }
 Set-Acl -LiteralPath $dataDir -AclObject $acl
+$configAcl = New-Object System.Security.AccessControl.FileSecurity
+$configAcl.SetAccessRuleProtection($true,$false)
+foreach ($identity in @("SYSTEM","BUILTIN\\Administrators","NT AUTHORITY\\LOCAL SERVICE")) {
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","Allow")
+  $configAcl.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $configDest -AclObject $configAcl
 $binaryAcl = Get-Acl -LiteralPath (Join-Path $installDir "psz-community-agent.exe")
 $binaryAcl.SetAccessRuleProtection($true,$false)
 foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
