@@ -171,8 +171,14 @@ GRANT UPDATE (
 
 DO $bootstrap_schema_check$
 BEGIN
-  IF has_schema_privilege('psz_server_bootstrap', 'public', 'CREATE') THEN
-    RAISE EXCEPTION 'psz_server_bootstrap still has CREATE privilege on schema public';
+  IF has_schema_privilege('psz_server_bootstrap', 'public', 'CREATE')
+     OR EXISTS (
+       SELECT 1
+         FROM pg_auth_members membership
+        WHERE membership.roleid = 'psz_server_bootstrap'::regrole
+          AND has_schema_privilege(membership.member, 'public', 'CREATE')
+     ) THEN
+    RAISE EXCEPTION 'A psz_server_bootstrap role or login member still has CREATE privilege on schema public';
   END IF;
 END
 $bootstrap_schema_check$;
