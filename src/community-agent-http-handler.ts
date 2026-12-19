@@ -107,11 +107,17 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
     }
     if (session.transport === "cookie") {
-      if (!request.headers.has("origin")) return json({ error: "ORIGIN_REQUIRED" }, 403);
-      let valid = false;
-      try { valid = await dependencies.verifyCsrf(request, session); }
-      catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
-      if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+      if (request.method === "GET") {
+        if (request.headers.get("sec-fetch-site") === "cross-site") {
+          return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
+        }
+      } else {
+        if (!request.headers.has("origin")) return json({ error: "ORIGIN_REQUIRED" }, 403);
+        let valid = false;
+        try { valid = await dependencies.verifyCsrf(request, session); }
+        catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
+        if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+      }
     }
     return session;
   }
