@@ -193,6 +193,10 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId, row.account_id, row.server_label],
       );
       await client.query(
+        "UPDATE community_servers SET is_listed = FALSE WHERE community_server_id = $1::uuid",
+        [input.communityServerId],
+      );
+      await client.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
         [input.credentialId, input.communityServerId, input.tokenDigest],
@@ -675,6 +679,10 @@ export class PostgresCommunityAgentStore {
         "WHERE community_server_id = $1::uuid AND revoked_at IS NULL RETURNING credential_id",
         [input.communityServerId],
       );
+      await client.query(
+        "UPDATE community_servers SET is_listed = FALSE WHERE community_server_id = $1::uuid",
+        [input.communityServerId],
+      );
       if (revoked.rowCount === 1) {
         await client.query(
           "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type) " +
@@ -750,6 +758,7 @@ export class PostgresCommunityAgentStore {
     playerCount: number | null;
     lastSeenAt: string | null;
     heartbeatFresh: boolean;
+    agentCredentialActive: boolean;
     publicListing: {
       enabled: boolean; address: string | null; gamePort: number | null; queryPort: number | null;
       maxPlayers: number | null; region: CommunityServerRegion; passwordProtected: boolean; tags: string[];
@@ -761,13 +770,15 @@ export class PostgresCommunityAgentStore {
       revoked_at: Date | string | null; agent_version: string | null;
       server_process_state: CommunityAgentProcessState; server_build: string | null;
       current_map: string | null; current_mode: string | null; player_count: number | null;
-      last_seen_at: Date | string | null; heartbeat_fresh: boolean; is_listed: boolean;
+      last_seen_at: Date | string | null; heartbeat_fresh: boolean; agent_credential_active: boolean; is_listed: boolean;
       public_address: string | null; game_port: number | null; query_port: number | null;
       max_players: number | null; region: CommunityServerRegion; password_protected: boolean; tags: string[];
     }>(
       "SELECT community_server_id::text, display_name, created_at, revoked_at, agent_version, " +
       "server_process_state, server_build, current_map, current_mode, player_count, last_seen_at, " +
       "COALESCE(revoked_at IS NULL AND last_seen_at >= clock_timestamp() - INTERVAL '90 seconds', FALSE) AS heartbeat_fresh, " +
+      "EXISTS (SELECT 1 FROM community_agent_credentials AS credential " +
+      "WHERE credential.community_server_id = community_servers.community_server_id AND credential.revoked_at IS NULL) AS agent_credential_active, " +
       "is_listed, public_address, game_port, query_port, max_players, region, password_protected, tags " +
       "FROM community_servers WHERE owner_account_id = $1 " +
       "ORDER BY created_at DESC, community_server_id ASC LIMIT 100",
@@ -788,6 +799,7 @@ export class PostgresCommunityAgentStore {
       playerCount: row.player_count,
       lastSeenAt: iso(row.last_seen_at),
       heartbeatFresh: row.heartbeat_fresh,
+      agentCredentialActive: row.agent_credential_active,
       publicListing: {
         enabled: row.is_listed && row.revoked_at === null,
         address: row.public_address,
