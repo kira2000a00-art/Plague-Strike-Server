@@ -309,6 +309,12 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     allocations: allocationStore,
     issuer: reservationIssuer,
     protocolVersion: config.admissionProtocolVersion,
+    identityProviders: [
+      ...(steamVerifier ? ["steam" as const] : []),
+      "apple",
+      "google",
+      "eos",
+    ],
   });
 
   const matchAllocationHandler = createMatchAllocationHttpHandler({
