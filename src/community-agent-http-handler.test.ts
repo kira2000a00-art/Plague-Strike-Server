@@ -248,6 +248,8 @@ test("owner can rotate the Agent credential and receives the replacement once", 
     },
   ));
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("pragma"), "no-cache");
   assert.deepEqual(await response.json(), {
     communityServerId: serverId,
     credentialId: "b6b34e9d-4e65-4f02-bdb5-2e4d2f8f0b1a",
