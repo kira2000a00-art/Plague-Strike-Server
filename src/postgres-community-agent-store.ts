@@ -413,7 +413,7 @@ export class PostgresCommunityAgentStore {
         !UUID.test(input.processGeneration) || !UUID.test(input.commandId) ||
         !["running", "succeeded", "failed"].includes(input.state) ||
         (input.resultCode !== undefined && (typeof input.resultCode !== "string" || !RESULT_CODE.test(input.resultCode))) ||
-        (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/.test(input.safeMessage)))) {
+        (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.safeMessage)))) {
       throw new TypeError("Invalid command result.");
     }
     const client = await this.pool.connect();
