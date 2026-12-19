@@ -47,6 +47,9 @@ Create a dedicated service identity and protected configuration directory:
 sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-bootstrap
 sudo install -d -o root -g root -m 0755 /opt/plague-strike/providers
 sudo install -d -o root -g psz-bootstrap -m 0750 /etc/plague-strike
+sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/psz-server-bootstrap
+sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/DATABASE_URL
+sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
 ```
 
 Install the reviewed adapter as root-owned code that the service account can
@@ -61,10 +64,14 @@ sudo install -o root -g psz-bootstrap -m 0640 \
 sudoedit /etc/plague-strike/server-process-bootstrap-worker.env
 ```
 
-Replace every placeholder. The Base64 encryption key must decode to exactly
-32 bytes and must match the key used for the existing encrypted registration
-outbox. The example key placeholder is intentionally invalid until replaced.
-Keep `DATABASE_SSL=true`; the worker rejects untrusted TLS certificates.
+Edit the two root-only credential files with `sudoedit`. `DATABASE_URL` must
+use the dedicated `psz_server_bootstrap_login` identity. The Base64 encryption
+key must decode to exactly 32 bytes and must match the key used for the existing
+encrypted registration outbox. Never rotate or replace it without a separate
+re-encryption plan. The worker reads both files from systemd's private
+`CREDENTIALS_DIRECTORY`; it does not require these secrets in process
+environment variables. Keep `DATABASE_SSL=true`; the worker rejects untrusted
+TLS certificates.
 
 Install the unit:
 
