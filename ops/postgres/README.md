@@ -18,7 +18,7 @@ CREATE ROLE psz_server_bootstrap_login
 GRANT psz_server_bootstrap TO psz_server_bootstrap_login;
 ```
 
-Set the login password using the interactive `\\password psz_server_bootstrap_login`
+Set the login password using the interactive `\password psz_server_bootstrap_login`
 command in `psql`, or inject an equivalent provider-managed authentication
 secret. Do not put a password in this repository or in a shell command that
 may be saved in terminal history.
