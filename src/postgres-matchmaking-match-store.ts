@@ -210,6 +210,7 @@ export class PostgresMatchmakingMatchStore {
         distinct_accounts: number;
         distinct_requests: number;
         distinct_servers: number;
+        allocation_total_count: number;
         valid_allocations: boolean;
       }>(
         "SELECT COUNT(*)::int AS roster_count, " +
@@ -217,12 +218,15 @@ export class PostgresMatchmakingMatchStore {
         "COUNT(DISTINCT player.account_id)::int AS distinct_accounts, " +
         "COUNT(DISTINCT player.allocation_request_id)::int AS distinct_requests, " +
         "COUNT(DISTINCT allocation.server_instance_id)::int AS distinct_servers, " +
+        "(SELECT COUNT(*)::int FROM match_allocations AS all_allocations " +
+        "WHERE all_allocations.match_id = $1::text) AS allocation_total_count, " +
         "COALESCE(BOOL_AND(" +
         "allocation.allocation_request_id IS NOT NULL " +
         "AND allocation.server_instance_id = $2 " +
         "AND allocation.status = 'allocated' " +
         "AND allocation.expires_at > clock_timestamp() " +
         "AND allocation.server_process_generation >= 1 " +
+        "AND server.server_instance_id IS NOT NULL " +
         "AND server.process_generation = allocation.server_process_generation " +
         "), false) AS valid_allocations " +
         "FROM matchmaking_match_players AS player " +
@@ -238,7 +242,8 @@ export class PostgresMatchmakingMatchStore {
       const row = validation.rows[0];
       if (!row || row.roster_count !== 10 || row.allocation_count !== 10 ||
           row.distinct_accounts !== 10 || row.distinct_requests !== 10 ||
-          row.distinct_servers !== 1 || row.valid_allocations !== true) {
+          row.distinct_servers !== 1 || row.allocation_total_count !== 10 ||
+          row.valid_allocations !== true) {
         await client.query("COMMIT");
         open = false;
         return false;
