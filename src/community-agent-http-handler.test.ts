@@ -357,3 +357,36 @@ test("owner server list rejects query strings and non-GET methods", async () => 
   assert.equal(method.status, 405);
   assert.equal(method.headers.get("allow"), "GET");
 });
+
+
+test("owner server list allows same-site cookie GET without a CSRF token but rejects cross-site fetches", async () => {
+  let csrfChecks = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async listOwnerServers() { return []; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "cookie" as const,
+    }),
+    verifyCsrf: async () => { csrfChecks += 1; return false; },
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const sameSite = await handler(new Request("https://api.example/v1/community-servers/owned", {
+    headers: { cookie: "__Host-psz_session=present", "sec-fetch-site": "same-origin" },
+  }));
+  const crossSite = await handler(new Request("https://api.example/v1/community-servers/owned", {
+    headers: {
+      cookie: "__Host-psz_session=present",
+      origin: "https://manager.example",
+      "sec-fetch-site": "cross-site",
+    },
+  }));
+  assert.equal(sameSite.status, 200);
+  assert.equal(crossSite.status, 403);
+  assert.equal(csrfChecks, 0);
+});
