@@ -38,7 +38,7 @@ export function parsePSServer(value: unknown): PSServer {
   }
 
   const {
-    steamId,
+    serverId,
     name,
     address,
     gamePort,
@@ -54,8 +54,8 @@ export function parsePSServer(value: unknown): PSServer {
     lastSeenAt,
   } = value;
 
-  if (!isNonEmptyString(steamId) || !/^\d{1,20}$/.test(steamId)) {
-    throw new TypeError("Server steamId must be a decimal SteamID string.");
+  if (!isNonEmptyString(serverId) || serverId.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(serverId)) {
+    throw new TypeError("Server serverId must be a non-empty opaque identifier of at most 128 safe characters.");
   }
   if (!isNonEmptyString(name) || !isNonEmptyString(address)) {
     throw new TypeError("Server name and address are required.");
@@ -98,7 +98,7 @@ export function parsePSServer(value: unknown): PSServer {
   }
 
   return {
-    steamId,
+    serverId,
     name,
     address,
     gamePort,
