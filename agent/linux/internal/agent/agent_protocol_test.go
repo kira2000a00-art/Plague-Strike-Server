@@ -1,0 +1,76 @@
+package agent
+
+import (
+ "context"
+ "encoding/json"
+ "net/http"
+ "net/http/httptest"
+ "path/filepath"
+ "strings"
+ "sync"
+ "testing"
+ "time"
+)
+
+type fakeSystemd struct { mu sync.Mutex; state, invocation string; calls []string }
+func(f *fakeSystemd)inspect(context.Context)(string,string,error){f.mu.Lock();defer f.mu.Unlock();return f.state,f.invocation,nil}
+func(f *fakeSystemd)execute(_ context.Context,op string)error{f.mu.Lock();defer f.mu.Unlock();f.calls=append(f.calls,op);if op=="server.restart"{f.invocation="invocation-2";f.state="running"};if op=="server.start"{f.invocation="invocation-2";f.state="running"};if op=="server.stop"{f.state="stopped"};return nil}
+
+func TestAgentPollPersistsExecutesAndReportsCommand(t *testing.T){
+ serverID:="123e4567-e89b-42d3-a456-426614174000"
+ commandID:="123e4567-e89b-42d3-a456-426614174001"
+ var mu sync.Mutex
+ var ackStates,resultStates,heartbeatGenerations []string
+ expires:=time.Now().Add(2*time.Minute).UTC()
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Header.Get("Authorization")!="Bearer psza_"+strings.Repeat("A",43){t.Errorf("missing Agent bearer credential")}
+  var body map[string]any
+  if r.Method=="POST"{if e:=json.NewDecoder(r.Body).Decode(&body);e!=nil{t.Errorf("decode request: %v",e)}}
+  mu.Lock();defer mu.Unlock()
+  switch {
+  case r.URL.Path=="/v1/community-agent/commands/poll":
+   w.Header().Set("Content-Type","application/json")
+   _=json.NewEncoder(w).Encode(map[string]any{"commands":[]any{map[string]any{"commandId":commandID,"communityServerId":serverID,"operation":"server.restart","expiresAt":expires.Format(time.RFC3339Nano),"parameters":map[string]any{},"protocolVersion":1}}})
+  case r.URL.Path=="/v1/community-agent/heartbeat":
+   heartbeatGenerations=append(heartbeatGenerations,body["processGeneration"].(string));w.WriteHeader(http.StatusOK)
+  case strings.HasSuffix(r.URL.Path,"/ack"):
+   ackStates=append(ackStates,body["state"].(string));w.WriteHeader(http.StatusOK)
+  case strings.HasSuffix(r.URL.Path,"/result"):
+   resultStates=append(resultStates,body["state"].(string));w.WriteHeader(http.StatusOK)
+  default:t.Errorf("unexpected API path %s",r.URL.Path);http.NotFound(w,r)
+  }
+ }))
+ defer server.Close()
+ cfg:=Config{APIBaseURL:server.URL,AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:serverID,StatePath:filepath.Join(t.TempDir(),"state","agent.json")}
+ systemd:=&fakeSystemd{state:"running",invocation:"invocation-1"}
+ a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:systemd}
+ if e:=a.poll(context.Background());e!=nil{t.Fatal(e)}
+ if len(ackStates)!=1||ackStates[0]!="accepted"{t.Fatalf("ack states: %v",ackStates)}
+ if len(resultStates)!=2||resultStates[0]!="running"||resultStates[1]!="succeeded"{t.Fatalf("result states: %v",resultStates)}
+ if len(systemd.calls)!=1||systemd.calls[0]!="server.restart"{t.Fatalf("systemd calls: %v",systemd.calls)}
+ if a.state.Pending!=nil{t.Fatal("pending command was not cleared")}
+ if len(heartbeatGenerations)!=1{t.Fatalf("heartbeat generations: %v",heartbeatGenerations)}
+}
+
+func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
+ serverID:="123e4567-e89b-42d3-a456-426614174000"
+ commandID:="123e4567-e89b-42d3-a456-426614174001"
+ var resultBody map[string]any
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path=="/v1/community-agent/commands/"+commandID+"/result"{_ = json.NewDecoder(r.Body).Decode(&resultBody);w.WriteHeader(http.StatusOK);return}
+  if r.URL.Path=="/v1/community-agent/heartbeat"{w.WriteHeader(http.StatusOK);return}
+  http.NotFound(w,r)
+ }))
+ defer server.Close()
+ cfg:=Config{APIBaseURL:server.URL,AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:serverID,StatePath:filepath.Join(t.TempDir(),"state","agent.json")}
+ oldGeneration:="123e4567-e89b-42d3-a456-426614174002"
+ systemd:=&fakeSystemd{state:"running",invocation:"invocation-2"}
+ a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:systemd,state:State{Generation:oldGeneration,InvocationID:"invocation-1",Pending:&PendingCommand{
+  Command:Command{CommandID:commandID,CommunityServerID:serverID,Operation:"server.restart",ExpiresAt:time.Now().Add(time.Minute),Parameters:map[string]any{},ProtocolVersion:1},
+  Generation:oldGeneration,Phase:"executing",
+ }}}
+ if e:=a.processPending(context.Background());e!=nil{t.Fatal(e)}
+ if len(systemd.calls)!=0{t.Fatalf("interrupted operation was re-executed: %v",systemd.calls)}
+ if a.state.Pending!=nil{t.Fatal("interrupted pending command was not cleared")}
+ if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_interrupted"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
+}
