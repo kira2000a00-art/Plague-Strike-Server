@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -136,6 +136,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const ownerCommandMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
+    const ownerCommandStatusMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands\/([0-9a-f-]{36})$/i);
     const ownerCredentialMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/(revoke|rotate)$/);
     const route =
       path === "/v1/community-servers/owned" ? "owner_list" :
@@ -146,9 +147,10 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" :
       ownerCommandMatch ? "owner_command" :
+      ownerCommandStatusMatch ? "owner_command_status" :
       ownerCredentialMatch ? (ownerCredentialMatch[2] === "rotate" ? "owner_credential_rotate" : "owner_credential_revoke") : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
-    if (route === "owner_list") {
+    if (route === "owner_list" || route === "owner_command_status") {
       if (request.method !== "GET") {
         const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
         response.headers.set("allow", "GET");
@@ -163,6 +165,27 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_command_status") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCommandStatusMatch?.[1];
+        const commandId = ownerCommandStatusMatch?.[2];
+        if (!communityServerId || !UUID.test(communityServerId) || !commandId || !UUID.test(commandId)) {
+          return json({ error: "INVALID_COMMAND_ID" }, 400);
+        }
+        if (new URL(request.url).search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_command_status", "account", owner.accountId, 120))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const command = await dependencies.store.getOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId,
+          commandId,
+        });
+        if (!command) return json({ error: "COMMAND_NOT_FOUND" }, 404);
+        return json({ command }, 200);
+      }
+
       if (route === "owner_list") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
