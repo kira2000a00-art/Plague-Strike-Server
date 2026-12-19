@@ -8,6 +8,7 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Backend input cannot choose a Windows service name, executable path, or arbitrary command line.
 - Only the fixed service `PlagueStrikeDedicatedServer` is targeted through the absolute Windows system `sc.exe`.
 - Supports start, stop, restart, and status refresh with empty parameters.
+- Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - State journal is capped at 500 completed command IDs; command phase is persisted before execution. A crash during execution is reported as `execution_interrupted`, not blindly repeated.
 - The installer protects the data directory for SYSTEM, Administrators, and LocalService. Keep the Agent binary and config writable only by administrators/SYSTEM.
 - No ARM64 target.
