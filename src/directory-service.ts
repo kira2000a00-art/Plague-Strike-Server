@@ -53,7 +53,7 @@ export class CommunityDirectoryService {
     try {
       const upstream = await this.provider.fetchServers();
       if (!Array.isArray(upstream)) throw new TypeError("Directory provider returned a non-array result.");
-      const parsed: PSServer[] = upstream.map(parsePSServer);
+      const parsed: PSServer[] = upstream.slice(0, this.maxServers).map(parsePSServer);
       const ids = new Set<string>();
       for (const server of parsed) {
         if (ids.has(server.steamId)) throw new TypeError("Directory provider returned duplicate server IDs.");
@@ -63,7 +63,7 @@ export class CommunityDirectoryService {
         schemaVersion: 1,
         generatedAt: this.now(),
         stale: false,
-        truncated: parsed.length > this.maxServers,
+        truncated: upstream.length > this.maxServers,
         servers: parsed.slice(0, this.maxServers),
       };
       await this.snapshots.save(snapshot);
