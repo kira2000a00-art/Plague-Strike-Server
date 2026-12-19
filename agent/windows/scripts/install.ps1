@@ -26,7 +26,7 @@ foreach ($identity in @("SYSTEM","BUILTIN\\Administrators","NT AUTHORITY\\LOCAL 
 Set-Acl -LiteralPath $dataDir -AclObject $acl
 $binaryAcl = Get-Acl -LiteralPath (Join-Path $installDir "psz-community-agent.exe")
 $binaryAcl.SetAccessRuleProtection($true,$false)
-foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
+foreach ($identity in @("SYSTEM","BUILTIN\\Administrators","NT AUTHORITY\\LOCAL SERVICE")) {
   $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"ReadAndExecute","Allow")
   $binaryAcl.AddAccessRule($rule)
 }
