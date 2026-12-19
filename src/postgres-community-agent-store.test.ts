@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { Pool } from "pg";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const identity = {
+  communityServerId: "b5a64d52-65bc-4d37-a86e-ef55d2475e1a",
+  credentialId: "9eec0c6d-34b4-45c5-8d68-4d7a9c2b2f1a",
+};
+const generation = "3b241101-e2bb-4255-8caf-4136c566a962";
+const listing = {
+  enabled: true as const,
+  address: "game.example.org",
+  gamePort: 27015,
+  queryPort: 27016,
+  maxPlayers: 16,
+  region: "europe" as const,
+  passwordProtected: false,
+  tags: ["community"],
+};
+
+function storeThatMustNotConnect() {
+  const pool = {
+    async connect() { throw new Error("Database must not be reached for invalid heartbeat data."); },
+  } as unknown as Pool;
+  return new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+}
+
+function heartbeat(overrides: Record<string, unknown> = {}) {
+  return {
+    protocolVersion: 1 as const,
+    agentVersion: "0.1.0",
+    processGeneration: generation,
+    sequence: 1,
+    processState: "running" as const,
+    playerCount: 4,
+    publicListing: listing,
+    ...overrides,
+  };
+}
+
+test("Community Agent store rejects player counts above the advertised server capacity", async () => {
+  const store = storeThatMustNotConnect();
+  await assert.rejects(
+    () => store.heartbeat(identity, heartbeat({ playerCount: 17 })),
+    { name: "TypeError", message: "Invalid community Agent heartbeat." },
+  );
+});
+
+test("Community Agent store rejects invalid public listing ports and duplicate tags", async () => {
+  const store = storeThatMustNotConnect();
+  await assert.rejects(
+    () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, gamePort: 65536 } })),
+    TypeError,
+  );
+  await assert.rejects(
+    () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, tags: ["pvp", "pvp"] } })),
+    TypeError,
+  );
+});
