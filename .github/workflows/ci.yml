@@ -73,6 +73,9 @@ jobs:
           sudo install -d -o root -g root -m 0755 /opt/plague-strike/current/dist
           sudo install -o root -g root -m 0644 /dev/null /opt/plague-strike/current/dist/server-process-bootstrap-worker-main.js
           sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/server-process-bootstrap-worker.env
+          sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/psz-server-bootstrap
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/DATABASE_URL
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
           sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-server-process-bootstrap-worker.service" /etc/systemd/system/psz-server-process-bootstrap-worker.service
           sudo systemd-analyze verify /etc/systemd/system/psz-api.service
