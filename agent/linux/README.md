@@ -21,28 +21,27 @@ go vet ./...
 go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
 ```
 
-## Installation outline
+## Installation
+
+1. Copy `config.example.json` to a temporary file outside the repository. Replace the placeholder with the one-time enrollment credential and protect the file with mode 0600. Do not commit the populated config.
+2. Build and install with the guarded installer:
+
+```sh
+go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
+sudo bash scripts/install.sh /path/to/config.json
+```
+
+The installer refuses to overwrite existing Agent files, requires the fixed Dedicated Server unit to exist, creates the unprivileged service account, installs the config as mode 0600, validates the config as the Agent user, validates sudoers and systemd, then enables the Agent service. If installation fails, it removes the files it installed.
+
+For manual installation:
 
 1. Create an unprivileged `psz-agent` account. Install the binary root-owned at `/usr/local/bin/psz-community-agent`, mode 0755.
 2. Install `sudoers/psz-community-agent` as `/etc/sudoers.d/psz-community-agent`, root-owned mode 0440; validate with `visudo -cf`.
-3. Create `/etc/psz-community-agent/config.json`, owned by `psz-agent:psz-agent`, mode 0600. Example:
-
-```json
-{
-  "apiBaseUrl": "https://api.example.com",
-  "agentCredential": "REPLACE_WITH_ONE_TIME_ENROLLMENT_TOKEN",
-  "communityServerId": "00000000-0000-4000-8000-000000000000",
-  "systemdUnit": "psz-dedicated-server.service",
-  "systemctlPath": "/usr/bin/systemctl",
-  "sudoPath": "/usr/bin/sudo",
-  "statePath": "/var/lib/psz-community-agent/state.json",
-  "heartbeatSeconds": 15,
-  "pollSeconds": 3
-}
-```
-
+3. Create `/etc/psz-community-agent/config.json`, owned by `psz-agent:psz-agent`, mode 0600, using `config.example.json` as the template.
 4. Install `systemd/psz-community-agent.service` into `/etc/systemd/system/`; run `systemctl daemon-reload` and `systemctl enable --now psz-community-agent.service`.
-5. Verify with `systemctl status psz-community-agent.service` and `journalctl -u psz-community-agent.service`.\n\nTo uninstall without deleting credentials or state: `sudo systemctl disable --now psz-community-agent.service`, then remove `/etc/systemd/system/psz-community-agent.service`, `/etc/sudoers.d/psz-community-agent`, and `/usr/local/bin/psz-community-agent`, followed by `sudo systemctl daemon-reload`. Remove `/etc/psz-community-agent` and `/var/lib/psz-community-agent` separately only when you intentionally want to delete credentials and local state.
+5. Verify with `systemctl status psz-community-agent.service` and `journalctl -u psz-community-agent.service`.
+
+To uninstall without deleting credentials or state: run `sudo systemctl disable --now psz-community-agent.service`, then remove `/etc/systemd/system/psz-community-agent.service`, `/etc/sudoers.d/psz-community-agent`, and `/usr/local/bin/psz-community-agent`, followed by `sudo systemctl daemon-reload`. Remove `/etc/psz-community-agent` and `/var/lib/psz-community-agent` separately only when you intentionally want to delete credentials and local state.
 
 Enroll through the authenticated owner pairing flow; the credential is returned once. Never commit the real config or token. Keep the Agent binary, sudoers file and unit file root-owned and non-writable by `psz-agent`.
 
