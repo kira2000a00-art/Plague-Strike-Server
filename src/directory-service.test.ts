@@ -9,7 +9,7 @@ import { CommunityDirectoryService, DirectoryUnavailableError } from "./director
 import { FileDirectorySnapshotStore, type DirectorySnapshotStore } from "./directory-snapshot-store.js";
 
 const server = (overrides: Partial<PSServer> = {}): PSServer => ({
-  steamId: "76561198000000001",
+  serverId: "76561198000000001",
   name: "Europe Alpha",
   address: "203.0.113.10",
   gamePort: 27015,
@@ -39,7 +39,7 @@ test("refresh persists a validated fresh snapshot", async () => {
   assert.equal(snapshot.stale, false);
   assert.equal(snapshot.generatedAt, 1000);
   assert.equal(snapshot.servers.length, 1);
-  assert.equal((await store.load())?.servers[0]?.steamId, server().steamId);
+  assert.equal((await store.load())?.servers[0]?.serverId, server().serverId);
 });
 
 test("failed refresh retains the last-known-good snapshot and marks it stale", async () => {
@@ -49,7 +49,7 @@ test("failed refresh retains the last-known-good snapshot and marks it stale", a
   const failing = new CommunityDirectoryService({ fetchServers: async () => { throw new Error("upstream down"); } }, store, { now: () => 2000 });
   const snapshot = await failing.refresh();
   assert.equal(snapshot.stale, true);
-  assert.equal(snapshot.servers[0]?.steamId, server().steamId);
+  assert.equal(snapshot.servers[0]?.serverId, server().serverId);
   assert.equal((await store.load())?.stale, true);
 });
 
@@ -78,7 +78,7 @@ test("HTTP handler filters and sorts the snapshot and sends no-store", async () 
   const store = new MemorySnapshotStore();
   await store.save({
     schemaVersion: 1, generatedAt: 1000, stale: false, truncated: false,
-    servers: [server({ steamId: "1", players: 2 }), server({ steamId: "2", players: 8 }), server({ steamId: "3", players: 0 })],
+    servers: [server({ serverId: "1", players: 2 }), server({ serverId: "2", players: 8 }), server({ serverId: "3", players: 0 })],
   });
   const service = new CommunityDirectoryService({ fetchServers: async () => [] }, store, { now: () => 1000 });
   const handler = createCommunityDirectoryHttpHandler({ service });
@@ -86,7 +86,7 @@ test("HTTP handler filters and sorts the snapshot and sends no-store", async () 
   const body = await response.json() as PSServerDirectoryResponse;
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(body.servers.map(item => item.steamId), ["2", "1"]);
+  assert.deepEqual(body.servers.map(item => item.serverId), ["2", "1"]);
 });
 
 test("HTTP handler rejects unknown and malformed query parameters", async () => {
@@ -126,7 +126,7 @@ test("file snapshot store persists and validates snapshots atomically", async ()
 test("refresh enforces the configured maximum before parsing the snapshot", async () => {
   const store = new MemorySnapshotStore();
   const service = new CommunityDirectoryService(
-    { fetchServers: async () => [server({ steamId: "1" }), server({ steamId: "2" })] },
+    { fetchServers: async () => [server({ serverId: "1" }), server({ serverId: "2" })] },
     store,
     { maxServers: 1 },
   );
