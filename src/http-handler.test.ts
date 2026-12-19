@@ -10,7 +10,7 @@ const snapshot: PSServerDirectoryResponse = {
   truncated: false,
   servers: [
     {
-      steamId: "76561198000000001",
+      serverId: "76561198000000001",
       name: "Alpha",
       address: "203.0.113.10",
       gamePort: 27015,
@@ -36,7 +36,7 @@ test("GET /v1/servers returns the snapshot", async () => {
   assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
   const body = await response.json() as PSServerDirectoryResponse;
   assert.equal(body.servers.length, 1);
-  assert.equal(body.servers[0]?.steamId, "76561198000000001");
+  assert.equal(body.servers[0]?.serverId, "76561198000000001");
 });
 
 test("GET /v1/servers applies query filters", async () => {
