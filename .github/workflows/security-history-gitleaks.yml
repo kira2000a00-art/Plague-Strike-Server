@@ -16,6 +16,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Install verified Gitleaks release
@@ -35,12 +36,27 @@ jobs:
         shell: bash
         run: |
           set +e
-          /tmp/gitleaks git --log-opts="--all" --redact --no-banner
+          /tmp/gitleaks git \
+            --log-opts="--all" \
+            --report-format=json \
+            --report-path=/tmp/gitleaks-report.json \
+            --redact \
+            --no-banner
           result=$?
+          set -e
+
+          if [ -s /tmp/gitleaks-report.json ]; then
+            echo "::group::Redacted finding metadata (secret values excluded)"
+            jq -c 'map({rule_id: .RuleID, file: .File, line: .StartLine, commit: .Commit})' /tmp/gitleaks-report.json
+            echo "::endgroup::"
+          else
+            echo "No JSON findings report was produced."
+          fi
+
           if [ "$result" -eq 0 ]; then
             echo "Gitleaks found no matches in the scanned Git history."
           elif [ "$result" -eq 1 ]; then
-            echo "::error::Gitleaks reported one or more findings. Secret values were redacted."
+            echo "::error::Gitleaks reported one or more findings. Only redacted metadata is printed above."
           else
             echo "::error::Gitleaks scan failed with exit code $result."
           fi
