@@ -301,3 +301,59 @@ test("owner can revoke the Agent credential and destructive actions require conf
   assert.deepEqual(await response.json(), { revoked: true });
   assert.equal(revocations, 1);
 });
+
+
+test("owner can list only their Community Servers through the authenticated manager route", async () => {
+  const servers = [{
+    communityServerId: serverId,
+    name: "My VPS",
+    serverProcessState: "running",
+    heartbeatFresh: true,
+  }];
+  let listedAccount = "";
+  const store = {
+    async consumeRateLimit() { return true; },
+    async listOwnerServers(accountId: string) {
+      listedAccount = accountId;
+      return servers;
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request("https://api.example/v1/community-servers/owned"));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { servers });
+  assert.equal(listedAccount, "psz-account-owner-1");
+});
+
+test("owner server list rejects query strings and non-GET methods", async () => {
+  const store = {
+    async consumeRateLimit() { return true; },
+    async listOwnerServers() { return []; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const query = await handler(new Request("https://api.example/v1/community-servers/owned?limit=100"));
+  const method = await handler(new Request("https://api.example/v1/community-servers/owned", { method: "POST" }));
+  assert.equal(query.status, 400);
+  assert.equal(method.status, 405);
+  assert.equal(method.headers.get("allow"), "GET");
+});
