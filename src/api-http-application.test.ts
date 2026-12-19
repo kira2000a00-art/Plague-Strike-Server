@@ -14,6 +14,10 @@ function makeApp() {
     steamAuth: async () => { calls.push("steam"); return new Response("steam"); },
     sessions: async () => { calls.push("sessions"); return new Response("sessions"); },
     accountLinks: async () => { calls.push("account-links"); return new Response("account-links"); },
+    communityAgent: async request => {
+      calls.push("community-agent:" + new URL(request.url).pathname);
+      return new Response("community-agent");
+    },
     matchmakingTickets: async () => { calls.push("matchmaking"); return new Response("matchmaking"); },
   });
   return { app, calls };
@@ -221,4 +225,18 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   const response = await configured(new Request("https://api.example/internal/matches/lifecycle", { method: "POST" }));
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
+});
+
+
+test("routes owner community server command endpoints to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request(
+    "https://api.example/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands",
+    { method: "POST" },
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, [
+    "community-agent:/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands",
+  ]);
 });
