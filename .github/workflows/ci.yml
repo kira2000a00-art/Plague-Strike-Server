@@ -166,3 +166,23 @@ jobs:
           sudo systemd-analyze verify /etc/systemd/system/psz-community-agent.service
           sudo install -o root -g root -m 0440 agent/linux/sudoers/psz-community-agent /etc/sudoers.d/psz-community-agent
           sudo visudo -cf /etc/sudoers.d/psz-community-agent
+          bash -n agent/linux/scripts/install.sh
+          python3 - <<'PY'
+          import json
+          config = {
+              "apiBaseUrl": "https://api.example.test",
+              "agentCredential": "psza_" + "A" * 43,
+              "communityServerId": "123e4567-e89b-42d3-a456-426614174000",
+              "systemdUnit": "psz-dedicated-server.service",
+              "systemctlPath": "/usr/bin/systemctl",
+              "sudoPath": "/usr/bin/sudo",
+              "statePath": "/var/lib/psz-community-agent/state.json",
+              "heartbeatSeconds": 15,
+              "pollSeconds": 3,
+          }
+          with open("/tmp/psz-agent-config.json", "w", encoding="utf-8") as output:
+              json.dump(config, output)
+          PY
+          sudo install -o psz-agent -g psz-agent -m 0600 /tmp/psz-agent-config.json /etc/psz-community-agent/config.json
+          sudo runuser -u psz-agent -- /usr/local/bin/psz-community-agent --check-config --config /etc/psz-community-agent/config.json
+          sudo rm -f /etc/psz-community-agent/config.json
