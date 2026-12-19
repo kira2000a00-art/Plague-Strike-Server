@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
+import type { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const serverId = "b5a64d52-65bc-4d37-a86e-ef55d2475e1a";
+const credentialId = "9eec0c6d-34b4-45c5-8d68-4d7a9c2b2f1a";
+const generation = "3b241101-e2bb-4255-8caf-4136c566a962";
+const token = "psza_" + "A".repeat(43);
+
+function makeHandler(storeOverrides: Record<string, unknown> = {}) {
+  const calls: Array<{ identity: unknown; heartbeat: unknown }> = [];
+  const store = {
+    async authenticateAgent() { return { communityServerId: serverId, credentialId }; },
+    async consumeRateLimit() { return true; },
+    async heartbeat(identity: unknown, heartbeat: unknown) {
+      calls.push({ identity, heartbeat });
+      return { status: "accepted" as const, serverTime: "2026-12-19T12:00:00.000Z" };
+    },
+    ...storeOverrides,
+  } as unknown as PostgresCommunityAgentStore;
+  return {
+    calls,
+    handler: createCommunityAgentHttpHandler({
+      store,
+      authenticate: async () => null,
+      verifyCsrf: async () => false,
+      allowedOrigins: ["https://manager.example"],
+      getTrustedClientKey: () => "test-client",
+    }),
+  };
+}
+
+function request(publicListing: unknown): Request {
+  return new Request("https://api.example/v1/community-agent/heartbeat", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      protocolVersion: 1,
+      agentVersion: "0.1.0",
+      processGeneration: generation,
+      sequence: 7,
+      serverProcessState: "running",
+      serverBuild: "0.1.0",
+      currentMap: "psz_city",
+      currentMode: "containment",
+      playerCount: 4,
+      publicListing,
+    }),
+  });
+}
+
+const listing = {
+  enabled: true,
+  address: "game.example.org",
+  gamePort: 27015,
+  queryPort: 27016,
+  maxPlayers: 16,
+  region: "europe",
+  passwordProtected: false,
+  tags: ["community", "containment"],
+};
+
+test("Community Agent heartbeat accepts and forwards validated public listing metadata", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(request(listing));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    accepted: true,
+    serverTime: "2026-12-19T12:00:00.000Z",
+    nextHeartbeatSeconds: 15,
+    commandPollAfterSeconds: 0,
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.identity, { communityServerId: serverId, credentialId });
+  assert.deepEqual((calls[0]!.heartbeat as { publicListing: unknown }).publicListing, listing);
+});
+
+test("Community Agent heartbeat rejects unknown public listing fields before persistence", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(request({ ...listing, steamServerId: "must-not-be-accepted" }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(calls.length, 0);
+});
+
+test("Community Agent heartbeat rejects malformed public listing values", async () => {
+  const { handler, calls } = makeHandler();
+  const response = await handler(request({ ...listing, gamePort: "27015" }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(calls.length, 0);
+});
