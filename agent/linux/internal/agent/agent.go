@@ -56,7 +56,7 @@ func(c *Config)Validate()error{
  if !tokenRE.MatchString(c.AgentCredential)||!uuidRE.MatchString(c.CommunityServerID){return errors.New("invalid Agent credential or community server ID")}
  if !unitRE.MatchString(c.SystemdUnit)||c.SystemdUnit!="psz-dedicated-server.service"{return errors.New("systemdUnit must match the fixed sudoers allowlist")}
  if c.SystemctlPath==""{c.SystemctlPath="/usr/bin/systemctl"};if c.SudoPath==""{c.SudoPath="/usr/bin/sudo"};if c.SystemctlPath!="/usr/bin/systemctl"||c.SudoPath!="/usr/bin/sudo"{return errors.New("systemctl and sudo paths are fixed by the installed sudoers policy")}
- if c.StatePath==""{c.StatePath="/var/lib/psz-community-agent/state.json"}
+ if c.StatePath==""{c.StatePath="/var/lib/psz-community-agent/state.json"};if c.StatePath!="/var/lib/psz-community-agent/state.json"{return errors.New("statePath is fixed to the Agent service data directory")}
  if c.HeartbeatSeconds==0{c.HeartbeatSeconds=15};if c.PollSeconds==0{c.PollSeconds=3}
  if c.HeartbeatSeconds<10||c.HeartbeatSeconds>60||c.PollSeconds<2||c.PollSeconds>30{return errors.New("heartbeat or poll interval outside safe bounds")}
  return nil
