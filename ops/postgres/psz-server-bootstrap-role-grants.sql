@@ -9,14 +9,36 @@
 -- The application uses unqualified table names and therefore expects public
 -- in its search_path. Adjust the schema consistently if the deployment differs.
 
-DO $
+DO $bootstrap_role_check$
+DECLARE
+  bootstrap_role_oid OID;
+  role_is_privileged BOOLEAN;
+  role_inherits_other_roles BOOLEAN;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'psz_server_bootstrap') THEN
+  SELECT oid,
+         rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+    INTO bootstrap_role_oid, role_is_privileged
+    FROM pg_roles
+   WHERE rolname = 'psz_server_bootstrap';
+
+  IF bootstrap_role_oid IS NULL THEN
     RAISE EXCEPTION 'Required role psz_server_bootstrap does not exist; provision its login/secret first';
   END IF;
+  IF role_is_privileged THEN
+    RAISE EXCEPTION 'psz_server_bootstrap has elevated PostgreSQL role attributes';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM pg_auth_members WHERE member = bootstrap_role_oid
+  ) INTO role_inherits_other_roles;
+  IF role_inherits_other_roles THEN
+    RAISE EXCEPTION 'psz_server_bootstrap is a member of another role; remove inherited memberships before granting';
+  END IF;
+
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO psz_server_bootstrap', current_database());
 END
-$;
+$bootstrap_role_check$;
+
 GRANT USAGE ON SCHEMA public TO psz_server_bootstrap;
 REVOKE CREATE ON SCHEMA public FROM psz_server_bootstrap;
 
