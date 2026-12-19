@@ -121,6 +121,34 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "FROM matchmaking_match_players WHERE match_id = $1::uuid",
         [claimed.matchId, serverId],
       );
+      const orphanServerId = randomUUID();
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 WHERE match_id = $1",
+        [claimed.matchId, orphanServerId],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        false,
+        "allocations must reference an existing Dedicated Server",
+      );
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 WHERE match_id = $1",
+        [claimed.matchId, serverId],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ('extra-request', 'extra-account', $1, $2, 1, 'allocated', clock_timestamp() + interval '10 minutes')",
+        [claimed.matchId, serverId],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        false,
+        "match must not contain allocations outside its ten-player roster",
+      );
+      await pool.query(
+        "DELETE FROM match_allocations WHERE allocation_request_id = 'extra-request'",
+      );
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
