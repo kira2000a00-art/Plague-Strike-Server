@@ -59,3 +59,37 @@ test("Community Agent store rejects invalid public listing ports and duplicate t
     TypeError,
   );
 });
+
+
+test("Community Agent store enforces owner command parameter schemas before database access", async () => {
+  const store = storeThatMustNotConnect();
+  await assert.rejects(
+    () => store.createOwnerCommand({
+      accountId: "psz-account-owner-1",
+      communityServerId: identity.communityServerId,
+      idempotencyKey: "start-1",
+      operation: "server.start",
+      parameters: { shellCommand: "unsafe" },
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => store.createOwnerCommand({
+      accountId: "psz-account-owner-1",
+      communityServerId: identity.communityServerId,
+      idempotencyKey: "restart-1",
+      operation: "server.restart",
+      parameters: { gracefulTimeoutSeconds: 121 },
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => store.createOwnerCommand({
+      accountId: "psz-account-owner-1",
+      communityServerId: identity.communityServerId,
+      idempotencyKey: "update-1",
+      operation: "server.update",
+    }),
+    TypeError,
+  );
+});
