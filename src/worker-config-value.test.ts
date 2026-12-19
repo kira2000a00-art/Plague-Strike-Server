@@ -17,6 +17,7 @@ test("reads NAME_FILE only from an absolute path", () => {
     const path = join(dir, "secret");
     writeFileSync(path, "from-file");
     assert.equal(readConfigValue({ SECRET_FILE: path }, "SECRET"), "from-file");
+    assert.equal(requiredConfigValue({ SECRET_FILE: path }, "SECRET"), "from-file");
     assert.throws(() => readConfigValue({ SECRET_FILE: "relative-secret" }, "SECRET"), /absolute path/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -26,6 +27,7 @@ test("reads systemd credentials from CREDENTIALS_DIRECTORY", () => {
   try {
     writeFileSync(join(dir, "SECRET"), "from-systemd");
     assert.equal(readConfigValue({ CREDENTIALS_DIRECTORY: dir }, "SECRET"), "from-systemd");
+    assert.equal(requiredConfigValue({ CREDENTIALS_DIRECTORY: dir }, "SECRET"), "from-systemd");
     assert.throws(() => readConfigValue({ CREDENTIALS_DIRECTORY: "relative" }, "SECRET"), /absolute path/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -46,9 +48,24 @@ test("rejects duplicate sources instead of silently selecting precedence", () =>
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("missing systemd credential does not mask a configured direct fallback", () => {
+test("required systemd credentials fail closed instead of falling back", () => {
   const dir = mkdtempSync(join(tmpdir(), "psz-credentials-missing-"));
   try {
-    assert.equal(readConfigValue({ SECRET: "fallback", CREDENTIALS_DIRECTORY: dir }, "SECRET"), "fallback");
+    assert.throws(() => requiredConfigValue({
+      SECRET: "environment-fallback",
+      CREDENTIALS_DIRECTORY: dir,
+    }, "SECRET"), /Missing required systemd credential/);
+
+    const filePath = join(dir, "fallback-secret");
+    writeFileSync(filePath, "file-fallback");
+    assert.throws(() => requiredConfigValue({
+      SECRET_FILE: filePath,
+      CREDENTIALS_DIRECTORY: dir,
+    }, "SECRET"), /Missing required systemd credential/);
+
+    assert.throws(() => requiredConfigValue({
+      CREDENTIALS_DIRECTORY: "relative",
+      SECRET: "must-not-fallback",
+    }, "SECRET"), /absolute path/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
