@@ -67,6 +67,9 @@ test("PostgreSQL snapshot store round-trips and validates the shared snapshot", 
         return { rows: stored === undefined ? [] : [{ snapshot: stored }], rowCount: stored === undefined ? 0 : 1 };
       }
       if (sql.startsWith("INSERT INTO community_directory_snapshots")) {
+        assert.match(sql, /generatedAt/);
+        assert.match(sql, /snapshot->>'stale'.*TRUE/);
+        assert.match(sql, /EXCLUDED\.snapshot->>'stale'.*FALSE/);
         stored = JSON.parse(String(params[0]));
         return { rows: [], rowCount: 1 };
       }
