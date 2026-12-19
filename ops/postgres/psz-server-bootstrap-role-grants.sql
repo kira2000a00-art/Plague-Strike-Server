@@ -78,6 +78,14 @@ BEGIN
     RAISE EXCEPTION 'psz_server_bootstrap must not own schema public';
   END IF;
   IF EXISTS (
+    SELECT 1 FROM pg_class
+     WHERE relnamespace = 'public'::regnamespace
+       AND relowner = bootstrap_role_oid
+       AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  ) THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must not own relations in schema public';
+  END IF;
+  IF EXISTS (
     SELECT 1
       FROM pg_auth_members membership
      WHERE membership.roleid = bootstrap_role_oid
@@ -88,16 +96,23 @@ BEGIN
            SELECT 1 FROM pg_class
             WHERE relnamespace = 'public'::regnamespace
               AND relowner = membership.member
-              AND relname IN (
-                'provider_provisioning_operations',
-                'server_registration_outbox',
-                'server_instances',
-                'server_process_bootstrap_operations'
-              )
+              AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+         )
+         OR EXISTS (
+           SELECT 1 FROM pg_proc procedure
+            WHERE procedure.pronamespace = 'public'::regnamespace
+              AND procedure.proowner = membership.member
          )
        )
   ) THEN
-    RAISE EXCEPTION 'A psz_server_bootstrap login member must not own the database, public schema or worker tables';
+    RAISE EXCEPTION 'A psz_server_bootstrap login member must not own the database, public schema, relations or functions';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_proc procedure
+     WHERE procedure.pronamespace = 'public'::regnamespace
+       AND procedure.proowner = bootstrap_role_oid
+  ) THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must not own functions in schema public';
   END IF;
 
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO psz_server_bootstrap', current_database());
