@@ -549,8 +549,17 @@ export class PostgresCommunityAgentStore {
         (input.parameters !== undefined && (typeof input.parameters !== "object" || input.parameters === null || Array.isArray(input.parameters)))) {
       throw new TypeError("Invalid owner command.");
     }
+    const parameters = input.parameters ?? {};
     if (input.operation === "server.update") {
       throw new TypeError("server.update is disabled until signed artifact verification and rollback are implemented.");
+    }
+    if (input.operation === "server.start" || input.operation === "server.status.refresh") {
+      if (Object.keys(parameters).length !== 0) throw new TypeError("This community command does not accept parameters.");
+    } else if (Object.keys(parameters).length !== 1 ||
+        !Number.isSafeInteger(parameters.gracefulTimeoutSeconds) ||
+        (parameters.gracefulTimeoutSeconds as number) < 1 ||
+        (parameters.gracefulTimeoutSeconds as number) > 120) {
+      throw new TypeError("Invalid gracefulTimeoutSeconds command parameter.");
     }
     const client = await this.pool.connect();
     let open = false;
@@ -570,7 +579,7 @@ export class PostgresCommunityAgentStore {
       const existing = prior.rows[0];
       if (existing) {
         const same = existing.operation === input.operation &&
-          JSON.stringify(existing.parameters) === JSON.stringify(input.parameters ?? {});
+          JSON.stringify(existing.parameters) === JSON.stringify(parameters);
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
       }
@@ -580,7 +589,7 @@ export class PostgresCommunityAgentStore {
         "(command_id, community_server_id, actor_account_id, idempotency_key, operation, parameters, expires_at) " +
         "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, clock_timestamp() + ($7 * INTERVAL '1 second'))",
         [commandId, input.communityServerId, input.accountId, input.idempotencyKey,
-          input.operation, JSON.stringify(input.parameters ?? {}), this.commandLifetimeSeconds],
+          input.operation, JSON.stringify(parameters), this.commandLifetimeSeconds],
       );
       await client.query(
         "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type, command_id) " +
