@@ -193,7 +193,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const value = await readJson(request);
         if (!value || !exactKeys(value,
           ["protocolVersion", "agentVersion", "processGeneration", "sequence", "serverProcessState"],
-          ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry"]) ||
+          ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry", "publicListing"]) ||
           value.protocolVersion !== 1 ||
           (value.telemetry !== undefined &&
             (typeof value.telemetry !== "object" || value.telemetry === null || Array.isArray(value.telemetry)))) {
@@ -202,6 +202,32 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const telemetry = (value.telemetry ?? {}) as Record<string, unknown>;
         if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        let publicListing: CommunityAgentHeartbeat["publicListing"];
+        if (value.publicListing !== undefined) {
+          if (typeof value.publicListing !== "object" || value.publicListing === null || Array.isArray(value.publicListing)) {
+            return json({ error: "INVALID_REQUEST_BODY" }, 400);
+          }
+          const listing = value.publicListing as Record<string, unknown>;
+          if (!exactKeys(listing,
+            ["enabled", "address", "gamePort", "queryPort", "maxPlayers", "region", "passwordProtected", "tags"]) ||
+            typeof listing.enabled !== "boolean" || typeof listing.address !== "string" ||
+            typeof listing.gamePort !== "number" ||
+            !(listing.queryPort === null || typeof listing.queryPort === "number") ||
+            typeof listing.maxPlayers !== "number" || typeof listing.region !== "string" ||
+            typeof listing.passwordProtected !== "boolean" || !Array.isArray(listing.tags)) {
+            return json({ error: "INVALID_REQUEST_BODY" }, 400);
+          }
+          publicListing = {
+            enabled: listing.enabled,
+            address: listing.address,
+            gamePort: listing.gamePort,
+            queryPort: listing.queryPort as number | null,
+            maxPlayers: listing.maxPlayers,
+            region: listing.region as NonNullable<CommunityAgentHeartbeat["publicListing"]>["region"],
+            passwordProtected: listing.passwordProtected,
+            tags: listing.tags as string[],
+          };
         }
         const heartbeat: CommunityAgentHeartbeat = {
           protocolVersion: 1,
@@ -216,6 +242,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ...(typeof telemetry.cpuPercent === "number" ? { cpuPercent: telemetry.cpuPercent } : {}),
           ...(typeof telemetry.memoryBytes === "number" ? { memoryBytes: telemetry.memoryBytes } : {}),
           ...(typeof telemetry.diskFreeBytes === "number" ? { diskFreeBytes: telemetry.diskFreeBytes } : {}),
+          ...(publicListing ? { publicListing } : {}),
         };
         const result = await dependencies.store.heartbeat(identity, heartbeat);
         if (result.status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
