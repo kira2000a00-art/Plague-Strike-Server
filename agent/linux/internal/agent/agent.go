@@ -169,8 +169,9 @@ func(a *Agent)processPending(ctx context.Context)error{
 func(a *Agent)Run(ctx context.Context)error{
  hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop()
  poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop()
- if a.state.Pending!=nil{if e:=a.processPending(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\n",e)}}
- if a.state.Pending==nil{if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\n",e)};if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll failed: %v\n",e)}}
+ hadPending:=a.state.Pending!=nil
+ if hadPending{if e:=a.processPending(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\n",e)}}
+ if a.state.Pending==nil{if !hadPending{if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\n",e)}};if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll failed: %v\n",e)}}
  for{select{
  case<-ctx.Done():return nil
  case<-hb.C:
