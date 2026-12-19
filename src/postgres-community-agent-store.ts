@@ -96,7 +96,8 @@ function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
     (value.cpuPercent === undefined || (Number.isFinite(value.cpuPercent) && value.cpuPercent >= 0 && value.cpuPercent <= 100)) &&
     (value.memoryBytes === undefined || (Number.isSafeInteger(value.memoryBytes) && value.memoryBytes >= 0)) &&
     (value.diskFreeBytes === undefined || (Number.isSafeInteger(value.diskFreeBytes) && value.diskFreeBytes >= 0)) &&
-    (value.publicListing === undefined || (validPublicListing(value.publicListing) &&\n      (value.playerCount === undefined || value.playerCount <= value.publicListing.maxPlayers)));
+    (value.publicListing === undefined || (validPublicListing(value.publicListing) &&
+      (value.playerCount === undefined || value.playerCount <= value.publicListing.maxPlayers)));
 }
 
 export interface CommunityAgentStoreConfig {
