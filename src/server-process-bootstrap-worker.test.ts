@@ -371,7 +371,10 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
         "SELECT format('REVOKE psz_server_bootstrap FROM %I', $1) AS sql", [loginRole],
       );
       await pool.query(revokeMembership.rows[0]!.sql).catch(() => undefined);
-      await pool.query("DROP OWNED BY " + '"' + loginRole + '"').catch(() => undefined);
+      const dropOwnedLogin = await pool.query<{ sql: string }>(
+        "SELECT format('DROP OWNED BY %I', $1) AS sql", [loginRole],
+      );
+      await pool.query(dropOwnedLogin.rows[0]!.sql).catch(() => undefined);
       const dropLogin = await pool.query<{ sql: string }>(
         "SELECT format('DROP ROLE IF EXISTS %I', $1) AS sql", [loginRole],
       );
