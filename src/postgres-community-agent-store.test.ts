@@ -190,3 +190,46 @@ test("Community Agent heartbeat fails closed and hides a server when publicListi
   assert.equal(update.values[19], null);
   assert.ok(statements.some(entry => entry.sql === "COMMIT"));
 });
+
+
+test("Community Agent store returns command status only through the owning server account", async () => {
+  let sql = "";
+  let params: unknown[] = [];
+  const pool = {
+    async query(query: string, values: unknown[] = []) {
+      sql = query;
+      params = values;
+      return {
+        rows: [{
+          command_id: "a2b8c9d0-1111-4111-8111-111111111111",
+          operation: "server.restart",
+          parameters: { gracefulTimeoutSeconds: 30 },
+          status: "running",
+          result_code: null,
+          safe_message: null,
+          created_at: new Date("2026-12-19T12:00:00.000Z"),
+          expires_at: new Date("2026-12-19T12:02:00.000Z"),
+          delivered_at: new Date("2026-12-19T12:00:01.000Z"),
+          started_at: new Date("2026-12-19T12:00:02.000Z"),
+          completed_at: null,
+        }],
+        rowCount: 1,
+      };
+    },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const command = await store.getOwnerCommand({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+  });
+  assert.match(sql, /server\.owner_account_id = \$3/);
+  assert.match(sql, /command\.community_server_id = \$2/);
+  assert.deepEqual(params, [
+    "a2b8c9d0-1111-4111-8111-111111111111",
+    identity.communityServerId,
+    "psz-account-owner-1",
+  ]);
+  assert.equal(command?.status, "running");
+  assert.equal(command?.completedAt, null);
+});
