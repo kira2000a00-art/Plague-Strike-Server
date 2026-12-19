@@ -514,11 +514,11 @@ export class PostgresCommunityAgentStore {
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
-    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list";
+    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
     maxRequests: number;
   }): Promise<boolean> {
     if (!["account", "client", "credential"].includes(input.scopeType) ||
-        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command", "owner_credential", "owner_list"].includes(input.action) ||
+        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command", "owner_credential", "owner_list", "owner_command_status"].includes(input.action) ||
         typeof input.scopeValue !== "string" || input.scopeValue.length < 1 || input.scopeValue.length > 512 ||
         !Number.isSafeInteger(input.maxRequests) || input.maxRequests < 1 || input.maxRequests > 10000) {
       throw new TypeError("Invalid Community Agent rate-limit request.");
