@@ -109,7 +109,8 @@ func(s Systemd)inspect(ctx context.Context)(string,string,error){
 }
 func(s Systemd)execute(ctx context.Context,op string)error{if op!="server.start"&&op!="server.stop"&&op!="server.restart"{return errors.New("unsupported operation")};ctx,cancel:=context.WithTimeout(ctx,90*time.Second);defer cancel();_,e:=s.run(ctx,strings.TrimPrefix(op,"server."),s.cfg.SystemdUnit);return e}
 
-type SystemdController interface{inspect(context.Context)(string,string,error);execute(context.Context,string)error}\ntype Agent struct{cfg Config;client *Client;systemd SystemdController;state State}
+type SystemdController interface{inspect(context.Context)(string,string,error);execute(context.Context,string)error}
+type Agent struct{cfg Config;client *Client;systemd SystemdController;state State}
 func New(c Config)(*Agent,error){s,e:=loadState(c.StatePath);if e!=nil{return nil,e};return &Agent{c,newClient(c),Systemd{c},s},nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func(a *Agent)generation(ctx context.Context)(string,string,error){
