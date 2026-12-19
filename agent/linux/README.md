@@ -1,0 +1,51 @@
+# Plague-Strike-Zombie Linux Community Agent
+
+Linux VPS implementation in Go 1.23. It authenticates to the Community Agent HTTPS API, reports the state of one fixed systemd Dedicated Server unit, polls commands, and reports command transitions.
+
+## Scope and safeguards
+
+- Linux/systemd only; Windows is a later target.
+- HTTPS only, TLS 1.2 minimum, redirects disabled, response bodies capped at 1 MiB.
+- Agent credential is read from a regular file owned by the Agent service account with exact mode 0600.
+- Heartbeat sequence, systemd invocation mapping, process generation and a bounded 500-command completion journal are atomically persisted with mode 0600.
+- Controls one configured systemd unit using narrowly scoped sudoers rules. No shell, command, executable path or unit name is accepted from Backend.
+- Supports start, stop, restart and status refresh only; command parameters must be empty. server.update is not supported.
+
+## Build and test
+
+Requires Go 1.23+ on Linux:
+
+```sh
+go test ./...
+go vet ./...
+go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
+```
+
+## Installation outline
+
+1. Create an unprivileged `psz-agent` account. Install the binary root-owned at `/usr/local/bin/psz-community-agent`, mode 0755.
+2. Install `sudoers/psz-community-agent` as `/etc/sudoers.d/psz-community-agent`, root-owned mode 0440; validate with `visudo -cf`.
+3. Create `/etc/psz-community-agent/config.json`, owned by `psz-agent:psz-agent`, mode 0600. Example:
+
+```json
+{
+  "apiBaseUrl": "https://api.example.com",
+  "agentCredential": "REPLACE_WITH_ONE_TIME_ENROLLMENT_TOKEN",
+  "communityServerId": "00000000-0000-4000-8000-000000000000",
+  "systemdUnit": "psz-dedicated-server.service",
+  "systemctlPath": "/usr/bin/systemctl",
+  "sudoPath": "/usr/bin/sudo",
+  "statePath": "/var/lib/psz-community-agent/state.json",
+  "heartbeatSeconds": 15,
+  "pollSeconds": 3
+}
+```
+
+4. Install `systemd/psz-community-agent.service` into `/etc/systemd/system/`; run `systemctl daemon-reload` and `systemctl enable --now psz-community-agent.service`.
+5. Verify with `systemctl status psz-community-agent.service` and `journalctl -u psz-community-agent.service`.
+
+Enroll through the authenticated owner pairing flow; the credential is returned once. Never commit the real config or token. Keep the Agent binary, sudoers file and unit file root-owned and non-writable by `psz-agent`.
+
+## Explicit limitations
+
+This is an initial implementation, not a production-certified installer. It does not implement signed server updates, arbitrary configuration editing, Steam/Valve server queries, public listing metadata, firewall changes or Windows support. The completed-command journal is bounded to 500 IDs. End-to-end testing against the deployed Backend and a real Linux VPS remains required before public use.
