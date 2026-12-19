@@ -459,6 +459,7 @@ test("owner command status hides commands belonging to another account", async (
 
 test("owner credential rotation rejects cross-site cookie requests before changing credentials", async () => {
   let rotations = 0;
+  let csrfChecks = 0;
   const store = {
     async consumeRateLimit() { return true; },
     createAgentToken() {
@@ -473,7 +474,7 @@ test("owner credential rotation rejects cross-site cookie requests before changi
       sessionBindingSecret: "s".repeat(64),
       transport: "cookie" as const,
     }),
-    verifyCsrf: async () => false,
+    verifyCsrf: async () => { csrfChecks += 1; return true; },
     allowedOrigins: ["https://manager.example"],
     getTrustedClientKey: () => "test-client",
   });
@@ -490,5 +491,7 @@ test("owner credential rotation rejects cross-site cookie requests before changi
     },
   ));
   assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "CROSS_SITE_REQUEST_REJECTED" });
+  assert.equal(csrfChecks, 0);
   assert.equal(rotations, 0);
 });
