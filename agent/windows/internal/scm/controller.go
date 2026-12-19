@@ -52,7 +52,9 @@ func (c *Controller) Query(ctx context.Context) (string, error) {
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
-			switch fields[1] {
+			code := fields[1]
+			if code == ":" && len(fields) >= 4 { code = fields[2] }
+			switch code {
 			case "1":
 				return "stopped", nil
 			case "2":
