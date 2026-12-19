@@ -23,8 +23,8 @@ function parseSnapshot(value: unknown): PSServerDirectoryResponse {
   const servers = record.servers.map(parsePSServer);
   const ids = new Set<string>();
   for (const server of servers) {
-    if (ids.has(server.steamId)) throw new TypeError("Directory snapshot contains duplicate server IDs.");
-    ids.add(server.steamId);
+    if (ids.has(server.serverId)) throw new TypeError("Directory snapshot contains duplicate server IDs.");
+    ids.add(server.serverId);
   }
   return {
     schemaVersion: 1,
