@@ -36,10 +36,17 @@ sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/psz-serve
 sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/DATABASE_URL
 sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
 sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/server-process-bootstrap-worker.env
+# Optional: public database CA certificate, readable by the bootstrap service.
+sudo install -d -o root -g psz-bootstrap -m 0750 /etc/plague-strike/ca
+sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/ca/database-ca.pem
 ```
 
 Populate the two credential files through the host's approved secret-management
-procedure. The database URL must use the dedicated
+procedure. If a private database CA is required, place its public certificate
+in `/etc/plague-strike/ca/database-ca.pem` and set
+`DATABASE_SSL_CA_FILE` in the environment file. Do not place the CA certificate
+inside the root-only credential directory: the worker reads the CA file
+directly and must be able to traverse its parent directory. The database URL must use the dedicated
 `psz_server_bootstrap_login` role. The environment file contains non-secret
 settings only. The adapter module must be installed as trusted root-owned code
 that `psz-bootstrap` can read but cannot modify.
