@@ -1,23 +1,46 @@
-# Plague-Strike-Zombie Windows Agent — SCM foundation
+# Plague-Strike-Zombie Windows Community Agent
 
-This directory starts the Windows x64 Agent as a separate Go module. The first isolated component is a Windows Service Control Manager adapter for one fixed service name: `PlagueStrikeDedicatedServer`.
+Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service Control Manager, authenticates to the existing HTTPS Community Agent API, sends heartbeats, polls lifecycle commands, persists command progress, and controls one fixed Dedicated Server Windows service.
 
-## Current scope
+## Security and scope
 
-- Queries the fixed Dedicated Server Windows service through `sc.exe`.
-- Supports fixed-target start and stop operations.
-- Rejects non-absolute or non-`sc.exe` executable paths.
-- Does not accept service names, executable paths, or command arguments from Backend input.
-- Unit tests use an injected runner and do not require a live Windows service.
+- HTTPS only, TLS 1.2 minimum, redirects disabled, 10-second request timeout, response bodies capped at 1 MiB.
+- Backend input cannot choose a Windows service name, executable path, or arbitrary command line.
+- Only the fixed service `PlagueStrikeDedicatedServer` is targeted through the absolute Windows system `sc.exe`.
+- Supports start, stop, restart, and status refresh with empty parameters.
+- State journal is capped at 500 completed command IDs; command phase is persisted before execution. A crash during execution is reported as `execution_interrupted`, not blindly repeated.
+- The installer protects the data directory for SYSTEM, Administrators, and LocalService. Keep the Agent binary and config writable only by administrators/SYSTEM.
+- No ARM64 target.
 
-## Not yet implemented
+## Important Windows service permission requirement
 
-This is not a complete Windows Agent. Backend HTTPS protocol, heartbeat and command journal, Windows service hosting for the Agent itself, protected credential storage, installer, and end-to-end Windows CI remain outstanding. Do not deploy this component or issue credentials to it.
+The Agent service is configured to run as LocalService. Windows service security descriptors must permit LocalService to query, start, and stop the Dedicated Server service. This installer deliberately does **not** modify the Dedicated Server service's security descriptor. Therefore installation does not start the Agent automatically. Before enabling it, an administrator must apply and review an explicit least-privilege service DACL for the target service. Do not run the Agent as LocalSystem as a shortcut.
 
-## Test
+The service name `PlagueStrikeDedicatedServer` is the current fixed integration identifier and must match the eventual Windows Dedicated Server service registration. The Windows Dedicated Server package has not yet been implemented or end-to-end tested.
+
+## Build and test
 
 ```powershell
+go mod tidy
 go test ./...
 go vet ./...
-go build ./...
+go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
 ```
+
+## Install
+
+1. Build the executable.
+2. Copy `config.example.json` outside the repository and replace the placeholder credential with a real one-time enrollment credential. Never commit it.
+3. Run from elevated PowerShell:
+
+```powershell
+.\\scripts\\install.ps1 -ConfigPath C:\\Secure\\psz-agent-config.json
+```
+
+4. Review and apply the target service DACL for LocalService. Then start and verify `psz-community-agent` manually.
+
+The installer refuses to overwrite an existing Agent service and requires the target Dedicated Server service to exist. Uninstall with `scripts\\uninstall.ps1`; persistent data is preserved unless `-RemoveData` is supplied.
+
+## Not production-certified
+
+No real Windows VPS, Windows Dedicated Server, Backend enrollment, service DACL, installer rollback, or end-to-end lifecycle test has been performed. Do not issue production credentials or expose this Agent publicly until those checks pass.
