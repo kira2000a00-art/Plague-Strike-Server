@@ -148,6 +148,22 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       /permission denied/i,
     );
     await assert.rejects(
+      workerPool.query("UPDATE provider_provisioning_operations SET status = status WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("INSERT INTO server_registration_outbox (registration_request_id) VALUES ($1::uuid)", [randomUUID()]),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("DELETE FROM server_registration_outbox WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("DELETE FROM server_instances WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
       workerPool.query("CREATE TABLE public.psz_bootstrap_forbidden_test (id integer)"),
       /permission denied/i,
     );
