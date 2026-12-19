@@ -124,6 +124,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     });
     assert.equal(wrongGeneration, null, "credentials must not be released for a different process generation");
 
+    // A normal service shutdown releases the lease without consuming a provider retry.
+    const shutdown = new AbortController();
+    shutdown.abort();
+    const stopped = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId,
+      limit: 1, signal: shutdown.signal,
+    });
+    assert.equal(stopped.deferred, 1);
+    assert.equal(stopped.failed, 0);
+    assert.equal(provider.getDeliveredCredentials(serverInstanceId, 1), null);
+    const afterShutdown = await pool.query<{ status: string; failure_attempts: number }>(
+      "SELECT status, failure_attempts FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.equal(afterShutdown.rows[0]?.status, "pending");
+    assert.equal(afterShutdown.rows[0]?.failure_attempts, 0);
+    await makeAvailable(pool, bootstrapOperationId);
+
     provider.loseDeliveryResponseOnce = true;
     const lostDelivery = await processServerProcessBootstrapBatch({
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
