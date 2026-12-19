@@ -7,11 +7,12 @@ database, credentials, or production configuration.
 
 - Linux with systemd 247 or newer (LoadCredential support).
 - Compiled release at /opt/plague-strike/current.
-- Dedicated unprivileged account and group: psz-worker.
+- Dedicated unprivileged accounts; most workers use psz-worker, while the
+  process bootstrap worker uses its own psz-bootstrap account and group.
 - Non-secret environment files under /etc/plague-strike/.
 - Root-owned credential source files under /etc/plague-strike/credentials/.
 
-Create the credential directory and restrict source-file access:
+Create the common credential directory and restrict source-file access:
 
 ```sh
 sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
@@ -22,6 +23,26 @@ sudo chmod 0600 /etc/plague-strike/credentials/*
 Create each credential file using your secret manager or a secure provisioning
 procedure. Never put secret values in this repository, the .env files, shell
 arguments, or deployment logs.
+
+## Process Bootstrap Worker isolation
+
+The bootstrap worker uses a dedicated OS identity so compromise of this worker
+does not automatically share the identity of the other worker processes:
+
+```sh
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-bootstrap
+sudo install -d -o root -g psz-bootstrap -m 0750 /etc/plague-strike
+sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/psz-server-bootstrap
+sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/DATABASE_URL
+sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/psz-server-bootstrap/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+sudo install -o root -g psz-bootstrap -m 0640 /dev/null /etc/plague-strike/server-process-bootstrap-worker.env
+```
+
+Populate the two credential files through the host's approved secret-management
+procedure. The database URL must use the dedicated
+`psz_server_bootstrap_login` role. The environment file contains non-secret
+settings only. The adapter module must be installed as trusted root-owned code
+that `psz-bootstrap` can read but cannot modify.
 
 ## Credential names by worker
 
@@ -38,12 +59,12 @@ SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_REGISTRATION_API_ORIGIN
 in its environment file. Provider and bootstrap adapter module paths are
 non-secret configuration and must point to trusted, installed code.
 
-The worker configuration reader accepts exactly one source for a value:
+The generic worker configuration reader accepts exactly one source for a value:
 direct environment variable, absolute NAME_FILE path, or
-CREDENTIALS_DIRECTORY/NAME. Supplying more than one source is rejected.
-The systemd units use LoadCredential=; secret values are not placed in
-the worker process environment. DATABASE_SSL_CA_FILE may point to a PEM CA
-file when private database CA validation is required.
+CREDENTIALS_DIRECTORY/NAME. The Process Bootstrap Worker additionally requires
+DATABASE_URL and SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64 to come from systemd
+credentials whenever CREDENTIALS_DIRECTORY is present. Missing credentials
+must fail startup; environment fallback is not accepted for those two secrets.
 
 ## Install and operate
 
@@ -75,6 +96,10 @@ generates a fresh process/worker identity at startup. Database leases and
 idempotency remain the application's recovery mechanism; a systemd restart by
 itself is not proof that a provider operation or game server recovered
 successfully.
+
+The Process Bootstrap Worker allows 360 seconds for graceful shutdown because
+its configured per-operation timeout can reach 300 seconds. The adapter must
+honor AbortSignal so in-flight operations can stop cooperatively.
 
 CI validates unit syntax and deployment-template assertions. It does not
 validate a real host, real secret manager, provider adapter, production database,
