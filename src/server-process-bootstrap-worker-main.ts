@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
-import { readConfigValue, requiredConfigValue } from "./worker-config-value.js";
+import {
+  readConfigValue,
+  requiredConfigValue,
+  requiredSystemdCredentialValue,
+} from "./worker-config-value.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import type { DedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -55,7 +59,7 @@ async function main(): Promise<void> {
   process.once("SIGTERM", onSignal);
   let pool: Pool | undefined;
   try {
-    const databaseUrl = required("DATABASE_URL");
+    const databaseUrl = requiredSystemdCredentialValue(process.env, "DATABASE_URL");
     const parsed = new URL(databaseUrl);
     if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
       throw new Error("DATABASE_URL must use PostgreSQL.");
@@ -64,7 +68,10 @@ async function main(): Promise<void> {
     if (sslRaw !== "true" && sslRaw !== "false") throw new Error("DATABASE_SSL must be explicitly true or false.");
     const ca = readConfigValue(process.env, "DATABASE_SSL_CA")?.trim();
     if (ca && sslRaw !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-    const key = encryptionKey(required("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
+    const key = encryptionKey(requiredSystemdCredentialValue(
+      process.env,
+      "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64",
+    ));
     const provider = await loadProvider(required("SERVER_PROCESS_BOOTSTRAP_ADAPTER_MODULE"), abort.signal);
     if (abort.signal.aborted) return;
     pool = new Pool({
