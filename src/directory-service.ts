@@ -57,8 +57,8 @@ export class CommunityDirectoryService {
       const parsed: PSServer[] = upstream.slice(0, this.maxServers).map(parsePSServer);
       const ids = new Set<string>();
       for (const server of parsed) {
-        if (ids.has(server.steamId)) throw new TypeError("Directory provider returned duplicate server IDs.");
-        ids.add(server.steamId);
+        if (ids.has(server.serverId)) throw new TypeError("Directory provider returned duplicate server IDs.");
+        ids.add(server.serverId);
       }
       const snapshot: PSServerDirectoryResponse = {
         schemaVersion: 1,
