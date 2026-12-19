@@ -722,7 +722,7 @@ export class PostgresCommunityAgentStore {
     }>(
       "SELECT community_server_id::text, display_name, created_at, revoked_at, agent_version, " +
       "server_process_state, server_build, current_map, current_mode, player_count, last_seen_at, " +
-      "(revoked_at IS NULL AND last_seen_at >= clock_timestamp() - INTERVAL '90 seconds') AS heartbeat_fresh, " +
+      "COALESCE(revoked_at IS NULL AND last_seen_at >= clock_timestamp() - INTERVAL '90 seconds', FALSE) AS heartbeat_fresh, " +
       "is_listed, public_address, game_port, query_port, max_players, region, password_protected, tags " +
       "FROM community_servers WHERE owner_account_id = $1 " +
       "ORDER BY created_at DESC, community_server_id ASC LIMIT 100",
