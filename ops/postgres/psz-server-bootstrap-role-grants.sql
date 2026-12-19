@@ -99,18 +99,18 @@ BEGIN
               AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
          )
          OR EXISTS (
-           SELECT 1 FROM pg_proc procedure
-            WHERE procedure.pronamespace = 'public'::regnamespace
-              AND procedure.proowner = membership.member
+           SELECT 1 FROM pg_proc p
+            WHERE p.pronamespace = 'public'::regnamespace
+              AND p.proowner = membership.member
          )
        )
   ) THEN
     RAISE EXCEPTION 'A psz_server_bootstrap login member must not own the database, public schema, relations or functions';
   END IF;
   IF EXISTS (
-    SELECT 1 FROM pg_proc procedure
-     WHERE procedure.pronamespace = 'public'::regnamespace
-       AND procedure.proowner = bootstrap_role_oid
+    SELECT 1 FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.proowner = bootstrap_role_oid
   ) THEN
     RAISE EXCEPTION 'psz_server_bootstrap must not own functions in schema public';
   END IF;
