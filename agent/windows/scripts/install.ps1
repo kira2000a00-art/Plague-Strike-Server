@@ -26,7 +26,7 @@ foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SE
 Set-Acl -LiteralPath $dataDir -AclObject $acl
 $configAcl = New-Object System.Security.AccessControl.FileSecurity
 $configAcl.SetAccessRuleProtection($true,$false)
-foreach ($identity in @("SYSTEM","BUILTIN\\Administrators","NT AUTHORITY\\LOCAL SERVICE")) {
+foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
   $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","Allow")
   $configAcl.AddAccessRule($rule)
 }
