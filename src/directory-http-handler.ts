@@ -1,6 +1,6 @@
 import type { PSRegion, PSServerDirectoryQuery } from "./contracts.js";
 import { filterAndSortServers } from "./directory.js";
-import { DirectoryUnavailableError, type CommunityDirectoryService } from "./directory-service.js";
+import type { CommunityDirectoryService } from "./directory-service.js";
 
 const REGIONS = new Set<PSRegion>([
   "europe", "north_america", "south_america", "asia",
