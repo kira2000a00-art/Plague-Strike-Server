@@ -15,20 +15,22 @@ DECLARE
   role_is_privileged BOOLEAN;
   role_inherits_other_roles BOOLEAN;
   bootstrap_role_inherits BOOLEAN;
+  bootstrap_role_can_login BOOLEAN;
   bootstrap_member_count INTEGER;
 BEGIN
   SELECT oid,
          rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls,
-         rolinherit
-    INTO bootstrap_role_oid, role_is_privileged, bootstrap_role_inherits
+         rolinherit,
+         rolcanlogin
+    INTO bootstrap_role_oid, role_is_privileged, bootstrap_role_inherits, bootstrap_role_can_login
     FROM pg_roles
    WHERE rolname = 'psz_server_bootstrap';
 
   IF bootstrap_role_oid IS NULL THEN
     RAISE EXCEPTION 'Required role psz_server_bootstrap does not exist; provision its login/secret first';
   END IF;
-  IF role_is_privileged OR NOT bootstrap_role_inherits THEN
-    RAISE EXCEPTION 'psz_server_bootstrap must be non-privileged and INHERIT';
+  IF role_is_privileged OR NOT bootstrap_role_inherits OR bootstrap_role_can_login THEN
+    RAISE EXCEPTION 'psz_server_bootstrap must be a non-privileged NOLOGIN INHERIT group role';
   END IF;
 
   SELECT count(*) INTO bootstrap_member_count
