@@ -363,6 +363,9 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       return json({ status: status === "duplicate" ? "duplicate" : "accepted" }, 200);
     } catch (error) {
       if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") {
+        return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+      }
       return json({ error: "COMMUNITY_AGENT_UNAVAILABLE" }, 503);
     }
   };
