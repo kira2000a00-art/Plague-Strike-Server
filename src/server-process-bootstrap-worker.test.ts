@@ -37,6 +37,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   const pool = new Pool({ connectionString: adminDatabaseUrl, max: 8 });
   let workerPool: Pool | undefined;
   let loginRole: string | undefined;
+  let createdGroupRole = false;
   const encryptionKey = new Uint8Array(randomBytes(32));
   const adminRegistrations = new PostgresServerRegistrationStore(pool, encryptionKey);
   const registry = new PostgresDedicatedServerRegistry(pool);
@@ -49,14 +50,20 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   let serverInstanceId: string | undefined;
   let bootstrapOperationId: string | undefined;
   try {
+    const databaseIdentity = await pool.query<{ database_name: string }>(
+      "SELECT current_database() AS database_name",
+    );
+    assert.match(databaseIdentity.rows[0]!.database_name, /_test$/,
+      "restricted-role integration test must only run against a disposable *_test database");
     await migrate(pool);
 
     const groupRole = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'psz_server_bootstrap'");
-    if (groupRole.rowCount === 0) {
-      await pool.query(
-        "CREATE ROLE psz_server_bootstrap NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
-      );
-    }
+    assert.equal(groupRole.rowCount, 0,
+      "refusing to reuse an existing psz_server_bootstrap role in the test database");
+    await pool.query(
+      "CREATE ROLE psz_server_bootstrap NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+    );
+    createdGroupRole = true;
     loginRole = "psz_bootstrap_test_" + randomUUID().replace(/-/g, "");
     const loginPassword = randomBytes(32).toString("base64url");
     const createLogin = await pool.query<{ sql: string }>(
@@ -340,8 +347,10 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       );
       await pool.query(dropLogin.rows[0]!.sql).catch(() => undefined);
     }
-    await pool.query("DROP OWNED BY psz_server_bootstrap").catch(() => undefined);
-    await pool.query("DROP ROLE IF EXISTS psz_server_bootstrap").catch(() => undefined);
+    if (createdGroupRole) {
+      await pool.query("DROP OWNED BY psz_server_bootstrap").catch(() => undefined);
+      await pool.query("DROP ROLE IF EXISTS psz_server_bootstrap").catch(() => undefined);
+    }
     await pool.end();
   }
 });
