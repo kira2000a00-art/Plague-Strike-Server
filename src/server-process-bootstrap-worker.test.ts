@@ -116,6 +116,14 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       /permission denied/i,
     );
     await assert.rejects(
+      workerPool.query("SELECT region FROM server_registration_outbox LIMIT 1"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("SELECT heartbeat_token_hash FROM server_instances LIMIT 1"),
+      /permission denied/i,
+    );
+    await assert.rejects(
       workerPool.query("UPDATE server_instances SET status = status WHERE false"),
       /permission denied/i,
     );
