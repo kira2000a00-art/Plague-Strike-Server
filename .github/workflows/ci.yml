@@ -135,6 +135,27 @@ jobs:
               echo "Backup archive restored and verified in disposable database."
             '
 
+
+  windows-community-agent:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test and build Windows Agent
+        working-directory: agent/windows
+        shell: pwsh
+        run: |
+          go mod tidy
+          go test ./...
+          go vet ./...
+          go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
+          .\\psz-community-agent.exe --check-config --config .\\config.example.json
+
   linux-community-agent:
     runs-on: ubuntu-latest
     steps:
