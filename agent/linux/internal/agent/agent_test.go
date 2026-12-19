@@ -5,7 +5,8 @@ import (
  "os"
  "path/filepath"
  "strings"
- "testing"\n "time"
+ "testing"
+ "time"
 )
 
 func testConfig()Config{return Config{APIBaseURL:"https://api.example.test",AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:"123e4567-e89b-42d3-a456-426614174000",SystemdUnit:"psz-dedicated-server.service"}}
