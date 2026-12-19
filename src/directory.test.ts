@@ -4,7 +4,7 @@ import type { PSServer } from "./contracts.js";
 import { filterAndSortServers, parsePSServer } from "./directory.js";
 
 const server = (overrides: Partial<PSServer> = {}): PSServer => ({
-  steamId: "76561198000000001",
+  serverId: "76561198000000001",
   name: "Europe Alpha",
   address: "203.0.113.10",
   gamePort: 27015,
@@ -41,10 +41,10 @@ test("parsePSServer rejects player count greater than capacity", () => {
 
 test("directory filters region, mode, empty and full servers", () => {
   const servers = [
-    server({ steamId: "1", players: 4 }),
-    server({ steamId: "2", region: "asia", players: 3 }),
-    server({ steamId: "3", players: 0 }),
-    server({ steamId: "4", players: 16 }),
+    server({ serverId: "1", players: 4 }),
+    server({ serverId: "2", region: "asia", players: 3 }),
+    server({ serverId: "3", players: 0 }),
+    server({ serverId: "4", players: 16 }),
   ];
 
   const result = filterAndSortServers(servers, {
@@ -54,14 +54,14 @@ test("directory filters region, mode, empty and full servers", () => {
     hideFull: true,
   });
 
-  assert.deepEqual(result.map((item) => item.steamId), ["1"]);
+  assert.deepEqual(result.map((item) => item.serverId), ["1"]);
 });
 
 test("directory sorts by player count descending by default", () => {
   const result = filterAndSortServers([
-    server({ steamId: "1", players: 2 }),
-    server({ steamId: "2", players: 9 }),
-    server({ steamId: "3", players: 5 }),
+    server({ serverId: "1", players: 2 }),
+    server({ serverId: "2", players: 9 }),
+    server({ serverId: "3", players: 5 }),
   ]);
 
   assert.deepEqual(result.map((item) => item.players), [9, 5, 2]);
