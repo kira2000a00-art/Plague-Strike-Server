@@ -40,6 +40,16 @@ export function readConfigValue(env: NodeJS.ProcessEnv, name: string): string | 
 }
 
 export function requiredConfigValue(env: NodeJS.ProcessEnv, name: string): string {
+  const credentialsDirectory = env.CREDENTIALS_DIRECTORY?.trim();
+  if (credentialsDirectory) {
+    if (!isAbsolute(credentialsDirectory)) {
+      throw new Error("CREDENTIALS_DIRECTORY must be an absolute path.");
+    }
+    if (!existsSync(join(credentialsDirectory, name))) {
+      throw new Error(`Missing required systemd credential: ${name}`);
+    }
+  }
+
   const value = readConfigValue(env, name)?.trim();
   if (!value) throw new Error(`Missing required environment variable or credential: ${name}`);
   return value;
