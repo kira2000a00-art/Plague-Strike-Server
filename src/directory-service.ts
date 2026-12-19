@@ -1,0 +1,88 @@
+import type { PSServer, PSServerDirectoryResponse } from "./contracts.js";
+import { parsePSServer } from "./directory.js";
+import type { DirectorySnapshotStore } from "./directory-snapshot-store.js";
+
+export interface CommunityDirectoryProvider {
+  fetchServers(): Promise<readonly unknown[]>;
+}
+
+export interface DirectoryServiceConfig {
+  maxServers?: number;
+  staleAfterSeconds?: number;
+  now?: () => number;
+}
+
+export class DirectoryUnavailableError extends Error {
+  constructor() {
+    super("Community server directory is not available.");
+    this.name = "DirectoryUnavailableError";
+  }
+}
+
+export class CommunityDirectoryService {
+  private readonly maxServers: number;
+  private readonly staleAfterMs: number;
+  private readonly now: () => number;
+  private refreshInFlight: Promise<PSServerDirectoryResponse> | null = null;
+
+  constructor(
+    private readonly provider: CommunityDirectoryProvider,
+    private readonly snapshots: DirectorySnapshotStore,
+    config: DirectoryServiceConfig = {},
+  ) {
+    this.maxServers = config.maxServers ?? 5000;
+    this.staleAfterMs = (config.staleAfterSeconds ?? 300) * 1000;
+    this.now = config.now ?? Date.now;
+    if (!Number.isSafeInteger(this.maxServers) || this.maxServers < 1 || this.maxServers > 50000) {
+      throw new TypeError("maxServers must be an integer from 1 to 50000.");
+    }
+    if (!Number.isSafeInteger(config.staleAfterSeconds ?? 300) ||
+        (config.staleAfterSeconds ?? 300) < 1 || (config.staleAfterSeconds ?? 300) > 86400) {
+      throw new TypeError("staleAfterSeconds must be an integer from 1 to 86400.");
+    }
+  }
+
+  async refresh(): Promise<PSServerDirectoryResponse> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = this.refreshOnce();
+    try { return await this.refreshInFlight; }
+    finally { this.refreshInFlight = null; }
+  }
+
+  private async refreshOnce(): Promise<PSServerDirectoryResponse> {
+    try {
+      const upstream = await this.provider.fetchServers();
+      if (!Array.isArray(upstream)) throw new TypeError("Directory provider returned a non-array result.");
+      const parsed: PSServer[] = upstream.map(parsePSServer);
+      const ids = new Set<string>();
+      for (const server of parsed) {
+        if (ids.has(server.steamId)) throw new TypeError("Directory provider returned duplicate server IDs.");
+        ids.add(server.steamId);
+      }
+      const snapshot: PSServerDirectoryResponse = {
+        schemaVersion: 1,
+        generatedAt: this.now(),
+        stale: false,
+        truncated: parsed.length > this.maxServers,
+        servers: parsed.slice(0, this.maxServers),
+      };
+      await this.snapshots.save(snapshot);
+      return snapshot;
+    } catch (error) {
+      let previous: PSServerDirectoryResponse | null;
+      try { previous = await this.snapshots.load(); }
+      catch { throw error; }
+      if (!previous) throw new DirectoryUnavailableError();
+      const stale = { ...previous, stale: true };
+      await this.snapshots.save(stale);
+      return stale;
+    }
+  }
+
+  async getSnapshot(): Promise<PSServerDirectoryResponse> {
+    const snapshot = await this.snapshots.load();
+    if (!snapshot) throw new DirectoryUnavailableError();
+    const age = this.now() - snapshot.generatedAt;
+    return { ...snapshot, stale: snapshot.stale || age > this.staleAfterMs };
+  }
+}
