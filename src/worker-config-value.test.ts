@@ -86,8 +86,11 @@ test("required systemd credentials fail closed instead of using environment fall
 });
 
 test("required systemd credential helper permits non-systemd development fallback", () => {
-  assert.equal(requiredSystemdCredentialValue({ SECRET: "development" }, "SECRET"), "development");
-  assert.equal(requiredSystemdCredentialValue({
-    SECRET_FILE: join(tmpdir(), "missing-secret-file"),
-  }, "SECRET"), "development-placeholder");
+  const dir = mkdtempSync(join(tmpdir(), "psz-development-credential-"));
+  try {
+    const path = join(dir, "secret");
+    writeFileSync(path, "development-file");
+    assert.equal(requiredSystemdCredentialValue({ SECRET: "development" }, "SECRET"), "development");
+    assert.equal(requiredSystemdCredentialValue({ SECRET_FILE: path }, "SECRET"), "development-file");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
