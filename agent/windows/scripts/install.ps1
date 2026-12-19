@@ -41,10 +41,12 @@ try {
 
   $configAcl = New-Object System.Security.AccessControl.FileSecurity
   $configAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
+  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","Allow")
     $configAcl.AddAccessRule($rule)
   }
+  $serviceReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\LOCAL SERVICE","Read","Allow")
+  $configAcl.AddAccessRule($serviceReadRule)
   Set-Acl -LiteralPath $configDest -AclObject $configAcl
 
   $binaryPathInstalled = Join-Path $installDir "psz-community-agent.exe"
@@ -69,12 +71,21 @@ try {
 }
 catch {
   $failure = $_
+  $serviceRemoved = $true
   if ($serviceCreated) {
     & $sc stop $serviceName 2>$null | Out-Null
     & $sc delete $serviceName 2>$null | Out-Null
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+      if (-not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { break }
+      Start-Sleep -Milliseconds 500
+    }
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+      $serviceRemoved = $false
+      Write-Warning "Agent service deletion is still pending; preserving its files and data directory."
+    }
   }
-  if ($installCreated) { Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue }
-  if ($dataCreated) { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($serviceRemoved -and $installCreated) { Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($serviceRemoved -and $dataCreated) { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }
   throw $failure
 }
 
