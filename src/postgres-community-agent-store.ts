@@ -69,6 +69,7 @@ function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
 export interface CommunityAgentStoreConfig {
   pairingLifetimeSeconds?: number;
   commandLifetimeSeconds?: number;
+  deliveryLeaseSeconds?: number;
   rateLimitWindowSeconds?: number;
   rateLimitPepper: string;
 }
@@ -77,17 +78,22 @@ export interface CommunityAgentStoreConfig {
 export class PostgresCommunityAgentStore {
   private readonly pairingLifetimeSeconds: number;
   private readonly commandLifetimeSeconds: number;
+  private readonly deliveryLeaseSeconds: number;
   private readonly rateLimitWindowSeconds: number;
 
   constructor(private readonly pool: Pool, private readonly config: CommunityAgentStoreConfig) {
     this.pairingLifetimeSeconds = config.pairingLifetimeSeconds ?? 600;
     this.commandLifetimeSeconds = config.commandLifetimeSeconds ?? 120;
+    this.deliveryLeaseSeconds = config.deliveryLeaseSeconds ?? 30;
     this.rateLimitWindowSeconds = config.rateLimitWindowSeconds ?? 60;
     if (!Number.isSafeInteger(this.pairingLifetimeSeconds) || this.pairingLifetimeSeconds < 60 || this.pairingLifetimeSeconds > 1800) {
       throw new TypeError("Pairing lifetime must be from 60 to 1800 seconds.");
     }
     if (!Number.isSafeInteger(this.commandLifetimeSeconds) || this.commandLifetimeSeconds < 15 || this.commandLifetimeSeconds > 900) {
       throw new TypeError("Command lifetime must be from 15 to 900 seconds.");
+    }
+    if (!Number.isSafeInteger(this.deliveryLeaseSeconds) || this.deliveryLeaseSeconds < 10 || this.deliveryLeaseSeconds > 300) {
+      throw new TypeError("Command delivery lease must be from 10 to 300 seconds.");
     }
     if (!Number.isSafeInteger(this.rateLimitWindowSeconds) || this.rateLimitWindowSeconds < 10 || this.rateLimitWindowSeconds > 3600) {
       throw new TypeError("Rate-limit window must be from 10 to 3600 seconds.");
@@ -305,8 +311,21 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status = 'queued' AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
+      );
+      // Only unacknowledged deliveries are reclaimable. An accepted/running
+      // command is never redelivered because the Agent may already be executing it.
+      // A new server process generation may reclaim immediately; otherwise wait
+      // for the delivery lease to expire before making the same command ID visible.
+      await client.query(
+        "UPDATE community_server_commands SET status = 'queued', delivered_at = NULL, " +
+        "delivered_process_generation = NULL, last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status = 'delivered' " +
+        "AND expires_at > clock_timestamp() AND " +
+        "(delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
+        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))",
+        [identity.communityServerId, processGeneration, this.deliveryLeaseSeconds],
       );
       const queued = await client.query<{
         command_id: string; community_server_id: string; idempotency_key: string;
