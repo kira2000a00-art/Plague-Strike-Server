@@ -1237,7 +1237,7 @@ test("Community Agent command routes reject malformed paths and UUIDs before rat
   const malformedUuid = "a".repeat(36);
   const invalidCommandId = await handler(new Request(
     `https://api.example/v1/community-agent/commands/${malformedUuid}/ack`,
-    { method: "POST" },
+    { method: "POST", headers: { authorization: `Bearer ${token}` } },
   ));
   assert.equal(invalidCommandId.status, 400);
   assert.deepEqual(await invalidCommandId.json(), { error: "INVALID_COMMAND_ID" });
