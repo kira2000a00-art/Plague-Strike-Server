@@ -150,9 +150,13 @@ jobs:
         shell: pwsh
         run: |
           go mod tidy
+          if ($LASTEXITCODE -ne 0) { throw "go mod tidy failed with exit code $LASTEXITCODE." }
           go test ./...
+          if ($LASTEXITCODE -ne 0) { throw "go test ./... failed with exit code $LASTEXITCODE." }
           go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw "go vet ./... failed with exit code $LASTEXITCODE." }
           go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
+          if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE." }
           $config = @{
             apiBaseUrl = "https://api.example.test"
             agentCredential = "psza_$(('A' * 43))"
