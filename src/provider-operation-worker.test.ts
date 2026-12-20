@@ -46,7 +46,7 @@ test("provider worker executes termination and acknowledges the same idempotency
   const result = await processProviderOperationBatch({
     store: mock.store,
     provider: {
-      async terminateServer(input) { providerCalls.push(input); },
+      async terminateServer(input) { providerCalls.push(input); return { state: "terminated" as const }; },
     },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
@@ -102,7 +102,7 @@ test("provider worker leaves acknowledgement failures for lease-based recovery",
   });
   const result = await processProviderOperationBatch({
     store: mock.store,
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { state: "terminated" as const }; } },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(result.leaseLost, 1);
@@ -122,8 +122,27 @@ test("provider worker records dead letters and lost leases without claiming comp
   const lost = storeMock({ complete: async () => false });
   const lostResult = await processProviderOperationBatch({
     store: lost.store,
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { state: "terminated" as const }; } },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(lostResult.leaseLost, 1);
+});
+
+
+test("provider worker does not complete when adapter reports an unconfirmed termination", async () => {
+  const mock = storeMock();
+  const result = await processProviderOperationBatch({
+    store: mock.store,
+    provider: {
+      async terminateServer() {
+        return { state: "terminating" } as unknown as { state: "terminated" };
+      },
+    },
+    workerId: "40000000-0000-4000-8000-000000000004",
+  });
+  assert.equal(result.completed, 0);
+  assert.equal(result.retryScheduled, 1);
+  assert.deepEqual(mock.calls.map(call => call.method), ["claim", "fail"]);
+  const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
+  assert.equal(failure.errorCode, "provider_termination_unconfirmed");
 });
