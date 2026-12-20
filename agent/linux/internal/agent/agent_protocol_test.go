@@ -348,7 +348,18 @@ func TestAgentRetriesAcceptedAckAfterRestartWithoutRepeatingCommand(t *testing.T
    if !backendAckCommitted {
     // Backend commits the ACK, but the response is lost before the Agent receives it.
     backendAckCommitted = true
-    w.WriteHeader(http.StatusInternalServerError)
+    // Drop the TCP connection without an HTTP response to model a lost response.
+    hijacker, ok := w.(http.Hijacker)
+    if !ok {
+     t.Errorf("HTTP test server does not support connection hijacking")
+     return
+    }
+    conn, _, err := hijacker.Hijack()
+    if err != nil {
+     t.Errorf("hijack ACK connection: %v", err)
+     return
+    }
+    _ = conn.Close()
     return
    }
    // The retry observes the already-committed state and receives the real API's duplicate response.
