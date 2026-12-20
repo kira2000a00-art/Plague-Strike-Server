@@ -504,7 +504,7 @@ export class PostgresCommunityAgentStore {
           : input.state === "execution_indeterminate"
             ? row.status === "running" || row.status === "executing"
             : input.state === "expired"
-              ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate"
+              ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate" || row.status === "expired"
               : row.status === "accepted" || row.status === "running" ||
                 row.status === "executing" || row.status === "execution_indeterminate";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
