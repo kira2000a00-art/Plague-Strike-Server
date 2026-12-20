@@ -93,6 +93,16 @@ func (nativeStatusReader) Inspect(ctx context.Context, serviceName string) (Snap
   if snap.ProcessID == 0 { return Snapshot{State:"unknown"}, errors.New("running Dedicated Server service did not report a process ID") }
   creationTime, timeErr := processCreationTime(snap.ProcessID)
   if timeErr != nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w", timeErr) }
+  // The service may stop between QueryServiceStatusEx and OpenProcess.
+  // Re-read SCM after opening the PID so a reused PID is never accepted
+  // without confirming it still belongs to the running target service.
+  var confirm windows.SERVICE_STATUS_PROCESS
+  if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&confirm)), uint32(unsafe.Sizeof(confirm)), &needed); err != nil {
+   return Snapshot{State:"unknown"}, fmt.Errorf("confirm Dedicated Server process identity: %w", err)
+  }
+  if confirm.CurrentState != windows.SERVICE_RUNNING || confirm.ProcessId != snap.ProcessID {
+   return Snapshot{State:"unknown"}, errors.New("Dedicated Server process changed during identity inspection")
+  }
   snap.ProcessCreationTime = creationTime
  }
  return snap, nil
