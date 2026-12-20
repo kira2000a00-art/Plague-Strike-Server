@@ -1,6 +1,6 @@
 # Community Agent Command Execution Boundary and Reconciliation
 
-Status: partially implemented on PR #90. Migration 057, Backend transitions, HTTP validation, and Windows Agent execution-boundary acknowledgement are implemented; operator reconciliation and full PostgreSQL concurrency testing remain release blockers.
+Status: partially implemented on PR #90. Migration 057, Backend transitions, HTTP validation, Windows Agent execution-boundary acknowledgement, and PostgreSQL 19 migration/integration race tests are implemented. Operator reconciliation and real Windows host validation remain release blockers; the current race tests are focused cases, not a repeated stress test.
 
 Scope: Plague-Strike-Zombie Community Agent command lifecycle for Windows SCM operations. This proposal addresses the gap between Backend command state and the Agent's durable local execution journal.
 
@@ -114,8 +114,8 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 - Confirm migration ordering and the repository's migration-runner behavior on PostgreSQL 19.
 - Preserve compatibility for older protocol-version-1 Agents that do not report `executing`: expired `running` becomes `execution_indeterminate`, and same-generation late terminal reports remain accepted.
 - Mixed rollout does not treat old `running` reports as the new execution-boundary signal. Older Agents remain no-replay but cannot benefit from the explicit pre-SCM acknowledgement.
-- Add migration-upgrade and index-predicate tests against PostgreSQL 19, including pre-existing rows in every current state.
-- Add transaction/concurrency tests for expiry racing with the execution-boundary report and terminal-result report.
+- Migration-upgrade and index-predicate tests against PostgreSQL 19 are implemented in `src/migration-runner.test.ts`, including active-index behavior and lifecycle expiry/result transitions.
+- Focused PostgreSQL transaction-race tests are implemented there for expiry racing with a terminal result and with an `executing` report. These use concurrent `Promise.all` calls against the real PostgreSQL 19 CI service and assert the retained final state. Repeated stress testing and broader lock-contention coverage remain useful follow-up verification.
 - Verify that the active-command unique index continues to block a second lifecycle command throughout ambiguity.
 - Verify rollback strategy. Do not remove a new status or relax the unique index while unresolved rows exist.
 
@@ -130,7 +130,7 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 
 ## 9. Implementation gate
 
-The core state transition and Agent execution-boundary handshake are implemented. Remaining release blockers are PostgreSQL concurrency/race tests, an authenticated operator reconciliation workflow, and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
+The core state transition, Agent execution-boundary handshake, and focused PostgreSQL 19 expiry/result race tests are implemented. Remaining release blockers are an authenticated operator reconciliation workflow and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
 
 
 ## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 8375b10)
@@ -171,7 +171,8 @@ This is the concrete inventory from the current implementation, not a claim that
 
 - `src/migration-runner.ts` sorts migrations by numeric-prefix string, takes a PostgreSQL advisory lock, validates the complete applied checksum history before applying pending migrations, and applies each migration plus its history row in one transaction.
 - `src/migration-runner.test.ts` exercises ordered application, idempotent second application, checksum-drift refusal, the expanded status constraint, and the active lifecycle unique index for both new states. It runs against PostgreSQL 19 in CI and skips without `DATABASE_URL` locally.
-- `src/postgres-community-agent-store.test.ts` covers retained indeterminate expiry, late same-generation terminal results, execution-boundary acceptance from `running/indeterminate`, and explicit indeterminate reporting. Full concurrent PostgreSQL transaction/race tests remain outstanding; the current integration assertion verifies the partial unique index but does not simulate simultaneous expiry/result transactions.
+- `src/postgres-community-agent-store.test.ts` covers retained indeterminate expiry, late same-generation terminal results, execution-boundary acceptance/rejection, and explicit indeterminate reporting using focused store-level tests.
+- The PostgreSQL-backed section of `src/migration-runner.test.ts` also exercises real concurrent transactions: `pollCommand` races with a late `succeeded` result (terminal state must be retained) and with an expired `executing` report (the command remains `execution_indeterminate`, and the execution-boundary report conflicts). This is focused race coverage, not repeated stress testing or exhaustive lock-contention testing.
 
 ## 11. Required race tests before implementation is considered complete
 
@@ -182,7 +183,7 @@ This is the concrete inventory from the current implementation, not a claim that
 5. A different process generation cannot report `executing` or a terminal result for the command.
 6. An `execution_indeterminate` row continues to occupy the active lifecycle-command unique index and prevents owner command creation from issuing a second lifecycle operation.
 7. A revoked credential cannot advance, resolve, or report a command.
-8. PostgreSQL integration tests verify row-lock ordering and partial-index behavior under concurrent transactions, not only SQL-string assertions.
+8. PostgreSQL 19 integration coverage verifies the active partial-index behavior and focused concurrent expiry/result races. Extend with repeated stress runs and broader contention cases before treating the lifecycle as exhaustively race-tested.
 
 ## 12. Remaining compatibility decision
 
