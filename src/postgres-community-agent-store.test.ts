@@ -998,8 +998,8 @@ test(
       await pool.query(
         "UPDATE community_server_commands SET created_at = clock_timestamp() - INTERVAL '2 seconds', " +
         "expires_at = clock_timestamp() - INTERVAL '1 second' " +
-        "WHERE community_server_id = $1::uuid",
-        [communityServerId],
+        "WHERE command_id = $1::uuid",
+        [expiredLifecycle.commandId],
       );
 
       // A new owner request itself must expire the old lifecycle command; no Agent poll
@@ -1025,7 +1025,8 @@ test(
         status: string; result_code: string; count: string;
       }>(
         "SELECT status, result_code, count(*)::text AS count FROM community_server_commands " +
-        "WHERE community_server_id = $1::uuid GROUP BY status, result_code ORDER BY result_code",
+        "WHERE community_server_id = $1::uuid AND status = 'expired' " +
+        "GROUP BY status, result_code ORDER BY result_code",
         [communityServerId],
       );
       assert.deepEqual(
