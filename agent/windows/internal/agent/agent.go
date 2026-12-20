@@ -78,11 +78,25 @@ func(a *Agent)heartbeatPending(ctx context.Context)error{
  p:=a.state.Pending
  if p==nil{return nil}
  ps,g,e:=a.generation(ctx);if e!=nil{return e}
- if e=a.save();e!=nil{return e}
- if g!=p.Generation{return errors.New("pending command process generation changed; reconciliation required")}
- a.state.Sequence++;if e=a.save();e!=nil{return e}
- serverTime,e:=a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps});if e!=nil{return e}
- a.clock=serverClock{serverTime:serverTime,receivedAt:time.Now()}
+ if g != p.Generation {
+  // These phases are persisted before the service side effect begins.
+  // Clear local ownership without marking the command complete; Backend
+  // may reclaim an accepted command for the new Dedicated Server generation.
+  switch p.Phase {
+  case "received", "accepted", "running":
+   a.state.Pending = nil
+   if e = a.save(); e != nil { return e }
+   return a.heartbeat(ctx)
+  default:
+   return errors.New("pending command process generation changed; reconciliation required")
+  }
+ }
+ if e = a.save(); e != nil { return e }
+ a.state.Sequence++
+ if e = a.save(); e != nil { return e }
+ serverTime, e := a.client.Heartbeat(ctx, Heartbeat{1, Version, g, a.state.Sequence, ps})
+ if e != nil { return e }
+ a.clock = serverClock{serverTime: serverTime, receivedAt: time.Now()}
  return nil
 }
 func (a *Agent) storePending(command Command, generation string) error {
@@ -156,7 +170,19 @@ return errors.New("unknown persisted command phase")}
 func(a *Agent)Run(ctx context.Context)error{
  hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop()
  poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop()
- if a.state.Pending!=nil&&(a.state.Pending.Phase=="executing"||a.state.Pending.Phase=="executed"||a.state.Pending.Phase=="failed"||a.state.Pending.Phase=="rejected"){if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}else if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n",e)}else if a.state.Pending!=nil{if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}
+ if a.state.Pending != nil {
+  p := a.state.Pending
+  var e error
+  if p.Phase == "received" || p.Phase == "accepted" || p.Phase == "running" {
+   e = a.heartbeatPending(ctx)
+   if e == nil && a.state.Pending != nil { e = a.process(ctx) }
+  } else {
+   e = a.process(ctx)
+  }
+  if e != nil { fmt.Printf("pending command recovery failed: %v\\n", e) }
+ } else if e := a.heartbeat(ctx); e != nil {
+  fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n", e)
+ }
  for{select{
  case <-ctx.Done():return nil
  case <-hb.C:
