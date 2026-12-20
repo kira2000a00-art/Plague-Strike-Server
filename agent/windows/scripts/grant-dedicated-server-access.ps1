@@ -63,7 +63,7 @@ function Get-AgentServiceRights {
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $sharedControlSids -contains $ace.SecurityIdentifier.Value -and
         ($ace.AccessMask -band $sharedControlMask) -ne 0) {
-      throw "Target service DACL already grants start/stop or generic write/control rights to a shared identity; harden it manually before adding Agent access."
+      throw "Target service DACL already grants lifecycle, pause, user-defined control, configuration, deletion, or generic control rights to a shared identity; harden it manually before adding Agent access."
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $ace.SecurityIdentifier -eq $Sid) {
