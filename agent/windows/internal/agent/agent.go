@@ -41,7 +41,10 @@ func (a *Agent) storePending(command Command, generation string) error {
 	}
 	a.state.Pending = &Pending{Command: command, Generation: generation, Phase: "received"}
 	if err := a.save(); err != nil {
-		a.state.Pending = nil
+		// Keep only a rejection transition in memory. A command whose durable
+		// journal write failed must never fall through to execution.
+		a.state.Pending.Phase = "rejected"
+		a.state.Pending.Reason = "state_persistence_failed"
 		return err
 	}
 	return nil
