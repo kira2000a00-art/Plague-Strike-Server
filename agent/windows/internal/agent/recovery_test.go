@@ -16,6 +16,8 @@ import (
 type recoveryController struct {
 	startCalls int
 	stopCalls  int
+	startErr   error
+	stopErr    error
 }
 
 func (c *recoveryController) Inspect(context.Context) (scm.Snapshot, error) {
@@ -23,11 +25,11 @@ func (c *recoveryController) Inspect(context.Context) (scm.Snapshot, error) {
 }
 func (c *recoveryController) Start(context.Context) error {
 	c.startCalls++
-	return nil
+	return c.startErr
 }
 func (c *recoveryController) Stop(context.Context) error {
 	c.stopCalls++
-	return nil
+	return c.stopErr
 }
 func (c *recoveryController) WaitForState(context.Context, string, time.Duration) error {
 	return nil
@@ -109,5 +111,79 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 	}
 	if heartbeatPayload["processGeneration"] == nil || heartbeatPayload["processGeneration"] == oldGeneration {
 		t.Fatalf("heartbeat did not publish a new process generation: %#v", heartbeatPayload)
+	}
+}
+
+
+func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174010"
+	const commandID = "123e4567-e89b-42d3-a456-426614174011"
+	const generation = "123e4567-e89b-42d3-a456-426614174012"
+
+	var resultPayload map[string]any
+	var heartbeatPayload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			resultPayload = payload
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			heartbeatPayload = payload
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{startErr: scm.ErrExecutionIndeterminate}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL,
+			AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: generation,
+			ProcessID: 41,
+			ProcessCreationTime: 100,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID,
+					CommunityServerID: serverID,
+					Operation: "server.start",
+					ProtocolVersion: 1,
+				},
+				Generation: generation,
+				Phase: "running",
+			},
+		},
+	}
+
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("process indeterminate transition: %v", err)
+	}
+	if controller.startCalls != 1 || controller.stopCalls != 0 {
+		t.Fatalf("unexpected lifecycle calls: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
+		t.Fatalf("ambiguous transition was not reported as execution_indeterminate: %#v", resultPayload)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("indeterminate command was not finalized in local journal")
+	}
+	if heartbeatPayload["processGeneration"] == nil {
+		t.Fatalf("heartbeat missing after terminal result: %#v", heartbeatPayload)
 	}
 }
