@@ -80,6 +80,19 @@ export class PostgresProviderOperationStore {
     return result.rowCount === 1;
   }
 
+  /** Releases a lease after an intentional worker shutdown without consuming a retry attempt. */
+  async release(operationId: string, leaseToken: string): Promise<boolean> {
+    if (!UUID.test(operationId) || !UUID.test(leaseToken)) throw new TypeError("Invalid provider operation lease.");
+    const result = await this.pool.query(
+      "UPDATE provider_operations SET status = 'pending', attempts = GREATEST(attempts - 1, 0), available_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
+      "AND locked_until > clock_timestamp()",
+      [operationId, leaseToken],
+    );
+    return result.rowCount === 1;
+  }
+
   async fail(input: {
     operationId: string;
     leaseToken: string;

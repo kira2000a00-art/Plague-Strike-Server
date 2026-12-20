@@ -110,6 +110,57 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "requeued");
     assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "not_dead_letter");
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [deadInput.providerServerId]);
+
+    const shutdownItem = await store.enqueue({ ...input, providerServerId: providerServerId + "-shutdown" });
+    assert.equal(shutdownItem.status, "queued");
+    const shutdownLease = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.providerServerId === providerServerId + "-shutdown");
+    assert.ok(shutdownLease);
+    assert.equal(await store.release(shutdownLease.registrationRequestId, shutdownLease.leaseToken), true);
+    const released = await pool.query<{ status: string; attempts: number; locked_by: string | null }>(
+      "SELECT status, attempts, locked_by FROM server_registration_outbox WHERE registration_request_id = $1",
+      [shutdownLease.registrationRequestId],
+    );
+    assert.deepEqual(released.rows[0], { status: "pending", attempts: 0, locked_by: null });
+    const reclaimed = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.registrationRequestId === shutdownLease.registrationRequestId);
+    assert.ok(reclaimed);
+    assert.equal(reclaimed.attempt, 1, "intentional shutdown must not consume a retry attempt");
+    assert.equal(await store.fail({
+      registrationRequestId: reclaimed.registrationRequestId,
+      leaseToken: reclaimed.leaseToken,
+      errorCode: "test_cleanup",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [shutdownLease.registrationRequestId]);
+
+    const crashItem = await store.enqueue({ ...input, providerServerId: providerServerId + "-crash-recovery" });
+    assert.equal(crashItem.status, "queued");
+    const crashedLease = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.providerServerId === providerServerId + "-crash-recovery");
+    assert.ok(crashedLease);
+    await pool.query(
+      "UPDATE server_registration_outbox SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE registration_request_id = $1",
+      [crashedLease.registrationRequestId],
+    );
+    const recoveredLease = (await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 }))
+      .find(item => item.registrationRequestId === crashedLease.registrationRequestId);
+    assert.ok(recoveredLease);
+    assert.notEqual(recoveredLease.leaseToken, crashedLease.leaseToken);
+    assert.equal(await store.release(crashedLease.registrationRequestId, crashedLease.leaseToken), false,
+      "a crashed worker's stale lease must not release a newer claim");
+    assert.equal(await store.complete(crashedLease.registrationRequestId, crashedLease.leaseToken, randomUUID()), false,
+      "a crashed worker's stale lease must not complete a newer claim");
+    assert.equal(recoveredLease.attempt, 2);
+    assert.equal(await store.fail({
+      registrationRequestId: recoveredLease.registrationRequestId,
+      leaseToken: recoveredLease.leaseToken,
+      errorCode: "test_cleanup",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [crashedLease.registrationRequestId]);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);

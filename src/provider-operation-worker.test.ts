@@ -19,6 +19,7 @@ function storeMock(overrides: Partial<{
   claim: () => Promise<ClaimedProviderOperation[]>;
   complete: () => Promise<boolean>;
   fail: (input: unknown) => Promise<"retry_scheduled" | "dead_letter" | "lease_lost">;
+  release: () => Promise<boolean>;
 }> = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = [];
   return {
@@ -35,6 +36,10 @@ function storeMock(overrides: Partial<{
       async fail(input: unknown) {
         calls.push({ method: "fail", args: [input] });
         return overrides.fail ? overrides.fail(input) : "retry_scheduled" as const;
+      },
+      async release(...args: unknown[]) {
+        calls.push({ method: "release", args });
+        return overrides.release ? overrides.release() : true;
       },
     },
   };
@@ -126,4 +131,30 @@ test("provider worker records dead letters and lost leases without claiming comp
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(lostResult.leaseLost, 1);
+});
+
+test("provider worker aborts in-flight provider I/O and releases its lease without consuming a retry", async () => {
+  const mock = storeMock();
+  const controller = new AbortController();
+  let started!: () => void;
+  const startedPromise = new Promise<void>(resolve => { started = resolve; });
+  const resultPromise = processProviderOperationBatch({
+    store: mock.store,
+    workerId: "40000000-0000-4000-8000-000000000004",
+    signal: controller.signal,
+    provider: {
+      async terminateServer(input) {
+        started();
+        await new Promise<void>((_resolve, reject) => {
+          input.signal.addEventListener("abort", () => reject(input.signal.reason), { once: true });
+        });
+      },
+    },
+  });
+  await startedPromise;
+  controller.abort();
+  const result = await resultPromise;
+  assert.equal(result.retryScheduled, 1);
+  assert.deepEqual(mock.calls.map(call => call.method), ["claim", "release"]);
+  assert.deepEqual(mock.calls.at(-1)?.args, [operation.operationId, operation.leaseToken]);
 });

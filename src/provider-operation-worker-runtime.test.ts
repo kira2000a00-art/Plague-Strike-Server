@@ -30,10 +30,9 @@ function summary() {
 
 test("worker stops claiming on shutdown and waits for the active provider operation", async () => {
   const controller = new AbortController();
-  let resolveProvider!: () => void;
   let markStarted!: () => void;
   const started = new Promise<void>(resolve => { markStarted = resolve; });
-  const providerFinished = new Promise<void>(resolve => { resolveProvider = resolve; });
+  let released = false;
   let claimCount = 0;
   let completed = false;
   let workerFinished = false;
@@ -50,25 +49,26 @@ test("worker stops claiming on shutdown and waits for the active provider operat
       },
       async complete() { completed = true; return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { released = true; return true; },
       async getSummary() { return summary(); },
     },
     provider: {
       async terminateServer(input) {
         assert.ok(input.signal instanceof AbortSignal);
         markStarted();
-        await providerFinished;
+        await new Promise<void>((_resolve, reject) => {
+          input.signal.addEventListener("abort", () => reject(input.signal.reason), { once: true });
+        });
       },
     },
   }).then(() => { workerFinished = true; });
 
   await started;
   controller.abort();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(workerFinished, false);
-  resolveProvider();
   await running;
 
-  assert.equal(completed, true);
+  assert.equal(completed, false);
+  assert.equal(released, true);
   assert.equal(claimCount, 1);
   assert.equal(workerFinished, true);
   assert.ok(logs.some(entry => entry.event === "provider_worker_stopped"));
@@ -89,6 +89,7 @@ test("worker backs off after database errors and exits cleanly when shutdown is 
       async claim() { claims += 1; throw new Error("database password must not be logged"); },
       async complete() { return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { return true; },
       async getSummary() { return summary(); },
     },
     provider: { async terminateServer() { throw new Error("must not run"); } },
@@ -126,6 +127,7 @@ test("worker reports degraded health on cycle failure and recovers after a succe
       },
       async complete() { return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { return true; },
       async getSummary() { return summary(); },
     },
     provider: { async terminateServer() {} },
@@ -147,6 +149,7 @@ test("worker rejects lease settings that cannot cover operation timeout", async 
       async claim() { return []; },
       async complete() { return true; },
       async fail() { return "retry_scheduled" as const; },
+      async release() { return true; },
       async getSummary() { return summary(); },
     },
     provider: { async terminateServer() {} },

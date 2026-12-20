@@ -48,7 +48,7 @@ async function wait(ms: number, signal: AbortSignal): Promise<void> {
  * waits for the currently claimed batch to settle before returning.
  */
 export async function runProviderOperationWorker(input: {
-  store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail" | "getSummary">;
+  store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail" | "release" | "getSummary">;
   workerRegistry?: Pick<PostgresProviderWorkerRegistry, "start" | "heartbeat" | "stop">;
   provider: DedicatedServerProviderAdapter;
   config: ProviderOperationWorkerRuntimeConfig;
@@ -89,6 +89,7 @@ export async function runProviderOperationWorker(input: {
         leaseSeconds: input.config.leaseSeconds,
         operationTimeoutMs: input.config.operationTimeoutMs,
         maxAttempts: input.config.maxAttempts,
+        signal: input.signal,
       });
       consecutiveFailures = 0;
       if (batch.claimed > 0) {

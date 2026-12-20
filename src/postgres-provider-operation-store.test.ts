@@ -122,6 +122,22 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       expiredLeases: 0,
       oldestPendingAgeSeconds: null,
     });
+
+    const shutdownOperationId = await enqueueTermination("shutdown-release");
+    const shutdownLease = (await operations.claim({ workerId: workerA, limit: 1, leaseSeconds: 30 }))
+      .find(item => item.operationId === shutdownOperationId);
+    assert.ok(shutdownLease);
+    assert.equal(await operations.release(shutdownOperationId, shutdownLease.leaseToken), true);
+    const released = await pool.query<{ status: string; attempts: number; locked_by: string | null }>(
+      "SELECT status, attempts, locked_by FROM provider_operations WHERE operation_id = $1",
+      [shutdownOperationId],
+    );
+    assert.deepEqual(released.rows[0], { status: "pending", attempts: 0, locked_by: null });
+    const reclaimed = (await operations.claim({ workerId: workerB, limit: 1, leaseSeconds: 30 }))
+      .find(item => item.operationId === shutdownOperationId);
+    assert.ok(reclaimed);
+    assert.equal(reclaimed.attempt, 1, "intentional shutdown must not consume a retry attempt");
+    assert.equal(await operations.complete(shutdownOperationId, reclaimed.leaseToken), true);
   } finally {
     if (serverIds.length) {
       await pool.query("DELETE FROM provider_operations WHERE server_instance_id = ANY($1::uuid[])", [serverIds]).catch(() => undefined);
