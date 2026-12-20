@@ -22,6 +22,8 @@ test(
     });
 
     try {
+      const legacyServerId = randomUUID();
+      const legacyGeneration = randomUUID();
       for (const migrationName of [
         "055_community_agent_control_plane.sql",
         "056_community_agent_fencing_and_rate_limits.sql",
@@ -29,13 +31,35 @@ test(
         "058_community_owner_command_rate_limit.sql",
         "059_community_agent_ephemeral_cleanup.sql",
         "060_community_agent_auth_rate_limit.sql",
+        "061_community_lifecycle_queue_safety.sql",
+        "062_community_agent_generation_history_backfill.sql",
       ]) {
         const migration = await readFile(
           new URL("../migrations/" + migrationName, import.meta.url),
           "utf8",
         );
         await pool.query(migration);
+        if (migrationName === "055_community_agent_control_plane.sql") {
+          // Simulate a server heartbeat persisted before generation history existed.
+          await pool.query(
+            "INSERT INTO community_servers " +
+            "(community_server_id, owner_account_id, display_name, process_generation, heartbeat_sequence, last_seen_at) " +
+            "VALUES ($1::uuid, 'legacy-agent-owner', 'Legacy generation backfill server', $2::uuid, 7, clock_timestamp())",
+            [legacyServerId, legacyGeneration],
+          );
+        }
       }
+
+      const backfilledGeneration = await pool.query<{
+        last_sequence: string; retired_at: Date | null;
+      }>(
+        "SELECT last_sequence::text, retired_at FROM community_agent_process_generations " +
+        "WHERE community_server_id = $1::uuid AND process_generation = $2::uuid",
+        [legacyServerId, legacyGeneration],
+      );
+      assert.equal(backfilledGeneration.rowCount, 1);
+      assert.equal(backfilledGeneration.rows[0]?.last_sequence, "7");
+      assert.equal(backfilledGeneration.rows[0]?.retired_at, null);
 
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
