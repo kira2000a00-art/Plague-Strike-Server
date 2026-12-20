@@ -33,14 +33,14 @@ Any implementation must preserve all of the following:
 - The Agent's durable completion journal must not be deleted or reset as a recovery mechanism.
 - Operator resolution must be auditable and must not itself execute or replay a Windows service operation.
 
-## 3. Proposed Backend lifecycle
+## 3. Backend lifecycle
 
 The following states are implemented by migration 057 and the current Backend/Agent code:
 
 - `executing`: Agent has durably persisted its local `executing` phase and has explicitly reported that boundary to Backend.
 - `execution_indeterminate`: Backend can no longer prove whether a side effect completed. This is a retained, non-replayable state requiring reconciliation.
 
-Proposed transition outline:
+Current transition outline:
 
 | Current state | Event | Next state | Automatic replay |
 |---|---|---|---|
@@ -83,7 +83,7 @@ A terminal result for a `running`, `executing`, or `execution_indeterminate` com
 - active credential ID and non-revoked server/credential;
 - command ID;
 - the exact `delivered_process_generation` recorded for the command;
-- an allowed current state (`executing` or `execution_indeterminate`).
+- an allowed current state (`running`, `executing`, or `execution_indeterminate`).
 
 The current server process generation need not equal the command's delivery generation for a terminal result: a successful restart can itself change the observed process generation. This behavior is already covered by the existing result-reporting test and must not regress.
 
