@@ -1096,6 +1096,26 @@ test(
         "clock_timestamp() - INTERVAL '1 second', clock_timestamp() + INTERVAL '10 minutes')",
         [legacyInFlightCommandId, legacyOldestQueuedCommandId, legacyLaterQueuedCommandId, legacyServerId],
       );
+      // Also cover the no-in-flight branch: retain only the oldest queued command.
+      const queuedOnlyServerId = randomUUID();
+      const queuedOnlyOldestCommandId = randomUUID();
+      const queuedOnlyLaterCommandId = randomUUID();
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name) " +
+        "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'Legacy queued-only migration server')",
+        [queuedOnlyServerId],
+      );
+      await pool.query(
+        "INSERT INTO community_server_commands " +
+        "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, created_at, expires_at) " +
+        "VALUES " +
+        "($1::uuid, $3::uuid, 'psz-legacy-queue-owner', 'queued-only-oldest', 'server.start', 'queued', " +
+        "clock_timestamp() - INTERVAL '2 seconds', clock_timestamp() + INTERVAL '10 minutes'), " +
+        "($2::uuid, $3::uuid, 'psz-legacy-queue-owner', 'queued-only-later', 'server.restart', 'queued', " +
+        "clock_timestamp() - INTERVAL '1 second', clock_timestamp() + INTERVAL '10 minutes')",
+        [queuedOnlyOldestCommandId, queuedOnlyLaterCommandId, queuedOnlyServerId],
+      );
       const lifecycleQueueMigration = await readFile(
         new URL("../migrations/061_community_lifecycle_queue_safety.sql", import.meta.url),
         "utf8",
@@ -1117,6 +1137,34 @@ test(
         [legacyServerId],
       );
       assert.equal(legacyAudit.rows[0]?.count, "2");
+
+      const queuedOnlyStates = await pool.query<{
+        command_id: string; status: string; result_code: string | null;
+      }>(
+        "SELECT command_id, status, result_code FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid ORDER BY created_at ASC",
+        [queuedOnlyServerId],
+      );
+      assert.deepEqual(queuedOnlyStates.rows, [
+        { command_id: queuedOnlyOldestCommandId, status: "queued", result_code: null },
+        { command_id: queuedOnlyLaterCommandId, status: "expired", result_code: "command_superseded" },
+      ]);
+      const queuedOnlyAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND event_type = 'command.superseded_queue_safety_migration'",
+        [queuedOnlyServerId],
+      );
+      assert.equal(queuedOnlyAudit.rows[0]?.count, "1");
+
+      // Re-running migration 061 must preserve state and must not duplicate audit events.
+      await pool.query(lifecycleQueueMigration);
+      const repeatedAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE event_type = 'command.superseded_queue_safety_migration' " +
+        "AND community_server_id IN ($1::uuid, $2::uuid)",
+        [legacyServerId, queuedOnlyServerId],
+      );
+      assert.equal(repeatedAudit.rows[0]?.count, "3");
 
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
