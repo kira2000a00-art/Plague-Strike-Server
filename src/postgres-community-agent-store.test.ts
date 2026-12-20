@@ -1072,9 +1072,6 @@ test(
       const redelivered = await store.pollCommand(identity, processGeneration);
       assert.ok(redelivered !== null && redelivered !== "stale_generation");
       assert.equal(redelivered.commandId, retry.commandId);
-      const redelivered = await store.pollCommand(identity, processGeneration);
-      assert.ok(redelivered !== null && redelivered !== "stale_generation");
-      assert.equal(redelivered.commandId, retry.commandId);
 
       // Credential rotation must immediately fence the old token from command completion.
       const replacementToken = "psza_" + randomBytes(32).toString("base64url");
