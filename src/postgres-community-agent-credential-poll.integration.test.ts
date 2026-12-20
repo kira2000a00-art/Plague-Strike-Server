@@ -1,0 +1,139 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test(
+  "PostgreSQL poll rechecks an Agent credential after waiting behind credential rotation",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_agent_poll_rotation_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 3 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 8,
+      options: "-c search_path=" + schema,
+    });
+
+    const waitFor = async (predicate: () => Promise<boolean>, description: string) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        if (await predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error("Timed out waiting for " + description);
+    };
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_server_public_listing.sql",
+        "058_community_owner_command_rate_limit.sql",
+        "059_community_agent_ephemeral_cleanup.sql",
+        "060_community_agent_auth_rate_limit.sql",
+        "061_community_lifecycle_queue_safety.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      const accountId = "psz-poll-rotation-owner";
+      const communityServerId = randomUUID();
+      const generation = randomUUID();
+      const oldCredential = store.createAgentToken();
+      const replacement = store.createAgentToken();
+
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+        "VALUES ($1::uuid, $2, 'Poll rotation race server', $3::uuid, 'running')",
+        [communityServerId, accountId, generation],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_process_generations " +
+        "(community_server_id, process_generation, last_sequence) VALUES ($1::uuid, $2::uuid, 1)",
+        [communityServerId, generation],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [oldCredential.credentialId, communityServerId, oldCredential.digest],
+      );
+      const identity = {
+        communityServerId,
+        credentialId: oldCredential.credentialId,
+      };
+      const queued = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "poll-rotation-race",
+        operation: "server.status.refresh",
+      });
+      assert.equal(queued.status, "queued");
+
+      const blocker = await pool.connect();
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT community_server_id FROM community_servers WHERE community_server_id = $1::uuid FOR UPDATE",
+        [communityServerId],
+      );
+
+      const rotation = store.rotateOwnerAgentCredential({
+        accountId,
+        communityServerId,
+        credentialId: replacement.credentialId,
+        tokenDigest: replacement.digest,
+      });
+
+      await waitFor(async () => {
+        const result = await admin.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+          "WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT community_server_id FROM community_servers%') AS waiting",
+        );
+        return result.rows[0]?.waiting === true;
+      }, "credential rotation to wait for the server lock");
+
+      const polling = store.pollCommand(identity, generation);
+      await waitFor(async () => {
+        const result = await admin.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+          "WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT process_generation FROM community_servers%') AS waiting",
+        );
+        return result.rows[0]?.waiting === true;
+      }, "poll to wait for the server lock");
+
+      await blocker.query("COMMIT");
+      blocker.release();
+
+      await rotation;
+      const pollResult = await polling;
+      assert.equal(pollResult, null, "the revoked credential must not receive a queued command");
+
+      const persisted = await pool.query<{ status: string; revoked_at: Date | null }>(
+        "SELECT command.status, credential.revoked_at " +
+        "FROM community_server_commands AS command " +
+        "CROSS JOIN community_agent_credentials AS credential " +
+        "WHERE command.command_id = $1::uuid AND credential.credential_id = $2::uuid",
+        [queued.commandId, oldCredential.credentialId],
+      );
+      assert.equal(persisted.rows[0]?.status, "queued");
+      assert.ok(persisted.rows[0]?.revoked_at);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
