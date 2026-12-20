@@ -67,7 +67,7 @@ cleanup_on_error() {
     if ! systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1; then
       safe_to_remove=0
       cleanup_status=1
-      printf 'WARNING: could not stop/disable %s; preserving its files, directories and account for manual recovery.\\n' "$AGENT_UNIT" >&2
+      printf 'WARNING: could not stop/disable %s; preserving its files, directories and account for manual recovery.\n' "$AGENT_UNIT" >&2
     fi
   fi
 
@@ -97,7 +97,7 @@ cleanup_on_error() {
         USER_CREATED=0
       else
         cleanup_status=1
-        printf 'WARNING: could not remove installer-created account %s; preserving its group.\\n' "$AGENT_USER" >&2
+        printf 'WARNING: could not remove installer-created account %s; preserving its group.\n' "$AGENT_USER" >&2
       fi
     fi
     if [[ "$GROUP_CREATED" -eq 1 && "$USER_CREATED" -eq 0 ]]; then
