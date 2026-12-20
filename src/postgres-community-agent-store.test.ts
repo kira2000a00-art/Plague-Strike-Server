@@ -61,6 +61,30 @@ test("command result remains reportable after its own start or restart changes s
   assert.ok(statements.some(call => call.sql.includes("SET status = $2, result_code = $3")));
 });
 
+test("terminal command results cannot bypass the execution boundary from accepted", async () => {
+  for (const state of ["succeeded", "failed"] as const) {
+    const { store, statements } = makeStore([{
+      status: "accepted",
+      delivered_process_generation: deliveredGeneration,
+    }]);
+
+    const result = await store.reportCommandResult({
+      identity: { communityServerId: serverId, credentialId },
+      processGeneration: deliveredGeneration,
+      commandId: "40000000-0000-4000-8000-000000000004",
+      state,
+      resultCode: "test_result",
+    });
+
+    assert.equal(result, "conflict", `${state} must not be accepted before executing`);
+    assert.equal(
+      statements.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+      false,
+      "rejected terminal result must not mutate the command row",
+    );
+  }
+});
+
 test("command result rejects a generation other than the one that received the command", async () => {
   const { store } = makeStore([]);
   const result = await store.reportCommandResult({
