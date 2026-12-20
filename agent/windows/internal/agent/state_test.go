@@ -56,7 +56,7 @@ func TestLoadStateRejectsNullIdentityFields(t *testing.T) {
 		"processId": `{"sequence":1,"processId":null,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[]}`,
 		"processCreationTime": `{"sequence":1,"processId":1,"processCreationTime":null,"processGeneration":"` + id + `","completedCommands":[]}`,
 		"processGeneration": `{"sequence":1,"processId":1,"processCreationTime":1,"processGeneration":null,"completedCommands":[]}`,
-		"pendingCommand": `{"sequence":1,"processId":1,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[],"pendingCommand":null}`,
+		"case-insensitive sequence": `{"Sequence":null,"processId":1,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[]}`,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -68,6 +68,16 @@ func TestLoadStateRejectsNullIdentityFields(t *testing.T) {
 				t.Fatal("expected null state field rejection")
 			}
 		})
+	}
+	// An optional nil pointer is serialized by saveState as an omitted field;
+	// accepting explicit null preserves the same meaning for older state files.
+	nullPending := `{"sequence":1,"processId":1,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[],"pendingCommand":null}`
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte(nullPending), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(path); err != nil {
+		t.Fatalf("explicit null optional pending command should be accepted: %v", err)
 	}
 }
 
