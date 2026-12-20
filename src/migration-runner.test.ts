@@ -137,6 +137,42 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
     }
 
+    for (const race of [
+      { state: "succeeded" as const, expected: "succeeded", expectedResult: "updated" as const },
+      { state: "executing" as const, expected: "execution_indeterminate", expectedResult: "conflict" as const },
+    ]) {
+      const commandId = randomUUID();
+      try {
+        await pool.query(
+          "INSERT INTO community_server_commands " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+          "created_at, expires_at, delivered_process_generation) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', 'running', " +
+          "clock_timestamp() - INTERVAL '10 minutes', clock_timestamp() - INTERVAL '5 minutes', $5::uuid)",
+          [commandId, communityServerId, "migration-test-owner", "race-" + race.state, processGeneration],
+        );
+        const [, report] = await Promise.all([
+          store.pollCommand({ communityServerId, credentialId }, processGeneration),
+          store.reportCommandResult({
+            identity: { communityServerId, credentialId },
+            processGeneration,
+            commandId,
+            state: race.state,
+            ...(race.state === "succeeded" ? { resultCode: "completed" } : {}),
+          }),
+        ]);
+        assert.equal(report, race.expectedResult, race.state);
+        const finalState = await pool.query<{ status: string }>(
+          "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+          [commandId],
+        );
+        assert.equal(finalState.rows[0]?.status, race.expected, race.state);
+      } finally {
+        await pool.query("DELETE FROM community_server_audit_events WHERE command_id = $1::uuid", [commandId]);
+        await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
+      }
+    }
+
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
