@@ -72,7 +72,7 @@ test("command result rejects a generation other than the one that received the c
   assert.equal(result, "not_found");
 });
 
-test("poll reclaims only expired-lease or previous-generation unacknowledged deliveries", async () => {
+test("poll reclaims expired-lease deliveries and accepted commands from previous generations, never running commands", async () => {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   const client = {
     async query(sql: string, params: unknown[] = []) {
@@ -109,7 +109,9 @@ test("poll reclaims only expired-lease or previous-generation unacknowledged del
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
   assert.match(reclaim.sql, /status = 'delivered'/);
+  assert.match(reclaim.sql, /status = 'accepted' AND delivered_process_generation IS DISTINCT FROM \$2::uuid/);
   assert.match(reclaim.sql, /last_transition_at <= clock_timestamp\(\) - \(\$3 \* INTERVAL '1 second'\)/);
+  assert.doesNotMatch(reclaim.sql, /status = 'running'/);
   assert.deepEqual(reclaim.params, [serverId, deliveredGeneration, 30]);
 
   const selection = calls.find(call => call.sql.includes("SELECT command_id, community_server_id, idempotency_key"));
