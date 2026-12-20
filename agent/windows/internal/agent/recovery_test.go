@@ -538,3 +538,118 @@ func TestStatusRefreshInspectsServiceWithoutLifecycleMutation(t *testing.T) {
 		t.Fatal("status refresh command was not finalized in local journal")
 	}
 }
+
+
+type failFirstResultTransport struct {
+	base http.RoundTripper
+	failed bool
+}
+
+func (rt *failFirstResultTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/result") && !rt.failed {
+		rt.failed = true
+		return nil, errors.New("simulated connection loss before result response")
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174080"
+	const commandID = "123e4567-e89b-42d3-a456-426614174081"
+	const generation = "123e4567-e89b-42d3-a456-426614174082"
+
+	resultCalls := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			resultCalls++
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\\"accepted\\":true,\\"serverTime\\":\\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\\",\\"nextHeartbeatSeconds\\":15}"))
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state", "state.json")
+	controller := &recoveryController{}
+	transport := &failFirstResultTransport{base: http.DefaultTransport}
+	client := &Client{
+		base: api.URL,
+		token: "test-token",
+		http: &http.Client{Transport: transport},
+	}
+	initial := State{
+		Generation: generation,
+		ProcessID: 41,
+		ProcessCreationTime: 100,
+		Pending: &Pending{
+			Command: Command{
+				CommandID: commandID,
+				CommunityServerID: serverID,
+				Operation: "server.restart",
+				ProtocolVersion: 1,
+				ExpiresAt: time.Now().Add(time.Minute),
+			},
+			Generation: generation,
+			Phase: "running",
+		},
+	}
+	if err := saveState(statePath, initial); err != nil {
+		t.Fatalf("persist initial state: %v", err)
+	}
+
+	first := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL,
+			AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: statePath,
+		},
+		client: client,
+		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+		state: initial,
+	}
+	if err := first.process(context.Background()); err == nil {
+		t.Fatal("expected simulated result transport failure")
+	}
+	if !transport.failed {
+		t.Fatal("result transport failure was not injected")
+	}
+	if first.state.Pending == nil || first.state.Pending.Phase != "executed" {
+		t.Fatalf("failed result delivery must retain executed phase, got %#v", first.state.Pending)
+	}
+	if controller.stopCalls != 1 || controller.startCalls != 1 {
+		t.Fatalf("restart side effect calls = stop:%d start:%d, want one each", controller.stopCalls, controller.startCalls)
+	}
+
+	recoveredState, err := loadState(statePath)
+	if err != nil {
+		t.Fatalf("reload durable state after simulated restart: %v", err)
+	}
+	if recoveredState.Pending == nil || recoveredState.Pending.Phase != "executed" {
+		t.Fatalf("reloaded phase = %#v, want executed", recoveredState.Pending)
+	}
+	second := &Agent{
+		cfg: first.cfg,
+		client: client,
+		controller: controller,
+		state: recoveredState,
+	}
+	if err := second.process(context.Background()); err != nil {
+		t.Fatalf("retry result delivery after restart: %v", err)
+	}
+	if resultCalls != 1 {
+		t.Fatalf("Backend result requests = %d, want exactly one successful delivery", resultCalls)
+	}
+	if controller.stopCalls != 1 || controller.startCalls != 1 {
+		t.Fatalf("service operation replayed after restart: stop=%d start=%d", controller.stopCalls, controller.startCalls)
+	}
+	if second.state.Pending != nil || !second.state.done(commandID) {
+		t.Fatal("successfully acknowledged result was not finalized in durable journal")
+	}
+}
