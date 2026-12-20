@@ -530,7 +530,7 @@ test("owner command idempotency rejects reuse of a key with a different operatio
     accountId: "psz-account-owner-1",
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-stable-1",
-    operation: "server.restart",
+    operation: "server.stop",
     parameters: {},
   });
   assert.deepEqual(conflict, {
