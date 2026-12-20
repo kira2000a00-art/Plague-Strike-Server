@@ -267,13 +267,11 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
 
       if (!(await rateLimit("result", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
       const value = await readJson(request);
-      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage", "startedAt", "completedAt"]) ||
+      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
-          (value.safeMessage !== undefined && typeof value.safeMessage !== "string") ||
-          (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
-          (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
+          (value.safeMessage !== undefined && typeof value.safeMessage !== "string")) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
