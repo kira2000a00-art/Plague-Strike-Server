@@ -786,8 +786,34 @@ test(
         resultCode: "execution_indeterminate",
         safeMessage: "Operation did not complete cleanly; inspect the server before retrying.",
       };
-      const indeterminate = await store.reportCommandResult(indeterminateInput);
-      assert.equal(indeterminate, "updated");
+      // Simulate the database committing successfully while the connection drops before
+      // the application receives the COMMIT response. The first call must be treated as unknown;
+      // retrying the same result must discover the committed terminal state without a second audit.
+      let loseCommitResponse = true;
+      const ambiguousCommitPool = {
+        async connect() {
+          const client = await pool.connect();
+          return {
+            async query(sql: string, values?: unknown[]) {
+              const result = await client.query(sql, values as never);
+              if (sql === "COMMIT" && loseCommitResponse) {
+                loseCommitResponse = false;
+                throw new Error("simulated lost COMMIT response");
+              }
+              return result;
+            },
+            release() { client.release(); },
+          };
+        },
+      } as unknown as Pool;
+      const ambiguousCommitStore = new PostgresCommunityAgentStore(ambiguousCommitPool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      await assert.rejects(
+        ambiguousCommitStore.reportCommandResult(indeterminateInput),
+        /simulated lost COMMIT response/,
+      );
+      assert.equal(loseCommitResponse, false);
       const indeterminateRetry = await store.reportCommandResult(indeterminateInput);
       assert.equal(indeterminateRetry, "duplicate");
 
