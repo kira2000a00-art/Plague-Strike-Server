@@ -443,7 +443,7 @@ func TestHeartbeatPendingRefreshesClockWithoutChangingCommandGeneration(t *testi
 	}
 }
 
-func TestHeartbeatPendingClearsPreExecutionCommandAfterProcessGenerationChange(t *testing.T) {
+func TestHeartbeatPendingReconcilesPreExecutionCommandAfterProcessGenerationChange(t *testing.T) {
 	const serverID = "123e4567-e89b-42d3-a456-426614174060"
 	const oldGeneration = "123e4567-e89b-42d3-a456-426614174061"
 	const commandID = "123e4567-e89b-42d3-a456-426614174062"
@@ -451,20 +451,31 @@ func TestHeartbeatPendingClearsPreExecutionCommandAfterProcessGenerationChange(t
 	for _, phase := range []string{"received", "accepted", "running"} {
 		t.Run(phase, func(t *testing.T) {
 			var heartbeat map[string]any
-			requests := 0
+			var result map[string]any
+			heartbeatRequests := 0
+			resultRequests := 0
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
-				if r.URL.Path != "/v1/community-agent/heartbeat" {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/result"):
+					resultRequests++
+					if err := json.NewDecoder(r.Body).Decode(&result); err != nil {
+						t.Errorf("decode result: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				case r.URL.Path == "/v1/community-agent/heartbeat":
+					heartbeatRequests++
+					if err := json.NewDecoder(r.Body).Decode(&heartbeat); err != nil {
+						t.Errorf("decode heartbeat: %v", err)
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"accepted": true, "serverTime": time.Now().UTC().Format(time.RFC3339Nano),
+					})
+				default:
 					t.Errorf("unexpected API path %s", r.URL.Path)
 					http.NotFound(w, r)
-					return
 				}
-				if err := json.NewDecoder(r.Body).Decode(&heartbeat); err != nil {
-					t.Errorf("decode heartbeat: %v", err)
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"accepted": true, "serverTime": time.Now().UTC().Format(time.RFC3339Nano),
-				})
 			}))
 			defer api.Close()
 
@@ -492,8 +503,21 @@ func TestHeartbeatPendingClearsPreExecutionCommandAfterProcessGenerationChange(t
 			if err := a.heartbeatPending(context.Background()); err != nil {
 				t.Fatalf("heartbeatPending: %v", err)
 			}
-			if requests != 1 {
-				t.Fatalf("heartbeat requests = %d, want 1", requests)
+			if heartbeatRequests != 1 {
+				t.Fatalf("heartbeat requests = %d, want 1", heartbeatRequests)
+			}
+			wantResultRequests := 0
+			if phase == "running" {
+				wantResultRequests = 1
+				if result["state"] != "expired" || result["resultCode"] != "process_generation_changed" {
+					t.Fatalf("running phase reconciliation result = %#v", result)
+				}
+				if result["processGeneration"] != oldGeneration {
+					t.Fatalf("result generation = %v, want original generation %s", result["processGeneration"], oldGeneration)
+				}
+			}
+			if resultRequests != wantResultRequests {
+				t.Fatalf("result requests = %d, want %d for phase %s", resultRequests, wantResultRequests, phase)
 			}
 			if a.state.Pending != nil {
 				t.Fatal("pre-execution pending command was not released after generation change")
@@ -510,7 +534,6 @@ func TestHeartbeatPendingClearsPreExecutionCommandAfterProcessGenerationChange(t
 		})
 	}
 }
-
 
 func TestStatusRefreshInspectsServiceWithoutLifecycleMutation(t *testing.T) {
 	const serverID = "123e4567-e89b-42d3-a456-426614174070"
