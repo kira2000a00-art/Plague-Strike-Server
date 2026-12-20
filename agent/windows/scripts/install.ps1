@@ -49,6 +49,14 @@ try {
   }
   Set-Acl -LiteralPath $stateDir -AclObject $stateAcl
 
+  $installAcl = New-Object System.Security.AccessControl.DirectorySecurity
+  $installAcl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
+    $installAcl.AddAccessRule($rule)
+  }
+  Set-Acl -LiteralPath $installDir -AclObject $installAcl
+
   Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $installDir "psz-community-agent.exe")
   Copy-Item -LiteralPath $ConfigPath -Destination $configDest
 
@@ -59,15 +67,6 @@ try {
     $configAcl.AddAccessRule($rule)
   }
   Set-Acl -LiteralPath $configDest -AclObject $configAcl
-
-  $installAcl = New-Object System.Security.AccessControl.DirectorySecurity
-  $installAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
-    $installAcl.AddAccessRule($rule)
-  }
-  $installAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")))
-  Set-Acl -LiteralPath $installDir -AclObject $installAcl
 
   $binaryPathInstalled = Join-Path $installDir "psz-community-agent.exe"
   $binaryAcl = New-Object System.Security.AccessControl.FileSecurity
@@ -91,6 +90,10 @@ try {
   $serviceSidType = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName" -Name ServiceSidType -ErrorAction Stop).ServiceSidType
   if ($serviceSidType -ne 1) { throw "Agent service SID type is not unrestricted." }
   $serviceSid = (New-Object System.Security.Principal.NTAccount("NT SERVICE\$serviceName")).Translate([System.Security.Principal.SecurityIdentifier])
+
+  $installAcl = Get-Acl -LiteralPath $installDir
+  $installAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")))
+  Set-Acl -LiteralPath $installDir -AclObject $installAcl
 
   $dataAcl = Get-Acl -LiteralPath $dataDir
   $dataAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")))
