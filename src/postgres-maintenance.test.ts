@@ -26,6 +26,10 @@ test("maintenance previews and removes only records past documented retention", 
   const freshUnlinkChallengeId = randomUUID();
   const staleMobileChallengeId = randomUUID();
   const freshMobileChallengeId = randomUUID();
+  const staleAgentPairingId = randomUUID();
+  const freshAgentPairingId = randomUUID();
+  const staleAgentRateHash = createHash("sha256").update(randomBytes(32)).digest("hex");
+  const freshAgentRateHash = createHash("sha256").update(randomBytes(32)).digest("hex");
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const staleSessionCreated = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
   const staleSessionExpires = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
