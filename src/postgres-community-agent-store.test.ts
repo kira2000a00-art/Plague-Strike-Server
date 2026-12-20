@@ -1029,6 +1029,76 @@ test(
         [raceCommand.commandId],
       );
       assert.equal(raceState.rows[0]?.status, "expired");
+
+      // Race a terminal Agent result against credential rotation. The same server-row
+      // lock must ensure either the result commits first or rotation fences the command.
+      const resultRaceCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "credential-rotation-result-race",
+        operation: "server.restart",
+      });
+      assert.equal(resultRaceCommand.status, "queued");
+      const resultRaceDelivery = await store.pollCommand(
+        { communityServerId, credentialId: finalCredentialId },
+        nextGeneration,
+      );
+      assert.ok(resultRaceDelivery !== null && resultRaceDelivery !== "stale_generation");
+      assert.equal(resultRaceDelivery.commandId, resultRaceCommand.commandId);
+      const resultRaceAck = await store.acknowledgeCommand({
+        identity: { communityServerId, credentialId: finalCredentialId },
+        processGeneration: nextGeneration,
+        commandId: resultRaceCommand.commandId,
+        accepted: true,
+      });
+      assert.equal(resultRaceAck, "updated");
+
+      const lastToken = "psza_" + randomBytes(32).toString("base64url");
+      const lastCredentialId = randomUUID();
+      const [raceResult] = await Promise.all([
+        store.reportCommandResult({
+          identity: { communityServerId, credentialId: finalCredentialId },
+          processGeneration: nextGeneration,
+          commandId: resultRaceCommand.commandId,
+          state: "succeeded",
+          resultCode: "ok",
+        }),
+        store.rotateOwnerAgentCredential({
+          accountId,
+          communityServerId,
+          credentialId: lastCredentialId,
+          tokenDigest: createHash("sha256").update(lastToken).digest("hex"),
+        }),
+      ]);
+      assert.ok(raceResult === "updated" || raceResult === "not_found");
+      assert.deepEqual(await store.authenticateAgent(lastToken), {
+        communityServerId,
+        credentialId: lastCredentialId,
+      });
+      const resultRaceState = await pool.query<{
+        status: string; result_code: string | null;
+      }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [resultRaceCommand.commandId],
+      );
+      assert.ok(
+        (raceResult === "updated" && resultRaceState.rows[0]?.status === "succeeded" &&
+          resultRaceState.rows[0]?.result_code === "ok") ||
+        (raceResult === "not_found" && resultRaceState.rows[0]?.status === "expired" &&
+          resultRaceState.rows[0]?.result_code === "execution_indeterminate"),
+      );
+      const resultRaceAudit = await pool.query<{ event_type: string; count: string }>(
+        "SELECT event_type, count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type IN ('command.result', 'command.fenced_credential_rotated') " +
+        "GROUP BY event_type",
+        [communityServerId, resultRaceCommand.commandId],
+      );
+      assert.equal(resultRaceAudit.rows.reduce((sum, row) => sum + Number(row.count), 0), 1);
+      assert.equal(
+        resultRaceAudit.rows[0]?.event_type,
+        raceResult === "updated" ? "command.result" : "command.fenced_credential_rotated",
+      );
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
