@@ -78,7 +78,7 @@ The table has:
 - An expiry index for waiting tickets.
 - States `waiting`, `matched`, `cancelled`, and `expired`.
 
-The store uses a PostgreSQL transaction and account-scoped advisory lock before expiring an old ticket, checking the idempotency key, and inserting a new ticket. Cancellation takes the same account lock and row lock so it cannot race a new enqueue for that account.
+The store uses a PostgreSQL transaction and account-scoped advisory lock before expiring an old ticket, checking the idempotency key, and inserting a new ticket. Cancellation takes the same account lock and row lock. Match formation acquires the same account locks for its selected tickets before taking ticket row locks, so enqueue/cancel cannot race a ticket from waiting into a match.
 
 The default ticket lifetime is 180 seconds. The store constructor accepts only 30–900 seconds. The server, not the client, determines expiry using the PostgreSQL clock.
 
