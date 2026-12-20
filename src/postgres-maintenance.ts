@@ -56,6 +56,13 @@ const TASKS = [
     predicate: "window_started_at < clock_timestamp() - INTERVAL '24 hours'",
   },
   {
+    key: "community_agent_pairing_challenges",
+    table: "community_agent_pairing_challenges",
+    description: "Expired Community Agent pairing challenges after a 24-hour investigation/retry grace period",
+    retention: "expires_at older than 24 hours",
+    predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
     key: "account_identity_link_challenges",
     table: "account_identity_link_challenges",
     description: "Expired account-link challenges after a 24-hour investigation/retry grace period",
