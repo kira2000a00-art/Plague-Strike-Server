@@ -73,3 +73,18 @@ test("community Agent result forwards only supported result fields", async () =>
     safeMessage: "Operation completed.",
   }]);
 });
+
+
+test("community Agent result accepts explicit execution-boundary and indeterminate states", async () => {
+  for (const state of ["executing", "execution_indeterminate", "expired"]) {
+    const { handler, calls } = makeHandler(async () => "updated");
+    const response = await handler(resultRequest({
+      processGeneration: generation,
+      state,
+      resultCode: state,
+    }));
+    assert.equal(response.status, 200, state);
+    assert.equal(calls.length, 1, state);
+    assert.equal(calls[0]?.state, state, state);
+  }
+});
