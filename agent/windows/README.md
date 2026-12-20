@@ -23,7 +23,7 @@ The Agent service is configured to run as `NT AUTHORITY\LocalService` and uses a
 .\scripts\grant-dedicated-server-access.ps1 -Apply
 ```
 
-The helper adds only `SERVICE_QUERY_STATUS`, `SERVICE_START`, and `SERVICE_STOP` (0x0034) to the Agent-specific SID, preserves the existing descriptor, rejects a NULL DACL and known blocking deny ACEs, and verifies the resulting descriptor. It does not grant `SERVICE_CHANGE_CONFIG`, `DELETE`, `WRITE_DAC`, or `WRITE_OWNER`. Review the target host's full service DACL and operational policy before using `-Apply`. The Agent remains demand-start; after the reboot, start it manually only after the helper verifies the target DACL. Do not run the Agent as LocalSystem as a shortcut.
+The helper adds only `SERVICE_QUERY_STATUS`, `SERVICE_START`, and `SERVICE_STOP` (0x0034) to the Agent-specific SID, preserves the existing descriptor, rejects a NULL DACL and known blocking deny ACEs, and verifies the resulting descriptor. It does not grant `SERVICE_CHANGE_CONFIG`, `DELETE`, `WRITE_DAC`, or `WRITE_OWNER`. Stop the Agent service before running the helper; it refuses to change the target DACL while the Agent is active. Review the target host's full service DACL and operational policy before using `-Apply`. The Agent remains demand-start; after the reboot, start it manually only after the helper verifies the target DACL. Do not run the Agent as LocalSystem as a shortcut.
 
 The service name `PlagueStrikeDedicatedServer` is the current fixed integration identifier and must match the eventual Windows Dedicated Server service registration. The Windows Dedicated Server package has not yet been implemented or end-to-end tested.
 
