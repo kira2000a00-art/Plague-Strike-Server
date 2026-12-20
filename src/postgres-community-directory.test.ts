@@ -126,3 +126,35 @@ test("PostgreSQL snapshot store rejects malformed or duplicate server records", 
     TypeError,
   );
 });
+
+
+test("PostgreSQL directory components use the supplied pinned executor", async () => {
+  const calls: string[] = [];
+  const executor = {
+    async query(sql: string) {
+      calls.push(sql);
+      if (sql.includes("FROM community_servers")) return { rows: [row], rowCount: 1 };
+      if (sql.startsWith("SELECT snapshot")) return { rows: [], rowCount: 0 };
+      if (sql.startsWith("INSERT INTO community_directory_snapshots")) return { rows: [], rowCount: 1 };
+      throw new Error("Unexpected pinned-executor SQL: " + sql);
+    },
+  };
+  const pool = {
+    async query() { throw new Error("The fallback pool must not be used when an executor is supplied."); },
+  } as unknown as Pool;
+  const provider = new PostgresCommunityDirectoryProvider(pool);
+  const snapshots = new PostgresCommunityDirectorySnapshotStore(pool);
+  assert.equal((await provider.fetchServers(executor)).length, 1);
+  assert.equal(await snapshots.load(executor), null);
+  await snapshots.save({
+    schemaVersion: 1,
+    generatedAt: 1797681600000,
+    stale: false,
+    truncated: false,
+    servers: [],
+  }, executor);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0]!, /FROM community_servers/);
+  assert.match(calls[1]!, /SELECT snapshot/);
+  assert.match(calls[2]!, /INSERT INTO community_directory_snapshots/);
+});
