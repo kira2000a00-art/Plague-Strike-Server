@@ -461,6 +461,33 @@ test("owner can read the status of a command for their own server", async () => 
   });
 });
 
+test("owner command status rejects query strings before rate limiting or store access", async () => {
+  let rateLimitCalls = 0;
+  let lookupCalls = 0;
+  const store = {
+    async consumeRateLimit() { rateLimitCalls += 1; return true; },
+    async getOwnerCommand() { lookupCalls += 1; return null; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands/a2b8c9d0-1111-4111-8111-111111111111?verbose=true`,
+  ));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_QUERY" });
+  assert.equal(rateLimitCalls, 0);
+  assert.equal(lookupCalls, 0);
+});
+
 test("owner command status hides commands belonging to another account", async () => {
   const store = {
     async consumeRateLimit() { return true; },
