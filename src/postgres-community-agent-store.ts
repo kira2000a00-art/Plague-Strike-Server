@@ -340,7 +340,7 @@ export class PostgresCommunityAgentStore {
         "AND (candidate.operation NOT IN ('server.start','server.stop','server.restart','server.update') OR NOT EXISTS (" +
         "SELECT 1 FROM community_server_commands AS active WHERE active.community_server_id = candidate.community_server_id " +
         "AND active.command_id <> candidate.command_id " +
-        "AND active.status IN ('queued','delivered','accepted','running','executing','execution_indeterminate') " +
+        "AND active.status IN ('delivered','accepted','running','executing','execution_indeterminate') " +
         "AND active.operation IN ('server.start','server.stop','server.restart','server.update'))) " +
         "ORDER BY candidate.created_at ASC LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED",
         [identity.communityServerId],
