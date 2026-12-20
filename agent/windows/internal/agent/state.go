@@ -24,6 +24,7 @@ type Pending struct {
 type State struct {
 	Sequence   uint64    `json:"sequence"`
 	ProcessID  uint32    `json:"processId"`
+	ProcessCreationTime uint64 `json:"processCreationTime"`
 	Generation string    `json:"processGeneration"`
 	Completed  []string  `json:"completedCommands"`
 	Pending    *Pending  `json:"pendingCommand,omitempty"`
