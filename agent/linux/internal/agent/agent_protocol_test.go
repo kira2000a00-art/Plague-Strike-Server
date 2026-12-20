@@ -570,3 +570,61 @@ func TestAgentFencesAllPendingPhasesAfterServerProcessRestart(t *testing.T) {
   })
  }
 }
+
+
+type invocationSequenceSystemd struct {
+ mu sync.Mutex
+ invocations []string
+ inspectCalls int
+ executeCalls int
+}
+func (s *invocationSequenceSystemd) inspect(context.Context) (string,string,error) {
+ s.mu.Lock(); defer s.mu.Unlock()
+ i:=s.inspectCalls
+ s.inspectCalls++
+ if i>=len(s.invocations) { i=len(s.invocations)-1 }
+ return "running",s.invocations[i],nil
+}
+func (s *invocationSequenceSystemd) execute(context.Context,string) error {
+ s.mu.Lock(); defer s.mu.Unlock()
+ s.executeCalls++
+ return nil
+}
+
+func TestAgentFencesExternalRestartAfterOwnRestartBeforeResult(t *testing.T) {
+ const serverID="123e4567-e89b-42d3-a456-426614174000"
+ const commandID="123e4567-e89b-42d3-a456-426614174001"
+ var resultStates,heartbeatGenerations []string
+ api:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
+  var body map[string]any
+  if r.Method==http.MethodPost { _=json.NewDecoder(r.Body).Decode(&body) }
+  switch {
+  case strings.HasSuffix(r.URL.Path,"/result"):
+   resultStates=append(resultStates,body["state"].(string))
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path=="/v1/community-agent/heartbeat":
+   heartbeatGenerations=append(heartbeatGenerations,body["processGeneration"].(string))
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w,r)
+  }
+ }))
+ defer api.Close()
+ cfg:=Config{APIBaseURL:api.URL,AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:serverID,StatePath:filepath.Join(t.TempDir(),"state","agent.json")}
+ sd:=&invocationSequenceSystemd{invocations:[]string{"invocation-1","invocation-2","invocation-3"}}
+ oldGeneration:="123e4567-e89b-42d3-a456-426614174002"
+ a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:sd,state:State{
+  InvocationID:"invocation-1",Generation:oldGeneration,
+  Pending:&PendingCommand{
+   Command:Command{CommandID:commandID,CommunityServerID:serverID,Operation:"server.restart",ExpiresAt:time.Now().Add(time.Minute),Parameters:map[string]any{},ProtocolVersion:1},
+   Generation:oldGeneration,Phase:"running",
+  },
+ }}
+ if err:=a.processPending(context.Background());err!=nil{t.Fatal(err)}
+ if sd.executeCalls!=1 {t.Fatalf("restart execution count=%d, want 1",sd.executeCalls)}
+ if len(resultStates)!=0 {t.Fatalf("stale result was reported after external restart: %v",resultStates)}
+ if len(heartbeatGenerations)!=1||heartbeatGenerations[0]==oldGeneration||!uuidRE.MatchString(heartbeatGenerations[0]) {
+  t.Fatalf("new process generation was not published: %v",heartbeatGenerations)
+ }
+ if a.state.Pending!=nil||!a.state.done(commandID){t.Fatalf("stale pending command was not safely discarded: %#v",a.state)}
+}
