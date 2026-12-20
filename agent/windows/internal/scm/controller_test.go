@@ -57,8 +57,11 @@ func TestQueryMapsServiceStates(t *testing.T) {
 	}
 }
 
-func TestStartAndStopIssueFixedServiceCommands(t *testing.T) {
-	r := &fakeRunner{outputs: []string{stateOutput("1"), "", stateOutput("4"), ""}}
+func TestStartAndStopWaitForTerminalServiceStates(t *testing.T) {
+	r := &fakeRunner{outputs: []string{
+		stateOutput("1"), "", stateOutput("4"),
+		stateOutput("4"), "", stateOutput("1"),
+	}}
 	c, err := New(scPath, r)
 	if err != nil { t.Fatal(err) }
 	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
@@ -67,7 +70,9 @@ func TestStartAndStopIssueFixedServiceCommands(t *testing.T) {
 		{scPath, "queryex", DedicatedServerService},
 		{scPath, "start", DedicatedServerService},
 		{scPath, "queryex", DedicatedServerService},
+		{scPath, "queryex", DedicatedServerService},
 		{scPath, "stop", DedicatedServerService},
+		{scPath, "queryex", DedicatedServerService},
 	}
 	if !reflect.DeepEqual(r.calls, want) { t.Fatalf("calls mismatch:\n got %#v\nwant %#v", r.calls, want) }
 }
