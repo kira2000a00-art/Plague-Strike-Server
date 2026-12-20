@@ -7,13 +7,16 @@ const serverId = "10000000-0000-4000-8000-000000000001";
 const credentialId = "20000000-0000-4000-8000-000000000002";
 const deliveredGeneration = "30000000-0000-4000-8000-000000000003";
 
-function makeStore(selectRows: Array<{ status: string; delivered_process_generation: string }>) {
+function makeStore(selectRows: Array<{ status: string; delivered_process_generation: string }>, serverGeneration = deliveredGeneration) {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
   const client = {
     async query(sql: string, params: unknown[] = []) {
       statements.push({ sql, params });
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
         return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("SELECT server.process_generation FROM community_servers")) {
+        return { rows: [{ process_generation: serverGeneration }], rowCount: 1 };
       }
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: selectRows, rowCount: selectRows.length };
@@ -33,10 +36,11 @@ function makeStore(selectRows: Array<{ status: string; delivered_process_generat
 }
 
 test("command result remains reportable after its own start or restart changes server generation", async () => {
+  const restartedGeneration = "60000000-0000-4000-8000-000000000006";
   const { store, statements } = makeStore([{
     status: "running",
     delivered_process_generation: deliveredGeneration,
-  }]);
+  }], restartedGeneration);
 
   const result = await store.reportCommandResult({
     identity: { communityServerId: serverId, credentialId },
@@ -46,6 +50,9 @@ test("command result remains reportable after its own start or restart changes s
   });
 
   assert.equal(result, "updated");
+  const serverLock = statements.findIndex(call => call.sql.includes("SELECT server.process_generation FROM community_servers"));
+  const expiryUpdate = statements.findIndex(call => call.sql.includes("SET status = 'expired'"));
+  assert.ok(serverLock >= 0 && expiryUpdate > serverLock, "server must be locked before command rows");
   const select = statements.find(call => call.sql.includes("SELECT command.status, command.delivered_process_generation"));
   assert.ok(select);
   assert.match(select.sql, /command\.delivered_process_generation = \$4::uuid/);
