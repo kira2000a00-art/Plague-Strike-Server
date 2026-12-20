@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -251,14 +252,23 @@ func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
 		},
 	}
 
-	if err := a.process(context.Background()); err != nil {
-		t.Fatalf("recover expired command: %v", err)
+	err := a.process(context.Background())
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound {
+		t.Fatalf("expected result 404 to remain an explicit reconciliation error, got %v", err)
 	}
 	if controller.startCalls != 0 || controller.stopCalls != 0 {
 		t.Fatalf("expired command was executed: start=%d stop=%d", controller.startCalls, controller.stopCalls)
 	}
-	if a.state.Pending != nil || !a.state.done(commandID) {
-		t.Fatal("expired command was not finalized locally")
+	if a.state.Pending == nil || a.state.Pending.Phase != "failed" || a.state.done(commandID) {
+		t.Fatal("missing Backend result must preserve the failed command in the durable journal")
+	}
+	// A retry may report the stored outcome, but must never execute the operation again.
+	if err := a.process(context.Background()); !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound {
+		t.Fatalf("expected repeated result 404, got %v", err)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("retry replayed expired command: start=%d stop=%d", controller.startCalls, controller.stopCalls)
 	}
 }
 
