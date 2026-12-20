@@ -1208,3 +1208,40 @@ test("Community Agent routes reject unsupported methods before authentication or
   }
   assert.deepEqual(calls, { authenticate: 0, rateLimit: 0, agentAuth: 0 });
 });
+
+test("Community Agent command routes reject malformed paths and UUIDs before rate limiting or persistence", async () => {
+  let authenticationCalls = 0;
+  let rateLimitCalls = 0;
+  let ackCalls = 0;
+  const { handler } = makeHandler({
+    async authenticateAgent() {
+      authenticationCalls += 1;
+      return { communityServerId: serverId, credentialId };
+    },
+    async consumeRateLimit() {
+      rateLimitCalls += 1;
+      return true;
+    },
+    async acknowledgeCommand() {
+      ackCalls += 1;
+      return "accepted";
+    },
+  });
+  const malformedPath = await handler(new Request(
+    "https://api.example/v1/community-agent/commands/not-a-uuid/ack",
+    { method: "POST" },
+  ));
+  assert.equal(malformedPath.status, 404);
+  assert.equal(authenticationCalls, 0);
+
+  const malformedUuid = "a".repeat(36);
+  const invalidCommandId = await handler(new Request(
+    `https://api.example/v1/community-agent/commands/${malformedUuid}/ack`,
+    { method: "POST" },
+  ));
+  assert.equal(invalidCommandId.status, 400);
+  assert.deepEqual(await invalidCommandId.json(), { error: "INVALID_COMMAND_ID" });
+  assert.equal(authenticationCalls, 1);
+  assert.equal(rateLimitCalls, 0);
+  assert.equal(ackCalls, 0);
+});
