@@ -538,3 +538,53 @@ test("owner command idempotency rejects reuse of a key with different operation 
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
 });
+
+
+test("Community Agent ephemeral cleanup deletes bounded expired data transactionally and retains command history", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push({ sql, values });
+      if (sql.includes("DELETE FROM community_agent_pairing_challenges")) {
+        return { rows: [{ challenge_id: "b5a64d52-65bc-4d37-a86e-ef55d2475e1a" }], rowCount: 1 };
+      }
+      if (sql.includes("DELETE FROM community_agent_rate_limit_buckets")) {
+        return { rows: [{ scope_hash: "a".repeat(64) }, { scope_hash: "b".repeat(64) }], rowCount: 2 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.cleanupExpiredEphemeralData(250);
+
+  assert.deepEqual(result, { pairingChallengesDeleted: 1, rateLimitBucketsDeleted: 2 });
+  assert.equal(statements[0]?.sql, "BEGIN");
+  const pairingDelete = statements.find(entry => entry.sql.includes("DELETE FROM community_agent_pairing_challenges"));
+  const bucketDelete = statements.find(entry => entry.sql.includes("DELETE FROM community_agent_rate_limit_buckets"));
+  assert.ok(pairingDelete);
+  assert.ok(bucketDelete);
+  assert.match(pairingDelete.sql, /expires_at < clock_timestamp\(\) - INTERVAL '24 hours'/);
+  assert.match(pairingDelete.sql, /FOR UPDATE SKIP LOCKED LIMIT \$1/);
+  assert.match(bucketDelete.sql, /window_started_at < clock_timestamp\(\) - INTERVAL '24 hours'/);
+  assert.match(bucketDelete.sql, /FOR UPDATE SKIP LOCKED LIMIT \$1/);
+  assert.deepEqual(pairingDelete.values, [250]);
+  assert.deepEqual(bucketDelete.values, [250]);
+  assert.equal(statements.some(entry => entry.sql.includes("DELETE FROM community_server_commands")), false);
+  assert.equal(statements.some(entry => entry.sql.includes("DELETE FROM community_server_audit_events")), false);
+  assert.equal(statements.at(-1)?.sql, "COMMIT");
+});
+
+test("Community Agent ephemeral cleanup validates batch size before opening a database connection", async () => {
+  let connected = false;
+  const pool = {
+    async connect() {
+      connected = true;
+      throw new Error("Database must not be reached for invalid cleanup batch sizes.");
+    },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  await assert.rejects(() => store.cleanupExpiredEphemeralData(10001), /batch size must be from 1 to 10000/i);
+  assert.equal(connected, false);
+});
