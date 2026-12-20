@@ -70,7 +70,15 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       }
 
       for (let i = 0; i < 9; i += 1) await addTicket();
-      for (let i = 0; i < 10; i += 1) await addTicket({ playlist: "biohazard" });
+      for (let i = 0; i < 10; i += 1) {
+        await pool.query(
+          "INSERT INTO matchmaking_tickets " +
+          "(ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+          "VALUES ($1::uuid, $2, $3, 'europe', 'biohazard', 'psz-0.1.0', " +
+          "clock_timestamp() + INTERVAL '3 minutes')",
+          [randomUUID(), "unsupported-account-" + i, "unsupported-request-" + i],
+        );
+      }
       for (let i = 0; i < 9; i += 1) await addTicket({ buildId: "psz-0.2.0", region: "asia" });
       await addTicket({ buildId: "psz-0.2.0" });
       assert.equal(await matches.formReadyMatches(), 0);
