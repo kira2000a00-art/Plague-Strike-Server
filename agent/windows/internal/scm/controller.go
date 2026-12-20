@@ -110,7 +110,10 @@ func (c *Controller) Start(ctx context.Context) error {
 	if state == "running" {
 		return nil
 	}
- 	_, commandErr := c.run(ctx, "start", DedicatedServerService)
+	if state == "starting" {
+		return c.WaitForState(ctx, "running", 60*time.Second)
+	}
+	_, commandErr := c.run(ctx, "start", DedicatedServerService)
 	if commandErr == nil { return nil }
 	// A concurrent controller may have started the service after preflight.
 	observed, inspectErr := c.Query(ctx)
@@ -130,6 +133,9 @@ func (c *Controller) Stop(ctx context.Context) error {
 	}
 	if state == "stopped" {
 		return nil
+	}
+	if state == "stopping" {
+		return c.WaitForState(ctx, "stopped", 60*time.Second)
 	}
  	_, commandErr := c.run(ctx, "stop", DedicatedServerService)
 	if commandErr == nil { return nil }
