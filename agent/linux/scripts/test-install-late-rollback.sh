@@ -103,7 +103,11 @@ chmod 0755 "${mock_bin}/"*
 config="${tmp}/config.json"
 echo '{}' > "$config"
 
-if PATH="${mock_bin}:$PATH" TEST_STATE="$state" PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"; then
+set +e
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"
+installer_status=$?
+set -e
+if [[ "$installer_status" -eq 0 ]]; then
   echo "Installer unexpectedly succeeded despite systemd-analyze failure." >&2
   exit 1
 fi
