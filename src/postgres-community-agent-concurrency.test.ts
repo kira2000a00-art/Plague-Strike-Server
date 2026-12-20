@@ -423,6 +423,95 @@ test("PostgreSQL 19: expired commands cannot be revived by ACK or result reporti
 });
 
 
+
+test("PostgreSQL 19: concurrent duplicate ACKs produce one transition and one audit event", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const store = createStore(pool);
+    const input = {
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId,
+      accepted: true,
+    };
+
+    const results = await Promise.all([
+      store.acknowledgeCommand(input),
+      store.acknowledgeCommand(input),
+    ]);
+
+    assert.deepEqual(results.slice().sort(), ["duplicate", "updated"]);
+    const stored = await pool.query(
+      "SELECT status, acknowledged_at FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "accepted");
+    assert.ok(stored.rows[0]?.acknowledged_at instanceof Date);
+
+    const audit = await pool.query(
+      "SELECT count(*)::integer AS count FROM community_server_audit_events " +
+      "WHERE community_server_id = $1::uuid AND command_id = $2::uuid AND event_type = 'command.acknowledged'",
+      [identity.serverId, commandId],
+    );
+    assert.equal(audit.rows[0]?.count, 1, "duplicate ACK must not emit a second audit event");
+  });
+});
+
+test("PostgreSQL 19: concurrent duplicate terminal results produce one transition and one audit event", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const store = createStore(pool);
+    const agentIdentity = {
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId,
+    };
+
+    assert.equal(await store.acknowledgeCommand({
+      ...agentIdentity,
+      accepted: true,
+    }), "updated");
+
+    const input = {
+      ...agentIdentity,
+      state: "succeeded" as const,
+      resultCode: "completed",
+      safeMessage: "Systemd operation completed.",
+    };
+    const results = await Promise.all([
+      store.reportCommandResult(input),
+      store.reportCommandResult(input),
+    ]);
+
+    assert.deepEqual(results.slice().sort(), ["duplicate", "updated"]);
+    const stored = await pool.query(
+      "SELECT status, result_code, safe_message, completed_at FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "succeeded");
+    assert.equal(stored.rows[0]?.result_code, "completed");
+    assert.equal(stored.rows[0]?.safe_message, "Systemd operation completed.");
+    assert.ok(stored.rows[0]?.completed_at instanceof Date);
+
+    const audit = await pool.query(
+      "SELECT event_type, count(*)::integer AS count FROM community_server_audit_events " +
+      "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+      "AND event_type IN ('command.acknowledged', 'command.result') GROUP BY event_type",
+      [identity.serverId, commandId],
+    );
+    assert.deepEqual(
+      Object.fromEntries(audit.rows.map(row => [row.event_type, row.count])),
+      { "command.acknowledged": 1, "command.result": 1 },
+    );
+  });
+});
+
 test("PostgreSQL 19: concurrent owner command requests with the same idempotency key create one command", {
   skip: !databaseUrl,
 }, async () => {
