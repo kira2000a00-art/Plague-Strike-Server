@@ -59,7 +59,6 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'in_progress'"));
     assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("(allocation_expires_at)"));
     assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("status = 'allocated'"));
-    assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("status = 'allocated'"));
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
     const serverId = randomUUID();
