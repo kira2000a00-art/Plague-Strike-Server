@@ -386,8 +386,8 @@ test("PostgreSQL 19: expired commands cannot be revived by ACK or result reporti
     const ackCommandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
     const resultCommandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
     await pool.query(
-      "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
-      "WHERE command_id = ANY($1::uuid[])",
+      "UPDATE community_server_commands SET created_at = clock_timestamp() - INTERVAL '2 seconds', " +
+      "expires_at = clock_timestamp() - INTERVAL '1 second' WHERE command_id = ANY($1::uuid[])",
       [[ackCommandId, resultCommandId]],
     );
     const store = createStore(pool);
