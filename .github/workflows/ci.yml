@@ -179,7 +179,7 @@ jobs:
           if ($installer -notmatch '\$dataAcl = New-Object System.Security.AccessControl.DirectorySecurity') { throw "Agent data directory must use a protected ACL." }
           if ($installer -notmatch '& \$sc sidtype \$serviceName unrestricted') { throw "Agent installer must enable its per-service SID." }
           if ($installer -notmatch 'NT SERVICE\\\$serviceName') { throw "Agent file ACLs must use the per-service SID." }
-          if ($installer -notmatch '\\$installAcl.AddAccessRule.*ReadAndExecute') { throw "Agent service SID must have read/execute access to its protected install directory." }
+          if ($installer -notmatch '\$installAcl.AddAccessRule.*ReadAndExecute') { throw "Agent service SID must have read/execute access to its protected install directory." }
           if ($installer -notmatch '\$serviceRemoved = -not \$serviceCreated\s+if \(\$serviceCreated\) \{\s+\$serviceRemoved = \$false') { throw "Installer rollback must preserve files until SCM confirms service deletion." }
           $daclHelper = Get-Content -LiteralPath (Join-Path $PWD "scripts/grant-dedicated-server-access.ps1") -Raw
           if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
