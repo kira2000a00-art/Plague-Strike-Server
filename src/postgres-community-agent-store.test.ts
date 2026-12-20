@@ -816,6 +816,47 @@ test(
         [communityServerId],
       );
       assert.deepEqual(credentialState.rows[0], { active_credentials: "1", is_listed: false });
+
+      // Race a command ACK against credential rotation. The server-row lock is the
+      // serialization point: either ACK commits first, or rotation fences the ACK.
+      const raceCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "credential-rotation-ack-race",
+        operation: "server.restart",
+      });
+      assert.equal(raceCommand.status, "queued");
+      const raceDelivery = await store.pollCommand(replacementIdentity!, nextGeneration);
+      assert.ok(raceDelivery !== null && raceDelivery !== "stale_generation");
+      assert.equal(raceDelivery.commandId, raceCommand.commandId);
+
+      const finalToken = "psza_" + randomBytes(32).toString("base64url");
+      const finalCredentialId = randomUUID();
+      const [raceAck] = await Promise.all([
+        store.acknowledgeCommand({
+          identity: replacementIdentity!,
+          processGeneration: nextGeneration,
+          commandId: raceCommand.commandId,
+          accepted: true,
+        }),
+        store.rotateOwnerAgentCredential({
+          accountId,
+          communityServerId,
+          credentialId: finalCredentialId,
+          tokenDigest: createHash("sha256").update(finalToken).digest("hex"),
+        }),
+      ]);
+      assert.ok(raceAck === "updated" || raceAck === "not_found");
+      assert.equal(await store.authenticateAgent(replacementToken), null);
+      assert.deepEqual(await store.authenticateAgent(finalToken), {
+        communityServerId,
+        credentialId: finalCredentialId,
+      });
+      const raceState = await pool.query<{ status: string }>(
+        "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+        [raceCommand.commandId],
+      );
+      assert.equal(raceState.rows[0]?.status, raceAck === "updated" ? "accepted" : "delivered");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
