@@ -619,3 +619,40 @@ test("Community Agent heartbeat rejects wrong types for optional fields instead 
   }
   assert.equal(calls.length, 0);
 });
+
+
+test("owner command endpoint hides unexpected PostgreSQL errors behind a generic response", async () => {
+  const internalDatabaseError =
+    'relation "community_server_commands" does not exist; SQLSTATE 42P01 at query SELECT * FROM private_table';
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand() { throw new Error(internalDatabaseError); },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "start-db-error-1" },
+      body: JSON.stringify({ operation: "server.start" }),
+    },
+  ));
+
+  assert.equal(response.status, 503);
+  const body = await response.text();
+  assert.deepEqual(JSON.parse(body), { error: "COMMUNITY_AGENT_UNAVAILABLE" });
+  assert.equal(body.includes(internalDatabaseError), false);
+  assert.equal(body.includes("SQLSTATE"), false);
+  assert.equal(body.includes("private_table"), false);
+});
