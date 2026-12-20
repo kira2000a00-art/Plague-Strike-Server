@@ -1,6 +1,7 @@
 package agent
 import("context";"errors";"fmt";"time";"github.com/kira2000a00-art/Plague-Strike-Server/agent/windows/internal/scm")
-type Agent struct{cfg Config;client *Client;controller *scm.Controller;state State}
+type serviceController interface { Inspect(context.Context) (scm.Snapshot, error); Start(context.Context) error; Stop(context.Context) error; WaitForState(context.Context, string, time.Duration) error }
+type Agent struct{cfg Config;client *Client;controller serviceController;state State}
 func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg,NewClient(cfg),c,s},nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
