@@ -845,3 +845,82 @@ func TestAgentRetriesCommittedResultAfterLostResponseWithoutRepeatingRestart(t *
   t.Fatalf("completion journal was not persisted after result retry: %#v", saved)
  }
 }
+
+
+func TestAgentClearsExecutedPendingCommandAfterCredentialRevocation(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ resultAttempts := 0
+ heartbeatCount := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   resultAttempts++
+   http.Error(w, "credential revoked", http.StatusNotFound)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   heartbeatCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   t.Errorf("unexpected API path %s", r.URL.Path)
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ generation := "123e4567-e89b-42d3-a456-426614174002"
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-2"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{
+   Generation: generation,
+   InvocationID: "invocation-2",
+   Pending: &PendingCommand{
+    Command: Command{
+     CommandID: commandID,
+     CommunityServerID: serverID,
+     Operation: "server.restart",
+     ExpiresAt: time.Now().Add(time.Minute),
+     Parameters: map[string]any{},
+     ProtocolVersion: 1,
+    },
+    Generation: generation,
+    Phase: "executed",
+    ExpectedInvocationID: "invocation-2",
+   },
+  },
+ }
+
+ if err := a.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if resultAttempts != 1 {
+  t.Fatalf("expected one terminal result attempt after credential revocation, got %d", resultAttempts)
+ }
+ if heartbeatCount != 1 {
+  t.Fatalf("expected one heartbeat after discarding revoked command, got %d", heartbeatCount)
+ }
+ if a.state.Pending != nil {
+  t.Fatalf("revoked command remained pending: %#v", a.state.Pending)
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("revoked command was not recorded in the local completion journal")
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("revoked command was executed again: %v", systemd.calls)
+ }
+ persisted, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if persisted.Pending != nil || !persisted.done(commandID) {
+  t.Fatalf("revoked command cleanup was not persisted: %#v", persisted)
+ }
+}
