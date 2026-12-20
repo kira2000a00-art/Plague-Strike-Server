@@ -18,6 +18,9 @@ function makeStore(selectRows: Array<{ status: string; delivered_process_generat
       if (sql.includes("SELECT server.process_generation, server.heartbeat_sequence::text")) {
         return { rows: [{ process_generation: serverGeneration, heartbeat_sequence: "0" }], rowCount: activeServerRows };
       }
+      if (sql.includes("UPDATE community_servers SET last_seen_at = clock_timestamp()")) {
+        return { rows: [{ last_seen_at: new Date("2026-01-01T00:00:00.000Z") }], rowCount: 1 };
+      }
       if (sql.includes("SELECT server.process_generation FROM community_servers")) {
         return { rows: activeServerRows === 1 ? [{ process_generation: serverGeneration }] : [], rowCount: activeServerRows };
       }
