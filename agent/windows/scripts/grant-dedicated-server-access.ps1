@@ -1,4 +1,4 @@
-param([switch]$Apply)
+param([switch]$Apply,[switch]$Revoke)
 $ErrorActionPreference = "Stop"
 $agentServiceName = "psz-community-agent"
 $serverServiceName = "PlagueStrikeDedicatedServer"
@@ -69,9 +69,60 @@ $sddl = Get-ServiceSddl -Name $serverServiceName
 $state = Get-AgentServiceRights -Sddl $sddl -Sid $serviceSid
 $missing = $requiredRights -band (-bnot $state.Granted)
 
+if ($Revoke) {
+  $descriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl)
+  $dacl = $descriptor.DiscretionaryAcl
+  if ($null -eq $dacl) { throw "Target service has a NULL DACL; refusing to modify it automatically." }
+  $removedRights = 0
+  for ($i = $dacl.Count - 1; $i -ge 0; $i--) {
+    $ace = $dacl[$i]
+    if ($ace -isnot [System.Security.AccessControl.CommonAce]) { continue }
+    if ($ace.IsCallback -or ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { continue }
+    if ($ace.AceQualifier -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed -or $ace.SecurityIdentifier -ne $serviceSid) { continue }
+    $overlap = $ace.AccessMask -band $requiredRights
+    if ($overlap -eq 0) { continue }
+    $remaining = $ace.AccessMask -band (-bnot $requiredRights)
+    $removedRights = $removedRights -bor $overlap
+    if ($remaining -eq 0) {
+      $dacl.RemoveAce($i)
+    } else {
+      $replacementAce = New-Object System.Security.AccessControl.CommonAce($ace.AceFlags,[System.Security.AccessControl.AceQualifier]::AccessAllowed,$remaining,$serviceSid,$false,$null)
+      $dacl.RemoveAce($i)
+      $dacl.InsertAce($i,$replacementAce)
+    }
+  }
+  if ($removedRights -eq 0) {
+    Write-Output "No explicit Agent service SID lifecycle ACE was found; no DACL change is required."
+    return
+  }
+  $updatedSddl = $descriptor.GetSddlForm([System.Security.AccessControl.AccessControlSections]::All)
+  Write-Output ("Only Agent SID rights will be removed: 0x{0:X4} (SERVICE_QUERY_STATUS=0x0004, SERVICE_START=0x0010, SERVICE_STOP=0x0020)." -f $removedRights)
+  if (-not $Apply) {
+    Write-Output "Revoke preview only. No service security descriptor was changed. Re-run with -Revoke -Apply to remove these rights."
+    return
+  }
+  & $sc sdset $serverServiceName $updatedSddl
+  if ($LASTEXITCODE -ne 0) { throw "SCM rejected the Dedicated Server DACL revocation." }
+  $verifiedSddl = Get-ServiceSddl -Name $serverServiceName
+  $verifiedDescriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($verifiedSddl)
+  $remainingAllowed = 0
+  foreach ($verifyAce in $verifiedDescriptor.DiscretionaryAcl) {
+    if ($verifyAce -is [System.Security.AccessControl.QualifiedAce] -and
+        $verifyAce.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
+        $verifyAce.SecurityIdentifier -eq $serviceSid) {
+      $remainingAllowed = $remainingAllowed -bor $verifyAce.AccessMask
+    }
+  }
+  if (($remainingAllowed -band $requiredRights) -ne 0) {
+    throw "Post-revocation verification failed: Agent service SID still has one or more lifecycle rights."
+  }
+  Write-Output "Verified: Agent service SID query/start/stop rights were removed from the Dedicated Server service DACL."
+  return
+}
+
 if ($missing -eq 0) {
   Write-Output "The Agent service SID already has SERVICE_QUERY_STATUS, SERVICE_START and SERVICE_STOP. No DACL change is required."
-  exit 0
+  return
 }
 
 # Keep the DACL canonical: explicit ACEs must precede inherited ACEs, and explicit deny ACEs must precede explicit allow ACEs.
@@ -115,7 +166,7 @@ Write-Output "Agent identity: NT SERVICE\$agentServiceName ($($serviceSid.Value)
 Write-Output ("Only missing rights will be added: 0x{0:X4} (SERVICE_QUERY_STATUS=0x0004, SERVICE_START=0x0010, SERVICE_STOP=0x0020)." -f $missing)
 if (-not $Apply) {
   Write-Output "Preview only. No service security descriptor was changed. Re-run with -Apply after reviewing this host's service security policy."
-  exit 0
+  return
 }
 
 & $sc sdset $serverServiceName $updatedSddl
