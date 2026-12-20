@@ -1580,7 +1580,8 @@ test(
         assert.ok(delivery !== null && delivery !== "stale_generation");
         assert.equal(delivery.commandId, created.commandId);
         await pool.query(
-          "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+          "UPDATE community_server_commands SET created_at = clock_timestamp() - INTERVAL '2 seconds', " +
+          "expires_at = clock_timestamp() - INTERVAL '1 second' " +
           "WHERE command_id = $1::uuid",
           [created.commandId],
         );
