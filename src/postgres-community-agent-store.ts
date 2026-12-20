@@ -371,9 +371,14 @@ export class PostgresCommunityAgentStore {
         command_id: string; community_server_id: string; idempotency_key: string;
         operation: CommunityAgentOperation; parameters: Record<string, unknown>; created_at: Date; expires_at: Date;
       }>(
-        "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
-        "WHERE community_server_id = $1::uuid AND status = 'queued' AND expires_at > clock_timestamp() " +
-        "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+        "SELECT candidate.command_id, candidate.community_server_id, candidate.idempotency_key, candidate.operation, candidate.parameters, candidate.created_at, candidate.expires_at " +
+        "FROM community_server_commands AS candidate " +
+        "WHERE candidate.community_server_id = $1::uuid AND candidate.status = 'queued' AND candidate.expires_at > clock_timestamp() " +
+        "AND (candidate.operation NOT IN ('server.start','server.stop','server.restart','server.update') OR NOT EXISTS (" +
+        "SELECT 1 FROM community_server_commands AS active WHERE active.community_server_id = candidate.community_server_id " +
+        "AND active.status IN ('delivered','accepted','running') " +
+        "AND active.operation IN ('server.start','server.stop','server.restart','server.update'))) " +
+        "ORDER BY candidate.created_at ASC LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED",
         [identity.communityServerId],
       );
       const command = queued.rows[0];
