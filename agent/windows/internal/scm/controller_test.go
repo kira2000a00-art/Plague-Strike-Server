@@ -219,6 +219,16 @@ func TestProcessCreationTimeReadsCurrentProcess(t *testing.T) {
  if creation == 0 { t.Fatal("current process creation time is zero") }
 }
 
+func TestOpenProcessIdentityKeepsLiveProcessHandle(t *testing.T) {
+ handle, creation, err := openProcessIdentity(uint32(os.Getpid()))
+ if err != nil { t.Fatal(err) }
+ defer windows.CloseHandle(handle)
+ if creation == 0 { t.Fatal("current process creation time is zero") }
+ var exitCode uint32
+ if err := windows.GetExitCodeProcess(handle, &exitCode); err != nil { t.Fatal(err) }
+ if exitCode != 259 { t.Fatalf("current process exit code = %d, want STILL_ACTIVE (259)", exitCode) }
+}
+
 func TestProcessCreationTimeRejectsMissingProcess(t *testing.T) {
  if _, err := processCreationTime(0); err == nil {
   t.Fatal("expected invalid process ID to fail")
