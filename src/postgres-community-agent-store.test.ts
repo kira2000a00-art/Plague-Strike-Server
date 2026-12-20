@@ -696,6 +696,59 @@ test(
         Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
         { delivered: 1, queued: 2 },
       );
+
+      await pool.query(
+        "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+        "WHERE community_server_id = $1::uuid",
+        [communityServerId],
+      );
+      const afterExpiry = await store.pollCommand(identity, processGeneration);
+      assert.equal(afterExpiry, null);
+
+      const expiredStates = await pool.query<{
+        status: string; result_code: string; count: string;
+      }>(
+        "SELECT status, result_code, count(*)::text AS count FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid GROUP BY status, result_code ORDER BY result_code",
+        [communityServerId],
+      );
+      assert.deepEqual(
+        Object.fromEntries(expiredStates.rows.map(row => [row.result_code, {
+          status: row.status,
+          count: Number(row.count),
+        }])),
+        {
+          command_expired: { status: "expired", count: 2 },
+          execution_indeterminate: { status: "expired", count: 1 },
+        },
+      );
+
+      const expiryEvents = await pool.query<{ event_type: string; count: string }>(
+        "SELECT event_type, count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND event_type IN " +
+        "('command.expired_before_delivery','command.expired_indeterminate') " +
+        "GROUP BY event_type ORDER BY event_type",
+        [communityServerId],
+      );
+      assert.deepEqual(
+        Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
+        {
+          "command.expired_before_delivery": 2,
+          "command.expired_indeterminate": 1,
+        },
+      );
+
+      const retry = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "post-expiry-restart",
+        operation: "server.restart",
+        parameters: { gracefulTimeoutSeconds: 15 },
+      });
+      assert.equal(retry.status, "queued");
+      const redelivered = await store.pollCommand(identity, processGeneration);
+      assert.ok(redelivered !== null && redelivered !== "stale_generation");
+      assert.equal(redelivered.commandId, retry.commandId);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
