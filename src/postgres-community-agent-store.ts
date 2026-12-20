@@ -661,13 +661,8 @@ export class PostgresCommunityAgentStore {
     if (input.operation === "server.update") {
       throw new TypeError("server.update is disabled until signed artifact verification and rollback are implemented.");
     }
-    if (input.operation === "server.start" || input.operation === "server.status.refresh") {
-      if (Object.keys(parameters).length !== 0) throw new TypeError("This community command does not accept parameters.");
-    } else if (Object.keys(parameters).length !== 1 ||
-        !Number.isSafeInteger(parameters.gracefulTimeoutSeconds) ||
-        (parameters.gracefulTimeoutSeconds as number) < 1 ||
-        (parameters.gracefulTimeoutSeconds as number) > 120) {
-      throw new TypeError("Invalid gracefulTimeoutSeconds command parameter.");
+    if (Object.keys(parameters).length !== 0) {
+      throw new TypeError("Community Agent commands do not accept parameters.");
     }
     const client = await this.pool.connect();
     let open = false;
