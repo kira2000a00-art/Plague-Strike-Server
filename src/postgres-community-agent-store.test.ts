@@ -99,6 +99,26 @@ test("Community Agent store accepts telemetry boundary values", async () => {
   }
 });
 
+test("Community Agent store rejects negative and fractional player counts before database access", async () => {
+  const store = storeThatMustNotConnect();
+  for (const playerCount of [-1, 1.5]) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ playerCount })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
+test("Community Agent store accepts player counts at zero and advertised capacity", async () => {
+  const store = storeThatMustNotConnect();
+  for (const playerCount of [0, listing.maxPlayers]) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ playerCount })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+});
+
 test("Community Agent store rejects player counts above the advertised server capacity", async () => {
   const store = storeThatMustNotConnect();
   await assert.rejects(
