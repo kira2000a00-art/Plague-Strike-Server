@@ -94,23 +94,23 @@ test(
         const newerConcurrent = snapshot(1_800_000_002_000, "Concurrent newer snapshot");
         const newerStore = new PostgresCommunityDirectorySnapshotStore(pool);
         const olderStore = new PostgresCommunityDirectorySnapshotStore(pool);
-        const waitForLock = async (queryFragment: string) => {
+        const waitForLock = async (queryFragment: string, expectedWaiters: number) => {
           const deadline = Date.now() + 10_000;
           while (Date.now() < deadline) {
-            const waiting = await admin.query<{ waiting: boolean }>(
-              "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
-              "WHERE wait_event_type = 'Lock' AND query LIKE $1) AS waiting",
+            const waiting = await admin.query<{ waiters: number }>(
+              "SELECT count(*)::integer AS waiters FROM pg_stat_activity " +
+              "WHERE wait_event_type = 'Lock' AND query LIKE $1",
               [queryFragment],
             );
-            if (waiting.rows[0]?.waiting) return;
+            if ((waiting.rows[0]?.waiters ?? 0) >= expectedWaiters) return;
             await new Promise(resolve => setTimeout(resolve, 25));
           }
           throw new Error("Timed out waiting for concurrent snapshot write lock.");
         };
         const newerWrite = newerStore.save(newerConcurrent);
-        await waitForLock("%INSERT INTO community_directory_snapshots%");
+        await waitForLock("%INSERT INTO community_directory_snapshots%", 1);
         const olderWrite = olderStore.save({ ...newer, stale: true });
-        await waitForLock("%INSERT INTO community_directory_snapshots%");
+        await waitForLock("%INSERT INTO community_directory_snapshots%", 2);
         await blocker.query("COMMIT");
         await Promise.all([newerWrite, olderWrite]);
         assert.deepEqual(
