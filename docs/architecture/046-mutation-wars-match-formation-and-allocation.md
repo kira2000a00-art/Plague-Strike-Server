@@ -21,8 +21,9 @@ The match schema provides:
 
 `PostgresMatchmakingMatchStore.formReadyMatches()`:
 1. Takes a PostgreSQL transaction-scoped advisory lock so only one formation transaction runs at a time across worker instances.
-2. Finds eligible queue groups with at least ten unexpired waiting tickets.
-3. Locks the oldest ten tickets using `FOR UPDATE SKIP LOCKED`.
+2. Finds eligible queue groups with at least ten unexpired waiting tickets and snapshots the oldest ten candidate accounts.
+3. Acquires those accounts' advisory locks in sorted account-ID order, using the same lock namespace as enqueue/cancel.
+4. Locks the selected candidate tickets using `FOR UPDATE SKIP LOCKED`, rechecking that they remain waiting and unexpired.
 4. Creates the match and ten roster rows.
 5. Marks exactly those ten tickets `matched` and binds their match ID in the same transaction.
 6. Rolls back the entire formation if any of the ten ticket state changes unexpectedly.
