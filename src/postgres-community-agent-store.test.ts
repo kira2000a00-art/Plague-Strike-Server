@@ -1036,6 +1036,7 @@ test(
         {
           command_expired: { status: "expired", count: 2 },
           execution_indeterminate: { status: "expired", count: 1 },
+          null: { status: "queued", count: 1 },
         },
       );
 
@@ -1069,9 +1070,16 @@ test(
       );
       assert.equal(expiredLifecycleAudit.rows[0]?.count, "1");
 
-      const redelivered = await store.pollCommand(identity, processGeneration);
-      assert.ok(redelivered !== null && redelivered !== "stale_generation");
-      assert.equal(redelivered.commandId, retry.commandId);
+      const firstRedelivery = await store.pollCommand(identity, processGeneration);
+      const secondRedelivery = await store.pollCommand(identity, processGeneration);
+      const redeliveredCommands = [firstRedelivery, secondRedelivery].filter(
+        (command): command is Exclude<typeof command, null | "stale_generation"> =>
+          command !== null && command !== "stale_generation",
+      );
+      assert.deepEqual(
+        redeliveredCommands.map(command => command.commandId).sort(),
+        [retry.commandId, statusRefresh.commandId].sort(),
+      );
 
       // Credential rotation must immediately fence the old token from command completion.
       const replacementToken = "psza_" + randomBytes(32).toString("base64url");
