@@ -243,21 +243,27 @@ test("execution boundary is accepted only from running and rejected after expiry
   assert.equal(expired.statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
 });
 
-test("execution boundary is rejected after the Dedicated Server generation changes", async () => {
+test("pre-execution reports are rejected after the Dedicated Server generation changes", async () => {
   const changedGeneration = "70000000-0000-4000-8000-000000000007";
-  const { store, statements } = makeStore([{
-    status: "running",
-    delivered_process_generation: deliveredGeneration,
-  }], changedGeneration);
-  const result = await store.reportCommandResult({
-    identity: { communityServerId: serverId, credentialId },
-    processGeneration: deliveredGeneration,
-    commandId: "40000000-0000-4000-8000-000000000004",
-    state: "executing",
-  });
-  assert.equal(result, "conflict");
-  assert.equal(statements.some(call => call.sql.includes("SELECT command.status, command.delivered_process_generation")), false);
-  assert.equal(statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
+  for (const tc of [
+    { state: "running" as const, rowStatus: "accepted" },
+    { state: "executing" as const, rowStatus: "running" },
+    { state: "expired" as const, rowStatus: "execution_indeterminate" },
+  ]) {
+    const { store, statements } = makeStore([{
+      status: tc.rowStatus,
+      delivered_process_generation: deliveredGeneration,
+    }], changedGeneration);
+    const result = await store.reportCommandResult({
+      identity: { communityServerId: serverId, credentialId },
+      processGeneration: deliveredGeneration,
+      commandId: "40000000-0000-4000-8000-000000000004",
+      state: tc.state,
+    });
+    assert.equal(result, "conflict", tc.state);
+    assert.equal(statements.some(call => call.sql.includes("SELECT command.status, command.delivered_process_generation")), false);
+    assert.equal(statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
+  }
 });
 
 test("Agent can report execution_indeterminate from executing state", async () => {
