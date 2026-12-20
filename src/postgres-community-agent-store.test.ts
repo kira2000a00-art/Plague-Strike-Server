@@ -190,34 +190,11 @@ test("owner command insertion persists an empty parameter object for the current
 
 
 
-test("an expired in-flight command rejects a late terminal result without reopening the lifecycle", async () => {
-  const calls: Array<{ sql: string; params: unknown[] }> = [];
-  const client = {
-    async query(sql: string, params: unknown[] = []) {
-      calls.push({ sql, params });
-      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
-        return { rows: [], rowCount: 0 };
-      }
-      if (sql.includes("SELECT server.process_generation FROM community_servers")) {
-        return { rows: [{ process_generation: deliveredGeneration }], rowCount: 1 };
-      }
-      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
-        return {
-          rows: [{ status: "expired", delivered_process_generation: deliveredGeneration }],
-          rowCount: 1,
-        };
-      }
-      return { rows: [], rowCount: 1 };
-    },
-    release() {},
-  };
-  const pool = {
-    async connect() { return client; },
-    async query() { throw new Error("Unexpected pool-level query"); },
-  } as unknown as Pool;
-  const store = new PostgresCommunityAgentStore(pool, {
-    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
-  });
+test("an expired running command retains its lock and accepts a late same-generation terminal result", async () => {
+  const { store, statements } = makeStore([{
+    status: "execution_indeterminate",
+    delivered_process_generation: deliveredGeneration,
+  }]);
 
   const result = await store.reportCommandResult({
     identity: { communityServerId: serverId, credentialId },
@@ -227,13 +204,48 @@ test("an expired in-flight command rejects a late terminal result without reopen
     resultCode: "completed",
   });
 
-  assert.equal(result, "conflict");
-  const expiry = calls.find(call => call.sql.includes("SET status = 'expired'"));
-  assert.ok(expiry, "the expired in-flight command must be finalized before result validation");
-  assert.match(expiry.sql, /status IN \('delivered','accepted','running'\)/);
-  assert.equal(
-    calls.some(call => call.sql.includes("SET status = $2, result_code = $3")),
-    false,
-    "a late result must not overwrite the expired lifecycle state",
-  );
+  assert.equal(result, "updated");
+  const expiry = statements.find(call => call.sql.includes("THEN 'execution_indeterminate' ELSE 'expired'"));
+  assert.ok(expiry, "running expiry must become execution_indeterminate rather than expired");
+  assert.match(expiry.sql, /status IN \\('delivered','accepted','running'\\)/);
+  const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
+  assert.ok(transition, "late same-generation terminal result must be persisted");
+  assert.deepEqual(transition.params.slice(1, 3), ["succeeded", "completed"]);
+});
+
+test("execution boundary can be acknowledged from running or an expiry-created indeterminate state", async () => {
+  for (const status of ["running", "execution_indeterminate"]) {
+    const { store, statements } = makeStore([{
+      status,
+      delivered_process_generation: deliveredGeneration,
+    }]);
+    const result = await store.reportCommandResult({
+      identity: { communityServerId: serverId, credentialId },
+      processGeneration: deliveredGeneration,
+      commandId: "40000000-0000-4000-8000-000000000004",
+      state: "executing",
+    });
+    assert.equal(result, "updated", status);
+    const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
+    assert.ok(transition);
+    assert.equal(transition.params[1], "executing");
+  }
+});
+
+test("Agent can report execution_indeterminate from executing state", async () => {
+  const { store, statements } = makeStore([{
+    status: "executing",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "execution_indeterminate",
+    resultCode: "execution_indeterminate",
+  });
+  assert.equal(result, "updated");
+  const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
+  assert.ok(transition);
+  assert.equal(transition.params[1], "execution_indeterminate");
 });
