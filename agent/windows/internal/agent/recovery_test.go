@@ -1,0 +1,113 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kira2000a00-art/Plague-Strike-Server/agent/windows/internal/scm"
+)
+
+type recoveryController struct {
+	startCalls int
+	stopCalls  int
+}
+
+func (c *recoveryController) Inspect(context.Context) (scm.Snapshot, error) {
+	return scm.Snapshot{State: "running", ProcessID: 42, ProcessCreationTime: 200}, nil
+}
+func (c *recoveryController) Start(context.Context) error {
+	c.startCalls++
+	return nil
+}
+func (c *recoveryController) Stop(context.Context) error {
+	c.stopCalls++
+	return nil
+}
+func (c *recoveryController) WaitForState(context.Context, string, time.Duration) error {
+	return nil
+}
+
+func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174000"
+	const commandID = "123e4567-e89b-42d3-a456-426614174001"
+	const oldGeneration = "123e4567-e89b-42d3-a456-426614174002"
+
+	var resultPayload map[string]any
+	var heartbeatPayload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			resultPayload = payload
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			heartbeatPayload = payload
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL:        api.URL,
+			AgentCredential:  "test-token",
+			CommunityServerID: serverID,
+			StatePath:         filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: oldGeneration,
+			ProcessID:  41,
+			ProcessCreationTime: 100,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID,
+					CommunityServerID: serverID,
+					Operation: "server.restart",
+					ProtocolVersion: 1,
+				},
+				Generation: oldGeneration,
+				Phase: "executing",
+			},
+		},
+	}
+
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("recover interrupted command: %v", err)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("interrupted operation was replayed: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("recovered command was not finalized in local journal")
+	}
+	if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_interrupted" {
+		t.Fatalf("unexpected recovery result: %#v", resultPayload)
+	}
+	if resultPayload["processGeneration"] != oldGeneration {
+		t.Fatalf("result generation = %v, want original generation %s", resultPayload["processGeneration"], oldGeneration)
+	}
+	if heartbeatPayload["processGeneration"] == nil || heartbeatPayload["processGeneration"] == oldGeneration {
+		t.Fatalf("heartbeat did not publish a new process generation: %#v", heartbeatPayload)
+	}
+}
