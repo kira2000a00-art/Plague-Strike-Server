@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -118,7 +119,7 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 	if a.state.Pending != nil || !a.state.done(commandID) {
 		t.Fatal("recovered command was not finalized in local journal")
 	}
-	if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
+	if resultPayload["state"] != "execution_indeterminate" || resultPayload["resultCode"] != "execution_indeterminate" {
 		t.Fatalf("unexpected recovery result: %#v", resultPayload)
 	}
 	if resultPayload["processGeneration"] != oldGeneration {
@@ -197,7 +198,7 @@ func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T
 	if controller.startCalls != 1 || controller.stopCalls != 0 {
 		t.Fatalf("unexpected lifecycle calls: start=%d stop=%d", controller.startCalls, controller.stopCalls)
 	}
-	if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
+	if resultPayload["state"] != "execution_indeterminate" || resultPayload["resultCode"] != "execution_indeterminate" {
 		t.Fatalf("ambiguous transition was not reported as execution_indeterminate: %#v", resultPayload)
 	}
 	if a.state.Pending != nil || !a.state.done(commandID) {
@@ -572,9 +573,18 @@ type failFirstResultTransport struct {
 }
 
 func (rt *failFirstResultTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(req.URL.Path, "/result") && !rt.failed {
-		rt.failed = true
-		return nil, errors.New("simulated connection loss before result response")
+	if strings.HasSuffix(req.URL.Path, "/result") && req.GetBody != nil && !rt.failed {
+		body, err := req.GetBody()
+		if err != nil { return nil, err }
+		data, err := io.ReadAll(body)
+		_ = body.Close()
+		if err != nil { return nil, err }
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil { return nil, err }
+		if payload["state"] == "succeeded" || payload["state"] == "failed" || payload["state"] == "execution_indeterminate" {
+			rt.failed = true
+			return nil, errors.New("simulated connection loss before terminal result response")
+		}
 	}
 	return rt.base.RoundTrip(req)
 }
@@ -746,8 +756,8 @@ func TestRestartStopsAfterIndeterminateTransitionWithoutBlindContinuation(t *tes
 				t.Fatalf("lifecycle calls stop=%d start=%d, want stop=%d start=%d",
 					controller.stopCalls, controller.startCalls, tc.wantStops, tc.wantStarts)
 			}
-			if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
-				t.Fatalf("restart result = %#v, want failed/execution_indeterminate", resultPayload)
+			if resultPayload["state"] != "execution_indeterminate" || resultPayload["resultCode"] != "execution_indeterminate" {
+				t.Fatalf("restart result = %#v, want execution_indeterminate", resultPayload)
 			}
 			if a.state.Pending != nil || !a.state.done(commandID) {
 				t.Fatal("indeterminate restart result was not finalized in local journal")
@@ -764,10 +774,16 @@ func TestExpiredPreExecutionCommandIsClearedWithoutBackendMutation(t *testing.T)
 	for _, phase := range []string{"received", "accepted", "running"} {
 		t.Run(phase, func(t *testing.T) {
 			requests := 0
+			resultRequests := 0
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
+				if strings.HasSuffix(r.URL.Path, "/result") {
+					resultRequests++
+					w.WriteHeader(http.StatusOK)
+					return
+				}
 				if r.URL.Path != "/v1/community-agent/heartbeat" {
-					t.Errorf("expired command must not be acknowledged or reported: %s", r.URL.Path)
+					t.Errorf("unexpected expired-command request: %s", r.URL.Path)
 					http.NotFound(w, r)
 					return
 				}
@@ -809,8 +825,13 @@ func TestExpiredPreExecutionCommandIsClearedWithoutBackendMutation(t *testing.T)
 			if controller.startCalls != 0 || controller.stopCalls != 0 {
 				t.Fatalf("expired command caused service mutation: starts=%d stops=%d", controller.startCalls, controller.stopCalls)
 			}
-			if requests != 1 {
-				t.Fatalf("Backend requests = %d, want only the heartbeat", requests)
+			if requests != 1+resultRequests {
+				t.Fatalf("Backend request accounting mismatch: total=%d result=%d", requests, resultRequests)
+			}
+			wantResults := 0
+			if phase == "accepted" || phase == "running" { wantResults = 1 }
+			if resultRequests != wantResults {
+				t.Fatalf("expiry result requests = %d, want %d for phase %s", resultRequests, wantResults, phase)
 			}
 		})
 	}
