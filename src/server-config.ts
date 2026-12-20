@@ -17,8 +17,9 @@ export interface ServerEnvironment {
   publicOrigin: string;
   allowedOrigins: string[];
   trustedProxyIps: string[];
-  steamPublisherApiKey: string;
-  steamAppId: number;
+  steamAuthEnabled: boolean;
+  steamPublisherApiKey?: string;
+  steamAppId?: number;
   appleIdTokenAudience?: string;
   googleIdTokenAudience?: string;
   sessionBindingPepper: string;
@@ -140,7 +141,11 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   if (allowedOrigins.length === 0) throw new Error("ALLOWED_ORIGINS must contain at least one HTTPS origin.");
 
   const trustedProxyIps = parseTrustedProxyAddresses(env.TRUSTED_PROXY_IPS);
-  const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
+  const steamEnabledRaw = (env.STEAM_AUTH_ENABLED?.trim() || "false").toLowerCase();
+  if (steamEnabledRaw !== "true" && steamEnabledRaw !== "false") throw new Error("STEAM_AUTH_ENABLED must be explicitly true or false.");
+  const steamAuthEnabled = steamEnabledRaw === "true";
+  const steamAppId = steamAuthEnabled ? positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647) : undefined;
+  const steamPublisherApiKey = steamAuthEnabled ? required(env, "STEAM_PUBLISHER_API_KEY") : undefined;
   const appleIdTokenAudience = optionalValue(env, "APPLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
   const googleIdTokenAudience = optionalValue(env, "GOOGLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
   for (const [name, value] of [
@@ -219,8 +224,9 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     publicOrigin: exactHttpsOrigin(required(env, "PUBLIC_ORIGIN"), "PUBLIC_ORIGIN"),
     allowedOrigins,
     trustedProxyIps,
-    steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
-    steamAppId,
+    steamAuthEnabled,
+    ...(steamPublisherApiKey ? { steamPublisherApiKey } : {}),
+    ...(steamAppId !== undefined ? { steamAppId } : {}),
     ...(appleIdTokenAudience ? { appleIdTokenAudience } : {}),
     ...(googleIdTokenAudience ? { googleIdTokenAudience } : {}),
     sessionBindingPepper: secret(env, "SESSION_BINDING_PEPPER"),

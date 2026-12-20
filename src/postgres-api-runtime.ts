@@ -53,8 +53,9 @@ export interface PostgresApiRuntimeConfig {
   pool: Pool;
   publicOrigin: string;
   allowedOrigins: readonly string[];
-  steamPublisherApiKey: string;
-  steamAppId: number;
+  steamAuthEnabled: boolean;
+  steamPublisherApiKey?: string;
+  steamAppId?: number;
   appleIdTokenAudience?: string;
   googleIdTokenAudience?: string;
   sessionBindingPepper: string;
@@ -103,17 +104,24 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const authenticate = createSessionAuthenticator({ service: sessions, cookieName });
   const csrf = createCsrfProtection({ secret: config.csrfSecret });
 
-  const steamVerifier = new SteamTicketVerifier({
-    publisherApiKey: config.steamPublisherApiKey,
-    appId: config.steamAppId,
-    ticketIdentity: `psz-login-${config.steamAppId}`,
-    ...(config.steamTicketFetcher ? { fetcher: config.steamTicketFetcher } : {}),
-  });
-  const steamAuth = createSteamAuthService({
-    verifier: steamVerifier,
-    accounts: new PostgresSteamAccountStore(config.pool),
-    sessions,
-  });
+  if (config.steamAuthEnabled && (!config.steamPublisherApiKey || config.steamAppId === undefined)) {
+    throw new TypeError("Steamworks is enabled but Steam Publisher API credentials are incomplete.");
+  }
+  const steamVerifier = config.steamAuthEnabled
+    ? new SteamTicketVerifier({
+        publisherApiKey: config.steamPublisherApiKey!,
+        appId: config.steamAppId!,
+        ticketIdentity: `psz-login-${config.steamAppId!}`,
+        ...(config.steamTicketFetcher ? { fetcher: config.steamTicketFetcher } : {}),
+      })
+    : undefined;
+  const steamAuth = steamVerifier
+    ? createSteamAuthService({
+        verifier: steamVerifier,
+        accounts: new PostgresSteamAccountStore(config.pool),
+        sessions,
+      })
+    : undefined;
   const steamAuthRateLimit = new PostgresSteamAuthRateLimiter(config.pool, {
     clientKeyHashPepper: config.steamRateLimitPepper,
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
@@ -189,7 +197,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const accountLinking = createAccountIdentityLinkingService({
     store: new PostgresAccountIdentityLinkStore(config.pool),
     platformVerifiers: {
-      steam: steamVerifier,
+      ...(steamVerifier ? { steam: steamVerifier } : {}),
       ...(appleIdTokenVerifier ? { apple: appleIdTokenVerifier } : {}),
       ...(googleIdTokenVerifier ? { google: googleIdTokenVerifier } : {}),
     },
@@ -274,19 +282,23 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       })
     : undefined;
-  const trustedCommandResolver = createTrustedReservationCommandResolver({
-    platformVerifiers: { steam: steamVerifier },
-    accounts: platformIdentityStore,
-    allocations: allocationStore,
-  });
-  const reservationGateway = createReservationIssueGateway({
-    authenticator: serviceAuthenticator,
-    resolveTrustedCommand: trustedCommandResolver,
-    issuer: reservationIssuer,
-  });
-  const reservationIssueHandler = createReservationIssueHttpHandler({
-    gateway: reservationGateway,
-  });
+  const trustedCommandResolver = steamVerifier
+    ? createTrustedReservationCommandResolver({
+        platformVerifiers: { steam: steamVerifier },
+        accounts: platformIdentityStore,
+        allocations: allocationStore,
+      })
+    : undefined;
+  const reservationGateway = trustedCommandResolver
+    ? createReservationIssueGateway({
+        authenticator: serviceAuthenticator,
+        resolveTrustedCommand: trustedCommandResolver,
+        issuer: reservationIssuer,
+      })
+    : undefined;
+  const reservationIssueHandler = reservationGateway
+    ? createReservationIssueHttpHandler({ gateway: reservationGateway })
+    : undefined;
 
   const playerAdmissionIssueHandler = createPlayerAdmissionHttpHandler({
     authenticate,
@@ -297,6 +309,12 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     allocations: allocationStore,
     issuer: reservationIssuer,
     protocolVersion: config.admissionProtocolVersion,
+    identityProviders: [
+      ...(steamVerifier ? ["steam" as const] : []),
+      "apple",
+      "google",
+      "eos",
+    ],
   });
 
   const matchAllocationHandler = createMatchAllocationHttpHandler({
@@ -324,13 +342,15 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     },
   });
 
-  const steamAuthHandler = createSteamAuthHttpHandler({
-    service: steamAuth,
-    rateLimit: steamAuthRateLimit,
-    allowedOrigins: origins,
-    cookieName,
-    cookieSameSite: config.cookieSameSite,
-  });
+  const steamAuthHandler = steamAuth
+    ? createSteamAuthHttpHandler({
+        service: steamAuth,
+        rateLimit: steamAuthRateLimit,
+        allowedOrigins: origins,
+        cookieName,
+        cookieSameSite: config.cookieSameSite,
+      })
+    : undefined;
   const sessionHandler = createSessionHttpHandler({
     service: sessions,
     authenticate,
@@ -340,26 +360,29 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     cookieName,
     cookieSameSite: config.cookieSameSite,
   });
-  const accountLinkHandler = createAccountIdentityLinkHttpHandler({
-    service: accountLinking,
-    authenticate,
-    verifyCsrf: async (request, session) => csrf.verify(request, session),
-    rateLimit: accountLinkRateLimit,
-    allowedOrigins: origins,
-    enabledProviders: [
-      "steam",
-      ...(appleIdTokenVerifier ? ["apple" as const] : []),
-      ...(googleIdTokenVerifier ? ["google" as const] : []),
-    ],
-  });
+  const enabledAccountLinkProviders = [
+    ...(steamVerifier ? ["steam" as const] : []),
+    ...(appleIdTokenVerifier ? ["apple" as const] : []),
+    ...(googleIdTokenVerifier ? ["google" as const] : []),
+  ];
+  const accountLinkHandler = enabledAccountLinkProviders.length > 0
+    ? createAccountIdentityLinkHttpHandler({
+        service: accountLinking,
+        authenticate,
+        verifyCsrf: async (request, session) => csrf.verify(request, session),
+        rateLimit: accountLinkRateLimit,
+        allowedOrigins: origins,
+        enabledProviders: enabledAccountLinkProviders,
+      })
+    : undefined;
 
   const application = createApiHttpApplication({
-    steamAuth: steamAuthHandler,
+    ...(steamAuthHandler ? { steamAuth: steamAuthHandler } : {}),
     ...(mobileAuthAppleHandler ? { mobileAuthApple: mobileAuthAppleHandler } : {}),
     ...(mobileAuthGoogleHandler ? { mobileAuthGoogle: mobileAuthGoogleHandler } : {}),
     sessions: sessionHandler,
-    accountLinks: accountLinkHandler,
-    reservationIssue: reservationIssueHandler,
+    ...(accountLinkHandler ? { accountLinks: accountLinkHandler } : {}),
+    ...(reservationIssueHandler ? { reservationIssue: reservationIssueHandler } : {}),
     playerAdmissionIssue: playerAdmissionIssueHandler,
     matchAllocation: matchAllocationHandler,
     dedicatedServerMatchLifecycle: dedicatedServerMatchLifecycleHandler,
@@ -382,7 +405,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   return {
     server,
     application,
-    services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
+    services: { sessions, ...(steamAuth ? { steamAuth } : {}), accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, ...(reservationGateway ? { reservationGateway } : {}), grantVerifier },
     stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
   };
 }

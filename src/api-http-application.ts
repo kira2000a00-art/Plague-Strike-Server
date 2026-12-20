@@ -3,11 +3,11 @@ import type { SteamAuthHttpHandlerDependencies } from "./steam-auth-http-handler
 import type { SessionHttpHandlerDependencies } from "./session-http-handler.js";
 
 export interface ApiHttpApplicationDependencies {
-  steamAuth(request: Request): Promise<Response>;
+  steamAuth?(request: Request): Promise<Response>;
   mobileAuthApple?(request: Request): Promise<Response>;
   mobileAuthGoogle?(request: Request): Promise<Response>;
   sessions(request: Request): Promise<Response>;
-  accountLinks(request: Request): Promise<Response>;
+  accountLinks?(request: Request): Promise<Response>;
   reservationIssue?(request: Request): Promise<Response>;
   playerAdmissionIssue?(request: Request): Promise<Response>;
   matchAllocation?(request: Request): Promise<Response>;
@@ -182,7 +182,10 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.reservationIssue(request));
     }
 
-    if (url.pathname === "/v1/auth/steam") return finish(await dependencies.steamAuth(request));
+    if (url.pathname === "/v1/auth/steam") {
+      if (!dependencies.steamAuth) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.steamAuth(request));
+    }
     if (url.pathname.startsWith("/v1/auth/apple")) {
       if (!dependencies.mobileAuthApple) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.mobileAuthApple(request));
@@ -192,7 +195,10 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.mobileAuthGoogle(request));
     }
     if (url.pathname.startsWith("/v1/session/")) return finish(await dependencies.sessions(request));
-    if (url.pathname === "/v1/account-links" || url.pathname.startsWith("/v1/account-links/")) return finish(await dependencies.accountLinks(request));
+    if (url.pathname === "/v1/account-links" || url.pathname.startsWith("/v1/account-links/")) {
+      if (!dependencies.accountLinks) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.accountLinks(request));
+    }
     return finish(json({ error: "NOT_FOUND" }, 404));
   };
 }

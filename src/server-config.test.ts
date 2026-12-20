@@ -16,6 +16,7 @@ function validEnv(): NodeJS.ProcessEnv {
     HOST: "127.0.0.1",
     PUBLIC_ORIGIN: "https://api.example.test",
     ALLOWED_ORIGINS: "https://www.example.test,https://admin.example.test",
+    STEAM_AUTH_ENABLED: "true",
     STEAM_PUBLISHER_API_KEY: "steam-publisher-key",
     STEAM_APP_ID: "480",
     SESSION_BINDING_PEPPER: key,
@@ -50,6 +51,8 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.port, 8080);
   assert.equal(config.host, "127.0.0.1");
   assert.equal(config.databaseSsl, true);
+  assert.equal(config.steamAuthEnabled, true);
+  assert.equal(config.steamAppId, 480);
   assert.equal(config.poolMax, 12);
   assert.equal(config.admissionGrantLifetimeSeconds, 90);
   assert.equal(config.admissionProtocolVersion, 1);
@@ -62,6 +65,31 @@ test("parses valid production environment and exact origins", () => {
   assert.equal(config.dedicatedServerServiceKeys[0]?.serverInstanceId, "10000000-0000-4000-8000-000000000001");
   assert.deepEqual(config.allowedOrigins, ["https://www.example.test", "https://admin.example.test"]);
   assert.deepEqual(config.trustedProxyIps, []);
+});
+
+test("Steamworks is disabled by default and does not require Steam credentials", () => {
+  const env = validEnv();
+  delete env.STEAM_AUTH_ENABLED;
+  delete env.STEAM_PUBLISHER_API_KEY;
+  delete env.STEAM_APP_ID;
+  const config = parseServerEnvironment(env);
+  assert.equal(config.steamAuthEnabled, false);
+  assert.equal(config.steamPublisherApiKey, undefined);
+  assert.equal(config.steamAppId, undefined);
+});
+
+test("Steamworks credentials are required only when explicitly enabled", () => {
+  const env = validEnv();
+  env.STEAM_AUTH_ENABLED = "true";
+  delete env.STEAM_PUBLISHER_API_KEY;
+  assert.throws(() => parseServerEnvironment(env), /STEAM_PUBLISHER_API_KEY/);
+  env.STEAM_PUBLISHER_API_KEY = "steam-publisher-key";
+  delete env.STEAM_APP_ID;
+  assert.throws(() => parseServerEnvironment(env), /STEAM_APP_ID/);
+  env.STEAM_APP_ID = "480";
+  assert.equal(parseServerEnvironment(env).steamAuthEnabled, true);
+  env.STEAM_AUTH_ENABLED = "sometimes";
+  assert.throws(() => parseServerEnvironment(env), /STEAM_AUTH_ENABLED/);
 });
 
 test("defaults the API listener to loopback unless deployment explicitly overrides it", () => {
