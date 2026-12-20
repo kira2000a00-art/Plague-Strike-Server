@@ -59,6 +59,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'in_progress'"));
     assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("(allocation_expires_at)"));
     assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("status = 'allocated'"));
+    assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("status = 'allocated'"));
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
     const serverId = randomUUID();
@@ -642,7 +643,7 @@ test("expired match recovery bounds its batch size", async () => {
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
   assert.equal(await recovery.inspectExpired(7), 0);
-  assert.match(inspectedSql, /LIMIT \\$1/);
+  assert.match(inspectedSql, /LIMIT \$1/);
   assert.doesNotMatch(inspectedSql, /ORDER BY/i);
   assert.deepEqual(inspectedValues, [7]);
 });
