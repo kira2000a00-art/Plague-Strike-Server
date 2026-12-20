@@ -59,6 +59,8 @@ async function main(): Promise<void> {
       },
       maxServersGlobal: integer("CAPACITY_PLANNER_MAX_SERVERS_GLOBAL", 1, 1, 1000),
       maxServersPerRegion: integer("CAPACITY_PLANNER_MAX_SERVERS_PER_REGION", 1, 1, 1000),
+      maxProvisioningIntentsPerMinuteGlobal: integer("CAPACITY_PLANNER_MAX_NEW_INTENTS_PER_MINUTE_GLOBAL", 6, 1, 60),
+      maxProvisioningIntentsPerMinuteRegion: integer("CAPACITY_PLANNER_MAX_NEW_INTENTS_PER_MINUTE_REGION", 3, 1, 60),
       heartbeatMaxAgeSeconds,
     }) : undefined;
     await runMatchmakingWorker({

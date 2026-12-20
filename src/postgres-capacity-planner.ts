@@ -8,6 +8,8 @@ export interface CapacityPlannerConfig {
   spec: ProvisioningSpec;
   maxServersGlobal: number;
   maxServersPerRegion: number;
+  maxProvisioningIntentsPerMinuteGlobal: number;
+  maxProvisioningIntentsPerMinuteRegion: number;
   heartbeatMaxAgeSeconds: number;
 }
 
@@ -15,6 +17,7 @@ export type CapacityPlanResult =
   | { status: "provisioning_intent_created"; operationId: string; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
   | { status: "capacity_sufficient"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
   | { status: "fleet_limit_reached"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number }
+  | { status: "provisioning_rate_limited"; demandMatches: number; readyServers: number; warmingServers: number; inFlightIntents: number; fleetServers: number; globalIntentsLastMinute: number; regionIntentsLastMinute: number }
   | { status: "no_queue_demand" };
 
 const REGIONS = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
@@ -30,6 +33,8 @@ function validate(config: CapacityPlannerConfig): void {
       !Number.isSafeInteger(config.maxServersGlobal) || config.maxServersGlobal < 1 || config.maxServersGlobal > 1000 ||
       !Number.isSafeInteger(config.maxServersPerRegion) || config.maxServersPerRegion < 1 ||
       config.maxServersPerRegion > config.maxServersGlobal ||
+      !Number.isSafeInteger(config.maxProvisioningIntentsPerMinuteGlobal) || config.maxProvisioningIntentsPerMinuteGlobal < 1 || config.maxProvisioningIntentsPerMinuteGlobal > 60 ||
+      !Number.isSafeInteger(config.maxProvisioningIntentsPerMinuteRegion) || config.maxProvisioningIntentsPerMinuteRegion < 1 || config.maxProvisioningIntentsPerMinuteRegion > config.maxProvisioningIntentsPerMinuteGlobal ||
       !Number.isSafeInteger(config.heartbeatMaxAgeSeconds) ||
       config.heartbeatMaxAgeSeconds < 5 || config.heartbeatMaxAgeSeconds > 3600) {
     throw new TypeError("Capacity planner configuration is invalid or outside safe bounds.");
@@ -135,6 +140,32 @@ export class PostgresCapacityPlanner {
         await client.query("COMMIT");
         open = false;
         return { status: "fleet_limit_reached", demandMatches, readyServers, warmingServers, inFlightIntents, fleetServers };
+      }
+
+      // The global planner lock serializes this rolling-window check across all regions/workers.
+      // Count every newly-created intent, including failed/dead-letter ones: retries reuse the
+      // same durable intent and must not bypass the creation-rate guard.
+      const rate = await client.query<{
+        global_intents_last_minute: number;
+        region_intents_last_minute: number;
+      }>(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM provider_provisioning_operations " +
+        "WHERE created_at > clock_timestamp() - INTERVAL '1 minute') AS global_intents_last_minute, " +
+        "(SELECT COUNT(*)::int FROM provider_provisioning_operations " +
+        "WHERE region = $1 AND created_at > clock_timestamp() - INTERVAL '1 minute') AS region_intents_last_minute",
+        [this.config.region],
+      );
+      const globalIntentsLastMinute = rate.rows[0]?.global_intents_last_minute ?? 0;
+      const regionIntentsLastMinute = rate.rows[0]?.region_intents_last_minute ?? 0;
+      if (globalIntentsLastMinute >= this.config.maxProvisioningIntentsPerMinuteGlobal ||
+          regionIntentsLastMinute >= this.config.maxProvisioningIntentsPerMinuteRegion) {
+        await client.query("COMMIT");
+        open = false;
+        return {
+          status: "provisioning_rate_limited", demandMatches, readyServers, warmingServers,
+          inFlightIntents, fleetServers, globalIntentsLastMinute, regionIntentsLastMinute,
+        };
       }
 
       const operationId = randomUUID();
