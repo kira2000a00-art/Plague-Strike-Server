@@ -18,10 +18,40 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "061_rename_matchmaking_playlist_to_containment.sql", "030_trusted_match_lifecycle_start_and_lease.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
+
+      const legacyTicketId = randomUUID();
+      const legacyMatchId = randomUUID();
+      await pool.query(
+        "INSERT INTO matchmaking_tickets (ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+        "VALUES ($1::uuid, 'psz-account-legacy', 'legacy-request', 'europe', 'mutation-wars', 'psz-0.1.0', " +
+        "clock_timestamp() + INTERVAL '3 minutes')",
+        [legacyTicketId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
+        "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + INTERVAL '15 minutes')",
+        [legacyMatchId],
+      );
+      await pool.query(await readFile(
+        new URL("../migrations/061_rename_matchmaking_playlist_to_containment.sql", import.meta.url), "utf8",
+      ));
+      const renamed = await pool.query<{ ticket_playlist: string; match_playlist: string }>(
+        "SELECT ticket.playlist AS ticket_playlist, match_record.playlist AS match_playlist " +
+        "FROM matchmaking_tickets AS ticket CROSS JOIN matchmaking_matches AS match_record " +
+        "WHERE ticket.ticket_id = $1::uuid AND match_record.match_id = $2::uuid",
+        [legacyTicketId, legacyMatchId],
+      );
+      assert.deepEqual(renamed.rows[0], {
+        ticket_playlist: "containment",
+        match_playlist: "containment",
+      });
+
+      await pool.query(await readFile(
+        new URL("../migrations/030_trusted_match_lifecycle_start_and_lease.sql", import.meta.url), "utf8",
+      ));
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
