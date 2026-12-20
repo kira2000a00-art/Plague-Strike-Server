@@ -92,7 +92,7 @@ The shared session rate limiter adds a separate `matchmaking` action with defaul
 
 A future matcher must:
 - Claim tickets transactionally with `FOR UPDATE SKIP LOCKED`.
-- Use the same account-scoped advisory-lock namespace as enqueue/cancel when changing a ticket's state.
+- Use the same account-scoped advisory-lock namespace as enqueue/cancel before changing a ticket's state or forming a match from it; acquire account locks before ticket row locks.
 - Revalidate that tickets are still waiting and unexpired at commit.
 - Persist the match ID and mark all tickets matched atomically with the corresponding match/roster record.
 - Be idempotent across worker crash/retry.
