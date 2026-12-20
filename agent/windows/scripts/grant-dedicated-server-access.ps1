@@ -51,12 +51,19 @@ function Get-AgentServiceRights {
     "S-1-5-19",      # LocalService
     "S-1-5-32-545"   # Builtin Users
   )
+  $sharedControlMask = 0x0030 -bor 0x10000000 -bor 0x20000000 -bor 0x40000000
+  $sharedControlSids = @("S-1-1-0","S-1-5-11","S-1-5-19","S-1-5-32-545")
   foreach ($ace in $dacl) {
     if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessDenied -and
         $blockedSids -contains $ace.SecurityIdentifier.Value -and
         ($ace.AccessMask -band $blockedAccessMask) -ne 0) {
       throw "A deny ACE affecting the Agent identity intersects SERVICE_QUERY_STATUS, SERVICE_START, or SERVICE_STOP. Review the DACL manually; no change was made."
+    }
+    if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
+        $sharedControlSids -contains $ace.SecurityIdentifier.Value -and
+        ($ace.AccessMask -band $sharedControlMask) -ne 0) {
+      throw "Target service DACL already grants start/stop or generic write/control rights to a shared identity; harden it manually before adding Agent access."
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $ace.SecurityIdentifier -eq $Sid) {
