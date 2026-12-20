@@ -1070,8 +1070,9 @@ test(
         await pool.query(migration);
       }
 
-      // Simulate legacy queued duplicates before migration 061. Keep the oldest queued
-      // command and mark the later command expired with an audit event.
+      // Simulate the legacy queue shape: the old partial unique index permits one
+      // in-flight lifecycle command, while multiple queued commands may accumulate.
+      // Migration 061 must retain the in-flight command and expire every queued duplicate.
       const legacyServerId = randomUUID();
       const legacyProcessGeneration = randomUUID();
       await pool.query(
@@ -1080,17 +1081,20 @@ test(
         "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'Legacy queue migration server', $2::uuid, 'running')",
         [legacyServerId, legacyProcessGeneration],
       );
-      const legacyOldestCommandId = randomUUID();
-      const legacySupersededCommandId = randomUUID();
+      const legacyInFlightCommandId = randomUUID();
+      const legacyOldestQueuedCommandId = randomUUID();
+      const legacyLaterQueuedCommandId = randomUUID();
       await pool.query(
         "INSERT INTO community_server_commands " +
         "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, created_at, expires_at) " +
         "VALUES " +
-        "($1::uuid, $3::uuid, 'psz-legacy-queue-owner', 'legacy-oldest', 'server.start', 'queued', " +
+        "($1::uuid, $4::uuid, 'psz-legacy-queue-owner', 'legacy-in-flight', 'server.start', 'running', " +
+        "clock_timestamp() - INTERVAL '3 seconds', clock_timestamp() + INTERVAL '10 minutes'), " +
+        "($2::uuid, $4::uuid, 'psz-legacy-queue-owner', 'legacy-oldest-queued', 'server.stop', 'queued', " +
         "clock_timestamp() - INTERVAL '2 seconds', clock_timestamp() + INTERVAL '10 minutes'), " +
-        "($2::uuid, $3::uuid, 'psz-legacy-queue-owner', 'legacy-later', 'server.restart', 'queued', " +
+        "($3::uuid, $4::uuid, 'psz-legacy-queue-owner', 'legacy-later-queued', 'server.restart', 'queued', " +
         "clock_timestamp() - INTERVAL '1 second', clock_timestamp() + INTERVAL '10 minutes')",
-        [legacyOldestCommandId, legacySupersededCommandId, legacyServerId],
+        [legacyInFlightCommandId, legacyOldestQueuedCommandId, legacyLaterQueuedCommandId, legacyServerId],
       );
       const lifecycleQueueMigration = await readFile(
         new URL("../migrations/061_community_lifecycle_queue_safety.sql", import.meta.url),
@@ -1103,15 +1107,16 @@ test(
         [legacyServerId],
       );
       assert.deepEqual(legacyStates.rows, [
-        { command_id: legacyOldestCommandId, status: "queued", result_code: null },
-        { command_id: legacySupersededCommandId, status: "expired", result_code: "command_superseded" },
+        { command_id: legacyInFlightCommandId, status: "running", result_code: null },
+        { command_id: legacyOldestQueuedCommandId, status: "expired", result_code: "command_superseded" },
+        { command_id: legacyLaterQueuedCommandId, status: "expired", result_code: "command_superseded" },
       ]);
       const legacyAudit = await pool.query<{ count: string }>(
         "SELECT count(*)::text AS count FROM community_server_audit_events " +
         "WHERE community_server_id = $1::uuid AND event_type = 'command.superseded_queue_safety_migration'",
         [legacyServerId],
       );
-      assert.equal(legacyAudit.rows[0]?.count, "1");
+      assert.equal(legacyAudit.rows[0]?.count, "2");
 
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
