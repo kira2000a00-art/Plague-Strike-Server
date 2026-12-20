@@ -72,7 +72,7 @@ test("command result rejects a generation other than the one that received the c
   assert.equal(result, "not_found");
 });
 
-test("poll reclaims expired-lease deliveries and accepted commands from previous generations, never running commands", async () => {
+test("poll reclaims expired-lease deliveries and accepted commands from previous generations, never running or executing commands", async () => {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   const client = {
     async query(sql: string, params: unknown[] = []) {
