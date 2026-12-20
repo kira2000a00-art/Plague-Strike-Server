@@ -163,3 +163,59 @@ func TestRejectedCommandIsJournaledAfterSuccessfulAck(t *testing.T) {
   t.Fatalf("completion journal was not persisted: %#v", persisted)
  }
 }
+
+
+func TestAgentPollRejectsPreviouslyCompletedCommand(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ ackCount := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case r.URL.Path == "/v1/community-agent/commands/poll":
+   _ = json.NewEncoder(w).Encode(map[string]any{"commands": []any{map[string]any{
+    "commandId": commandID,
+    "communityServerId": serverID,
+    "operation": "server.restart",
+    "expiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+    "parameters": map[string]any{},
+    "protocolVersion": 1,
+   }}})
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   var body map[string]any
+   _ = json.NewDecoder(r.Body).Decode(&body)
+   if body["state"] != "rejected" || body["reasonCode"] != "duplicate_command_id" {
+    t.Errorf("unexpected duplicate acknowledgement: %#v", body)
+   }
+   ackCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", Completed: []string{commandID}},
+ }
+ if err := a.poll(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if ackCount != 1 {
+  t.Fatalf("expected one duplicate rejection ACK, got %d", ackCount)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("completed command was executed again: %v", systemd.calls)
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("existing completion journal entry was lost")
+ }
+}
