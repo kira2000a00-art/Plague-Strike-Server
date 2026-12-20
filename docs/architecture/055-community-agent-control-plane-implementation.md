@@ -8,12 +8,13 @@ Status: partial implementation with an initial Linux Community Agent and Postgre
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
 - `migrations/057_community_agent_pairing_retention.sql`: expiry index for pairing-challenge cleanup.
 - `migrations/058_account_identity_link_challenge_retention.sql`: unfiltered expiry index for account-link challenge retention, including consumed challenges.
+- `migrations/059_mobile_and_unlink_challenge_retention.sql`: unfiltered expiry indexes for mobile-auth and account-unlink challenge retention.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
 - `src/postgres-community-agent-concurrency.test.ts`: PostgreSQL 19 integration tests for concurrent polling, ACK/result serialization, generation fencing, delivery lease recovery, expiry, credential-revocation serialization and idempotency.
-- `src/postgres-maintenance-indexes.test.ts`: PostgreSQL 19 regression test that verifies the account-link challenge retention index covers consumed and unconsumed rows.
+- `src/postgres-maintenance-indexes.test.ts`: PostgreSQL 19 regression test that verifies full retention indexes cover consumed and unconsumed rows for account-link, mobile-auth and account-unlink challenges while preserving the existing partial indexes for active-challenge queries.
 - `src/community-agent-http-handler.test.ts`: HTTP request validation tests, including rejection of unsupported Agent-supplied transition timestamps.
 
 ## Implemented Linux Agent files
@@ -55,7 +56,7 @@ All routes require HTTPS and JSON POST bodies.
 
 - Community Agent rate-limit buckets are removed when their window start is older than 24 hours.
 - Pairing challenges are removed only when their expiry is older than 24 hours, preserving a 24-hour post-expiry investigation/retry grace period. The cleanup uses the indexed `expires_at` column and the maintenance runner's bounded batches.
-- Account-link challenges are retained for the documented grace period; the unfiltered `expires_at` index supports cleanup of both consumed and unconsumed rows. The older partial index is retained pending a separate index-usage review.
+- Account-link, mobile-auth and account-unlink challenges are removed only when their expiry is older than 24 hours. Their unfiltered `expires_at` indexes cover consumed and unconsumed challenges; the older partial indexes remain for active-challenge lookup paths.
 - Process-generation history, command rows and audit events are deliberately not deleted: there is no approved retention contract yet, and generation history participates in fencing against retired Agent processes while command rows preserve idempotency history and audit evidence.
 - A future retention policy for command and audit history must define the effect on idempotency retries, support investigations and compliance before cleanup is implemented.
 
@@ -81,6 +82,6 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 ## Validation
 
-- Latest PR CI for the HTTP timestamp contract change: [run 50675327145](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/50675327145) — **SUCCESS**. Backend verification reported 373 tests passed, 0 failed and 0 skipped; the PostgreSQL 19 service was available and the integration tests ran. Linux Agent Go tests, installer rollback checks, systemd and sudoers validation also passed.
+- Latest PR CI for the account-link challenge retention index: [run 50679523480](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/50679523480) — **SUCCESS**. Backend verification reported 374 tests passed, 0 failed and 0 skipped; PostgreSQL 19 integration tests ran. Linux Agent Go tests, installer rollback checks, systemd and sudoers validation also passed.
 - Earlier CI for the concurrent duplicate ACK/result tests: [run 50674939055](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/50674939055) — **SUCCESS**.
 - No real VPS end-to-end test or load test has been performed. This implementation remains a Draft and is not production-certified.
