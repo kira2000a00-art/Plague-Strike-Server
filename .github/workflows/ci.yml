@@ -194,7 +194,13 @@ jobs:
           if ($daclHelper -notmatch '(?s)if \(\$null -eq \$dacl\) \{\s*throw "Target service has a NULL DACL, which grants unrestricted access\. Revocation cannot be verified; refusing to continue uninstall\."') { throw "Revoke must fail closed when the target service has a NULL DACL." }
           if ($daclHelper -notmatch '(?m)^\s*\$sharedControlMask = .*0x0030') { throw "Shared-identity control mask must include SERVICE_START and SERVICE_STOP (0x0030)." }
           foreach ($maskName in @("blockedAccessMask", "sharedControlMask")) {
-            $maskPattern = '(?m)^\s*\0\s*=.*
+            $maskPattern = '(?m)^\s*\$' + $maskName + '\s*=.*$'
+            $maskLine = [regex]::Match($daclHelper, $maskPattern)
+            if (-not $maskLine.Success) { throw "DACL helper is missing the $maskName definition." }
+            foreach ($genericBit in @("0x10000000", "0x20000000", "0x40000000", "0x80000000")) {
+              if ($maskLine.Value -notmatch [regex]::Escape($genericBit)) { throw "$maskName must account for generic access bit $genericBit." }
+            }
+          }
 
   linux-community-agent:
     runs-on: ubuntu-latest
