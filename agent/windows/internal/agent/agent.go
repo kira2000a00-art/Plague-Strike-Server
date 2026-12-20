@@ -206,9 +206,9 @@ func(a *Agent)Run(ctx context.Context)error{
   } else {
    e = a.process(ctx)
   }
-  if e != nil { fmt.Printf("pending command recovery failed: %v\\n", e) }
+  if e != nil { fmt.Printf("pending command recovery failed: %v\n", e) }
  } else if e := a.heartbeat(ctx); e != nil {
-  fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n", e)
+  fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\n", e)
  }
  for{select{
  case <-ctx.Done():return nil
@@ -219,8 +219,8 @@ func(a *Agent)Run(ctx context.Context)error{
    if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"{e=a.heartbeatPending(ctx)}
    if e==nil{e=a.process(ctx)}
   }else{e=a.heartbeat(ctx)}
-  if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\\n",e)}
+  if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\n",e)}
  case <-poll.C:
-  if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll/recovery failed: %v\\n",e)}
+  if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll/recovery failed: %v\n",e)}
  }}
 }
