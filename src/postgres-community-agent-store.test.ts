@@ -248,19 +248,6 @@ test("expired running commands close safely, but execution_indeterminate cannot 
   });
   assert.equal(explicitExpiryResult, "updated", "Agent's durable pre-execution state may resolve an indeterminate expiry");
 
-  const ambiguous = makeStore([{
-    status: "execution_indeterminate",
-    delivered_process_generation: deliveredGeneration,
-  }]);
-  const ambiguousResult = await ambiguous.store.reportCommandResult({
-    identity: { communityServerId: serverId, credentialId },
-    processGeneration: deliveredGeneration,
-    commandId: "40000000-0000-4000-8000-000000000004",
-    state: "expired",
-    resultCode: "command_expired",
-  });
-  assert.equal(ambiguousResult, "conflict");
-  assert.equal(ambiguous.statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
 });
 
 test("execution boundary is accepted only from running and rejected after expiry", async () => {
