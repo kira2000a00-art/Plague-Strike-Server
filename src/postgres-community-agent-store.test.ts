@@ -42,6 +42,23 @@ function heartbeat(overrides: Partial<CommunityAgentHeartbeat> = {}): CommunityA
   };
 }
 
+test("Community Agent store rejects malformed heartbeat identity, sequence, version, and process state before database access", async () => {
+  const store = storeThatMustNotConnect();
+  const invalidHeartbeats = [
+    heartbeat({ agentVersion: "invalid version!" }),
+    heartbeat({ processGeneration: "not-a-uuid" }),
+    heartbeat({ sequence: 1.5 }),
+    heartbeat({ processState: "online" as CommunityAgentHeartbeat["processState"] }),
+  ];
+
+  for (const value of invalidHeartbeats) {
+    await assert.rejects(
+      () => store.heartbeat(identity, value),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 test("Community Agent store rejects player counts above the advertised server capacity", async () => {
   const store = storeThatMustNotConnect();
   await assert.rejects(
