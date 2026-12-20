@@ -1,6 +1,6 @@
 # Community Agent Command Execution Boundary and Reconciliation Proposal
 
-Status: design proposal only; no schema or runtime behavior is changed by this document.
+Status: partially implemented on PR #90. Migration 057, Backend transitions, HTTP validation, and Windows Agent execution-boundary acknowledgement are implemented; operator reconciliation and full PostgreSQL concurrency testing remain release blockers.
 
 Scope: Plague-Strike-Zombie Community Agent command lifecycle for Windows SCM operations. This proposal addresses the gap between Backend command state and the Agent's durable local execution journal.
 
@@ -11,14 +11,15 @@ The current Windows Agent sequence for an accepted command is:
 1. Persist local phase `accepted`.
 2. Send Backend result state `running`.
 3. Persist local phase `running`.
-4. Check command expiry using the Agent's server-time estimate.
+4. Check command expiry using the Agent's server-time estimate; if expired, report `expired` without SCM mutation.
 5. Persist local phase `executing`.
-6. Invoke the fixed SCM controller operation.
-7. Persist `executed` or `failed`, then report a terminal result.
+6. Report `executing` and require a successful Backend acknowledgement.
+7. Only then invoke the fixed SCM controller operation.
+8. Persist `executed` or `failed`, then report the terminal result.
 
 The local `executing` write is the durable boundary before the SCM side effect. Backend `running` is sent before that boundary and therefore does not prove that the side effect has started.
 
-Backend currently expires `queued`, `delivered`, `accepted`, and `running` rows when `expires_at` has passed. The active lifecycle-command unique index currently covers `delivered`, `accepted`, and `running`. A terminal result arriving after the row has become `expired` is rejected. The Agent deliberately does not replay a locally `executing` operation after restart; it records `execution_indeterminate` locally.
+Backend expires `queued`, `delivered`, and `accepted` rows at deadline, but changes expired `running` rows to retained `execution_indeterminate`. The active lifecycle-command index covers `delivered`, `accepted`, `running`, `executing`, and `execution_indeterminate`. Same-delivery-generation terminal results are accepted from `running`, `executing`, and `execution_indeterminate`. The Agent never replays a locally `executing` operation after restart.
 
 ## 2. Safety invariants
 
@@ -34,7 +35,7 @@ Any implementation must preserve all of the following:
 
 ## 3. Proposed Backend lifecycle
 
-The following state additions are proposed, not implemented:
+The following states are implemented by migration 057 and the current Backend/Agent code:
 
 - `executing`: Agent has durably persisted its local `executing` phase and has explicitly reported that boundary to Backend.
 - `execution_indeterminate`: Backend can no longer prove whether a side effect completed. This is a retained, non-replayable state requiring reconciliation.
@@ -48,7 +49,7 @@ Proposed transition outline:
 | delivered | Delivery lease expires before acceptance | queued | Yes, subject to generation fencing |
 | accepted | Agent reports pre-execution running | running | No |
 | accepted | Command deadline expires before the Agent has received the `running` acknowledgement | expired | No side effect is possible under the required Agent ordering |
-| running | Command deadline expires before the explicit execution-boundary report | execution_indeterminate | Never |
+| running | Command deadline expires before the explicit execution-boundary report | execution_indeterminate | Never |\n| accepted/running/execution_indeterminate | Agent proves its durable local phase is still pre-execution and reports `expired` | expired | Never |
 | running | Agent durably writes local executing, then reports execution boundary | executing | Never |
 | execution_indeterminate | Same-generation Agent reports the durable execution boundary and receives acknowledgement | executing | Never |
 | executing | Agent reports succeeded/failed | succeeded/failed | Never |
@@ -58,7 +59,7 @@ Proposed transition outline:
 
 Important: the Backend must not infer that `running` is pre-execution merely from its name. The explicit `executing` event is the only positive acknowledgement of the durable local execution boundary. If the deadline expires while Backend still sees `running`, the safe classification is `execution_indeterminate`, not `expired`, because the Agent may have crossed the local boundary while its report was delayed or lost.
 
-The exact semantics for `accepted` expiry require a protocol race review: the Agent's current ordering sends the `running` request before persisting local `running`. The implementation must ensure an accepted command cannot be requeued or have its active lock released while that request may have reached Backend and the Agent may progress. Do not assume a client-side timestamp or timeout proves the request was not processed.
+The Agent's durable local phase is authoritative for the pre-execution expiry report: it can send `expired` only while still in `accepted` or `running`, before persisting `executing`. Backend permits that explicit report to resolve `running` or `execution_indeterminate`, because the Agent's ordering guarantees no SCM call occurred before the local `executing` boundary and Backend acknowledgement.
 
 ## 4. Active-command uniqueness and retention
 
@@ -103,17 +104,17 @@ Minimum requirements before enabling it:
 7. Require a fresh process-generation/health observation where relevant; do not treat an SCM service state alone as proof that a prior restart or other side effect did or did not occur.
 8. Never instruct operators to delete the Agent state file. It contains the local deduplication journal.
 
-The first implementation should not expose this workflow until the evidence model and authorization boundary have been reviewed.
+The reconciliation workflow is not implemented and must not be approximated by deleting local state or manually changing command rows.
 
 ## 7. Migration and rollout requirements
 
-Before writing a migration:
+The migration and first runtime changes are implemented. Remaining rollout and verification requirements:
 
-- Inventory every status constraint, index predicate, query, TypeScript union, HTTP state validator, audit event, fixture, and test that references command status.
-- Confirm migration ordering and the repository's migration-runner behavior.
-- Define compatibility behavior for Agents that do not yet report `executing`.
-- Decide whether old protocol-version-1 Agents must be upgraded before the new Backend state machine is enabled. A mixed rollout must not silently treat old `running` reports as the new execution-boundary signal.
-- Add migration-upgrade tests against PostgreSQL 19, including pre-existing rows in every current state.
+- Continue auditing every status constraint, index predicate, query, TypeScript union, HTTP state validator, audit event, fixture, and test that references command status.
+- Confirm migration ordering and the repository's migration-runner behavior on PostgreSQL 19.
+- Preserve compatibility for older protocol-version-1 Agents that do not report `executing`: expired `running` becomes `execution_indeterminate`, and same-generation late terminal reports remain accepted.
+- Mixed rollout does not treat old `running` reports as the new execution-boundary signal. Older Agents remain no-replay but cannot benefit from the explicit pre-SCM acknowledgement.
+- Add migration-upgrade and index-predicate tests against PostgreSQL 19, including pre-existing rows in every current state.
 - Add transaction/concurrency tests for expiry racing with the execution-boundary report and terminal-result report.
 - Verify that the active-command unique index continues to block a second lifecycle command throughout ambiguity.
 - Verify rollback strategy. Do not remove a new status or relax the unique index while unresolved rows exist.
@@ -129,7 +130,7 @@ Before writing a migration:
 
 ## 9. Implementation gate
 
-No migration or runtime state change is authorized by this proposal alone. Implementation may begin only after the complete status-reference inventory, protocol compatibility decision, and expiry-race test plan are reviewed. Until then, the current fail-closed behavior remains, and this unresolved reconciliation capability remains a release blocker.
+The implementation is intentionally incomplete until PostgreSQL concurrency/race tests, operator reconciliation design, and Windows host validation are complete. Implementation may begin only after the complete status-reference inventory, protocol compatibility decision, and expiry-race test plan are reviewed. Until then, the current fail-closed behavior remains, and this unresolved reconciliation capability remains a release blocker.
 
 
 ## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 18038e1)
@@ -185,6 +186,6 @@ This is the concrete inventory from the current implementation, not a claim that
 
 ## 12. Remaining compatibility decision
 
-Protocol version 1 Agents currently do not report `executing`. A safe migration can preserve their no-replay behavior by treating expired `running` as `execution_indeterminate` and accepting same-generation late terminal results. New Agents can additionally report `executing`. This is a candidate backward-compatible rollout, but it still requires explicit tests for old-Agent terminal reports, retry behavior, and the Agent's rule that SCM is not invoked until the new execution-boundary acknowledgement succeeds.
+Protocol version 1 Agents currently do not report `executing`. A safe migration can preserve their no-replay behavior by treating expired `running` as `execution_indeterminate` and accepting same-generation late terminal results. New Agents can additionally report `executing`. This is the current compatibility approach. CI and integration tests still need to prove old-Agent terminal reports, retries, expiry races, and the rule that the updated Agent does not invoke SCM until the new execution-boundary acknowledgement succeeds.
 
 No migration or runtime state change is made by this inventory.
