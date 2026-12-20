@@ -33,7 +33,7 @@ export class PostgresMatchmakingMatchStore {
       await client.query("BEGIN");
       open = true;
       const lock = await client.query<{ acquired: boolean }>(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('psz:mutation-wars:match-formation', 0)) AS acquired",
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('psz:containment:match-formation', 0)) AS acquired",
       );
       if (lock.rows[0]?.acquired !== true) {
         await client.query("COMMIT");
@@ -43,7 +43,7 @@ export class PostgresMatchmakingMatchStore {
 
       const groups = await client.query<{ region: MatchmakingRegion; build_id: string }>(
         "SELECT region, build_id FROM matchmaking_tickets " +
-        "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND expires_at > clock_timestamp() " +
+        "WHERE status = 'waiting' AND playlist = 'containment' AND expires_at > clock_timestamp() " +
         "GROUP BY region, build_id HAVING COUNT(*) >= 10 " +
         "ORDER BY MIN(created_at), region, build_id LIMIT $1",
         [limit],
@@ -54,7 +54,7 @@ export class PostgresMatchmakingMatchStore {
           ticket_id: string; account_id: string;
         }>(
           "SELECT ticket_id, account_id FROM matchmaking_tickets " +
-          "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
+          "WHERE status = 'waiting' AND playlist = 'containment' AND region = $1 AND build_id = $2 " +
           "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id " +
           "LIMIT 10 FOR UPDATE SKIP LOCKED",
           [group.region, group.build_id],
@@ -67,7 +67,7 @@ export class PostgresMatchmakingMatchStore {
         );
         const inserted = await client.query(
           "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
-          "VALUES ($1::uuid, 'mutation-wars', $2, $3, $4) ON CONFLICT DO NOTHING",
+          "VALUES ($1::uuid, 'containment', $2, $3, $4) ON CONFLICT DO NOTHING",
           [matchId, group.region, group.build_id, expiry.rows[0]!.expires_at],
         );
         if (inserted.rowCount !== 1) throw new Error("Match ID collision.");
