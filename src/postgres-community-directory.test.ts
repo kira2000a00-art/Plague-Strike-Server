@@ -40,7 +40,8 @@ test("PostgreSQL provider exposes only the eligible public listing query and map
   assert.match(sql, /revoked_at IS NULL/);
   assert.match(sql, /server_process_state = 'running'/);
   assert.match(sql, /last_seen_at >= clock_timestamp\(\)/);
-  assert.deepEqual(params, [75]);
+  assert.match(sql, /LIMIT \$2::integer/);
+  assert.deepEqual(params, [75, 2]);
   assert.deepEqual(servers, [{
     serverId: row.community_server_id,
     name: row.display_name,
