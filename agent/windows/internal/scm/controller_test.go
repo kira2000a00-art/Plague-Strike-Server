@@ -28,7 +28,9 @@ func (f *fakeRunner) Run(_ context.Context, path string, args ...string) ([]byte
 const scPath = "C:\\Windows\\System32\\sc.exe"
 
 func stateOutput(code string) string {
-	return "SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : " + code + "  STATE"
+	output := "SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : " + code + "  STATE"
+	if code == "4" { output += "\n        PID                : " + strconv.Itoa(os.Getpid()) }
+	return output
 }
 
 func TestNewRequiresAbsoluteSCExecutable(t *testing.T) {
