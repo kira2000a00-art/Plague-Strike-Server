@@ -277,3 +277,16 @@ func TestStartTimeoutAfterAcceptedCommandIsIndeterminate(t *testing.T) {
 		t.Fatalf("start error = %v, want ErrExecutionIndeterminate", err)
 	}
 }
+
+
+func TestStopTimeoutAfterAcceptedCommandIsIndeterminate(t *testing.T) {
+	r := &fakeRunner{
+		outputs: []string{stateOutput("4"), "", stateOutput("3"), stateOutput("3")},
+	}
+	c, _ := New(scPath, r)
+	c.transitionTimeout = 20 * time.Millisecond
+	err := c.Stop(context.Background())
+	if !errors.Is(err, ErrExecutionIndeterminate) {
+		t.Fatalf("stop error = %v, want ErrExecutionIndeterminate", err)
+	}
+}
