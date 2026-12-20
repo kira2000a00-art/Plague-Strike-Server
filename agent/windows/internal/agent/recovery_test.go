@@ -1347,3 +1347,61 @@ func TestHeartbeatPendingResynchronizesSequenceAndPreservesCommandJournal(t *tes
 		t.Fatalf("persisted recovery state did not preserve command journal: %#v", persisted)
 	}
 }
+
+
+func TestHeartbeatPendingStopsAfterSecondStaleSequenceConflict(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174170"
+	const generation = "123e4567-e89b-42d3-a456-426614174171"
+	const commandID = "123e4567-e89b-42d3-a456-426614174172"
+	requests := 0
+	var sequences []uint64
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload Heartbeat
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode heartbeat: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		sequences = append(sequences, payload.Sequence)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"STALE_HEARTBEAT_SEQUENCE","lastAcceptedSequence":"77"}`))
+	}))
+	defer api.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state", "state.json")
+	a := &Agent{
+		cfg: Config{APIBaseURL: api.URL, AgentCredential: "test-token", CommunityServerID: serverID, StatePath: statePath},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: &recoveryController{},
+		state: State{
+			Generation: generation, ProcessID: 42, ProcessCreationTime: 200, Sequence: 2,
+			Pending: &Pending{
+				Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "server.restart", ProtocolVersion: 1},
+				Generation: generation, Phase: "running",
+			},
+		},
+	}
+	err := a.heartbeatPending(context.Background())
+	if err == nil {
+		t.Fatal("expected heartbeat recovery to stop after the second stale-sequence conflict")
+	}
+	if requests != 2 || len(sequences) != 2 || sequences[0] != 3 || sequences[1] != 78 {
+		t.Fatalf("heartbeat requests=%d sequences=%v, want exactly two requests [3 78]", requests, sequences)
+	}
+	if a.state.Sequence != 78 || a.state.Generation != generation {
+		t.Fatalf("state after bounded recovery = %#v", a.state)
+	}
+	if a.state.Pending == nil || a.state.Pending.Command.CommandID != commandID || a.state.Pending.Phase != "running" {
+		t.Fatalf("pending command was not preserved after failed heartbeat: %#v", a.state.Pending)
+	}
+	persisted, loadErr := loadState(statePath)
+	if loadErr != nil {
+		t.Fatalf("load persisted state: %v", loadErr)
+	}
+	if persisted.Sequence != 78 || persisted.Pending == nil ||
+		persisted.Pending.Command.CommandID != commandID || persisted.Pending.Phase != "running" {
+		t.Fatalf("persisted state after bounded recovery = %#v", persisted)
+	}
+}
