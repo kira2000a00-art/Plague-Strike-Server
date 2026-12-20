@@ -922,6 +922,7 @@ func TestLostRunningResponseRetriesIdempotentlyBeforeSCMMutation(t *testing.T) {
 	const commandID = "123e4567-e89b-42d3-a456-426614174121"
 	const generation = "123e4567-e89b-42d3-a456-426614174122"
 	runningReports := 0
+	backendStatus := "accepted"
 	var reported []string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/result") {
@@ -935,17 +936,34 @@ func TestLostRunningResponseRetriesIdempotentlyBeforeSCMMutation(t *testing.T) {
 			reported = append(reported, state)
 			if state == "running" {
 				runningReports++
-				if runningReports == 1 {
-					// Backend may commit running and the response may be lost.
-					// A retry must be safe and must not execute before its ACK.
+				if backendStatus == "accepted" {
+					// Commit the transition, then simulate losing its HTTP response.
+					backendStatus = "running"
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
+				if backendStatus == "running" {
+					// The retry is an idempotent duplicate of the committed transition.
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				t.Errorf("running retry observed Backend status %q", backendStatus)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if state == "executing" && backendStatus == "running" {
+				backendStatus = "executing"
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if state == "succeeded" && backendStatus == "executing" {
+				backendStatus = "succeeded"
 				w.WriteHeader(http.StatusOK)
 				return
 			}
 			if state == "executing" || state == "succeeded" {
-				w.WriteHeader(http.StatusOK)
+				t.Errorf("unexpected transition %q from Backend status %q", state, backendStatus)
+				w.WriteHeader(http.StatusConflict)
 				return
 			}
 			t.Errorf("unexpected result state %q", state)
