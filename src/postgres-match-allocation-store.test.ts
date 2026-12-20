@@ -223,6 +223,31 @@ test(
         }), { status: "allocation_conflict" });
       });
 
+      await t.test("rejects incomplete or oversized rosters before opening a database transaction", async () => {
+        await assert.rejects(
+          store.allocateMatch({
+            matchId: "invalid-short-roster",
+            region: "europe",
+            buildId: "batch-build",
+            accountIds: Array.from({ length: 9 }, (_, index) => "short-account-" + index),
+            allocationRequestIds: Array.from({ length: 9 }, (_, index) => "short-request-" + index),
+            expiresAtSeconds: now + 120,
+          }),
+          { name: "TypeError", message: "Invalid trusted match allocation command." },
+        );
+        await assert.rejects(
+          store.allocateMatch({
+            matchId: "invalid-oversized-roster",
+            region: "europe",
+            buildId: "batch-build",
+            accountIds: Array.from({ length: 11 }, (_, index) => "large-account-" + index),
+            allocationRequestIds: Array.from({ length: 11 }, (_, index) => "large-request-" + index),
+            expiresAtSeconds: now + 120,
+          }),
+          { name: "TypeError", message: "Invalid trusted match allocation command." },
+        );
+      });
+
       await t.test("atomically allocates every player in a formed match to one healthy server", async () => {
         const accountIds = ["batch-account-a", "batch-account-b", "batch-account-c"];
         const allocationRequestIds = ["batch-request-a", "batch-request-b", "batch-request-c"];
