@@ -1,9 +1,190 @@
 package agent
-import("crypto/rand";"encoding/hex";"encoding/json";"errors";"os";"path/filepath";"strings")
-type Pending struct{Command Command `json:"command"`;Generation string `json:"generation"`;Phase string `json:"phase"`;Reason string `json:"reason,omitempty"`;ErrorCode string `json:"errorCode,omitempty"`}
-type State struct{Sequence uint64 `json:"sequence"`;ProcessID uint32 `json:"processId"`;Generation string `json:"processGeneration"`;Completed []string `json:"completedCommands"`;Pending *Pending `json:"pendingCommand,omitempty"`}
-func newUUID()(string,error){b:=make([]byte,16);if _,e:=rand.Read(b);e!=nil{return "",e};b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;h:=hex.EncodeToString(b);return h[:8]+"-"+h[8:12]+"-"+h[12:16]+"-"+h[16:20]+"-"+h[20:],nil}
-func loadState(p string)(State,error){var s State;b,e:=os.ReadFile(p);if errors.Is(e,os.ErrNotExist){return s,nil};if e!=nil{return s,e};if len(b)>128*1024{return s,errors.New("state file too large")};if e=json.Unmarshal(b,&s);e!=nil{return s,e};if len(s.Completed)>500{s.Completed=s.Completed[len(s.Completed)-500:]};return s,nil}
-func saveState(p string,s State)error{if len(s.Completed)>500{s.Completed=s.Completed[len(s.Completed)-500:]};b,e:=json.Marshal(s);if e!=nil{return e};dir:=filepath.Dir(p);if e=os.MkdirAll(dir,0700);e!=nil{return e};f,e:=os.CreateTemp(dir,".state-*.tmp");if e!=nil{return e};tmp:=f.Name();defer os.Remove(tmp);if _,e=f.Write(b);e!=nil{f.Close();return e};if e=f.Sync();e!=nil{f.Close();return e};if e=f.Close();e!=nil{return e};return os.Rename(tmp,p)}
-func(s State)done(id string)bool{for _,v:=range s.Completed{if strings.EqualFold(v,id){return true}};return false}
-func(s *State)mark(id string){if s.done(id){return};s.Completed=append(s.Completed,id);if len(s.Completed)>500{s.Completed=s.Completed[len(s.Completed)-500:]}}
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type Pending struct {
+	Command    Command `json:"command"`
+	Generation string  `json:"generation"`
+	Phase      string  `json:"phase"`
+	Reason     string  `json:"reason,omitempty"`
+	ErrorCode  string  `json:"errorCode,omitempty"`
+}
+
+type State struct {
+	Sequence   uint64    `json:"sequence"`
+	ProcessID  uint32    `json:"processId"`
+	Generation string    `json:"processGeneration"`
+	Completed  []string  `json:"completedCommands"`
+	Pending    *Pending  `json:"pendingCommand,omitempty"`
+}
+
+func newUUID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 15) | 64
+	b[8] = (b[8] & 63) | 128
+	h := hex.EncodeToString(b)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+}
+
+func validateState(s State) error {
+	if s.Generation != "" && !uuidRE.MatchString(s.Generation) {
+		return errors.New("invalid persisted process generation")
+	}
+	if len(s.Completed) > 500 {
+		return errors.New("completed command journal exceeds limit")
+	}
+	seen := make(map[string]struct{}, len(s.Completed))
+	for _, id := range s.Completed {
+		if !uuidRE.MatchString(id) {
+			return errors.New("invalid completed command ID")
+		}
+		key := strings.ToLower(id)
+		if _, exists := seen[key]; exists {
+			return errors.New("duplicate completed command ID")
+		}
+		seen[key] = struct{}{}
+	}
+	if s.Pending == nil {
+		return nil
+	}
+	p := s.Pending
+	if !uuidRE.MatchString(p.Command.CommandID) || !uuidRE.MatchString(p.Command.CommunityServerID) ||
+		!uuidRE.MatchString(p.Generation) || p.Command.ProtocolVersion != 1 {
+		return errors.New("invalid persisted pending command identity")
+	}
+	switch p.Command.Operation {
+	case "server.start", "server.stop", "server.restart", "server.status.refresh":
+	default:
+		return errors.New("unsupported persisted command operation")
+	}
+	if len(p.Command.Parameters) != 0 {
+		return errors.New("persisted command contains unsupported parameters")
+	}
+	switch p.Phase {
+	case "received", "accepted", "running", "executing", "executed", "failed", "rejected":
+	default:
+		return errors.New("invalid persisted command phase")
+	}
+	if _, exists := seen[strings.ToLower(p.Command.CommandID)]; exists {
+		return errors.New("pending command already exists in completion journal")
+	}
+	if len(p.Reason) > 128 || len(p.ErrorCode) > 128 {
+		return errors.New("persisted command metadata exceeds limit")
+	}
+	return nil
+}
+
+func stateFileInfo(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("state path must be a regular non-symlink file")
+	}
+	return nil
+}
+
+func loadState(path string) (State, error) {
+	var state State
+	if err := stateFileInfo(path); err != nil {
+		return state, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	if len(data) > 128*1024 {
+		return state, errors.New("state file too large")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
+		return State{}, fmt.Errorf("decode state file: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return State{}, errors.New("state file must contain exactly one JSON object")
+	}
+	if err := validateState(state); err != nil {
+		return State{}, fmt.Errorf("validate state file: %w", err)
+	}
+	return state, nil
+}
+
+func saveState(path string, state State) error {
+	if err := validateState(state); err != nil {
+		return fmt.Errorf("refusing to persist invalid state: %w", err)
+	}
+	if err := stateFileInfo(path); err != nil {
+		return err
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("replace state file: %w", err)
+	}
+	return nil
+}
+
+func (s State) done(id string) bool {
+	for _, value := range s.Completed {
+		if strings.EqualFold(value, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) mark(id string) {
+	if s.done(id) {
+		return
+	}
+	s.Completed = append(s.Completed, id)
+	if len(s.Completed) > 500 {
+		s.Completed = s.Completed[len(s.Completed)-500:]
+	}
+}
