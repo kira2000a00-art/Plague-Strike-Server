@@ -906,3 +906,55 @@ test("owner command endpoint validates idempotency key presence, characters, and
   assert.equal(rateLimitCalls, 5);
   assert.equal(commandCalls, 2);
 });
+
+
+test("owner command endpoint rejects malformed, non-JSON, and oversized bodies before persistence", async () => {
+  let commandCalls = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand() {
+      commandCalls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
+  const cases = [
+    new Request(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "bad-json-1" },
+      body: "{",
+    }),
+    new Request(endpoint, {
+      method: "POST",
+      headers: { "content-type": "text/plain", "idempotency-key": "wrong-type-1" },
+      body: "{}",
+    }),
+    new Request(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "oversized-1",
+        "content-length": String(16 * 1024 + 1),
+      },
+      body: JSON.stringify({ operation: "server.start" }),
+    }),
+  ];
+
+  for (const request of cases) {
+    const response = await handler(request);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+  assert.equal(commandCalls, 0);
+});
