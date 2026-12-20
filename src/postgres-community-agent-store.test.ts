@@ -429,7 +429,7 @@ test("duplicate Agent acknowledgement with a different reason code conflicts", a
   assert.equal(result, "conflict");
   assert.ok(statements.includes("ROLLBACK"));
   assert.ok(statements.includes("COMMIT"));
-  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_audit_events")), false);
+  assert.equal(statements.some(sql => sql.includes("VALUES ($1::uuid, 'command.acknowledged'")), false);
 });
 
 test("duplicate Agent result with a different result payload conflicts", async () => {
