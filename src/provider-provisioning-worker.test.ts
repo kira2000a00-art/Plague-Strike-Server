@@ -70,8 +70,9 @@ test("provider provisioning recovers a lost create response and completes regist
       signal: new AbortController().signal,
     });
     assert.equal(provider.resourceCount, 1, "replaying create with the same operation UUID must not duplicate the VM");
-    assert.equal((await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal))?.providerServerId,
-      idempotentReplay.providerServerId);
+    assert.deepEqual(await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal), {
+      status: "found", resource: idempotentReplay,
+    });
     await pool.query(
       "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
@@ -202,7 +203,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       [currentOperationId],
     );
     const result = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1, maxAttempts: 1,
     });
     assert.equal(result.failed, 1);
     const row = await pool.query<{ status: string; last_error_code: string }>(
@@ -210,7 +211,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       [currentOperationId],
     );
     assert.equal(row.rows[0]?.status, "dead_letter");
-    assert.equal(row.rows[0]?.last_error_code, "provider_ambiguous_resource");
+    assert.equal(row.rows[0]?.last_error_code, "provider_lookup_indeterminate");
   } finally {
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
