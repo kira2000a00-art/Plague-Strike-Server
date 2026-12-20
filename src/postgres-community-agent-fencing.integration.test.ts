@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
+// Runs in CI against the disposable PostgreSQL 19 service when DATABASE_URL is present.
 const databaseUrl = process.env.DATABASE_URL;
 
 test(
