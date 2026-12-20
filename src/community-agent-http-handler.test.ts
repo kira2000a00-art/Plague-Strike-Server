@@ -1160,3 +1160,51 @@ test("owner credential revoke and rotate reject oversized streamed JSON before c
   }
   assert.deepEqual(calls, { revoke: 0, rotate: 0, createToken: 0 });
 });
+
+test("Community Agent routes reject unsupported methods before authentication or store access", async () => {
+  const calls = { authenticate: 0, rateLimit: 0, agentAuth: 0 };
+  const store = {
+    async consumeRateLimit() {
+      calls.rateLimit += 1;
+      return true;
+    },
+    async authenticateAgent() {
+      calls.agentAuth += 1;
+      return { communityServerId: serverId, credentialId };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => {
+      calls.authenticate += 1;
+      return {
+        accountId: "psz-account-owner-1",
+        sessionBindingSecret: "s".repeat(64),
+        transport: "bearer" as const,
+      };
+    },
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const routes = [
+    { path: "/v1/community-servers/owned", allowed: "GET" },
+    { path: `/v1/community-servers/${serverId}/commands/a2b8c9d0-1111-4111-8111-111111111111`, allowed: "GET" },
+    { path: "/v1/community-agent/pairing-challenges", allowed: "POST" },
+    { path: "/v1/community-agent/enroll", allowed: "POST" },
+    { path: "/v1/community-agent/heartbeat", allowed: "POST" },
+    { path: "/v1/community-agent/commands/poll", allowed: "POST" },
+    { path: "/v1/community-agent/commands/a2b8c9d0-1111-4111-8111-111111111111/ack", allowed: "POST" },
+    { path: "/v1/community-agent/commands/a2b8c9d0-1111-4111-8111-111111111111/result", allowed: "POST" },
+    { path: `/v1/community-servers/${serverId}/commands`, allowed: "POST" },
+    { path: `/v1/community-servers/${serverId}/agent-credential/revoke`, allowed: "POST" },
+    { path: `/v1/community-servers/${serverId}/agent-credential/rotate`, allowed: "POST" },
+  ];
+  for (const route of routes) {
+    const method = route.allowed === "GET" ? "POST" : "GET";
+    const response = await handler(new Request(`https://api.example${route.path}`, { method }));
+    assert.equal(response.status, 405, `${method} ${route.path}`);
+    assert.equal(response.headers.get("allow"), route.allowed);
+  }
+  assert.deepEqual(calls, { authenticate: 0, rateLimit: 0, agentAuth: 0 });
+});
