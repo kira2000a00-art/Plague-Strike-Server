@@ -24,7 +24,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export class PostgresMatchmakingMatchStore {
   constructor(private readonly pool: Pool) {}
 
-  /** Form only complete Mutation Wars 5v5 matches; no other playlist is implicitly enabled. */
+  /** Form only complete Containment 5v5 matches; no other playlist is implicitly enabled. */
   async formReadyMatches(limit = 10): Promise<number> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError("limit is outside safe bounds.");
     const client: PoolClient = await this.pool.connect();
@@ -50,14 +50,30 @@ export class PostgresMatchmakingMatchStore {
       );
       let formed = 0;
       for (const group of groups.rows) {
+        // Serialize queue formation with enqueue/cancel for every selected account.
+        // Acquire account locks before ticket row locks to preserve the same lock order.
+        const candidates = await client.query<{ account_id: string }>(
+          "SELECT account_id FROM matchmaking_tickets " +
+          "WHERE status = 'waiting' AND playlist = 'containment' AND region = $1 AND build_id = $2 " +
+          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
+          [group.region, group.build_id],
+        );
+        if (candidates.rows.length !== 10) continue;
+        const candidateAccountIds = candidates.rows.map(row => row.account_id);
+        for (const accountId of [...candidateAccountIds].sort()) {
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            ["matchmaking-account:" + accountId],
+          );
+        }
         const tickets = await client.query<{
           ticket_id: string; account_id: string;
         }>(
           "SELECT ticket_id, account_id FROM matchmaking_tickets " +
           "WHERE status = 'waiting' AND playlist = 'containment' AND region = $1 AND build_id = $2 " +
-          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id " +
-          "LIMIT 10 FOR UPDATE SKIP LOCKED",
-          [group.region, group.build_id],
+          "AND account_id = ANY($3::text[]) AND expires_at > clock_timestamp() " +
+          "ORDER BY created_at, ticket_id LIMIT 10 FOR UPDATE SKIP LOCKED",
+          [group.region, group.build_id, candidateAccountIds],
         );
         if (tickets.rows.length !== 10 || new Set(tickets.rows.map(row => row.account_id)).size !== 10) continue;
 
