@@ -152,12 +152,11 @@ func(a *Agent)finishPending(ctx context.Context)error{
 func(a *Agent)discardPending(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil}
- // Before acknowledgement or execution, a changed server generation
- // invalidates the pending delivery. Publishing the new generation lets the
- // Backend fence the old command without replaying a possibly stale operation.
- // "executed" and "failed" are intentionally excluded: those phases have a
- // known outcome that must be reported against the original generation first.
- if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="rejected"{
+ // A changed server generation invalidates every known pending phase.
+ // Publish the new generation before clearing local pending state so the
+ // Backend can fence the old command. Never replay an operation or report
+ // an ACK/result from the previous Dedicated Server process generation.
+ if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="executed"||p.Phase=="failed"||p.Phase=="rejected"{
   ps,currentGeneration,e:=a.generation(ctx);if e!=nil{return e}
   if p.Generation!=currentGeneration{
    if e=a.save();e!=nil{return e}
