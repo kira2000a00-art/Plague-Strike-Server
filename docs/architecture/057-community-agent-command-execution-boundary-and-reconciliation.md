@@ -19,7 +19,7 @@ The current Windows Agent sequence for an accepted command is:
 
 The local `executing` write is the durable boundary before the SCM side effect. Backend `running` is sent before that boundary and therefore does not prove that the side effect has started.
 
-Backend expires `queued`, `delivered`, and `accepted` rows at deadline, but changes expired `running` rows to retained `execution_indeterminate`. The active lifecycle-command index covers `delivered`, `accepted`, `running`, `executing`, and `execution_indeterminate`. Same-delivery-generation terminal results are accepted from `running`, `executing`, and `execution_indeterminate`. The Agent never replays a locally `executing` operation after restart.
+Backend expires `queued`, `delivered`, and `accepted` rows at deadline, but changes expired `running` and `executing` rows to retained `execution_indeterminate`. The active lifecycle-command index covers `delivered`, `accepted`, `running`, `executing`, and `execution_indeterminate`. Same-delivery-generation terminal results are accepted from `running`, `executing`, and `execution_indeterminate`. The Agent never replays a locally `executing` operation after restart.
 
 ## 2. Safety invariants
 
@@ -133,7 +133,7 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 The core state transition and Agent execution-boundary handshake are implemented. Remaining release blockers are PostgreSQL concurrency/race tests, an authenticated operator reconciliation workflow, and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
 
 
-## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 61a8c6e)
+## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 8375b10)
 
 This is the concrete inventory from the current implementation, not a claim that every historical document or external consumer has been exhaustively searched.
 
@@ -147,7 +147,7 @@ This is the concrete inventory from the current implementation, not a claim that
 
 ### PostgreSQL store
 
-- `src/postgres-community-agent-store.ts` poll expiration marks `queued, delivered, accepted` as `expired` and `running` as `execution_indeterminate`.
+- `src/postgres-community-agent-store.ts` poll expiration marks `queued, delivered, accepted` as `expired` and `running, executing` as `execution_indeterminate`; the latter states keep the active lifecycle lock.
 - Poll reclaim currently requeues `delivered` on lease/generation change and `accepted` only on generation change. It never requeues `running`.
 - Acknowledgement accepts only a `delivered` row and expires only `delivered/accepted` rows; it does not convert `running` to a safely terminal state.
 - Result reporting accepts `running`, `executing`, `execution_indeterminate`, `succeeded`, `failed`, and explicit pre-execution `expired`. `running` advances `accepted -> running`; `executing` advances only `running -> executing` before the deadline; late terminal outcomes are accepted only for the bound delivery generation.
