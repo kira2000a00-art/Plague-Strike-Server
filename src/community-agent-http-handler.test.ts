@@ -980,10 +980,7 @@ test("owner command endpoint rejects bodies over the byte limit without Content-
     getTrustedClientKey: () => "test-client",
   });
   const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
-  const body = JSON.stringify({
-    operation: "server.start",
-    padding: "x".repeat(16 * 1024),
-  });
+  const body = JSON.stringify({ operation: "server.start" }) + " ".repeat(16 * 1024);
   const request = new Request(endpoint, {
     method: "POST",
     headers: {
