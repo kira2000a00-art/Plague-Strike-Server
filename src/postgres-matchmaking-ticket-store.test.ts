@@ -18,7 +18,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
     try {
       for (const migrationName of [
         "004_match_allocations.sql", "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql", "031_trusted_match_completion_and_allocation_release.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "061_rename_matchmaking_playlist_to_containment.sql", "030_trusted_match_lifecycle_start_and_lease.sql", "031_trusted_match_completion_and_allocation_release.sql",
       ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
