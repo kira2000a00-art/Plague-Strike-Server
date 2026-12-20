@@ -28,6 +28,26 @@ func TestStateRoundTripAndCompletionBound(t *testing.T) {
 	}
 }
 
+func TestSaveStateReplacesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	first := State{Sequence: 1, Generation: testUUID(t), Completed: []string{testUUID(t)}}
+	if err := saveState(path, first); err != nil {
+		t.Fatal(err)
+	}
+	second := State{Sequence: 2, Generation: testUUID(t), Completed: []string{testUUID(t)}}
+	if err := saveState(path, second); err != nil {
+		t.Fatalf("replace existing state: %v", err)
+	}
+	got, err := loadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sequence != second.Sequence || got.Generation != second.Generation ||
+		len(got.Completed) != 1 || got.Completed[0] != second.Completed[0] {
+		t.Fatalf("replacement did not persist new state: got %#v, want %#v", got, second)
+	}
+}
+
 func TestLoadStateRejectsOversizedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	if err := os.WriteFile(path, make([]byte, 128*1024+1), 0600); err != nil { t.Fatal(err) }
