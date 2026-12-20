@@ -24,6 +24,7 @@ export class PostgresDirectoryRefreshCoordinator implements DirectoryRefreshCoor
   ): Promise<T> {
     const client: PoolClient = await this.pool.connect();
     let transactionStarted = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       transactionStarted = true;
@@ -53,11 +54,19 @@ export class PostgresDirectoryRefreshCoordinator implements DirectoryRefreshCoor
       return result;
     } catch (error) {
       if (transactionStarted) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("PostgreSQL directory refresh rollback failed.");
+        }
       }
       throw error;
     } finally {
-      client.release();
+      // Passing an error destroys an unusable client instead of returning it
+      // to the pool with an open or otherwise uncertain transaction.
+      client.release(releaseError);
     }
   }
 }
