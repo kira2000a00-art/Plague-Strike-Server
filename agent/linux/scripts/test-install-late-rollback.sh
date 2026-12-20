@@ -210,3 +210,32 @@ for directory in "${test_root}/etc/psz-community-agent" "${test_root}/var/lib/ps
 done
 grep -Fq 'WARNING: could not remove installer-created account psz-agent; preserving its group.' "${tmp}/userdel.log"
 echo "Late installer rollback account-preservation test passed (userdel failure)."
+
+# If user removal succeeds but group removal fails, retain the group and warn.
+: > "$state"
+set +e
+PATH="\${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_GROUPDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "\${agent_dir}/scripts/install.sh" "$config" >"\${tmp}/groupdel.log" 2>&1
+groupdel_status=$?
+set -e
+if [[ "$groupdel_status" -eq 0 ]]; then
+  echo "Installer unexpectedly succeeded despite systemd validation and groupdel failures." >&2
+  cat "\${tmp}/groupdel.log" >&2
+  exit 1
+fi
+! grep -q '^user-created "$state"
+grep -q '^group-created "$state"
+grep -q '^userdel psz-agent "$state"
+grep -q '^groupdel psz-agent "$state"
+! grep -q '^systemctl disable --now psz-community-agent.service "$state"
+grep -Fq 'WARNING: could not remove installer-created group psz-agent; it was left for manual cleanup.' "\${tmp}/groupdel.log"
+for target in \
+  "\${test_root}/usr/local/bin/psz-community-agent" \
+  "\${test_root}/etc/psz-community-agent/config.json" \
+  "\${test_root}/etc/sudoers.d/psz-community-agent" \
+  "\${test_root}/etc/systemd/system/psz-community-agent.service"; do
+  [[ ! -e "$target" && ! -L "$target" ]] || { echo "Rollback left installed file after group removal failure: $target" >&2; exit 1; }
+done
+for directory in "\${test_root}/etc/psz-community-agent" "\${test_root}/var/lib/psz-community-agent"; do
+  [[ ! -e "$directory" ]] || { echo "Rollback left created directory after group removal failure: $directory" >&2; exit 1; }
+done
+echo "Late installer rollback group-preservation test passed (groupdel failure)."
