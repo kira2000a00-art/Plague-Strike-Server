@@ -1166,6 +1166,31 @@ test(
       );
       assert.equal(repeatedAudit.rows[0]?.count, "3");
 
+      const repeatedLegacyStates = await pool.query<{
+        command_id: string; status: string; result_code: string | null;
+      }>(
+        "SELECT command_id, status, result_code FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid ORDER BY created_at ASC",
+        [legacyServerId],
+      );
+      assert.deepEqual(repeatedLegacyStates.rows, [
+        { command_id: legacyInFlightCommandId, status: "running", result_code: null },
+        { command_id: legacyOldestQueuedCommandId, status: "expired", result_code: "command_superseded" },
+        { command_id: legacyLaterQueuedCommandId, status: "expired", result_code: "command_superseded" },
+      ]);
+
+      const repeatedQueuedOnlyStates = await pool.query<{
+        command_id: string; status: string; result_code: string | null;
+      }>(
+        "SELECT command_id, status, result_code FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid ORDER BY created_at ASC",
+        [queuedOnlyServerId],
+      );
+      assert.deepEqual(repeatedQueuedOnlyStates.rows, [
+        { command_id: queuedOnlyOldestCommandId, status: "queued", result_code: null },
+        { command_id: queuedOnlyLaterCommandId, status: "expired", result_code: "command_superseded" },
+      ]);
+
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
       });
