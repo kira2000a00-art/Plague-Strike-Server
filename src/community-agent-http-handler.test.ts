@@ -96,7 +96,7 @@ test("Community Agent heartbeat rejects malformed public listing values", async 
 });
 
 
-test("owner command endpoint authorizes the account and validates typed lifecycle parameters", async () => {
+test("owner command endpoint authorizes the account and validates Agent-compatible parameters", async () => {
   const commands: unknown[] = [];
   const store = {
     async consumeRateLimit() { return true; },
@@ -123,7 +123,7 @@ test("owner command endpoint authorizes the account and validates typed lifecycl
       headers: { "content-type": "application/json", "idempotency-key": "restart-1" },
       body: JSON.stringify({
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 30 },
+        parameters: {},
       }),
     },
   ));
@@ -168,7 +168,7 @@ test("owner command endpoint rejects unsafe parameters and disabled update opera
       headers: { "content-type": "application/json", "idempotency-key": "restart-2" },
       body: JSON.stringify({
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 121 },
+        parameters: { gracefulTimeoutSeconds: 30 },
       }),
     },
   ));
