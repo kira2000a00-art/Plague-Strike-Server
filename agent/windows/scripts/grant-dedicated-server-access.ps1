@@ -43,7 +43,7 @@ function Get-AgentServiceRights {
 
   $granted = 0
   $genericAccessMask = 0xF0000000
-  $blockedAccessMask = 0x0034 -bor 0x10000000 -bor 0x20000000 -bor 0x80000000
+  $blockedAccessMask = 0x0034 -bor 0x10000000 -bor 0x20000000 -bor 0x40000000 -bor 0x80000000
   $blockedSids = @(
     $Sid.Value,
     "S-1-1-0",       # Everyone
