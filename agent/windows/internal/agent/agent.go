@@ -4,6 +4,9 @@ type Agent struct{cfg Config;client *Client;controller *scm.Controller;state Sta
 func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg,NewClient(cfg),c,s},nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
+	if snap.State == "running" && (snap.ProcessID == 0 || snap.ProcessCreationTime == 0) {
+		return errors.New("running Dedicated Server process identity is incomplete")
+	}
 	if snap.State == "stopped" {
 		state.ProcessID = 0
 		state.ProcessCreationTime = 0
