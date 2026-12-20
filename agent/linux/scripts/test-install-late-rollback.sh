@@ -104,6 +104,12 @@ echo "userdel $*" >> "$TEST_STATE"
 if [[ "${FAIL_USERDEL:-0}" == "1" ]]; then exit 46; fi
 sed -i '/^user-created$/d' "$TEST_STATE"
 MOCK
+cat > "${mock_bin}/groupdel" <<'MOCK'
+#!/usr/bin/env bash
+echo "groupdel $*" >> "$TEST_STATE"
+if [[ "${FAIL_GROUPDEL:-0}" == "1" ]]; then exit 47; fi
+sed -i '/^group-created$/d' "$TEST_STATE"
+MOCK
 
 chmod 0755 "${mock_bin}/"*
 config="${tmp}/config.json"
