@@ -261,14 +261,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const parameterRecord = parameters as Record<string, unknown>;
-        if (value.operation === "server.stop" || value.operation === "server.restart") {
-          if (!exactKeys(parameterRecord, ["gracefulTimeoutSeconds"]) ||
-              !Number.isSafeInteger(parameterRecord.gracefulTimeoutSeconds) ||
-              (parameterRecord.gracefulTimeoutSeconds as number) < 1 ||
-              (parameterRecord.gracefulTimeoutSeconds as number) > 120) {
-            return json({ error: "INVALID_REQUEST_BODY" }, 400);
-          }
-        } else if (!exactKeys(parameterRecord, [])) {
+        if (!exactKeys(parameterRecord, [])) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const result = await dependencies.store.createOwnerCommand({
