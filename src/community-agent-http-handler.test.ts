@@ -1003,3 +1003,51 @@ test("owner command endpoint rejects bodies over the byte limit without Content-
   assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
   assert.equal(commandCalls, 0);
 });
+
+test("Community Agent poll, ACK, and result reject oversized streamed JSON before persistence", async () => {
+  const calls = { poll: 0, ack: 0, result: 0 };
+  const { handler } = makeHandler({
+    async pollCommand() {
+      calls.poll += 1;
+      return null;
+    },
+    async acknowledgeCommand() {
+      calls.ack += 1;
+      return "updated";
+    },
+    async reportCommandResult() {
+      calls.result += 1;
+      return "updated";
+    },
+  });
+  const commandId = "a2b8c9d0-1111-4111-8111-111111111111";
+  const cases = [
+    {
+      path: "/v1/community-agent/commands/poll",
+      body: { protocolVersion: 1, processGeneration: generation },
+    },
+    {
+      path: `/v1/community-agent/commands/${commandId}/ack`,
+      body: { processGeneration: generation, state: "accepted" },
+    },
+    {
+      path: `/v1/community-agent/commands/${commandId}/result`,
+      body: { processGeneration: generation, state: "running" },
+    },
+  ];
+  for (const item of cases) {
+    const request = new Request(`https://api.example${item.path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(item.body) + " ".repeat(16 * 1024 + 1),
+    });
+    assert.equal(request.headers.has("content-length"), false);
+    const response = await handler(request);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+  assert.deepEqual(calls, { poll: 0, ack: 0, result: 0 });
+});
