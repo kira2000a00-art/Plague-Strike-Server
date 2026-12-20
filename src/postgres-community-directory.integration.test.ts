@@ -129,3 +129,100 @@ test(
     }
   },
 );
+
+import { CommunityDirectoryService } from "./directory-service.js";
+import { PostgresDirectoryRefreshCoordinator } from "./postgres-directory-refresh-coordinator.js";
+
+test(
+  "independent directory services share one PostgreSQL refresh across replicas",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_directory_refresh_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 4,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_server_public_listing.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+
+      const snapshots = new PostgresCommunityDirectorySnapshotStore(pool);
+      const previous = snapshot(1_800_000_000_000, "Previously published snapshot");
+      await snapshots.save(previous);
+
+      let releaseProvider!: () => void;
+      let providerStarted!: () => void;
+      const providerGate = new Promise<void>(resolve => { releaseProvider = resolve; });
+      const started = new Promise<void>(resolve => { providerStarted = resolve; });
+      let providerCalls = 0;
+      const provider = {
+        async fetchServers() {
+          providerCalls += 1;
+          providerStarted();
+          await providerGate;
+          return [{
+            serverId: "directory-integration-server",
+            name: "Refreshed snapshot",
+            address: "game.example.org",
+            gamePort: 27015,
+            queryPort: 27016,
+            map: "psz_city",
+            gameMode: "containment",
+            version: "0.1.0",
+            players: 5,
+            maxPlayers: 16,
+            passwordProtected: false,
+            region: "europe",
+            tags: ["community"],
+            lastSeenAt: 1_800_000_100_000,
+          }];
+        },
+      };
+      const now = () => 1_800_000_100_000;
+      const first = new CommunityDirectoryService(
+        provider,
+        new PostgresCommunityDirectorySnapshotStore(pool),
+        { now, refreshCoordinator: new PostgresDirectoryRefreshCoordinator(pool) },
+      );
+      const second = new CommunityDirectoryService(
+        provider,
+        new PostgresCommunityDirectorySnapshotStore(pool),
+        { now, refreshCoordinator: new PostgresDirectoryRefreshCoordinator(pool) },
+      );
+
+      const firstRefresh = first.refresh();
+      await started;
+      const secondResult = await second.refresh();
+      assert.equal(providerCalls, 1, "the replica that loses the advisory lock must not query the provider");
+      assert.deepEqual(
+        secondResult,
+        previous,
+        "the waiting replica must serve the existing snapshot without opening another refresh",
+      );
+
+      releaseProvider();
+      const firstResult = await firstRefresh;
+      assert.equal(firstResult.stale, false);
+      assert.equal(firstResult.servers[0]?.name, "Refreshed snapshot");
+      assert.equal(providerCalls, 1);
+      assert.deepEqual(await snapshots.load(), firstResult);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
