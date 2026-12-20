@@ -350,9 +350,21 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status = 'queued' AND expires_at <= clock_timestamp()",
+        "WITH expired AS (" +
+        "UPDATE community_server_commands SET status = 'expired', " +
+        "result_code = CASE WHEN status = 'queued' THEN 'command_expired' ELSE 'execution_indeterminate' END, " +
+        "safe_message = CASE WHEN status = 'queued' THEN 'Command expired before delivery.' " +
+        "ELSE 'Execution may have started; inspect server state before retrying.' END, " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid " +
+        "AND status IN ('queued','delivered','accepted','running') " +
+        "AND expires_at <= clock_timestamp() " +
+        "RETURNING community_server_id, command_id, status, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, " +
+        "CASE WHEN result_code = 'command_expired' THEN 'command.expired_before_delivery' " +
+        "ELSE 'command.expired_indeterminate' END, command_id, result_code FROM expired",
         [identity.communityServerId],
       );
       const queued = await client.query<{
