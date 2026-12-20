@@ -60,6 +60,15 @@ try {
   }
   Set-Acl -LiteralPath $configDest -AclObject $configAcl
 
+  $installAcl = New-Object System.Security.AccessControl.DirectorySecurity
+  $installAcl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
+    $installAcl.AddAccessRule($rule)
+  }
+  $installAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")))
+  Set-Acl -LiteralPath $installDir -AclObject $installAcl
+
   $binaryPathInstalled = Join-Path $installDir "psz-community-agent.exe"
   $binaryAcl = New-Object System.Security.AccessControl.FileSecurity
   $binaryAcl.SetAccessRuleProtection($true,$false)
