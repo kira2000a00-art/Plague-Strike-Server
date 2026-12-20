@@ -68,6 +68,7 @@ export interface PostgresApiRuntimeConfig {
   communityAgentRateLimitPepper: string;
   communityDirectoryStaleAfterSeconds?: number;
   communityDirectoryRefreshIntervalSeconds?: number;
+  communityDirectoryMaxServers?: number;
   admissionGrantPrivateKeyPem: string;
   admissionGrantKeyId: string;
   admissionGrantIssuer: string;
@@ -141,9 +142,14 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   });
   const communityDirectorySnapshotStore = new PostgresCommunityDirectorySnapshotStore(config.pool);
   const communityDirectoryService = new CommunityDirectoryService(
-    new PostgresCommunityDirectoryProvider(config.pool, config.communityDirectoryStaleAfterSeconds ?? 90),
+    new PostgresCommunityDirectoryProvider(
+      config.pool,
+      config.communityDirectoryStaleAfterSeconds ?? 90,
+      config.communityDirectoryMaxServers ?? 5000,
+    ),
     communityDirectorySnapshotStore,
     {
+      maxServers: config.communityDirectoryMaxServers ?? 5000,
       staleAfterSeconds: config.communityDirectoryStaleAfterSeconds ?? 90,
       refreshIntervalSeconds: config.communityDirectoryRefreshIntervalSeconds ?? 15,
     },
