@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"reflect"
 	"testing"
+	"time"
 )
 
 type fakeRunner struct {
@@ -241,4 +242,38 @@ func TestStartAndStopWaitThroughPendingTransitions(t *testing.T) {
 	if got := r.calls[3][1]; got != "queryex" { t.Fatalf("start did not wait for running: %#v", r.calls) }
 	if got := r.calls[6][1]; got != "queryex" { t.Fatalf("stop did not verify transition: %#v", r.calls) }
 	if got := r.calls[7][1]; got != "queryex" { t.Fatalf("stop did not wait for stopped: %#v", r.calls) }
+}
+
+
+func TestWaitForStateTimeoutIsIndeterminate(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("2")}}
+	c, _ := New(scPath, r)
+	err := c.WaitForState(context.Background(), "running", 20*time.Millisecond)
+	if !errors.Is(err, ErrExecutionIndeterminate) {
+		t.Fatalf("timeout error = %v, want ErrExecutionIndeterminate", err)
+	}
+}
+
+func TestStartFollowUpInspectionFailureIsIndeterminate(t *testing.T) {
+	r := &fakeRunner{
+		outputs: []string{stateOutput("1"), "", ""},
+		errors: []error{nil, errors.New("SCM start failed"), errors.New("SCM query failed")},
+	}
+	c, _ := New(scPath, r)
+	err := c.Start(context.Background())
+	if !errors.Is(err, ErrExecutionIndeterminate) {
+		t.Fatalf("start error = %v, want ErrExecutionIndeterminate", err)
+	}
+}
+
+func TestStartTimeoutAfterAcceptedCommandIsIndeterminate(t *testing.T) {
+	r := &fakeRunner{
+		outputs: []string{stateOutput("1"), "", stateOutput("2"), stateOutput("2")},
+	}
+	c, _ := New(scPath, r)
+	c.transitionTimeout = 20 * time.Millisecond
+	err := c.Start(context.Background())
+	if !errors.Is(err, ErrExecutionIndeterminate) {
+		t.Fatalf("start error = %v, want ErrExecutionIndeterminate", err)
+	}
 }
