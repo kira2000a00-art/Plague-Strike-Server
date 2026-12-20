@@ -40,7 +40,7 @@ func New(scPath string, runner Runner) (*Controller, error) {
 func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
 	out, err := c.runner.Run(ctx, c.scPath, args...)
 	if err != nil {
-		return "", fmt.Errorf("Windows service control operation failed")
+		return "", fmt.Errorf("Windows service control operation failed: %w", err)
 	}
 	return string(out), nil
 }
@@ -110,8 +110,15 @@ func (c *Controller) Start(ctx context.Context) error {
 	if state == "running" {
 		return nil
 	}
-	_, err = c.run(ctx, "start", DedicatedServerService)
-	return err
+ 	_, commandErr := c.run(ctx, "start", DedicatedServerService)
+	if commandErr == nil { return nil }
+	// A concurrent controller may have started the service after preflight.
+	observed, inspectErr := c.Query(ctx)
+	if inspectErr == nil && observed == "running" { return nil }
+	if inspectErr != nil {
+		return fmt.Errorf("start command failed (%v); follow-up inspection failed: %w", commandErr, inspectErr)
+	}
+	return fmt.Errorf("start command failed; service state is %q: %w", observed, commandErr)
 }
 
 // Stop is idempotent when the Dedicated Server is already stopped.
@@ -124,8 +131,15 @@ func (c *Controller) Stop(ctx context.Context) error {
 	if state == "stopped" {
 		return nil
 	}
-	_, err = c.run(ctx, "stop", DedicatedServerService)
-	return err
+ 	_, commandErr := c.run(ctx, "stop", DedicatedServerService)
+	if commandErr == nil { return nil }
+	// A concurrent controller may have stopped the service after preflight.
+	observed, inspectErr := c.Query(ctx)
+	if inspectErr == nil && observed == "stopped" { return nil }
+	if inspectErr != nil {
+		return fmt.Errorf("stop command failed (%v); follow-up inspection failed: %w", commandErr, inspectErr)
+	}
+	return fmt.Errorf("stop command failed; service state is %q: %w", observed, commandErr)
 }
 
 func (c *Controller) WaitForState(ctx context.Context, desired string, timeout time.Duration) error {
