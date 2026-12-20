@@ -7,7 +7,7 @@ const serverId = "10000000-0000-4000-8000-000000000001";
 const credentialId = "20000000-0000-4000-8000-000000000002";
 const deliveredGeneration = "30000000-0000-4000-8000-000000000003";
 
-function makeStore(selectRows: Array<{ status: string; delivered_process_generation: string }>, serverGeneration = deliveredGeneration) {
+function makeStore(selectRows: Array<{ status: string; delivered_process_generation: string }>, serverGeneration = deliveredGeneration, activeServerRows = 1) {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
   const client = {
     async query(sql: string, params: unknown[] = []) {
@@ -16,7 +16,7 @@ function makeStore(selectRows: Array<{ status: string; delivered_process_generat
         return { rows: [], rowCount: 0 };
       }
       if (sql.includes("SELECT server.process_generation FROM community_servers")) {
-        return { rows: [{ process_generation: serverGeneration }], rowCount: 1 };
+        return { rows: activeServerRows === 1 ? [{ process_generation: serverGeneration }] : [], rowCount: activeServerRows };
       }
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: selectRows, rowCount: selectRows.length };
@@ -168,4 +168,30 @@ test("terminal command result cannot be changed to a different terminal state", 
     "conflicting terminal result must not rewrite the command");
   assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
     "conflicting terminal result must not emit another result audit event");
+});
+
+
+test("command result is rejected after its Agent credential is revoked", async () => {
+  const { store, statements } = makeStore([{
+    status: "running",
+    delivered_process_generation: deliveredGeneration,
+  }], deliveredGeneration, 0);
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "succeeded",
+    resultCode: "completed",
+  });
+
+  assert.equal(result, "not_found");
+  assert.ok(statements.some(call => call.sql === "ROLLBACK"),
+    "revoked credential must roll back the result transaction");
+  assert.ok(!statements.some(call => call.sql.includes("SELECT command.status, command.delivered_process_generation")),
+    "revoked credential must be rejected before reading command state");
+  assert.ok(!statements.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+    "revoked credential must not update the command");
+  assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
+    "revoked credential must not emit a command.result audit event");
 });
