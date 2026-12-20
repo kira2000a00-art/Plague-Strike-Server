@@ -132,6 +132,20 @@ export class PostgresProviderProvisioningStore {
     }));
   }
 
+  /** Persist uncertainty before provider lookup/create; stale leases cannot authorize provider I/O. */
+  async markResourceMayExist(input: { operationId: string; leaseToken: string }): Promise<boolean> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken)) {
+      throw new TypeError("Invalid provider create attempt lease.");
+    }
+    const result = await this.pool.query(
+      "UPDATE provider_provisioning_operations SET resource_may_exist = TRUE, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+      "AND status = 'pending' AND provider_server_id IS NULL",
+      [input.operationId, input.leaseToken],
+    );
+    return result.rowCount === 1;
+  }
+
   async recordResource(input: {
     operationId: string; leaseToken: string; providerServerId: string; providerMetadata: Record<string, string>;
   }): Promise<boolean> {

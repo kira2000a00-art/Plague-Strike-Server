@@ -27,6 +27,13 @@ async function processOne(input: {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
+      // A pending operation may be a legacy retry whose earlier provider response was lost.
+      // Persist uncertainty before even the lookup: a failed/ambiguous lookup cannot prove absence.
+      const marked = await provisioning.markResourceMayExist({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+      });
+      if (!marked) return "lease_lost";
       let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (!resource) {
         resource = await provider.createServer({

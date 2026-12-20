@@ -62,6 +62,12 @@ test("provider provisioning recovers a lost create response and completes regist
     });
     assert.equal(firstAttempt.failed, 1);
     assert.equal(provider.resourceCount, 1);
+    const uncertainAfterLostResponse = await pool.query<{ resource_may_exist: boolean }>(
+      "SELECT resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(uncertainAfterLostResponse.rows[0]?.resource_may_exist, true,
+      "the possible external resource must be recorded before the provider create call");
     const idempotentReplay = await provider.createServer({
       idempotencyKey: operationId,
       operationId,
@@ -191,26 +197,38 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       providerServerId: "stale-provider-resource",
       providerMetadata: { psz_managed_by: "plague-strike", psz_operation_id: currentOperationId },
     }), false);
-    await provider.createServer({
-      idempotencyKey: currentOperationId, operationId: currentOperationId, spec,
-      metadata: { psz_managed_by: "plague-strike", psz_operation_id: currentOperationId },
-      signal: new AbortController().signal,
-    });
-    provider.duplicateLookupResults = true;
+    assert.equal(await provisioning.markResourceMayExist({
+      operationId: currentOperationId, leaseToken: firstLease.leaseToken,
+    }), false, "a stale lease must not mark an external resource as possibly created");
+
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [currentOperationId],
     );
+    provider.failAfterCreateOnce = true;
+    const lostCreateResponse = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1,
+    });
+    assert.equal(lostCreateResponse.failed, 1);
+    assert.equal(provider.resourceCount, 1, "the fake provider created a resource before losing the response");
+
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [currentOperationId],
+    );
+    provider.duplicateLookupResults = true;
     const result = await processProviderProvisioningBatch({
       provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1,
     });
     assert.equal(result.failed, 1);
-    const row = await pool.query<{ status: string; last_error_code: string }>(
-      "SELECT status, last_error_code FROM provider_provisioning_operations WHERE operation_id = $1",
+    const row = await pool.query<{ status: string; last_error_code: string; resource_may_exist: boolean }>(
+      "SELECT status, last_error_code, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
       [currentOperationId],
     );
     assert.equal(row.rows[0]?.status, "dead_letter");
     assert.equal(row.rows[0]?.last_error_code, "provider_ambiguous_resource");
+    assert.equal(row.rows[0]?.resource_may_exist, true,
+      "dead-lettering an ambiguous lookup after a create attempt must preserve possible billable-resource state");
   } finally {
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
