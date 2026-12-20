@@ -94,7 +94,7 @@ func(c *Client)post(ctx context.Context,path string,in,out any)error{
 }
 type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ServerProcessState string `json:"serverProcessState"`}
 type Command struct{CommandID string `json:"commandId"`;CommunityServerID string `json:"communityServerId"`;Operation string `json:"operation"`;ExpiresAt time.Time `json:"expiresAt"`;Parameters map[string]any `json:"parameters"`;ProtocolVersion int `json:"protocolVersion"`}
-type PendingCommand struct{Command Command `json:"command"`;Generation string `json:"generation"`;Phase string `json:"phase"`;Reason string `json:"reason,omitempty"`;ErrorCode string `json:"errorCode,omitempty"`}
+type PendingCommand struct{Command Command `json:"command"`;Generation string `json:"generation"`;Phase string `json:"phase"`;ExpectedInvocationID string `json:"expectedInvocationId,omitempty"`;Reason string `json:"reason,omitempty"`;ErrorCode string `json:"errorCode,omitempty"`}
 func(c *Client)heartbeat(ctx context.Context,h Heartbeat)error{return c.post(ctx,"/v1/community-agent/heartbeat",h,nil)}
 func(c *Client)poll(ctx context.Context,g string)([]Command,error){var x struct{Commands []Command `json:"commands"`};e:=c.post(ctx,"/v1/community-agent/commands/poll",map[string]any{"protocolVersion":1,"processGeneration":g},&x);return x.Commands,e}
 func(c *Client)ack(ctx context.Context,id,g,state,reason string)error{x:=map[string]any{"processGeneration":g,"state":state};if reason!=""{x["reasonCode"]=reason};return c.post(ctx,"/v1/community-agent/commands/"+id+"/ack",x,nil)}
@@ -152,11 +152,22 @@ func(a *Agent)finishPending(ctx context.Context)error{
 func(a *Agent)discardPending(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil}
- // A changed server generation invalidates every known pending phase.
- // Publish the new generation before clearing local pending state so the
- // Backend can fence the old command. Never replay an operation or report
- // an ACK/result from the previous Dedicated Server process generation.
- if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="executed"||p.Phase=="failed"||p.Phase=="rejected"{
+ // A completed start/restart may legitimately have changed InvocationID.
+ // Recognize only the exact post-operation ID persisted with phase=executed.
+ ownRestart:=false
+ if p.Phase=="executed"&&p.ExpectedInvocationID!=""{
+  ps,inv,e:=a.systemd.inspect(ctx);if e!=nil{return e}
+  if ps=="running"&&inv==p.ExpectedInvocationID{
+   ownRestart=true
+   if a.state.InvocationID!=inv{
+    g,x:=uuid();if x!=nil{return x}
+    a.state.InvocationID=inv;a.state.Generation=g
+    if e=a.save();e!=nil{return e}
+   }
+  }
+ }
+ // Any other invocation change fences the old command generation.
+ if !ownRestart&&(p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="executed"||p.Phase=="failed"||p.Phase=="rejected"){
   ps,currentGeneration,e:=a.generation(ctx);if e!=nil{return e}
   if p.Generation!=currentGeneration{
    if e=a.save();e!=nil{return e}
@@ -189,14 +200,11 @@ func(a *Agent)processPending(ctx context.Context)error{
  if p.Phase=="running"{
   p.Phase="executing";if e:=a.save();e!=nil{return e}
   if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="systemd_operation_failed";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
-  // A successful start/restart intentionally creates a new systemd
-  // InvocationID. Persist that expected invocation before advancing the
-  // command phase, so normal recovery does not mistake our own restart for
-  // an unrelated server restart. If the Agent crashes before this save,
-  // the old invocation remains and generation fencing safely discards it.
+  // Persist the exact post-operation invocation with the executed phase.
+  // This distinguishes our successful restart from a later external restart.
   if c.Operation=="server.start"||c.Operation=="server.restart"{
    ps,inv,inspectErr:=a.systemd.inspect(ctx);if inspectErr!=nil{return inspectErr}
-   if ps=="running"&&inv!=""{a.state.InvocationID=inv;if saveErr:=a.save();saveErr!=nil{return saveErr}}
+   if ps=="running"&&inv!=""{p.ExpectedInvocationID=inv}
   }
   p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
