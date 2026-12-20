@@ -106,7 +106,12 @@ export class PostgresCommunityDirectorySnapshotStore implements DirectorySnapsho
       "(community_directory_snapshots.snapshot->>'generatedAt')::numeric = " +
       "(EXCLUDED.snapshot->>'generatedAt')::numeric AND " +
       "(community_directory_snapshots.snapshot->>'stale')::boolean = TRUE AND " +
-      "(EXCLUDED.snapshot->>'stale')::boolean = FALSE)",
+      "(EXCLUDED.snapshot->>'stale')::boolean = FALSE) OR (" +
+      "(community_directory_snapshots.snapshot->>'generatedAt')::numeric = " +
+      "(EXCLUDED.snapshot->>'generatedAt')::numeric AND " +
+      "(community_directory_snapshots.snapshot->>'stale')::boolean = FALSE AND " +
+      "(EXCLUDED.snapshot->>'stale')::boolean = TRUE AND " +
+      "(community_directory_snapshots.snapshot - 'stale') = (EXCLUDED.snapshot - 'stale'))",
       [JSON.stringify(validated)],
     );
   }
