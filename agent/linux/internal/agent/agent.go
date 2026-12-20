@@ -92,7 +92,7 @@ func(c *Client)post(ctx context.Context,path string,in,out any)error{
  if resp.StatusCode<200||resp.StatusCode>=300{return &HTTPStatusError{Code:resp.StatusCode}}
  if out!=nil{if e=json.Unmarshal(data,out);e!=nil{return errors.New("invalid backend JSON")}};return nil
 }
-type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ProcessState string `json:"processState"`}
+type Heartbeat struct{ProtocolVersion int `json:"protocolVersion"`;AgentVersion string `json:"agentVersion"`;ProcessGeneration string `json:"processGeneration"`;Sequence uint64 `json:"sequence"`;ServerProcessState string `json:"serverProcessState"`}
 type Command struct{CommandID string `json:"commandId"`;CommunityServerID string `json:"communityServerId"`;Operation string `json:"operation"`;ExpiresAt time.Time `json:"expiresAt"`;Parameters map[string]any `json:"parameters"`;ProtocolVersion int `json:"protocolVersion"`}
 type PendingCommand struct{Command Command `json:"command"`;Generation string `json:"generation"`;Phase string `json:"phase"`;Reason string `json:"reason,omitempty"`;ErrorCode string `json:"errorCode,omitempty"`}
 func(c *Client)heartbeat(ctx context.Context,h Heartbeat)error{return c.post(ctx,"/v1/community-agent/heartbeat",h,nil)}
