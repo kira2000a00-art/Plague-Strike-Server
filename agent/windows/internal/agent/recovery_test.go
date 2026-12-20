@@ -837,3 +837,66 @@ func TestExpiredPreExecutionCommandIsClearedWithoutBackendMutation(t *testing.T)
 	}
 }
 
+
+
+func TestExecutionBoundaryMustBeAcknowledgedBeforeSCMMutation(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174100"
+	const commandID = "123e4567-e89b-42d3-a456-426614174101"
+	const generation = "123e4567-e89b-42d3-a456-426614174102"
+	var reportedState string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode execution-boundary report: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reportedState, _ = payload["state"].(string)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		t.Errorf("unexpected API path %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+		state: State{
+			Generation: generation,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID, CommunityServerID: serverID,
+					Operation: "server.restart", ProtocolVersion: 1,
+					ExpiresAt: time.Now().Add(time.Minute),
+				},
+				Generation: generation, Phase: "running",
+			},
+		},
+	}
+
+	err := a.process(context.Background())
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusConflict {
+		t.Fatalf("execution-boundary conflict = %v, want HTTP 409", err)
+	}
+	if reportedState != "executing" {
+		t.Fatalf("reported state = %q, want executing", reportedState)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("SCM was invoked without execution-boundary acknowledgement: starts=%d stops=%d",
+			controller.startCalls, controller.stopCalls)
+	}
+	if a.state.Pending == nil || a.state.Pending.Phase != "executing" {
+		t.Fatalf("durable execution boundary was not retained for conservative recovery: %#v", a.state.Pending)
+	}
+}
