@@ -777,6 +777,35 @@ test(
       });
       assert.equal(staleCredentialAck, "not_found");
 
+      const nextGeneration = randomUUID();
+      const newGenerationHeartbeat = await store.heartbeat(
+        replacementIdentity!,
+        heartbeat({
+          processGeneration: nextGeneration,
+          sequence: 1,
+          publicListing: { ...listing, enabled: false },
+        }),
+      );
+      assert.equal(newGenerationHeartbeat.status, "accepted");
+
+      const fencedCommand = await pool.query<{
+        status: string; result_code: string;
+      }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [retry.commandId],
+      );
+      assert.deepEqual(fencedCommand.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const fencingAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.fenced_process_generation_changed'",
+        [communityServerId, retry.commandId],
+      );
+      assert.equal(fencingAudit.rows[0]?.count, "1");
+
       const credentialState = await pool.query<{
         active_credentials: string; is_listed: boolean;
       }>(
