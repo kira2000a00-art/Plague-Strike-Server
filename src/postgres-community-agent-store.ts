@@ -612,7 +612,7 @@ export class PostgresCommunityAgentStore {
           "AND operation IN ('server.start','server.stop','server.restart','server.update') LIMIT 1",
           [input.communityServerId],
         );
-        if (activeLifecycle.rowCount > 0) {
+        if (activeLifecycle.rows.length > 0) {
           await client.query("COMMIT"); open = false;
           return { commandId: activeLifecycle.rows[0]!.command_id, status: "conflict" };
         }
