@@ -262,13 +262,15 @@ test("Community Agent credential rotation revokes the prior token before inserti
     tokenDigest: digest,
   });
   const revokeIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_agent_credentials SET revoked_at"));
+  const fenceIndex = statements.findIndex(entry => entry.sql.includes("command.fenced_credential_rotated"));
   const unlistIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_servers SET is_listed = FALSE"));
   const insertIndex = statements.findIndex(entry => entry.sql.includes("INSERT INTO community_agent_credentials"));
   const auditIndex = statements.findIndex(entry => entry.sql.includes("agent.credential.rotated"));
   const commitIndex = statements.findIndex(entry => entry.sql === "COMMIT");
   assert.ok(statements[0]?.sql === "BEGIN");
   assert.ok(revokeIndex > 0);
-  assert.ok(unlistIndex > revokeIndex);
+  assert.ok(fenceIndex > revokeIndex);
+  assert.ok(unlistIndex > fenceIndex);
   assert.ok(insertIndex > unlistIndex);
   assert.ok(auditIndex > insertIndex);
   assert.ok(commitIndex > auditIndex);
@@ -295,10 +297,12 @@ test("Community Agent credential revocation immediately unlists the server in th
     accountId: "psz-account-owner-1",
     communityServerId: identity.communityServerId,
   });
+  const fenceIndex = statements.findIndex(sql => sql.includes("command.fenced_credential_revoked"));
   const unlistIndex = statements.findIndex(sql => sql.includes("UPDATE community_servers SET is_listed = FALSE"));
   const commitIndex = statements.findIndex(sql => sql === "COMMIT");
   assert.equal(revoked, true);
-  assert.ok(unlistIndex > 0);
+  assert.ok(fenceIndex > 0);
+  assert.ok(unlistIndex > fenceIndex);
   assert.ok(commitIndex > unlistIndex);
 });
 
@@ -777,6 +781,35 @@ test(
       });
       assert.equal(staleCredentialAck, "not_found");
 
+      const credentialFencedCommand = await pool.query<{
+        status: string; result_code: string;
+      }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [retry.commandId],
+      );
+      assert.deepEqual(credentialFencedCommand.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const credentialFencingAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.fenced_credential_rotated'",
+        [communityServerId, retry.commandId],
+      );
+      assert.equal(credentialFencingAudit.rows[0]?.count, "1");
+
+      const generationCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "process-generation-fencing",
+        operation: "server.restart",
+      });
+      assert.equal(generationCommand.status, "queued");
+      const generationDelivery = await store.pollCommand(replacementIdentity!, processGeneration);
+      assert.ok(generationDelivery !== null && generationDelivery !== "stale_generation");
+      assert.equal(generationDelivery.commandId, generationCommand.commandId);
+
       const nextGeneration = randomUUID();
       const newGenerationHeartbeat = await store.heartbeat(
         replacementIdentity!,
@@ -792,7 +825,7 @@ test(
         status: string; result_code: string;
       }>(
         "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
-        [retry.commandId],
+        [generationCommand.commandId],
       );
       assert.deepEqual(fencedCommand.rows[0], {
         status: "expired",
@@ -802,7 +835,7 @@ test(
         "SELECT count(*)::text AS count FROM community_server_audit_events " +
         "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
         "AND event_type = 'command.fenced_process_generation_changed'",
-        [communityServerId, retry.commandId],
+        [communityServerId, generationCommand.commandId],
       );
       assert.equal(fencingAudit.rows[0]?.count, "1");
 
