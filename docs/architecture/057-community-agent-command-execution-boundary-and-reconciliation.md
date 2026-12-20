@@ -133,7 +133,7 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 The core state transition, Agent execution-boundary handshake, and focused PostgreSQL 19 expiry/result race tests are implemented. Remaining release blockers are an authenticated operator reconciliation workflow and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
 
 
-## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 8375b10)
+## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 4712c225)
 
 This is the concrete inventory from the current implementation, not a claim that every historical document or external consumer has been exhaustively searched.
 
