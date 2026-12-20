@@ -1,7 +1,33 @@
 package agent
 import("context";"errors";"fmt";"time";"github.com/kira2000a00-art/Plague-Strike-Server/agent/windows/internal/scm")
 type serviceController interface { Inspect(context.Context) (scm.Snapshot, error); Start(context.Context) error; Stop(context.Context) error }
-type Agent struct{cfg Config;client *Client;controller serviceController;state State}
+const serverClockMaxAgeMultiplier = 3
+const commandExpirySafetyMargin = 2 * time.Second
+
+type serverClock struct {
+ serverTime time.Time
+ receivedAt time.Time
+}
+
+func (c serverClock) now(maxAge time.Duration) (time.Time,error) {
+ if c.serverTime.IsZero() || c.receivedAt.IsZero() { return time.Time{}, errors.New("trusted Backend time is unavailable") }
+ elapsed:=time.Since(c.receivedAt)
+ if elapsed<0 || elapsed>maxAge { return time.Time{}, errors.New("trusted Backend time is stale") }
+ return c.serverTime.Add(elapsed),nil
+}
+
+type Agent struct{cfg Config;client *Client;controller serviceController;state State;clock serverClock}
+func(a *Agent)serverNow()(time.Time,error){
+ interval:=a.cfg.HeartbeatSeconds
+ if interval<=0 { interval=15 }
+ return a.clock.now(time.Duration(interval*serverClockMaxAgeMultiplier)*time.Second)
+}
+func(a *Agent)commandExpired(expiresAt time.Time)(bool,error){
+ if expiresAt.IsZero(){return true,nil}
+ now,err:=a.serverNow()
+ if err!=nil{return false,err}
+ return !now.Add(commandExpirySafetyMargin).Before(expiresAt),nil
+}
 func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg,NewClient(cfg),c,s},nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
@@ -37,7 +63,13 @@ func backendProcessState(state string) string {
 }
 
 func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return backendProcessState(snap.State),a.state.Generation,nil}
-func(a *Agent)heartbeat(ctx context.Context)error{ps,g,e:=a.generation(ctx);if e!=nil{return e};a.state.Sequence++;if e=a.save();e!=nil{return e};return a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps})}
+func(a *Agent)heartbeat(ctx context.Context)error{
+ ps,g,e:=a.generation(ctx);if e!=nil{return e}
+ a.state.Sequence++;if e=a.save();e!=nil{return e}
+ serverTime,e:=a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps});if e!=nil{return e}
+ a.clock=serverClock{serverTime:serverTime,receivedAt:time.Now()}
+ return nil
+}
 func (a *Agent) storePending(command Command, generation string) error {
 	if a.state.Pending != nil {
 		return errors.New("cannot replace an existing pending command")
@@ -99,10 +131,10 @@ func(a *Agent)finishPending(ctx context.Context)error{
 }
 func(a *Agent)clear(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)process(ctx context.Context)error{p:=a.state.Pending;if p==nil{return nil};c,g:=p.Command,p.Generation
-if p.Phase=="received"{reason:="";if !uuidRE.MatchString(c.CommandID){return a.finishPending(ctx)};if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){e:=a.client.Ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminal(e){return e};return a.finishPending(ctx)};if c.CommunityServerID!=a.cfg.CommunityServerID||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"};if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.process(ctx)};if e:=a.client.Ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
+if p.Phase=="received"{reason:="";if !uuidRE.MatchString(c.CommandID){return a.finishPending(ctx)};expired,clockErr:=a.commandExpired(c.ExpiresAt);if clockErr!=nil{return clockErr};if expired{e:=a.client.Ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminal(e){return e};return a.finishPending(ctx)};if c.CommunityServerID!=a.cfg.CommunityServerID||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"};if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.process(ctx)};if e:=a.client.Ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="rejected"{e:=a.client.Ack(ctx,c.CommandID,g,"rejected",p.Reason);if e!=nil&&!terminal(e){return e};return a.finishPending(ctx)}
 if p.Phase=="accepted"{if e:=a.client.Result(ctx,c.CommandID,g,"running","","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="running";if e:=a.save();e!=nil{return e};return a.process(ctx)}
-if p.Phase=="running"{if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){p.Phase="failed";p.ErrorCode="command_expired";if e:=a.save();e!=nil{return e};return a.process(ctx)};p.Phase="executing";if e:=a.save();e!=nil{return e};var e error;switch c.Operation{case "server.start":e=a.controller.Start(ctx);case "server.stop":e=a.controller.Stop(ctx);case "server.restart":e=a.controller.Stop(ctx);if e==nil{e=a.controller.Start(ctx)}};if e!=nil{p.Phase="failed";if errors.Is(e,scm.ErrExecutionIndeterminate){p.ErrorCode="execution_indeterminate"}else{p.ErrorCode="windows_service_operation_failed"}}else{p.Phase="executed"};if e=a.save();e!=nil{return e};return a.process(ctx)}
+if p.Phase=="running"{expired,clockErr:=a.commandExpired(c.ExpiresAt);if clockErr!=nil{return clockErr};if expired{p.Phase="failed";p.ErrorCode="command_expired";if e:=a.save();e!=nil{return e};return a.process(ctx)};p.Phase="executing";if e:=a.save();e!=nil{return e};var e error;switch c.Operation{case "server.start":e=a.controller.Start(ctx);case "server.stop":e=a.controller.Stop(ctx);case "server.restart":e=a.controller.Stop(ctx);if e==nil{e=a.controller.Start(ctx)}};if e!=nil{p.Phase="failed";if errors.Is(e,scm.ErrExecutionIndeterminate){p.ErrorCode="execution_indeterminate"}else{p.ErrorCode="windows_service_operation_failed"}}else{p.Phase="executed"};if e=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="executing"{p.Phase="failed";p.ErrorCode="execution_indeterminate";if e:=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="executed"||p.Phase=="failed"{if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e};state,code,msg:="succeeded","completed","Windows service operation completed.";if p.Phase=="failed"{state="failed";code=p.ErrorCode;msg="Operation did not complete cleanly; inspect the server before retrying."};if e:=a.client.Result(ctx,c.CommandID,g,state,code,msg);e!=nil{if terminal(e){return a.clear(ctx)};return e};a.state.mark(c.CommandID);a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
 return errors.New("unknown persisted command phase")}
