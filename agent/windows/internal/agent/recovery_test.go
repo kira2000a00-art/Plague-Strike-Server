@@ -1149,3 +1149,80 @@ func TestExecutionBoundaryMustBeAcknowledgedBeforeSCMMutation(t *testing.T) {
 		t.Fatalf("durable execution boundary was not retained for conservative recovery: %#v", a.state.Pending)
 	}
 }
+
+
+func TestAcceptedCommandReportsPreExecutionExpiryWhenProcessGenerationChanges(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174040"
+	const commandID = "123e4567-e89b-42d3-a456-426614174041"
+	const oldGeneration = "123e4567-e89b-42d3-a456-426614174042"
+
+	var resultPayload map[string]any
+	var heartbeatPayload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			resultPayload = payload
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			heartbeatPayload = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: oldGeneration,
+			ProcessID: 41,
+			ProcessCreationTime: 100,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID,
+					CommunityServerID: serverID,
+					Operation: "server.restart",
+					ProtocolVersion: 1,
+				},
+				Generation: oldGeneration,
+				Phase: "accepted",
+			},
+		},
+	}
+
+	if err := a.heartbeatPending(context.Background()); err != nil {
+		t.Fatalf("reconcile accepted command after generation change: %v", err)
+	}
+	if resultPayload["state"] != "expired" || resultPayload["resultCode"] != "process_generation_changed" {
+		t.Fatalf("expected explicit pre-execution expiry, got %#v", resultPayload)
+	}
+	if resultPayload["processGeneration"] != oldGeneration {
+		t.Fatalf("expiry generation = %v, want original generation %s", resultPayload["processGeneration"], oldGeneration)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("generation reconciliation executed a service operation: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if a.state.Pending != nil {
+		t.Fatal("pre-execution command was not cleared after Backend accepted expiry")
+	}
+	if heartbeatPayload["processGeneration"] == nil || heartbeatPayload["processGeneration"] == oldGeneration {
+		t.Fatalf("heartbeat did not publish new process generation: %#v", heartbeatPayload)
+	}
+}
