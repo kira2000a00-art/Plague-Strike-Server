@@ -327,6 +327,12 @@ test("Community Agent polling expires queued and in-flight commands without rede
   assert.match(expiry, /command_expired/);
   assert.match(expiry, /command\.expired_indeterminate/);
   assert.match(expiry, /command\.expired_before_delivery/);
+  const selection = statements.find(sql => sql.includes("FROM community_server_commands AS candidate"));
+  assert.ok(selection, "poll must select queued commands through the lifecycle gate");
+  assert.match(selection, /candidate\.operation NOT IN \('server\.start','server\.stop','server\.restart','server\.update'\) OR NOT EXISTS/);
+  assert.match(selection, /active\.status IN \('delivered','accepted','running'\)/);
+  assert.match(selection, /active\.operation IN \('server\.start','server\.stop','server\.restart','server\.update'\)/);
+  assert.match(selection, /FOR UPDATE OF candidate SKIP LOCKED/);
   assert.ok(statements.includes("COMMIT"));
 });
 
