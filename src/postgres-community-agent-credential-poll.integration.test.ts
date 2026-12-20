@@ -29,6 +29,7 @@ test(
       throw new Error("Timed out waiting for " + description);
     };
 
+    let blocker: import("pg").PoolClient | null = null;
     try {
       for (const migrationName of [
         "055_community_agent_control_plane.sql",
@@ -83,7 +84,7 @@ test(
       });
       assert.equal(queued.status, "queued");
 
-      const blocker = await pool.connect();
+      blocker = await pool.connect();
       await blocker.query("BEGIN");
       await blocker.query(
         "SELECT community_server_id FROM community_servers WHERE community_server_id = $1::uuid FOR UPDATE",
@@ -116,6 +117,7 @@ test(
 
       await blocker.query("COMMIT");
       blocker.release();
+      blocker = null;
 
       await rotation;
       const pollResult = await polling;
@@ -131,6 +133,10 @@ test(
       assert.equal(persisted.rows[0]?.status, "queued");
       assert.ok(persisted.rows[0]?.revoked_at);
     } finally {
+      if (blocker) {
+        await blocker.query("ROLLBACK").catch(() => undefined);
+        blocker.release();
+      }
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
       await admin.end();
