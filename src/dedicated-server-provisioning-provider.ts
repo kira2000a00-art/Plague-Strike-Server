@@ -9,6 +9,13 @@ export interface ProviderServerResource {
 
 export interface DedicatedServerProvisioningProvider {
   findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderServerResource | null>;
+  /**
+   * MUST provide atomic idempotency for operationId across concurrent requests and retries.
+   * Repeating the same key and immutable spec must return the same resource, never create a
+   * second one. A provider adapter without this guarantee must fail closed before creation.
+   * The provider must retain the idempotency record for at least the backend retry/recovery
+   * horizon and reject reuse of the key with a different spec.
+   */
   createServer(input: {
     idempotencyKey: string;
     operationId: string;
@@ -60,6 +67,11 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
     metadata: Record<string, string>; signal: AbortSignal;
   }): Promise<ProviderServerResource> {
     if (input.signal.aborted) throw new ProviderProvisioningError("provider_timeout");
+    if (input.idempotencyKey !== input.operationId ||
+        input.metadata.psz_operation_id !== input.operationId ||
+        input.metadata.psz_managed_by !== "plague-strike") {
+      throw new ProviderProvisioningError("provider_invalid_idempotency_key", false);
+    }
     const existing = this.operationIndex.get(input.operationId);
     if (existing) {
       const resource = this.resources.get(existing);
@@ -67,10 +79,6 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
         throw new ProviderProvisioningError("provider_idempotency_conflict", false);
       }
       return structuredClone(resource);
-    }
-    if (input.idempotencyKey !== input.operationId ||
-        input.metadata.psz_operation_id !== input.operationId) {
-      throw new ProviderProvisioningError("provider_invalid_idempotency_key", false);
     }
     this.sequence += 1;
     const providerServerId = "fake-provider-" + this.sequence;
