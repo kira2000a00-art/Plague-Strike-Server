@@ -91,6 +91,8 @@ export class PostgresCapacityPlanner {
         global_intents: number;
         in_flight_intents: number;
         region_intents: number;
+        global_terminations: number;
+        region_terminations: number;
       }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM server_instances WHERE region = $1 AND build_id = $2 " +
@@ -116,15 +118,27 @@ export class PostgresCapacityPlanner {
         "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
         "AND operation.region = $1 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
-        "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS region_intents",
+        "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS region_intents, " +
+        "(SELECT COUNT(*)::int FROM server_instances AS terminating_server " +
+        "WHERE terminating_server.status = 'terminated' AND NOT EXISTS (" +
+        "SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = terminating_server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed')) AS global_terminations, " +
+        "(SELECT COUNT(*)::int FROM server_instances AS terminating_server " +
+        "WHERE terminating_server.status = 'terminated' AND terminating_server.region = $1 AND NOT EXISTS (" +
+        "SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = terminating_server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed')) AS region_terminations",
         [this.config.region, this.config.buildId, this.config.heartbeatMaxAgeSeconds],
       );
       const row = inventory.rows[0]!;
       const readyServers = row.ready_servers;
       const warmingServers = row.warming_servers;
       const inFlightIntents = row.in_flight_intents;
-      const fleetServers = row.fleet_servers + row.global_intents;
-      const regionFleet = row.region_servers + row.region_intents;
+      // A server marked terminated is not free capacity until the provider confirms deletion.
+      // Pending, processing, and dead-letter termination operations remain billable/uncertain.
+      const fleetServers = row.fleet_servers + row.global_intents + row.global_terminations;
+      const regionFleet = row.region_servers + row.region_intents + row.region_terminations;
 
       if (readyServers + warmingServers + inFlightIntents >= demandMatches) {
         await client.query("COMMIT");
