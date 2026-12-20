@@ -43,7 +43,15 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       const retry = await store.enqueue(command);
       assert.deepEqual(retry, { status: "existing", ticket: created.ticket });
 
-      assert.deepEqual(await store.enqueue({ ...command, playlist: "biohazard" }), {
+      await assert.rejects(
+        store.enqueue({ ...command, playlist: "biohazard" }),
+        { name: "TypeError", message: "Invalid matchmaking ticket command." },
+      );
+      await assert.rejects(
+        store.enqueue({ ...command, playlist: "mutation-wars" }),
+        { name: "TypeError", message: "Invalid matchmaking ticket command." },
+      );
+      assert.deepEqual(await store.enqueue({ ...command, buildId: "psz-0.2.0" }), {
         status: "request_conflict",
       });
 
