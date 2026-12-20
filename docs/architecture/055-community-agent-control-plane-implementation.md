@@ -55,5 +55,6 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 8. Native Windows SCM behavior, service ACLs and actual Dedicated Server process identity still require validation on a Windows host; CI does not replace that environment test.
+9. A supported operator reconciliation procedure for retained local pending commands after `execution_indeterminate` or Backend state conflicts is not implemented; manual deletion of the state file is unsafe because it removes the deduplication journal.
 
 The initial control-plane implementation was documented before its CI baseline was available. Current CI results are tracked on the active pull request; they do not establish production readiness or replace PostgreSQL 19 integration, load or real-host validation.
