@@ -7,12 +7,12 @@ WITH ranked AS (
          row_number() OVER (
            PARTITION BY community_server_id
            ORDER BY
-             CASE WHEN status IN ('delivered','accepted','running','executing','execution_indeterminate') THEN 0 ELSE 1 END,
+             CASE WHEN status IN ('delivered','accepted','running') THEN 0 ELSE 1 END,
              created_at ASC,
              command_id ASC
          ) AS position
   FROM community_server_commands
-  WHERE status IN ('queued','delivered','accepted','running','executing','execution_indeterminate')
+  WHERE status IN ('queued','delivered','accepted','running')
     AND operation IN ('server.start','server.stop','server.restart','server.update')
 ),
 superseded AS (
