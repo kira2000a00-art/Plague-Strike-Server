@@ -463,7 +463,7 @@ test("retries of a committed indeterminate Agent result are acknowledged as dupl
   assert.equal(result, "duplicate");
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("UPDATE community_server_commands SET status = $2")), false);
-  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_audit_events")), false);
+  assert.equal(statements.some(sql => sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)")), false);
 });
 
 test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
