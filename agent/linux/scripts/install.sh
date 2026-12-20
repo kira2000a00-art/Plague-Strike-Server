@@ -49,6 +49,9 @@ if ! getent passwd "$AGENT_USER" >/dev/null; then
   useradd --system --gid "$AGENT_GROUP" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
 else
   [[ "$(id -gn "$AGENT_USER")" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has an unexpected primary group"
+  # A pre-existing service account must not inherit extra privileges through NSS groups.
+  existing_groups="$(id -nG "$AGENT_USER")"
+  [[ "$existing_groups" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has unexpected supplementary groups"
 fi
 
 cleanup_on_error() {
