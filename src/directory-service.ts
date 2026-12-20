@@ -1,9 +1,10 @@
 import type { PSServer, PSServerDirectoryResponse } from "./contracts.js";
 import { parsePSServer } from "./directory.js";
 import type { DirectorySnapshotStore } from "./directory-snapshot-store.js";
+import type { DirectoryQueryExecutor } from "./directory-query-executor.js";
 
 export interface CommunityDirectoryProvider {
-  fetchServers(): Promise<readonly unknown[]>;
+  fetchServers(executor?: DirectoryQueryExecutor): Promise<readonly unknown[]>;
 }
 
 export interface DirectoryServiceConfig {
