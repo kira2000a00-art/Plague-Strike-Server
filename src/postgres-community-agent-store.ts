@@ -735,7 +735,7 @@ export class PostgresCommunityAgentStore {
       if (["server.start", "server.stop", "server.restart", "server.update"].includes(input.operation)) {
         const active = await client.query<{ command_id: string }>(
           "SELECT command_id FROM community_server_commands " +
-          "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+          "WHERE community_server_id = $1::uuid AND status IN ('queued','delivered','accepted','running') " +
           "AND operation IN ('server.start','server.stop','server.restart','server.update') " +
           "ORDER BY created_at DESC LIMIT 1",
           [input.communityServerId],
