@@ -62,7 +62,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Agent configuration validation failed." }
 
   $bin = '"' + $binaryPathInstalled + '" --config "' + $configDest + '"'
-  & $sc create $serviceName 'binPath=' $bin 'start=' 'auto' 'obj=' 'NT AUTHORITY\LocalService' 'DisplayName=' 'Plague-Strike-Zombie Community Agent'
+  & $sc create $serviceName 'binPath=' $bin 'start=' 'demand' 'obj=' 'NT AUTHORITY\LocalService' 'DisplayName=' 'Plague-Strike-Zombie Community Agent'
   if ($LASTEXITCODE -ne 0) { throw "Could not create Agent Windows service." }
   $serviceCreated = $true
 
