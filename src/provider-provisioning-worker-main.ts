@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
+import { resolveTrustedProviderAdapterPath } from "./trusted-provider-adapter-path.js";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
@@ -36,8 +37,8 @@ function encryptionKey(value: string): Uint8Array {
 }
 
 async function loadProvider(modulePath: string, signal: AbortSignal): Promise<DedicatedServerProvisioningProvider> {
-  if (!isAbsolute(modulePath)) throw new Error("PROVIDER_WORKER_ADAPTER_MODULE must be an absolute path to trusted code.");
-  const loaded = await import(pathToFileURL(modulePath).href) as AdapterModule;
+  const trustedPath = await resolveTrustedProviderAdapterPath(modulePath);
+  const loaded = await import(pathToFileURL(trustedPath).href) as AdapterModule;
   if (typeof loaded.createDedicatedServerProvisioningProvider !== "function") {
     throw new Error("Trusted adapter module must export createDedicatedServerProvisioningProvider().");
   }
