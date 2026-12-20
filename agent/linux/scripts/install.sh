@@ -123,7 +123,7 @@ ROLLBACK_ACTIVE=1
 trap cleanup_on_error ERR
 
 if ! getent group "$AGENT_GROUP" >/dev/null; then
-  groupadd --system "$AGENT_GROUP"
+  groupadd --system "$AGENT_GROUP" || fail "could not create service group $AGENT_GROUP"
   GROUP_CREATED=1
 fi
 if ! getent passwd "$AGENT_USER" >/dev/null; then
