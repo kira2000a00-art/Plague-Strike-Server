@@ -64,7 +64,7 @@ func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
  defer server.Close()
  cfg:=Config{APIBaseURL:server.URL,AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:serverID,StatePath:filepath.Join(t.TempDir(),"state","agent.json")}
  oldGeneration:="123e4567-e89b-42d3-a456-426614174002"
- systemd:=&fakeSystemd{state:"running",invocation:"invocation-2"}
+ systemd:=&fakeSystemd{state:"running",invocation:"invocation-1"}
  a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:systemd,state:State{Generation:oldGeneration,InvocationID:"invocation-1",Pending:&PendingCommand{
   Command:Command{CommandID:commandID,CommunityServerID:serverID,Operation:"server.restart",ExpiresAt:time.Now().Add(time.Minute),Parameters:map[string]any{},ProtocolVersion:1},
   Generation:oldGeneration,Phase:"executing",
@@ -136,7 +136,7 @@ func TestRejectedCommandIsJournaledAfterSuccessfulAck(t *testing.T) {
   cfg: cfg,
   client: newClient(cfg),
   systemd: systemd,
-  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", Pending: &PendingCommand{
+  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", InvocationID: "invocation-1", Pending: &PendingCommand{
    Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "unsupported.operation", ExpiresAt: time.Now().Add(time.Minute), Parameters: map[string]any{}, ProtocolVersion: 1},
    Generation: "123e4567-e89b-42d3-a456-426614174002",
    Phase: "rejected",
