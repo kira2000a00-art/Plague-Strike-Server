@@ -106,6 +106,8 @@ Minimum requirements before enabling it:
 
 The reconciliation workflow is not implemented and must not be approximated by deleting local state or manually changing command rows.
 
+Schema gap confirmed during this review: the current `community_server_audit_events` table (migration 055) stores `actor_account_id`, `event_type`, `command_id`, `outcome_code`, and `occurred_at`, but has no dedicated evidence/reference field or separate reason field. Before implementing operator reconciliation, a forward-only migration and store/API contract must define bounded evidence references and a mandatory reason code; do not overload `outcome_code` with free-form evidence or mutate existing audit rows.
+
 ## 7. Migration and rollout requirements
 
 The migration and first runtime changes are implemented. Remaining rollout and verification requirements:
