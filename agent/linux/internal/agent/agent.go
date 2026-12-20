@@ -175,7 +175,7 @@ func(a *Agent)processPending(ctx context.Context)error{
   p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="executing"{
-  p.Phase="failed";p.ErrorCode="execution_interrupted"
+  p.Phase="failed";p.ErrorCode="execution_indeterminate"
   if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="executed"||p.Phase=="failed"{
