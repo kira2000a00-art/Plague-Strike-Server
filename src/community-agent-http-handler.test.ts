@@ -1272,3 +1272,21 @@ test("Community Agent command routes reject malformed paths and UUIDs before rat
   assert.deepEqual(rateLimitActions, ["agent_auth"]);
   assert.equal(ackCalls, 0);
 });
+
+
+test("Community Agent Authorization scheme is case-insensitive", async () => {
+  const { handler, calls } = makeHandler();
+  const requestWithScheme = request(listing);
+  const headers = new Headers(requestWithScheme.headers);
+  headers.set("authorization", `bEaReR ${token}`);
+  const response = await handler(new Request(requestWithScheme, { headers }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    accepted: true,
+    serverTime: "2026-12-19T12:00:00.000Z",
+    nextHeartbeatSeconds: 15,
+    commandPollAfterSeconds: 0,
+  });
+  assert.equal(calls.length, 1);
+});
