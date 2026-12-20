@@ -54,6 +54,11 @@ cat > "${mock_bin}/groupadd" <<'MOCK'
 #!/usr/bin/env bash
 echo group-created >> "$TEST_STATE"
 MOCK
+cat > "${mock_bin}/groupdel" <<'MOCK'
+#!/usr/bin/env bash
+echo "groupdel $*" >> "$TEST_STATE"
+sed -i '/^group-created$/d' "$TEST_STATE"
+MOCK
 cat > "${mock_bin}/useradd" <<'MOCK'
 #!/usr/bin/env bash
 echo user-created >> "$TEST_STATE"
