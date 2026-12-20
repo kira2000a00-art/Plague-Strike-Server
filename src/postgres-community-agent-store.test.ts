@@ -432,6 +432,40 @@ test("Agent execution_indeterminate results expire commands instead of marking t
   assert.equal(statements.includes("ROLLBACK"), false);
 });
 
+test("retries of a committed indeterminate Agent result are acknowledged as duplicates", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{
+          status: "expired",
+          delivered_process_generation: generation,
+          result_code: "execution_indeterminate",
+        }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "failed",
+    resultCode: "execution_indeterminate",
+  });
+  assert.equal(result, "duplicate");
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.some(sql => sql.includes("UPDATE community_server_commands SET status = $2")), false);
+  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_audit_events")), false);
+});
+
 test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
   const statements: string[] = [];
   const client = {
