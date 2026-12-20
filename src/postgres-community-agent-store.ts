@@ -414,6 +414,9 @@ export class PostgresCommunityAgentStore {
       );
       const row = result.rows[0];
       if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      // Persist the expiry transition before returning the expected conflict.
+      // Rolling back here would restore the command to delivered.
+      if (row.status === "expired") { await client.query("COMMIT"); open = false; return "conflict"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
@@ -493,6 +496,9 @@ export class PostgresCommunityAgentStore {
       );
       const row = result.rows[0];
       if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      // Persist the expiry transition before returning the expected conflict.
+      // Rolling back here would restore the command to delivered.
+      if (row.status === "expired") { await client.query("COMMIT"); open = false; return "conflict"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
