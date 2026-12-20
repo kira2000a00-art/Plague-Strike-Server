@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PSServer, PSServerDirectoryResponse } from "./contracts.js";
+import type { DirectoryQueryExecutor } from "./directory-query-executor.js";
 import { createCommunityDirectoryHttpHandler } from "./directory-http-handler.js";
 import { CommunityDirectoryService, DirectoryUnavailableError } from "./directory-service.js";
 import { FileDirectorySnapshotStore, type DirectorySnapshotStore } from "./directory-snapshot-store.js";
@@ -201,4 +202,47 @@ test("HTTP handler reuses the throttled refresh snapshot instead of loading it t
   const cachedInterval = await handler(new Request("https://api.example.test/v1/community-servers"));
   assert.equal(cachedInterval.status, 200);
   assert.equal(store.loadCalls, 1, "the handler should reuse the snapshot returned by refreshIfDue");
+});
+
+test("a replica lock miss does not inherit another replica's previous refresh failure", async () => {
+  const store = new MemorySnapshotStore();
+  const initial: PSServerDirectoryResponse = {
+    schemaVersion: 1,
+    generatedAt: 1_000,
+    stale: false,
+    truncated: false,
+    servers: [server()],
+  };
+  await store.save(initial);
+
+  let lockBusy = false;
+  const executor = {} as DirectoryQueryExecutor;
+  const refreshCoordinator = {
+    async execute<T>(
+      refresh: (executor: DirectoryQueryExecutor) => Promise<T>,
+      fallback: (executor: DirectoryQueryExecutor, error: unknown) => Promise<T>,
+      whenLocked: (executor: DirectoryQueryExecutor) => Promise<T>,
+    ): Promise<T> {
+      if (lockBusy) return whenLocked(executor);
+      try { return await refresh(executor); }
+      catch (error) { return fallback(executor, error); }
+    },
+  };
+
+  const service = new CommunityDirectoryService(
+    { fetchServers: async () => { throw new Error("provider temporarily unavailable"); } },
+    store,
+    { now: () => 1_000, refreshCoordinator },
+  );
+
+  const failedRefresh = await service.refresh();
+  assert.equal(failedRefresh.stale, true);
+
+  // Another API replica has since published a fresh shared snapshot.
+  await store.save({ ...initial, generatedAt: 1_001, stale: false });
+  lockBusy = true;
+
+  const lockMiss = await service.refresh();
+  assert.equal(lockMiss.stale, false);
+  assert.equal(lockMiss.generatedAt, 1_001);
 });
