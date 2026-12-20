@@ -220,7 +220,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const result = await dependencies.store.heartbeat(identity, heartbeat);
         if (result.status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
         if (result.status === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
-        if (result.status === "stale_sequence") return json({ error: "STALE_HEARTBEAT_SEQUENCE" }, 409);
+        if (result.status === "stale_sequence") return json({ error: "STALE_HEARTBEAT_SEQUENCE", lastAcceptedSequence: result.lastAcceptedSequence }, 409);
         return json({
           accepted: true,
           serverTime: result.serverTime,
@@ -267,18 +267,16 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
 
       if (!(await rateLimit("result", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
       const value = await readJson(request);
-      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage", "startedAt", "completedAt"]) ||
+      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
-          !["running", "succeeded", "failed"].includes(String(value.state)) ||
+          !["running", "executing", "execution_indeterminate", "succeeded", "failed", "expired"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
-          (value.safeMessage !== undefined && typeof value.safeMessage !== "string") ||
-          (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
-          (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
+          (value.safeMessage !== undefined && typeof value.safeMessage !== "string")) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
         identity, processGeneration: value.processGeneration, commandId,
-        state: value.state as "running" | "succeeded" | "failed",
+        state: value.state as "running" | "executing" | "execution_indeterminate" | "succeeded" | "failed" | "expired",
         ...(typeof value.resultCode === "string" ? { resultCode: value.resultCode } : {}),
         ...(typeof value.safeMessage === "string" ? { safeMessage: value.safeMessage } : {}),
       });

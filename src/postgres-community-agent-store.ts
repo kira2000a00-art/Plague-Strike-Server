@@ -209,7 +209,7 @@ export class PostgresCommunityAgentStore {
   async heartbeat(
     identity: { communityServerId: string; credentialId: string },
     heartbeat: CommunityAgentHeartbeat,
-  ): Promise<{ status: "accepted" | "stale_generation" | "stale_sequence" | "not_found"; serverTime?: string }> {
+  ): Promise<{ status: "accepted" | "stale_generation" | "stale_sequence" | "not_found"; serverTime?: string; lastAcceptedSequence?: string }> {
     if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId) || !validHeartbeat(heartbeat)) {
       throw new TypeError("Invalid community Agent heartbeat.");
     }
@@ -243,7 +243,8 @@ export class PostgresCommunityAgentStore {
         }
       }
       if (!isNewGeneration && BigInt(heartbeat.sequence) <= BigInt(server.heartbeat_sequence)) {
-        await client.query("ROLLBACK"); open = false; return { status: "stale_sequence" };
+        await client.query("ROLLBACK"); open = false;
+        return { status: "stale_sequence", lastAcceptedSequence: server.heartbeat_sequence };
       }
       if (isNewGeneration) {
         await client.query(
@@ -309,31 +310,39 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
+        "THEN 'execution_indeterminate' ELSE 'expired' END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
       );
-      // Only unacknowledged deliveries are reclaimable. An accepted/running
-      // command is never redelivered because the Agent may already be executing it.
-      // A new server process generation may reclaim immediately; otherwise wait
-      // for the delivery lease to expire before making the same command ID visible.
+      // "accepted" is persisted before the Agent reports "running" and before
+      // its durable "executing" phase. Reclaim it only after the Dedicated
+      // Server generation changes. A "running" command is never replayed:
+      // its side effect may already have started before the Agent was interrupted.
+      // Unacknowledged deliveries also use a lease for same-generation recovery.
       await client.query(
         "UPDATE community_server_commands SET status = 'queued', delivered_at = NULL, " +
         "delivered_process_generation = NULL, last_transition_at = clock_timestamp() " +
-        "WHERE community_server_id = $1::uuid AND status = 'delivered' " +
-        "AND expires_at > clock_timestamp() AND " +
-        "(delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
-        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))",
+        "WHERE community_server_id = $1::uuid AND expires_at > clock_timestamp() AND (" +
+        "(status = 'delivered' AND (delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
+        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))) OR " +
+        "(status = 'accepted' AND delivered_process_generation IS DISTINCT FROM $2::uuid))",
         [identity.communityServerId, processGeneration, this.deliveryLeaseSeconds],
       );
       const queued = await client.query<{
         command_id: string; community_server_id: string; idempotency_key: string;
         operation: CommunityAgentOperation; parameters: Record<string, unknown>; created_at: Date; expires_at: Date;
       }>(
-        "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
-        "WHERE community_server_id = $1::uuid AND status = 'queued' AND expires_at > clock_timestamp() " +
-        "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+        "SELECT candidate.command_id, candidate.community_server_id, candidate.idempotency_key, candidate.operation, candidate.parameters, candidate.created_at, candidate.expires_at FROM community_server_commands AS candidate " +
+        "WHERE candidate.community_server_id = $1::uuid AND candidate.status = 'queued' AND candidate.expires_at > clock_timestamp() " +
+        "AND (candidate.operation NOT IN ('server.start','server.stop','server.restart','server.update') OR NOT EXISTS (" +
+        "SELECT 1 FROM community_server_commands AS active WHERE active.community_server_id = candidate.community_server_id " +
+        "AND active.command_id <> candidate.command_id " +
+        "AND active.status IN ('delivered','accepted','running','executing','execution_indeterminate') " +
+        "AND active.operation IN ('server.start','server.stop','server.restart','server.update'))) " +
+        "ORDER BY candidate.created_at ASC LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED",
         [identity.communityServerId],
       );
       const command = queued.rows[0];
@@ -396,7 +405,7 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
@@ -440,12 +449,12 @@ export class PostgresCommunityAgentStore {
   async reportCommandResult(input: {
     identity: { communityServerId: string; credentialId: string };
     processGeneration: string; commandId: string;
-    state: "running" | "succeeded" | "failed";
+    state: "running" | "executing" | "execution_indeterminate" | "succeeded" | "failed" | "expired";
     resultCode?: string; safeMessage?: string;
   }): Promise<CommunityAgentAckResult> {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
         !UUID.test(input.processGeneration) || !UUID.test(input.commandId) ||
-        !["running", "succeeded", "failed"].includes(input.state) ||
+        !["running", "executing", "execution_indeterminate", "succeeded", "failed", "expired"].includes(input.state) ||
         (input.resultCode !== undefined && (typeof input.resultCode !== "string" || !RESULT_CODE.test(input.resultCode))) ||
         (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.safeMessage)))) {
       throw new TypeError("Invalid command result.");
@@ -466,10 +475,16 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
+      if (["running", "executing"].includes(input.state) &&
+          activeServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
+        await client.query("ROLLBACK"); open = false; return "conflict";
+      }
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
+        "THEN 'execution_indeterminate' ELSE 'expired' END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
@@ -490,12 +505,19 @@ export class PostgresCommunityAgentStore {
       if (row.status === input.state) { await client.query("COMMIT"); open = false; return "duplicate"; }
       const allowed = input.state === "running"
         ? row.status === "accepted"
-        : row.status === "running" || row.status === "accepted";
+        : input.state === "executing"
+          ? row.status === "running"
+          : input.state === "execution_indeterminate"
+            ? row.status === "running" || row.status === "executing"
+            : input.state === "expired"
+              ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate" || row.status === "expired"
+              : row.status === "running" || row.status === "executing" ||
+                row.status === "execution_indeterminate";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
-        "started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
-        "completed_at = CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE completed_at END, " +
+        "started_at = CASE WHEN $2 IN ('running','executing') THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
+        "completed_at = CASE WHEN $2 IN ('succeeded','failed','expired') THEN clock_timestamp() ELSE NULL END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid",
         [input.commandId, input.state, input.resultCode ?? null, input.safeMessage ?? null],
       );
@@ -549,7 +571,13 @@ export class PostgresCommunityAgentStore {
     if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId) ||
         !/^[A-Za-z0-9._:-]{1,128}$/.test(input.idempotencyKey) ||
         !["server.start", "server.stop", "server.restart", "server.update", "server.status.refresh"].includes(input.operation) ||
-        (input.parameters !== undefined && (typeof input.parameters !== "object" || input.parameters === null || Array.isArray(input.parameters)))) {
+        (input.parameters !== undefined && (
+          typeof input.parameters !== "object" ||
+          input.parameters === null ||
+          Array.isArray(input.parameters) ||
+          Object.getPrototypeOf(input.parameters) !== Object.prototype ||
+          Object.keys(input.parameters).length !== 0
+        ))) {
       throw new TypeError("Invalid owner command.");
     }
     if (input.operation === "server.update") {
@@ -576,6 +604,18 @@ export class PostgresCommunityAgentStore {
           JSON.stringify(existing.parameters) === JSON.stringify(input.parameters ?? {});
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
+      }
+      if (["server.start", "server.stop", "server.restart", "server.update"].includes(input.operation)) {
+        const activeLifecycle = await client.query(
+          "SELECT command_id FROM community_server_commands WHERE community_server_id = $1::uuid " +
+          "AND status IN ('queued','delivered','accepted','running','executing','execution_indeterminate') " +
+          "AND operation IN ('server.start','server.stop','server.restart','server.update') LIMIT 1",
+          [input.communityServerId],
+        );
+        if (activeLifecycle.rows.length > 0) {
+          await client.query("COMMIT"); open = false;
+          return { commandId: activeLifecycle.rows[0]!.command_id, status: "conflict" };
+        }
       }
       const commandId = randomUUID();
       await client.query(

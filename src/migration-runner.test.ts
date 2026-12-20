@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -20,6 +22,156 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     const first = await runMigrations(pool, migrations, "up");
     assert.equal(first.length, migrations.length);
     assert.ok(first.every(item => item.state === "applied"));
+
+    const statusConstraint = await pool.query<{ definition: string }>(
+      "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint " +
+      "WHERE conrelid = 'community_server_commands'::regclass " +
+      "AND conname = 'community_server_commands_status_check'",
+    );
+    assert.equal(statusConstraint.rowCount, 1);
+    assert.match(statusConstraint.rows[0]!.definition, /executing/);
+    assert.match(statusConstraint.rows[0]!.definition, /execution_indeterminate/);
+
+    const lifecycleIndex = await pool.query<{ definition: string; is_unique: boolean }>(
+      "SELECT indexdef AS definition, indisunique AS is_unique " +
+      "FROM pg_indexes JOIN pg_index ON indexrelid = (schemaname || '.' || indexname)::regclass " +
+      "WHERE schemaname = 'public' AND indexname = 'community_server_one_active_lifecycle_command_idx'",
+    );
+    assert.equal(lifecycleIndex.rowCount, 1);
+    assert.equal(lifecycleIndex.rows[0]!.is_unique, true);
+    assert.match(lifecycleIndex.rows[0]!.definition, /executing/);
+    assert.match(lifecycleIndex.rows[0]!.definition, /execution_indeterminate/);
+    assert.match(lifecycleIndex.rows[0]!.definition, /queued/);
+
+    for (const status of ["executing", "execution_indeterminate"]) {
+      const client = await pool.connect();
+      const communityServerId = randomUUID();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) " +
+          "VALUES ($1::uuid, $2, $3)",
+          [communityServerId, "migration-test-owner", "migration lifecycle lock test"],
+        );
+        await client.query(
+          "INSERT INTO community_server_commands " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', $5, clock_timestamp() + INTERVAL '5 minutes')",
+          [randomUUID(), communityServerId, "migration-test-owner", "first-" + status, status],
+        );
+        await assert.rejects(
+          client.query(
+            "INSERT INTO community_server_commands " +
+            "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+            "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.stop', 'running', clock_timestamp() + INTERVAL '5 minutes')",
+            [randomUUID(), communityServerId, "migration-test-owner", "second-" + status],
+          ),
+          /community_server_one_active_lifecycle_command_idx/,
+        );
+      } finally {
+        await client.query("ROLLBACK").catch(() => undefined);
+        client.release();
+      }
+    }
+
+    const communityServerId = randomUUID();
+    const credentialId = randomUUID();
+    const processGeneration = randomUUID();
+    const store = new PostgresCommunityAgentStore(pool, {
+      rateLimitPepper: "migration-test-rate-limit-pepper-32-bytes",
+    });
+    try {
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation) " +
+        "VALUES ($1::uuid, $2, $3, $4::uuid)",
+        [communityServerId, "migration-test-owner", "expired command lifecycle test", processGeneration],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials " +
+        "(credential_id, community_server_id, token_digest) VALUES ($1::uuid, $2::uuid, $3)",
+        [credentialId, communityServerId, Buffer.alloc(32, 7)],
+      );
+      for (const initialStatus of ["running", "executing"]) {
+        const commandId = randomUUID();
+        try {
+          await pool.query(
+            "INSERT INTO community_server_commands " +
+            "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+            "created_at, expires_at, delivered_process_generation) " +
+            "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', $5, " +
+            "clock_timestamp() - INTERVAL '10 minutes', clock_timestamp() - INTERVAL '5 minutes', $6::uuid)",
+            [commandId, communityServerId, "migration-test-owner", "expired-" + initialStatus, initialStatus, processGeneration],
+          );
+          const polled = await store.pollCommand(
+            { communityServerId, credentialId },
+            processGeneration,
+          );
+          assert.equal(polled, null, initialStatus);
+          const afterExpiry = await pool.query<{ status: string }>(
+            "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+            [commandId],
+          );
+          assert.equal(afterExpiry.rows[0]?.status, "execution_indeterminate", initialStatus);
+
+          const lateResult = await store.reportCommandResult({
+            identity: { communityServerId, credentialId },
+            processGeneration,
+            commandId,
+            state: "succeeded",
+            resultCode: "completed",
+          });
+          assert.equal(lateResult, "updated", initialStatus);
+          const afterResult = await pool.query<{ status: string }>(
+            "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+            [commandId],
+          );
+          assert.equal(afterResult.rows[0]?.status, "succeeded", initialStatus);
+        } finally {
+          await pool.query("DELETE FROM community_server_audit_events WHERE command_id = $1::uuid", [commandId]);
+          await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
+        }
+      }
+    for (const race of [
+      { state: "succeeded" as const, expected: "succeeded", expectedResult: "updated" as const },
+      { state: "executing" as const, expected: "execution_indeterminate", expectedResult: "conflict" as const },
+    ]) {
+      const commandId = randomUUID();
+      try {
+        await pool.query(
+          "INSERT INTO community_server_commands " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+          "created_at, expires_at, delivered_process_generation) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', 'running', " +
+          "clock_timestamp() - INTERVAL '10 minutes', clock_timestamp() - INTERVAL '5 minutes', $5::uuid)",
+          [commandId, communityServerId, "migration-test-owner", "race-" + race.state, processGeneration],
+        );
+        const [, report] = await Promise.all([
+          store.pollCommand({ communityServerId, credentialId }, processGeneration),
+          store.reportCommandResult({
+            identity: { communityServerId, credentialId },
+            processGeneration,
+            commandId,
+            state: race.state,
+            ...(race.state === "succeeded" ? { resultCode: "completed" } : {}),
+          }),
+        ]);
+        assert.equal(report, race.expectedResult, race.state);
+        const finalState = await pool.query<{ status: string }>(
+          "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+          [commandId],
+        );
+        assert.equal(finalState.rows[0]?.status, race.expected, race.state);
+      } finally {
+        await pool.query("DELETE FROM community_server_audit_events WHERE command_id = $1::uuid", [commandId]);
+        await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
+      }
+    }
+
+    } finally {
+      await pool.query("DELETE FROM community_agent_credentials WHERE credential_id = $1::uuid", [credentialId]);
+      await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
+    }
 
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));

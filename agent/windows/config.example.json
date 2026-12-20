@@ -1,0 +1,10 @@
+{
+  "apiBaseUrl": "https://api.example.invalid",
+  "agentCredential": "psza_REPLACE_WITH_43_BASE64URL_CHARACTERS___________",
+  "communityServerId": "123e4567-e89b-42d3-a456-426614174000",
+  "serviceName": "PlagueStrikeDedicatedServer",
+  "scPath": "C:\\Windows\\System32\\sc.exe",
+  "statePath": "C:\\ProgramData\\PlagueStrike\\Agent\\State\\state.json",
+  "heartbeatSeconds": 15,
+  "pollSeconds": 3
+}

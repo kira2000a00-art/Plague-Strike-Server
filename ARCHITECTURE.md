@@ -25,6 +25,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
 - Dedicated Server secret delivery and process bootstrap worker: `src/postgres-server-process-bootstrap-store.ts`, `src/server-process-bootstrap-worker.ts`, `src/server-process-bootstrap-worker-main.ts`; provider contract: `src/dedicated-server-process-bootstrap-provider.ts`, architecture: `docs/architecture/036-dedicated-server-process-bootstrap.md`.
 - Community server directory is separate from the official Dedicated Server fleet.
+- Windows Community Agent process identity, SCM-vs-process ACL boundaries, supported service topologies and release gates: `docs/architecture/056-windows-dedicated-server-process-identity.md`.
 
 ## Dedicated Server control-plane endpoints
 
