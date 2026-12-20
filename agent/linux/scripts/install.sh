@@ -42,6 +42,9 @@ for command_name in systemctl systemd-analyze visudo runuser install useradd gro
 done
 [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
 systemctl cat "$SERVER_UNIT" >/dev/null 2>&1 || fail "install the Dedicated Server unit $SERVER_UNIT before the Agent"
+if systemctl cat "$AGENT_UNIT" >/dev/null 2>&1; then
+  fail "Agent unit $AGENT_UNIT already exists; refusing to modify an existing service"
+fi
 
 for target in "$CONFIG_FILE" "$BINARY" "$UNIT_FILE" "$SUDOERS_FILE"; do
   [[ ! -e "$target" && ! -L "$target" ]] || fail "refusing to overwrite existing file: $target"
