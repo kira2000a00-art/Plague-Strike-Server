@@ -143,7 +143,7 @@ func TestFailedTransitionRemainsFailureWhenDesiredStateNotReached(t *testing.T) 
 }
 
 func TestQueryRejectsMalformedAndFailedResponses(t *testing.T) {
-	for _, r := range []*fakeRunner{{outputs: []string{"no state here"}}, {errors: []error{errors.New("failure")}}} {
+	for _, r := range []*fakeRunner{{outputs: []string{"no state here"}}, {outputs: []string{stateOutput("99")}}, {errors: []error{errors.New("failure")}}} {
 		c, _ := New(scPath, r)
 		if _, err := c.Query(context.Background()); err == nil { t.Fatal("expected query failure") }
 	}
