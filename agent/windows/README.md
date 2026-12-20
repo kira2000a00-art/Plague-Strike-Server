@@ -11,12 +11,19 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - Process generation rotates when the Dedicated Server process ID or process creation timestamp changes, fencing stale lifecycle commands across restarts even if Windows reuses a PID while the Agent is offline.
 - State journal is capped at 500 completed command IDs; command phase is persisted before execution. If the Agent restarts after persisting phase `executing`, it reports `execution_indeterminate` and does not replay the operation. The server operator must inspect the Dedicated Server before issuing a new lifecycle command.
-- The installer keeps the config in a protected parent directory where LocalService has read/execute only; the config file itself grants LocalService read only. A separate protected `State` subdirectory grants LocalService full control for its journal. LocalService cannot create, replace, or delete the config through parent-directory permissions; the binary is read/execute-only for the service identity.
+- The Agent runs as the low-privilege `NT AUTHORITY\\LocalService` account but uses its own unrestricted service SID (`NT SERVICE\\psz-community-agent`) for resource ACLs. The protected config parent grants that service SID read/execute; the config file grants it read only; the separate protected `State` directory grants it full control; the binary grants it read/execute. Other LocalService services do not receive these per-service SID grants.
 - No ARM64 target.
 
 ## Important Windows service permission requirement
 
-The Agent service is configured to run as LocalService. Windows service security descriptors must permit LocalService to query, start, and stop the Dedicated Server service. This installer deliberately does **not** modify the Dedicated Server service's security descriptor. Therefore installation does not start the Agent automatically. Before enabling it, an administrator must apply and review an explicit least-privilege service DACL for the target service. Do not run the Agent as LocalSystem as a shortcut.
+The Agent service is configured to run as LocalService. Windows service security descriptors must permit the Agent-specific SID `NT SERVICE\\psz-community-agent` to start and stop the Dedicated Server service. The installer enables the Agent's unrestricted service SID but deliberately does **not** modify the Dedicated Server service's security descriptor. After installation, an administrator must first preview and review the narrowly scoped DACL update, then explicitly apply it from an elevated PowerShell session:
+
+```powershell
+.\\scripts\\grant-dedicated-server-access.ps1
+.\\scripts\\grant-dedicated-server-access.ps1 -Apply
+```
+
+The helper adds only `SERVICE_START` and `SERVICE_STOP` (0x0030) to the Agent-specific SID, preserves the existing descriptor, rejects a NULL DACL and known blocking deny ACEs, and verifies the resulting descriptor. It does not grant `SERVICE_CHANGE_CONFIG`, `DELETE`, `WRITE_DAC`, or `WRITE_OWNER`. Review the target host's full service DACL and operational policy before using `-Apply`. The Agent remains demand-start; start it manually only after the helper verifies the target DACL. Do not run the Agent as LocalSystem as a shortcut.
 
 The service name `PlagueStrikeDedicatedServer` is the current fixed integration identifier and must match the eventual Windows Dedicated Server service registration. The Windows Dedicated Server package has not yet been implemented or end-to-end tested.
 
@@ -39,7 +46,7 @@ go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
 .\\scripts\\install.ps1 -ConfigPath C:\\Secure\\psz-agent-config.json
 ```
 
-4. Review and apply the target service DACL for LocalService. Then start and verify `psz-community-agent` manually.
+4. Review and apply the target service DACL for the Agent-specific service SID using `scripts\\grant-dedicated-server-access.ps1` and its `-Apply` switch. Then start and verify `psz-community-agent` manually.
 
 The installer refuses to overwrite an existing Agent service or data directory and requires the target Dedicated Server service to exist. On setup failure it attempts to delete only the service and directories created by that run; if SCM deletion remains pending, it preserves the files rather than removing a possibly referenced binary. This rollback path has CI syntax coverage only and still needs a real Windows runtime test. Uninstall with `scripts\\uninstall.ps1`; it waits for SCM to release the service before deleting binaries and preserves files if deletion is still pending. Persistent data is preserved unless `-RemoveData` is supplied.
 
