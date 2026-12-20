@@ -314,7 +314,7 @@ test(
               query: async (sql: string, values?: unknown[]) => {
                 const result = await client.query(sql, values as never);
                 if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
-                    values?.[0] === "deadline-account") {
+                    typeof values?.[0] === "string" && values[0].startsWith("deadline-account-")) {
                   notifyLockAcquired();
                   await allocationResume;
                 }
