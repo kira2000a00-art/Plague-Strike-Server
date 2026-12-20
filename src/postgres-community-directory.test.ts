@@ -34,7 +34,7 @@ test("PostgreSQL provider exposes only the eligible public listing query and map
       return { rows: [row], rowCount: 1 };
     },
   } as unknown as Pool;
-  const provider = new PostgresCommunityDirectoryProvider(pool, 75);
+  const provider = new PostgresCommunityDirectoryProvider(pool, 75, 1);
   const servers = await provider.fetchServers();
   assert.match(sql, /is_listed = TRUE/);
   assert.match(sql, /revoked_at IS NULL/);
