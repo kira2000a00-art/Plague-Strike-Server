@@ -1,4 +1,87 @@
 package agent
-import("os";"path/filepath";"testing")
-func TestStateRoundTripAndCompletionBound(t *testing.T){p:=filepath.Join(t.TempDir(),"state.json");s:=State{Sequence:9,ProcessID:2468,Generation:"generation"};for i:=0;i<510;i++{s.mark(string(rune(i+1)))};if len(s.Completed)!=500{t.Fatalf("journal size=%d",len(s.Completed))};if err:=saveState(p,s);err!=nil{t.Fatal(err)};got,err:=loadState(p);if err!=nil{t.Fatal(err)};if got.Sequence!=9||got.ProcessID!=2468||got.Generation!="generation"||len(got.Completed)!=500{t.Fatalf("roundtrip mismatch: %#v",got)}}
-func TestLoadStateRejectsOversizedFile(t *testing.T){p:=filepath.Join(t.TempDir(),"state.json");if err:=os.WriteFile(p,make([]byte,128*1024+1),0600);err!=nil{t.Fatal(err)};if _,err:=loadState(p);err==nil{t.Fatal("expected size rejection")}}
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func testUUID(t *testing.T) string {
+	t.Helper()
+	id, err := newUUID()
+	if err != nil { t.Fatal(err) }
+	return id
+}
+
+func TestStateRoundTripAndCompletionBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	state := State{Sequence: 9, ProcessID: 2468, Generation: testUUID(t)}
+	for i := 0; i < 510; i++ { state.mark(testUUID(t)) }
+	if len(state.Completed) != 500 { t.Fatalf("journal size=%d", len(state.Completed)) }
+	if err := saveState(path, state); err != nil { t.Fatal(err) }
+	got, err := loadState(path)
+	if err != nil { t.Fatal(err) }
+	if got.Sequence != 9 || got.ProcessID != 2468 || got.Generation != state.Generation || len(got.Completed) != 500 {
+		t.Fatalf("roundtrip mismatch: %#v", got)
+	}
+}
+
+func TestLoadStateRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, make([]byte, 128*1024+1), 0600); err != nil { t.Fatal(err) }
+	if _, err := loadState(path); err == nil { t.Fatal("expected size rejection") }
+}
+
+func TestLoadStateRejectsUnknownFieldsAndTrailingJSON(t *testing.T) {
+	for name, content := range map[string]string{
+		"unknown field": `{"sequence":1,"unexpected":true}`,
+		"trailing value": `{"sequence":1} {}`,
+		"truncated": `{"sequence":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil { t.Fatal(err) }
+			if _, err := loadState(path); err == nil { t.Fatal("expected invalid state rejection") }
+		})
+	}
+}
+
+func TestLoadStateRejectsInvalidPendingPhaseAndOperation(t *testing.T) {
+	id := testUUID(t)
+	serverID := testUUID(t)
+	generation := testUUID(t)
+	for name, phaseAndOperation := range map[string][2]string{
+		"unknown phase": {"mystery", "server.start"},
+		"unknown operation": {"accepted", "powershell"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := State{Pending: &Pending{
+				Command: Command{CommandID:id, CommunityServerID:serverID, Operation:phaseAndOperation[1], ProtocolVersion:1},
+				Generation:generation, Phase:phaseAndOperation[0],
+			}}
+			if err := validateState(state); err == nil { t.Fatal("expected validation failure") }
+		})
+	}
+}
+
+func TestLoadStateRejectsInvalidOrDuplicateJournalIDs(t *testing.T) {
+	id := testUUID(t)
+	for name, ids := range map[string][]string{
+		"invalid": {"not-a-uuid"},
+		"duplicate": {id, strings.ToUpper(id)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := validateState(State{Completed:ids}); err == nil { t.Fatal("expected validation failure") }
+		})
+	}
+}
+
+func TestLoadStateRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.json")
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(target, []byte(`{}`), 0600); err != nil { t.Fatal(err) }
+	if err := os.Symlink(target, path); err != nil { t.Skipf("symlink unavailable: %v", err) }
+	if _, err := loadState(path); err == nil { t.Fatal("expected symlink rejection") }
+}
