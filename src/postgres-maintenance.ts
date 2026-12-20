@@ -49,6 +49,13 @@ const TASKS = [
     predicate: "window_started_at < clock_timestamp() - INTERVAL '24 hours'",
   },
   {
+    key: "community_agent_rate_limit_buckets",
+    table: "community_agent_rate_limit_buckets",
+    description: "Old Community Agent rate-limit windows",
+    retention: "window start older than 24 hours",
+    predicate: "window_started_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
     key: "account_identity_link_challenges",
     table: "account_identity_link_challenges",
     description: "Expired account-link challenges after a 24-hour investigation/retry grace period",
