@@ -568,7 +568,14 @@ test("Community Agent heartbeat rejects oversized, malformed, and non-JSON bodie
     new Request(endpoint, {
       method: "POST",
       headers,
-      body: " ".repeat(16 * 1024 + 1),
+      body: JSON.stringify({
+        protocolVersion: 1,
+        agentVersion: "0.1.0",
+        processGeneration: generation,
+        sequence: 8,
+        serverProcessState: "running",
+        publicListing: listing,
+      }) + " ".repeat(16 * 1024 + 1),
     }),
     new Request(endpoint, {
       method: "POST",
