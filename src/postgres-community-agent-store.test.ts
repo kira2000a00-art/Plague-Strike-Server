@@ -1305,7 +1305,7 @@ test(
       assert.equal(otherAction, true, "a different action must have an independent bucket");
 
       const scopeHash = createHash("sha256").update(pepper, "utf8")
-        .update("\\0").update(scopeValue, "utf8").digest("hex");
+        .update("\0").update(scopeValue, "utf8").digest("hex");
       const persisted = await pool.query<{ request_count: number; scope_hash: string }>(
         "SELECT request_count, scope_hash FROM community_agent_rate_limit_buckets " +
         "WHERE scope_type = 'client' AND action = 'agent_auth' AND scope_hash = $1",
