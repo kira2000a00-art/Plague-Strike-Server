@@ -5,8 +5,9 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 agent_dir="$(cd -- "${script_dir}/.." && pwd)"
 tmp="$(mktemp -d)"
 test_root="$(mktemp -d /tmp/psz-install-test.XXXXXX)"
-chmod 0700 "$test_root"
-trap 'rm -rf -- "$tmp" "$test_root"' EXIT
+preserve_root="$(mktemp -d /tmp/psz-install-test.XXXXXX)"
+chmod 0700 "$test_root" "$preserve_root"
+trap 'rm -rf -- "$tmp" "$test_root" "$preserve_root"' EXIT
 mock_bin="${tmp}/bin"
 state="${tmp}/state"
 mkdir -p "$mock_bin"
@@ -19,6 +20,8 @@ case "$1:$2" in
   cat:psz-dedicated-server.service) exit 0 ;;
   cat:psz-community-agent.service) exit 1 ;;
   daemon-reload:) exit 0 ;;
+  enable:--now) [[ "${FAIL_ENABLE:-0}" == "1" ]] && exit 44; exit 0 ;;
+  disable:--now) [[ "${FAIL_DISABLE:-0}" == "1" ]] && exit 45; exit 0 ;;
 esac
 exit 90
 MOCK
@@ -26,7 +29,8 @@ cat > "${mock_bin}/systemd-analyze" <<'MOCK'
 #!/usr/bin/env bash
 printf 'systemd-analyze %s\n' "$*" >> "$TEST_STATE"
 [[ "$1" != "verify" ]] && exit 0
-exit 42
+[[ "${FAIL_SYSTEMD_VERIFY:-1}" == "1" ]] && exit 42
+exit 0
 MOCK
 cat > "${mock_bin}/visudo" <<'MOCK'
 #!/usr/bin/env bash
@@ -104,7 +108,7 @@ config="${tmp}/config.json"
 echo '{}' > "$config"
 
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"
 installer_status=$?
 set -e
 if [[ "$installer_status" -eq 0 ]]; then
@@ -136,3 +140,35 @@ grep -q '^groupdel psz-agent$' "$state"
 grep -q '^systemd-analyze verify ' "$state"
 grep -q '^systemctl daemon-reload$' "$state"
 echo "Late installer rollback test passed (systemd-analyze exit 42)."
+
+
+# A failed service disable must prevent destructive cleanup. The installer
+# deliberately fails at enable --now after all files and the account exist.
+: > "$state"
+set +e
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=0 FAIL_ENABLE=1 FAIL_DISABLE=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$preserve_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/preserve.log" 2>&1
+preserve_status=$?
+set -e
+if [[ "$preserve_status" -eq 0 ]]; then
+  echo "Installer unexpectedly succeeded despite enable failure." >&2
+  cat "${tmp}/preserve.log" >&2
+  exit 1
+fi
+
+for target in \
+  "${preserve_root}/usr/local/bin/psz-community-agent" \
+  "${preserve_root}/etc/psz-community-agent/config.json" \
+  "${preserve_root}/etc/sudoers.d/psz-community-agent" \
+  "${preserve_root}/etc/systemd/system/psz-community-agent.service"; do
+  [[ -f "$target" ]] || { echo "Rollback removed a file needed for manual recovery: $target" >&2; exit 1; }
+done
+for directory in "${preserve_root}/etc/psz-community-agent" "${preserve_root}/var/lib/psz-community-agent"; do
+  [[ -d "$directory" ]] || { echo "Rollback removed a directory needed for manual recovery: $directory" >&2; exit 1; }
+done
+grep -q '^user-created$' "$state"
+grep -q '^group-created$' "$state"
+! grep -q '^userdel psz-agent$' "$state"
+! grep -q '^groupdel psz-agent$' "$state"
+grep -q '^systemctl disable --now psz-community-agent.service$' "$state"
+grep -Fq 'WARNING: could not stop/disable psz-community-agent.service; preserving its files, directories and account for manual recovery.' "${tmp}/preserve.log"
+echo "Late installer rollback preservation test passed (systemctl disable failure)."
