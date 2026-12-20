@@ -31,7 +31,6 @@ export class CommunityDirectoryService {
   private readonly refreshCoordinator: DirectoryRefreshCoordinator | undefined;
   private lastRefreshAttemptAt: number | null = null;
   private refreshInFlight: Promise<PSServerDirectoryResponse> | null = null;
-  private refreshFailed = false;
 
   constructor(
     private readonly provider: CommunityDirectoryProvider,
@@ -80,7 +79,6 @@ export class CommunityDirectoryService {
           try {
             return await this.refreshFromProvider(executor);
           } catch (error) {
-            this.refreshFailed = true;
             throw error;
           }
         },
@@ -92,7 +90,6 @@ export class CommunityDirectoryService {
     try {
       return await this.refreshFromProvider();
     } catch (error) {
-      this.refreshFailed = true;
       return this.useStaleSnapshot(undefined, error);
     }
   }
@@ -114,7 +111,6 @@ export class CommunityDirectoryService {
       servers: parsed.slice(0, this.maxServers),
     };
     await this.snapshots.save(snapshot, executor);
-    this.refreshFailed = false;
     return snapshot;
   }
 
@@ -135,6 +131,6 @@ export class CommunityDirectoryService {
     const snapshot = await this.snapshots.load(executor);
     if (!snapshot) throw new DirectoryUnavailableError();
     const age = this.now() - snapshot.generatedAt;
-    return { ...snapshot, stale: snapshot.stale || this.refreshFailed || age > this.staleAfterMs };
+    return { ...snapshot, stale: snapshot.stale || age > this.staleAfterMs };
   }
 }
