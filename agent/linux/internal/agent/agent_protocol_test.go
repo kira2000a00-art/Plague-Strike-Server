@@ -72,7 +72,7 @@ func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
  if e:=a.processPending(context.Background());e!=nil{t.Fatal(e)}
  if len(systemd.calls)!=0{t.Fatalf("interrupted operation was re-executed: %v",systemd.calls)}
  if a.state.Pending!=nil{t.Fatal("interrupted pending command was not cleared")}
- if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_interrupted"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
+ if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_indeterminate"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
 }
 
 

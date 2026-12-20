@@ -1,7 +1,10 @@
 package agent
 
 import (
+ "context"
  "encoding/json"
+ "net/http"
+ "net/http/httptest"
  "os"
  "path/filepath"
  "strings"
@@ -32,4 +35,70 @@ func TestPendingCommandPhaseSurvivesAgentRestart(t *testing.T) {
  if e:=saveState(p,s);e!=nil{t.Fatal(e)}
  got,e:=loadState(p);if e!=nil{t.Fatal(e)}
  if got.Pending==nil||got.Pending.Phase!="executing"||got.Pending.Command.Operation!="server.restart"{t.Fatalf("pending command not restored: %+v",got.Pending)}
+}
+
+
+type recoverySystemd struct { executeCalls int }
+func (s *recoverySystemd) inspect(context.Context) (string, string, error) {
+ return "running", "new-invocation", nil
+}
+func (s *recoverySystemd) execute(context.Context, string) error {
+ s.executeCalls++
+ return nil
+}
+
+func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
+ const serverID = "123e4567-e89b-42d3-a456-426614174000"
+ const commandID = "123e4567-e89b-42d3-a456-426614174001"
+ const oldGeneration = "123e4567-e89b-42d3-a456-426614174002"
+ var resultPayload map[string]any
+ var heartbeatPayload map[string]any
+ api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  if r.Method != http.MethodPost { t.Errorf("method = %s, want POST", r.Method) }
+  defer r.Body.Close()
+  var payload map[string]any
+  if err := json.NewDecoder(r.Body).Decode(&payload); err != nil { t.Errorf("decode request: %v", err); w.WriteHeader(http.StatusBadRequest); return }
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   resultPayload = payload
+  case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+   heartbeatPayload = payload
+  default:
+   t.Errorf("unexpected API path %s", r.URL.Path)
+   w.WriteHeader(http.StatusNotFound)
+   return
+  }
+  w.WriteHeader(http.StatusOK)
+ }))
+ defer api.Close()
+
+ systemd := &recoverySystemd{}
+ statePath := filepath.Join(t.TempDir(), "state", "state.json")
+ a := &Agent{
+  cfg: Config{StatePath: statePath, CommunityServerID: serverID},
+  client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+  systemd: systemd,
+  state: State{
+   Generation: oldGeneration,
+   InvocationID: "old-invocation",
+   Pending: &PendingCommand{
+    Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "server.restart", ProtocolVersion: 1},
+    Generation: oldGeneration,
+    Phase: "executing",
+   },
+  },
+ }
+
+ if err := a.processPending(context.Background()); err != nil { t.Fatalf("recover interrupted command: %v", err) }
+ if systemd.executeCalls != 0 { t.Fatalf("interrupted operation executed again %d times", systemd.executeCalls) }
+ if a.state.Pending != nil || !a.state.done(commandID) { t.Fatal("recovered command was not finalized in local journal") }
+ if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
+  t.Fatalf("unexpected recovery result: %#v", resultPayload)
+ }
+ if resultPayload["processGeneration"] != oldGeneration {
+  t.Fatalf("result generation = %v, want original generation %s", resultPayload["processGeneration"], oldGeneration)
+ }
+ if heartbeatPayload["processGeneration"] == nil || heartbeatPayload["processGeneration"] == oldGeneration {
+  t.Fatalf("heartbeat did not publish a new process generation: %#v", heartbeatPayload)
+ }
 }
