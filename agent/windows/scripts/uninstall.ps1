@@ -56,7 +56,17 @@ if ($null -ne $agentService) {
 }
 
 if ($serviceRemoved) {
-  Remove-Item -LiteralPath (Join-Path $env:ProgramFiles "PlagueStrike\Agent") -Recurse -Force -ErrorAction SilentlyContinue
-  if ($RemoveData) { Remove-Item -LiteralPath (Join-Path $env:ProgramData "PlagueStrike\Agent") -Recurse -Force }
+  $installDir = Join-Path $env:ProgramFiles "PlagueStrike\Agent"
+  if (Test-Path -LiteralPath $installDir) {
+    Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $installDir) { throw "Agent binary directory still exists after uninstall." }
+  }
+  if ($RemoveData) {
+    $dataDir = Join-Path $env:ProgramData "PlagueStrike\Agent"
+    if (Test-Path -LiteralPath $dataDir) {
+      Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Stop
+      if (Test-Path -LiteralPath $dataDir) { throw "Agent data directory still exists after removal." }
+    }
+  }
 }
 Write-Output "Agent service and binaries removed. Dedicated Server service lifecycle rights were revoked when the Agent service was present. Data preserved unless -RemoveData was supplied."
