@@ -13,7 +13,9 @@ This is the backend representation of the currently selected Containment 5v5 que
 
 ## Durable formation transaction
 
-Migration 029 adds:
+Migration 029 introduced the original match schema. Migration 061 renames the former playlist ID to `containment` in existing ticket and match rows, then constrains newly persisted match rows to that ID. The historical migration is left unchanged so already-applied migration history remains immutable. The current matcher and public HTTP intake accept only `containment`.
+
+The match schema provides:
 - `matchmaking_matches`: match state, immutable queue identity, allocation expiry, retry/lease fields and final server assignment.
 - `matchmaking_match_players`: immutable ten-player roster, stable per-player allocation request IDs and team/slot assignment.
 
