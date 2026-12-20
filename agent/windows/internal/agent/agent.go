@@ -70,6 +70,21 @@ func(a *Agent)heartbeat(ctx context.Context)error{
  a.clock=serverClock{serverTime:serverTime,receivedAt:time.Now()}
  return nil
 }
+
+// heartbeatPending refreshes Backend time without silently rebinding a pending
+// command to a different process generation. A generation change must be
+// reconciled before any pre-execution command phase can continue.
+func(a *Agent)heartbeatPending(ctx context.Context)error{
+ p:=a.state.Pending
+ if p==nil{return nil}
+ ps,g,e:=a.generation(ctx);if e!=nil{return e}
+ if e=a.save();e!=nil{return e}
+ if g!=p.Generation{return errors.New("pending command process generation changed; reconciliation required")}
+ a.state.Sequence++;if e=a.save();e!=nil{return e}
+ serverTime,e:=a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps});if e!=nil{return e}
+ a.clock=serverClock{serverTime:serverTime,receivedAt:time.Now()}
+ return nil
+}
 func (a *Agent) storePending(command Command, generation string) error {
 	if a.state.Pending != nil {
 		return errors.New("cannot replace an existing pending command")
@@ -146,7 +161,11 @@ func(a *Agent)Run(ctx context.Context)error{
  case <-ctx.Done():return nil
  case <-hb.C:
   var e error
-  if a.state.Pending!=nil{e=a.process(ctx)}else{e=a.heartbeat(ctx)}
+  if a.state.Pending!=nil{
+   p:=a.state.Pending
+   if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"{e=a.heartbeatPending(ctx)}
+   if e==nil{e=a.process(ctx)}
+  }else{e=a.heartbeat(ctx)}
   if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\\n",e)}
  case <-poll.C:
   if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll/recovery failed: %v\\n",e)}
