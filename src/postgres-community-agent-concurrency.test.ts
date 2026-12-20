@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Pool } from "pg";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const databaseUrl = process.env.DATABASE_URL?.trim();
+
+async function withCommunityAgentSchema(run: (pool: Pool) => Promise<void>): Promise<void> {
+  if (!databaseUrl) throw new Error("DATABASE_URL is required for PostgreSQL concurrency tests.");
+
+  const admin = new Pool({ connectionString: databaseUrl, max: 1 });
+  const schema = "psz_agent_test_" + randomUUID().replaceAll("-", "");
+  let pool: Pool | undefined;
+  try {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${schema}`,
+      max: 4,
+    });
+    for (const name of [
+      "055_community_agent_control_plane.sql",
+      "056_community_agent_fencing_and_rate_limits.sql",
+    ]) {
+      const sql = await readFile(resolve(process.cwd(), "migrations", name), "utf8");
+      await pool.query(sql);
+    }
+    await run(pool);
+  } finally {
+    if (pool) await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+  }
+}
+
+async function seedServer(pool: Pool): Promise<{
+  serverId: string;
+  credentialId: string;
+  generation: string;
+}> {
+  const serverId = randomUUID();
+  const credentialId = randomUUID();
+  const generation = randomUUID();
+  await pool.query(
+    "INSERT INTO community_servers (community_server_id, owner_account_id, display_name, process_generation) " +
+    "VALUES ($1::uuid, 'integration-test-owner', 'Concurrency test server', $2::uuid)",
+    [serverId, generation],
+  );
+  await pool.query(
+    "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+    "VALUES ($1::uuid, $2::uuid, decode(repeat('a', 64), 'hex'))",
+    [credentialId, serverId],
+  );
+  return { serverId, credentialId, generation };
+}
+
+async function seedCommand(
+  pool: Pool,
+  serverId: string,
+  generation: string,
+  status: "queued" | "delivered",
+): Promise<string> {
+  const commandId = randomUUID();
+  await pool.query(
+    "INSERT INTO community_server_commands " +
+    "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+    "expires_at, delivered_at, delivered_process_generation, last_transition_at) " +
+    "VALUES ($1::uuid, $2::uuid, 'integration-test-owner', $3, 'server.status.refresh', $4, " +
+    "clock_timestamp() + INTERVAL '5 minutes', " +
+    "CASE WHEN $4 = 'delivered' THEN clock_timestamp() END, " +
+    "CASE WHEN $4 = 'delivered' THEN $5::uuid END, " +
+    "CASE WHEN $4 = 'delivered' THEN clock_timestamp() END)",
+    [commandId, serverId, "test-" + commandId, status, generation],
+  );
+  return commandId;
+}
+
+function createStore(pool: Pool): PostgresCommunityAgentStore {
+  return new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "integration-test-pepper-value-long-enough-32",
+    deliveryLeaseSeconds: 30,
+  });
+}
+
+test("PostgreSQL 19: concurrent polls deliver one queued command to only one request", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "queued");
+    const store = createStore(pool);
+
+    const results = await Promise.all([
+      store.pollCommand(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        identity.generation,
+      ),
+      store.pollCommand(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        identity.generation,
+      ),
+    ]);
+
+    const deliveries = results.filter(result => result !== null);
+    assert.equal(deliveries.length, 1, "exactly one concurrent poll may receive the command");
+    assert.equal(deliveries[0] && typeof deliveries[0] === "object" ? deliveries[0].commandId : null, commandId);
+
+    const stored = await pool.query(
+      "SELECT status, delivered_process_generation FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "delivered");
+    assert.equal(stored.rows[0]?.delivered_process_generation, identity.generation);
+  });
+});
+
+test("PostgreSQL 19: poll racing ACK never redelivers an acknowledged command", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const store = createStore(pool);
+
+    const [pollResult, ackResult] = await Promise.all([
+      store.pollCommand(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        identity.generation,
+      ),
+      store.acknowledgeCommand({
+        identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        processGeneration: identity.generation,
+        commandId,
+        accepted: true,
+      }),
+    ]);
+
+    assert.equal(ackResult, "updated");
+    assert.equal(pollResult, null, "poll must not redeliver a command once ACK has won the server-row lock");
+    const stored = await pool.query(
+      "SELECT status, acknowledged_at FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "accepted");
+    assert.ok(stored.rows[0]?.acknowledged_at instanceof Date);
+  });
+});
