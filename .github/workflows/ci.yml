@@ -173,8 +173,10 @@ jobs:
           bash -n agent/linux/scripts/test-account-guard.sh
           bash -n agent/linux/scripts/directory-guard.sh
           bash -n agent/linux/scripts/test-directory-guard.sh
+          bash -n agent/linux/scripts/test-sudoers-policy.sh
           bash agent/linux/scripts/test-account-guard.sh
           sudo bash agent/linux/scripts/test-directory-guard.sh
+          bash agent/linux/scripts/test-sudoers-policy.sh
           python3 - <<'PY'
           import json
           config = {
