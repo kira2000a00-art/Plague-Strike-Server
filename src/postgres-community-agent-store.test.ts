@@ -413,6 +413,13 @@ test("duplicate Agent acknowledgement with a different reason code conflicts", a
   };
   const pool = { async connect() { return client; } } as unknown as Pool;
   const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const duplicate = await store.acknowledgeCommand({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    accepted: true,
+    reasonCode: "accepted_originally",
+  });
+  assert.equal(duplicate, "duplicate");
   const result = await store.acknowledgeCommand({
     identity, processGeneration: generation,
     commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
@@ -421,7 +428,7 @@ test("duplicate Agent acknowledgement with a different reason code conflicts", a
   });
   assert.equal(result, "conflict");
   assert.ok(statements.includes("ROLLBACK"));
-  assert.equal(statements.includes("COMMIT"), false);
+  assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_audit_events")), false);
 });
 
@@ -448,6 +455,14 @@ test("duplicate Agent result with a different result payload conflicts", async (
   };
   const pool = { async connect() { return client; } } as unknown as Pool;
   const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const duplicate = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "succeeded",
+    resultCode: "success_originally",
+    safeMessage: "completed normally",
+  });
+  assert.equal(duplicate, "duplicate");
   const result = await store.reportCommandResult({
     identity, processGeneration: generation,
     commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
@@ -457,7 +472,7 @@ test("duplicate Agent result with a different result payload conflicts", async (
   });
   assert.equal(result, "conflict");
   assert.ok(statements.includes("ROLLBACK"));
-  assert.equal(statements.includes("COMMIT"), false);
+  assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("UPDATE community_server_commands SET status = $2")), false);
   assert.equal(statements.some(sql => sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)")), false);
 });
