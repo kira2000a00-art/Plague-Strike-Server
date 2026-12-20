@@ -303,7 +303,8 @@ func TestAgentRetriesAcceptedAckAfterRestartWithoutRepeatingCommand(t *testing.T
  serverID := "123e4567-e89b-42d3-a456-426614174000"
  commandID := "123e4567-e89b-42d3-a456-426614174001"
  var mu sync.Mutex
- ackCount, pollCount, executionResults := 0, 0, 0
+ ackCount, pollCount, executionResults, duplicateAckResponses := 0, 0, 0, 0
+ backendAckCommitted := false
  var ackGeneration string
  expires := time.Now().Add(2 * time.Minute).UTC()
 
@@ -344,12 +345,16 @@ func TestAgentRetriesAcceptedAckAfterRestartWithoutRepeatingCommand(t *testing.T
     t.Errorf("ACK generation changed across retry: %v", body["processGeneration"])
    }
    ackCount++
-   if ackCount == 1 {
-    // Simulate Backend committing the ACK but the response being lost.
+   if !backendAckCommitted {
+    // Backend commits the ACK, but the response is lost before the Agent receives it.
+    backendAckCommitted = true
     w.WriteHeader(http.StatusInternalServerError)
     return
    }
-   w.WriteHeader(http.StatusOK)
+   // The retry observes the already-committed state and receives the real API's duplicate response.
+   duplicateAckResponses++
+   w.Header().Set("Content-Type", "application/json")
+   _ = json.NewEncoder(w).Encode(map[string]string{"status": "duplicate"})
   case strings.HasSuffix(r.URL.Path, "/result"):
    executionResults++
    w.WriteHeader(http.StatusOK)
@@ -398,6 +403,9 @@ func TestAgentRetriesAcceptedAckAfterRestartWithoutRepeatingCommand(t *testing.T
  defer mu.Unlock()
  if ackCount != 2 {
   t.Fatalf("expected the same accepted ACK to be retried once, got %d attempts", ackCount)
+ }
+ if !backendAckCommitted || duplicateAckResponses != 1 {
+  t.Fatalf("expected Backend to retain the accepted ACK and return one duplicate response; committed=%v duplicate responses=%d", backendAckCommitted, duplicateAckResponses)
  }
  if pollCount != 1 {
   t.Fatalf("restart should recover the pending command without polling again, got %d polls", pollCount)
