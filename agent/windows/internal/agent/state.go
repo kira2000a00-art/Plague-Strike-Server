@@ -115,10 +115,15 @@ func loadState(path string) (State, error) {
 	if err := stateFileInfo(path); err != nil {
 		return state, err
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
+	if err != nil {
+		return state, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 128*1024+1))
 	if err != nil {
 		return state, err
 	}
