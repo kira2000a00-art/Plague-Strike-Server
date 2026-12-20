@@ -452,3 +452,91 @@ test("expired Agent results record an indeterminate outcome and audit event", as
   assert.match(expiry, /command\.expired_indeterminate/);
   assert.ok(statements.includes("ROLLBACK"));
 });
+
+test("owner command idempotency is serialized by locking the owned server row", async () => {
+  const statements: string[] = [];
+  const parameters: unknown[][] = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push(sql);
+      parameters.push(values);
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return {
+          rows: [{
+            command_id: "a2b8c9d0-1111-4111-8111-111111111111",
+            operation: "server.restart",
+            parameters: { gracefulTimeoutSeconds: 30 },
+          }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+
+  const same = await store.createOwnerCommand({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+    idempotencyKey: "restart-stable-1",
+    operation: "server.restart",
+    parameters: { gracefulTimeoutSeconds: 30 },
+  });
+  assert.deepEqual(same, {
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+    status: "existing",
+  });
+
+  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT community_server_id FROM community_servers"));
+  const priorLookupIndex = statements.findIndex(sql => sql.includes("SELECT command_id, operation, parameters FROM community_server_commands"));
+  assert.ok(serverLockIndex >= 0 && priorLookupIndex > serverLockIndex);
+  assert.match(statements[serverLockIndex], /owner_account_id = \\$2 AND revoked_at IS NULL FOR UPDATE/);
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
+  assert.equal(statements.some(sql => sql.includes("command.queued")), false);
+});
+
+test("owner command idempotency rejects reuse of a key with different operation parameters", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return {
+          rows: [{
+            command_id: "a2b8c9d0-1111-4111-8111-111111111111",
+            operation: "server.restart",
+            parameters: { gracefulTimeoutSeconds: 30 },
+          }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+
+  const conflict = await store.createOwnerCommand({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+    idempotencyKey: "restart-stable-1",
+    operation: "server.restart",
+    parameters: { gracefulTimeoutSeconds: 60 },
+  });
+  assert.deepEqual(conflict, {
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+    status: "conflict",
+  });
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
+});
