@@ -49,15 +49,15 @@ Proposed transition outline:
 | delivered | Delivery lease expires before acceptance | queued | Yes, subject to generation fencing |
 | accepted | Agent reports pre-execution running | running | No |
 | accepted | Command deadline expires before the Agent has received the `running` acknowledgement | expired | No side effect is possible under the required Agent ordering |
-| running | Command deadline expires before the explicit execution-boundary report | execution_indeterminate | Never |\n| accepted/running/execution_indeterminate | Agent proves its durable local phase is still pre-execution and reports `expired` | expired | Never |
+| running | Command deadline expires before the explicit execution-boundary report | execution_indeterminate | Never |
+| accepted/running/execution_indeterminate | Agent proves its durable local phase is still pre-execution and reports `expired` | expired | Never |
 | running | Agent durably writes local executing, then reports execution boundary | executing | Never |
-| execution_indeterminate | Same-generation Agent reports the durable execution boundary and receives acknowledgement | executing | Never |
 | executing | Agent reports succeeded/failed | succeeded/failed | Never |
 | executing | Execution observation deadline expires or Agent is lost | execution_indeterminate | Never |
 | execution_indeterminate | Valid late terminal result from same delivery generation | succeeded/failed | Never |
 | execution_indeterminate | Audited operator reconciliation | reconciled terminal outcome | Never |
 
-Important: the Backend must not infer that `running` is pre-execution merely from its name. The explicit `executing` event is the only positive acknowledgement of the durable local execution boundary. If the deadline expires while Backend still sees `running`, the safe classification is `execution_indeterminate`, not `expired`, because the Agent may have crossed the local boundary while its report was delayed or lost.
+Important: the Backend must not infer that `running` is pre-execution merely from its name. The explicit `executing` event is the only positive acknowledgement of the durable local execution boundary. If expiry wins the server-row lock before the `executing` report, the command becomes `execution_indeterminate` and the later `executing` report is rejected; the Agent must not invoke SCM.
 
 The Agent's durable local phase is authoritative for the pre-execution expiry report: it can send `expired` only while still in `accepted` or `running`, before persisting `executing`. Backend permits that explicit report to resolve `running` or `execution_indeterminate`, because the Agent's ordering guarantees no SCM call occurred before the local `executing` boundary and Backend acknowledgement.
 
@@ -77,7 +77,7 @@ Do not add `execution_indeterminate` to a generic expiration/requeue set. Do not
 
 ## 5. Late results and fencing
 
-A terminal result for an `executing` or `execution_indeterminate` command may be accepted only when all of these match:
+A terminal result for a `running`, `executing`, or `execution_indeterminate` command may be accepted only when all of these match:
 
 - community server ID;
 - active credential ID and non-revoked server/credential;
