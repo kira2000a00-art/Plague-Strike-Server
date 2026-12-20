@@ -1,0 +1,208 @@
+name: Server Directory CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning]
+  pull_request:
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: psz_test
+          POSTGRES_PASSWORD: psz_test_password
+          POSTGRES_DB: psz_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U psz_test -d psz_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://psz_test:psz_test_password@localhost:5432/psz_test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Verify API systemd unit syntax and referenced paths
+        run: |
+          command -v systemd-analyze
+          systemd-analyze --version
+          node_bin="$(command -v node)"
+          if [ ! -x /usr/bin/node ]; then
+            sudo ln -s "$node_bin" /usr/bin/node
+          fi
+          test -x /usr/bin/node
+          if ! getent passwd psz-api >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-api
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-api/current
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
+          sudo install -o root -g root -m 0640 /dev/null /etc/plague-strike/api.env
+          for credential in \
+            DATABASE_URL \
+            STEAM_PUBLISHER_API_KEY \
+            SESSION_BINDING_PEPPER \
+            CSRF_SECRET \
+            STEAM_RATE_LIMIT_PEPPER \
+            SESSION_RATE_LIMIT_PEPPER \
+            ACCOUNT_LINK_RATE_LIMIT_PEPPER \
+            ADMISSION_GRANT_PRIVATE_KEY_PEM \
+            ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64 \
+            MATCHMAKER_SERVICE_SECRET; do
+            sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
+          done
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-api.service" /etc/systemd/system/psz-api.service
+          if sudo systemd-analyze verify /etc/systemd/system/psz-api.service; then
+            echo "systemd-analyze verify passed"
+          else
+            verify_status=$?
+            echo "systemd-analyze verify failed with exit status $verify_status"
+            exit "$verify_status"
+          fi
+      - name: Verify PostgreSQL server major version
+        run: |
+          actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
+          actual_major="$((actual / 10000))"
+          test "$actual_major" = "19"
+          echo "PostgreSQL server major version: $actual_major"
+
+      - name: Verify Linux provider worker deployment and release switch
+        run: |
+          npm run verify:deployment
+          npm run test:deployment
+          bash -n scripts/switch-provider-worker-release.sh
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build production JavaScript
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Back up and restore the disposable PostgreSQL 19 CI database
+        env:
+          PGPASSWORD: psz_test_password
+          BACKUP_DIR: ${{ runner.temp }}/psz-backups
+        run: |
+          mkdir -p "$BACKUP_DIR"
+          docker run --rm --network host \
+            -e DATABASE_URL='postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_test' \
+            -e BACKUP_DIR=/backup \
+            -e PGPASSWORD=psz_test_password \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -v "$BACKUP_DIR:/backup" \
+            -w /workspace \
+            postgres:19 bash -euo pipefail -c '
+              pg_dump --version
+              pg_restore --version
+              bash scripts/backup-postgres.sh
+              backup_file="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name "psz-*.dump" -print -quit)"
+              test -n "$backup_file"
+              (cd "$BACKUP_DIR" && sha256sum -c "$(basename "$backup_file").sha256")
+              pg_restore --list "$backup_file" >/dev/null
+
+              createdb --host 127.0.0.1 --port 5432 --username psz_test --template template0 psz_restore_test
+              restore_url="postgres://psz_test:psz_test_password@127.0.0.1:5432/psz_restore_test"
+              pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+                --dbname="$restore_url" "$backup_file"
+
+              restored_migrations="$(psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --tuples-only --no-align \
+                --command="SELECT count(*) FROM public.schema_migrations")"
+              expected_migrations="$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l | tr -d '[:space:]')"
+              test "$restored_migrations" = "$expected_migrations"
+              psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
+              echo "Backup archive restored and verified in disposable database."
+            '
+
+  linux-community-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Test Linux Community Agent
+        working-directory: agent/linux
+        run: |
+          go test ./...
+          go vet ./...
+          go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
+
+      - name: Test installer rollback after account password-lock failure
+        run: |
+          bash -n agent/linux/scripts/test-install-rollback.sh
+          sudo bash agent/linux/scripts/test-install-rollback.sh
+
+      - name: Test isolated installer rollback after systemd validation failure
+        run: |
+          bash -n agent/linux/scripts/test-install-late-rollback.sh
+          sudo bash agent/linux/scripts/test-install-late-rollback.sh
+
+      - name: Verify Agent systemd unit and sudoers policy
+        run: |
+          if ! getent passwd psz-agent >/dev/null; then
+            sudo groupadd --system psz-agent
+            sudo useradd --system --gid psz-agent --no-create-home --shell /usr/sbin/nologin psz-agent
+            sudo passwd --lock psz-agent
+          fi
+          sudo install -d -o psz-agent -g psz-agent -m 0700 /var/lib/psz-community-agent
+          sudo install -d -o root -g root -m 0755 /etc/psz-community-agent
+          sudo install -o root -g root -m 0755 agent/linux/psz-community-agent /usr/local/bin/psz-community-agent
+          sudo install -o root -g root -m 0644 agent/linux/systemd/psz-community-agent.service /etc/systemd/system/psz-community-agent.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-community-agent.service
+          sudo install -o root -g root -m 0440 agent/linux/sudoers/psz-community-agent /etc/sudoers.d/psz-community-agent
+          sudo visudo -cf /etc/sudoers.d/psz-community-agent
+          bash -n agent/linux/scripts/install.sh
+          bash -n agent/linux/scripts/account-guard.sh
+          bash -n agent/linux/scripts/test-account-guard.sh
+          bash -n agent/linux/scripts/directory-guard.sh
+          bash -n agent/linux/scripts/test-directory-guard.sh
+          bash -n agent/linux/scripts/test-sudoers-policy.sh
+          bash agent/linux/scripts/test-account-guard.sh
+          sudo bash agent/linux/scripts/test-directory-guard.sh
+          bash agent/linux/scripts/test-sudoers-policy.sh
+          python3 - <<'PY'
+          import json
+          config = {
+              "apiBaseUrl": "https://api.example.test",
+              "agentCredential": "psza_" + "A" * 43,
+              "communityServerId": "123e4567-e89b-42d3-a456-426614174000",
+              "systemdUnit": "psz-dedicated-server.service",
+              "systemctlPath": "/usr/bin/systemctl",
+              "sudoPath": "/usr/bin/sudo",
+              "statePath": "/var/lib/psz-community-agent/state.json",
+              "heartbeatSeconds": 15,
+              "pollSeconds": 3,
+          }
+          with open("/tmp/psz-agent-config.json", "w", encoding="utf-8") as output:
+              json.dump(config, output)
+          PY
+          sudo install -o psz-agent -g psz-agent -m 0600 /tmp/psz-agent-config.json /etc/psz-community-agent/config.json
+          sudo runuser -u psz-agent -- /usr/local/bin/psz-community-agent --check-config --config /etc/psz-community-agent/config.json
+          sudo rm -f /etc/psz-community-agent/config.json
