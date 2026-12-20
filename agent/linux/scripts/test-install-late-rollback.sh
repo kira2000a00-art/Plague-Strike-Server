@@ -23,6 +23,7 @@ case "$1:$2" in
     if [[ "${FAIL_DAEMON_RELOAD:-0}" == "1" ]] && [[ "$(grep -c '^systemctl daemon-reload$' "$TEST_STATE")" -ge 2 ]]; then exit 48; fi
     exit 0
     ;;
+  enable:--now) [[ "${FAIL_ENABLE:-0}" == "1" ]] && exit 44; exit 0 ;;
   disable:--now) [[ "${FAIL_DISABLE:-0}" == "1" ]] && exit 45; exit 0 ;;
 esac
 exit 90
