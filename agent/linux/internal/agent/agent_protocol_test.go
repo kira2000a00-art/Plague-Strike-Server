@@ -74,3 +74,215 @@ func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
  if a.state.Pending!=nil{t.Fatal("interrupted pending command was not cleared")}
  if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_interrupted"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
 }
+
+
+func TestGenerationRotatesOnlyWhenSystemdInvocationChanges(t *testing.T) {
+ cfg := Config{StatePath: filepath.Join(t.TempDir(), "state", "agent.json")}
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{cfg: cfg, systemd: systemd}
+
+ _, first, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if !uuidRE.MatchString(first) { t.Fatalf("invalid initial generation %q", first) }
+
+ _, same, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if same != first { t.Fatal("generation changed while systemd invocation remained stable") }
+
+ systemd.mu.Lock()
+ systemd.state = "stopped"
+ systemd.mu.Unlock()
+ _, stopped, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if stopped != first { t.Fatal("generation changed merely because the Dedicated Server stopped") }
+
+ systemd.mu.Lock()
+ systemd.state = "running"
+ systemd.invocation = "invocation-2"
+ systemd.mu.Unlock()
+ _, restarted, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if restarted == first || !uuidRE.MatchString(restarted) {
+  t.Fatal("generation was not rotated after a new systemd invocation")
+ }
+}
+
+
+func TestRejectedCommandIsJournaledAfterSuccessfulAck(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ var ackCount, heartbeatCount int
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   ackCount++
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   heartbeatCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", Pending: &PendingCommand{
+   Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "unsupported.operation", ExpiresAt: time.Now().Add(time.Minute), Parameters: map[string]any{}, ProtocolVersion: 1},
+   Generation: "123e4567-e89b-42d3-a456-426614174002",
+   Phase: "rejected",
+   Reason: "unsupported_operation",
+  }},
+ }
+ if err := a.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if ackCount != 1 || heartbeatCount != 1 {
+  t.Fatalf("expected one acknowledgement and one heartbeat; got ack=%d heartbeat=%d", ackCount, heartbeatCount)
+ }
+ if a.state.Pending != nil {
+  t.Fatal("pending rejected command was not cleared")
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("successfully acknowledged rejected command was not added to completion journal")
+ }
+ persisted, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if !persisted.done(commandID) || persisted.Pending != nil {
+  t.Fatalf("completion journal was not persisted: %#v", persisted)
+ }
+}
+
+
+func TestAgentPollRejectsPreviouslyCompletedCommand(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ ackCount := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case r.URL.Path == "/v1/community-agent/commands/poll":
+   _ = json.NewEncoder(w).Encode(map[string]any{"commands": []any{map[string]any{
+    "commandId": commandID,
+    "communityServerId": serverID,
+    "operation": "server.restart",
+    "expiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+    "parameters": map[string]any{},
+    "protocolVersion": 1,
+   }}})
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   var body map[string]any
+   _ = json.NewDecoder(r.Body).Decode(&body)
+   if body["state"] != "rejected" || body["reasonCode"] != "duplicate_command_id" {
+    t.Errorf("unexpected duplicate acknowledgement: %#v", body)
+   }
+   ackCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", Completed: []string{commandID}},
+ }
+ if err := a.poll(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if ackCount != 1 {
+  t.Fatalf("expected one duplicate rejection ACK, got %d", ackCount)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("completed command was executed again: %v", systemd.calls)
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("existing completion journal entry was lost")
+ }
+}
+
+
+func TestAgentRestartRejectsPreviouslyCompletedCommand(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ ackCount := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case r.URL.Path == "/v1/community-agent/commands/poll":
+   _ = json.NewEncoder(w).Encode(map[string]any{"commands": []any{map[string]any{
+    "commandId": commandID,
+    "communityServerId": serverID,
+    "operation": "server.restart",
+    "expiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+    "parameters": map[string]any{},
+    "protocolVersion": 1,
+   }}})
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   var body map[string]any
+   _ = json.NewDecoder(r.Body).Decode(&body)
+   if body["state"] != "rejected" || body["reasonCode"] != "duplicate_command_id" {
+    t.Errorf("unexpected duplicate acknowledgement: %#v", body)
+   }
+   ackCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ persisted := State{
+  Generation: "123e4567-e89b-42d3-a456-426614174002",
+  Completed: []string{commandID},
+ }
+ if err := saveState(cfg.StatePath, persisted); err != nil {
+  t.Fatal(err)
+ }
+
+ // Constructing a new Agent reloads the completion journal from disk,
+ // matching the process-restart recovery path.
+ a, err := New(cfg)
+ if err != nil {
+  t.Fatal(err)
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a.systemd = systemd
+
+ if err := a.poll(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if ackCount != 1 {
+  t.Fatalf("expected one duplicate rejection ACK after restart, got %d", ackCount)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("completed command was executed again after restart: %v", systemd.calls)
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("persisted completion journal entry was not loaded")
+ }
+}

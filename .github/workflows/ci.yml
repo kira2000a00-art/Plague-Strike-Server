@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, feature/windows-community-agent]
   pull_request:
-    branches: [main, feature/linux-community-agent, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/windows-community-agent]
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, feature/windows-community-agent]
 
 permissions:
   contents: read
@@ -135,7 +135,6 @@ jobs:
               echo "Backup archive restored and verified in disposable database."
             '
 
-
   windows-community-agent:
     runs-on: windows-latest
     steps:
@@ -232,4 +231,3 @@ jobs:
           sudo install -o psz-agent -g psz-agent -m 0600 /tmp/psz-agent-config.json /etc/psz-community-agent/config.json
           sudo runuser -u psz-agent -- /usr/local/bin/psz-community-agent --check-config --config /etc/psz-community-agent/config.json
           sudo rm -f /etc/psz-community-agent/config.json
-
