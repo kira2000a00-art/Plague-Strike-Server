@@ -152,10 +152,12 @@ func(a *Agent)finishPending(ctx context.Context)error{
 func(a *Agent)discardPending(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil}
- // A command that has only been received must not be acknowledged after the
- // dedicated server process has changed. Publish the new generation first so
- // the Backend fences the old delivery, then discard the unaccepted command.
- if p.Phase=="received"{
+ // Before acknowledgement or execution, a changed server generation
+ // invalidates the pending delivery. Publishing the new generation lets the
+ // Backend fence the old command without replaying a possibly stale operation.
+ // "executed" and "failed" are intentionally excluded: those phases have a
+ // known outcome that must be reported against the original generation first.
+ if p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="rejected"{
   ps,currentGeneration,e:=a.generation(ctx);if e!=nil{return e}
   if p.Generation!=currentGeneration{
    if e=a.save();e!=nil{return e}
