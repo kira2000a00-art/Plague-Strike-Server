@@ -1336,6 +1336,30 @@ test(
       });
       assert.equal(statusRefresh.status, "queued");
 
+      // A lifecycle command on another community server must not be blocked by
+      // the first server's active lifecycle command; the unique fence is per server.
+      const secondCommunityServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) " +
+        "VALUES ($1::uuid, $2, 'Independent lifecycle integration server')",
+        [secondCommunityServerId, accountId],
+      );
+      const independentLifecycle = await store.createOwnerCommand({
+        accountId,
+        communityServerId: secondCommunityServerId,
+        idempotencyKey: "independent-server-start",
+        operation: "server.start",
+      });
+      assert.equal(independentLifecycle.status, "queued");
+      const activeLifecycleCount = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_commands " +
+        "WHERE community_server_id IN ($1::uuid, $2::uuid) " +
+        "AND status IN ('queued','delivered','accepted','running') " +
+        "AND operation IN ('server.start','server.stop','server.restart','server.update')",
+        [communityServerId, secondCommunityServerId],
+      );
+      assert.equal(activeLifecycleCount.rows[0]?.count, "2");
+
       const acknowledged = await store.acknowledgeCommand({
         identity,
         processGeneration,
