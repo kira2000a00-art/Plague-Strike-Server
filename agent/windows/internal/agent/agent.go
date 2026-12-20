@@ -88,10 +88,18 @@ func (a *Agent) poll(ctx context.Context) error {
 	}
 	return nil
 }
-func(a *Agent)clear(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
+func(a *Agent)finishPending(ctx context.Context)error{
+ p:=a.state.Pending
+ if p==nil{return nil}
+ if uuidRE.MatchString(p.Command.CommandID){a.state.mark(p.Command.CommandID)}
+ a.state.Pending=nil
+ if e:=a.save();e!=nil{return e}
+ return a.heartbeat(ctx)
+}
+func(a *Agent)clear(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)process(ctx context.Context)error{p:=a.state.Pending;if p==nil{return nil};c,g:=p.Command,p.Generation
-if p.Phase=="received"{reason:="";if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()};if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){e:=a.client.Ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminal(e){return e};a.state.Pending=nil;return a.save()};if c.CommunityServerID!=a.cfg.CommunityServerID||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"};if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.process(ctx)};if e:=a.client.Ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
-if p.Phase=="rejected"{e:=a.client.Ack(ctx,c.CommandID,g,"rejected",p.Reason);if e!=nil&&!terminal(e){return e};a.state.Pending=nil;return a.save()}
+if p.Phase=="received"{reason:="";if !uuidRE.MatchString(c.CommandID){return a.finishPending(ctx)};if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){e:=a.client.Ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminal(e){return e};return a.finishPending(ctx)};if c.CommunityServerID!=a.cfg.CommunityServerID||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"};if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.process(ctx)};if e:=a.client.Ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
+if p.Phase=="rejected"{e:=a.client.Ack(ctx,c.CommandID,g,"rejected",p.Reason);if e!=nil&&!terminal(e){return e};return a.finishPending(ctx)}
 if p.Phase=="accepted"{if e:=a.client.Result(ctx,c.CommandID,g,"running","","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="running";if e:=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="running"{p.Phase="executing";if e:=a.save();e!=nil{return e};var e error;switch c.Operation{case "server.start":e=a.controller.Start(ctx);if e==nil{e=a.controller.WaitForState(ctx,"running",60*time.Second)};case "server.stop":e=a.controller.Stop(ctx);if e==nil{e=a.controller.WaitForState(ctx,"stopped",60*time.Second)};case "server.restart":e=a.controller.Stop(ctx);if e==nil{e=a.controller.WaitForState(ctx,"stopped",60*time.Second)};if e==nil{e=a.controller.Start(ctx)};if e==nil{e=a.controller.WaitForState(ctx,"running",60*time.Second)}};if e!=nil{p.Phase="failed";p.ErrorCode="windows_service_operation_failed"}else{p.Phase="executed"};if e=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="executing"{p.Phase="failed";p.ErrorCode="execution_interrupted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
