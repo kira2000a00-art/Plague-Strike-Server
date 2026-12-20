@@ -144,3 +144,28 @@ test("repeated terminal command result is idempotent and does not emit another a
   assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
     "duplicate result must not emit a second command.result audit event");
 });
+
+
+test("terminal command result cannot be changed to a different terminal state", async () => {
+  const { store, statements } = makeStore([{
+    status: "succeeded",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "failed",
+    resultCode: "late_failure",
+    safeMessage: "A conflicting late result.",
+  });
+
+  assert.equal(result, "conflict");
+  assert.ok(statements.some(call => call.sql === "ROLLBACK"),
+    "conflicting terminal result must roll back");
+  assert.ok(!statements.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+    "conflicting terminal result must not rewrite the command");
+  assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
+    "conflicting terminal result must not emit another result audit event");
+});
