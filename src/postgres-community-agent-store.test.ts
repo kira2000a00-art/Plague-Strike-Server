@@ -698,7 +698,8 @@ test(
       );
 
       await pool.query(
-        "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+        "UPDATE community_server_commands SET created_at = clock_timestamp() - INTERVAL '2 seconds', " +
+        "expires_at = clock_timestamp() - INTERVAL '1 second' " +
         "WHERE community_server_id = $1::uuid",
         [communityServerId],
       );
