@@ -188,3 +188,52 @@ test("owner command insertion persists an empty parameter object for the current
   assert.equal(insert.params[5], "{}");
 });
 
+
+
+test("an expired in-flight command rejects a late terminal result without reopening the lifecycle", async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("SELECT server.process_generation FROM community_servers")) {
+        return { rows: [{ process_generation: deliveredGeneration }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return {
+          rows: [{ status: "expired", delivered_process_generation: deliveredGeneration }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = {
+    async connect() { return client; },
+    async query() { throw new Error("Unexpected pool-level query"); },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "succeeded",
+    resultCode: "completed",
+  });
+
+  assert.equal(result, "conflict");
+  const expiry = calls.find(call => call.sql.includes("SET status = 'expired'"));
+  assert.ok(expiry, "the expired in-flight command must be finalized before result validation");
+  assert.match(expiry.sql, /status IN \('delivered','accepted','running'\)/);
+  assert.equal(
+    calls.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+    false,
+    "a late result must not overwrite the expired lifecycle state",
+  );
+});
