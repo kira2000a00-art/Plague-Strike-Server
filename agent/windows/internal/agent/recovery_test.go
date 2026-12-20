@@ -755,3 +755,64 @@ func TestRestartStopsAfterIndeterminateTransitionWithoutBlindContinuation(t *tes
 		})
 	}
 }
+
+func TestExpiredPreExecutionCommandIsClearedWithoutBackendMutation(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174090"
+	const generation = "123e4567-e89b-42d3-a456-426614174091"
+	const commandID = "123e4567-e89b-42d3-a456-426614174092"
+
+	for _, phase := range []string{"received", "accepted", "running"} {
+		t.Run(phase, func(t *testing.T) {
+			requests := 0
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.URL.Path != "/v1/community-agent/heartbeat" {
+					t.Errorf("expired command must not be acknowledged or reported: %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"accepted": true, "serverTime": time.Now().UTC().Format(time.RFC3339Nano),
+				})
+			}))
+			defer api.Close()
+
+			controller := &recoveryController{}
+			a := &Agent{
+				cfg: Config{
+					APIBaseURL: api.URL, AgentCredential: "test-token",
+					CommunityServerID: serverID,
+					StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+				},
+				client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+				controller: controller,
+				state: State{
+					Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
+					Pending: &Pending{
+						Command: Command{
+							CommandID: commandID, CommunityServerID: serverID,
+							Operation: "server.restart", ProtocolVersion: 1,
+							ExpiresAt: time.Now().Add(-time.Minute), Parameters: map[string]any{},
+						},
+						Generation: generation, Phase: phase,
+					},
+				},
+				clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+			}
+
+			if err := a.process(context.Background()); err != nil {
+				t.Fatalf("process expired command: %v", err)
+			}
+			if a.state.Pending != nil || !a.state.done(commandID) {
+				t.Fatal("expired pre-execution command was not safely finalized locally")
+			}
+			if controller.startCalls != 0 || controller.stopCalls != 0 {
+				t.Fatalf("expired command caused service mutation: starts=%d stops=%d", controller.startCalls, controller.stopCalls)
+			}
+			if requests != 1 {
+				t.Fatalf("Backend requests = %d, want only the heartbeat", requests)
+			}
+		})
+	}
+}
+
