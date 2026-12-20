@@ -45,9 +45,16 @@ function parseSnapshot(value: unknown): PSServerDirectoryResponse {
 
 /** PostgreSQL-backed source of public community server records. */
 export class PostgresCommunityDirectoryProvider implements CommunityDirectoryProvider {
-  constructor(private readonly pool: Pool, private readonly staleAfterSeconds = 90) {
+  constructor(
+    private readonly pool: Pool,
+    private readonly staleAfterSeconds = 90,
+    private readonly maxServers = 5000,
+  ) {
     if (!Number.isSafeInteger(staleAfterSeconds) || staleAfterSeconds < 15 || staleAfterSeconds > 3600) {
       throw new TypeError("Community directory stale age must be from 15 to 3600 seconds.");
+    }
+    if (!Number.isSafeInteger(maxServers) || maxServers < 1 || maxServers > 50000) {
+      throw new TypeError("Community directory maximum servers must be from 1 to 50000.");
     }
   }
 
@@ -61,8 +68,9 @@ export class PostgresCommunityDirectoryProvider implements CommunityDirectoryPro
       "AND last_seen_at >= clock_timestamp() - ($1::integer * INTERVAL '1 second') " +
       "AND public_address IS NOT NULL AND game_port IS NOT NULL AND max_players IS NOT NULL " +
       "AND player_count IS NOT NULL " +
-      "ORDER BY player_count DESC, display_name ASC, community_server_id ASC",
-      [this.staleAfterSeconds],
+      "ORDER BY player_count DESC, display_name ASC, community_server_id ASC " +
+      "LIMIT $2::integer",
+      [this.staleAfterSeconds, this.maxServers + 1],
     );
     return result.rows.map(row => ({
       serverId: row.community_server_id,
