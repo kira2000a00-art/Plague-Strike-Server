@@ -13,8 +13,13 @@ if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" ]]; then
       exit 1
       ;;
   esac
-  if [[ ! -d "$requested_root" || -L "$requested_root" ]]; then
-    printf 'ERROR: test installation root must be an existing, non-symlink directory\n' >&2
+  if [[ ! -d "$requested_root" || -L "$requested_root" || ! -O "$requested_root" ]]; then
+    printf 'ERROR: test installation root must be an existing directory owned by the installer user, not a symlink\n' >&2
+    exit 1
+  fi
+  root_mode="$(stat -c '%a' -- "$requested_root")" || exit 1
+  if [[ "$root_mode" != "700" ]]; then
+    printf 'ERROR: test installation root must have mode 0700\n' >&2
     exit 1
   fi
   canonical_root="$(realpath -e -- "$requested_root")" || {
