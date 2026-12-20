@@ -21,8 +21,6 @@ if [[ "$(id -u)" -ne 0 ]]; then
   fail "run this installer as root"
 fi
 
-# Never let install -d follow a pre-existing symlink and change an unrelated
-# directory's ownership or permissions.
 [[ ! -L "$CONFIG_DIR" ]] || fail "config directory must not be a symlink"
 [[ ! -L "$STATE_DIR" ]] || fail "state directory must not be a symlink"
 
@@ -37,7 +35,7 @@ config_source="$1"
 [[ -x "$binary_source" ]] || fail "Agent binary missing; build it first with go build"
 [[ -f "$unit_source" && -f "$sudoers_source" ]] || fail "systemd or sudoers source file missing"
 
-for command_name in systemctl systemd-analyze visudo runuser install useradd groupadd getent stat; do
+for command_name in systemctl systemd-analyze visudo runuser install useradd groupadd getent stat passwd; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
@@ -55,14 +53,20 @@ if ! getent group "$AGENT_GROUP" >/dev/null; then
 fi
 if ! getent passwd "$AGENT_USER" >/dev/null; then
   useradd --system --gid "$AGENT_GROUP" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
-else
-  [[ "$(id -gn "$AGENT_USER")" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has an unexpected primary group"
-  # A pre-existing service account must not inherit extra privileges through NSS groups.
-  existing_groups="$(id -nG "$AGENT_USER")"
-  [[ "$existing_groups" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has unexpected supplementary groups"
+  # Explicitly lock password authentication; do not rely on distro defaults.
+  passwd --lock "$AGENT_USER" >/dev/null
 fi
 
-# Keep directory policy independently testable without running the full installer.
+# Keep account policy independently testable without running the full installer.
+source "${script_dir}/account-guard.sh"
+psz_validate_agent_account "$AGENT_USER" /usr/sbin/nologin || fail "existing $AGENT_USER account must have /usr/sbin/nologin and a locked password"
+
+if [[ "$(id -gn "$AGENT_USER")" != "$AGENT_GROUP" ]]; then
+  fail "existing $AGENT_USER account has an unexpected primary group"
+fi
+existing_groups="$(id -nG "$AGENT_USER")"
+[[ "$existing_groups" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has unexpected supplementary groups"
+
 source "${script_dir}/directory-guard.sh"
 
 cleanup_on_error() {

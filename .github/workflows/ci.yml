@@ -157,7 +157,9 @@ jobs:
       - name: Verify Agent systemd unit and sudoers policy
         run: |
           if ! getent passwd psz-agent >/dev/null; then
-            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-agent
+            sudo groupadd --system psz-agent
+            sudo useradd --system --gid psz-agent --no-create-home --shell /usr/sbin/nologin psz-agent
+            sudo passwd --lock psz-agent
           fi
           sudo install -d -o psz-agent -g psz-agent -m 0700 /var/lib/psz-community-agent
           sudo install -d -o root -g root -m 0755 /etc/psz-community-agent
@@ -167,8 +169,11 @@ jobs:
           sudo install -o root -g root -m 0440 agent/linux/sudoers/psz-community-agent /etc/sudoers.d/psz-community-agent
           sudo visudo -cf /etc/sudoers.d/psz-community-agent
           bash -n agent/linux/scripts/install.sh
+          bash -n agent/linux/scripts/account-guard.sh
+          bash -n agent/linux/scripts/test-account-guard.sh
           bash -n agent/linux/scripts/directory-guard.sh
           bash -n agent/linux/scripts/test-directory-guard.sh
+          bash agent/linux/scripts/test-account-guard.sh
           sudo bash agent/linux/scripts/test-directory-guard.sh
           python3 - <<'PY'
           import json
