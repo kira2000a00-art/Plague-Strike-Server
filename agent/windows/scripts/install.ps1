@@ -62,7 +62,7 @@ try {
 
   $installAcl = New-Object System.Security.AccessControl.DirectorySecurity
   $installAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
+  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
     $installAcl.AddAccessRule($rule)
   }
