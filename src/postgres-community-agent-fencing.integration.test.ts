@@ -27,6 +27,8 @@ test(
         "056_community_agent_fencing_and_rate_limits.sql",
         "057_community_server_public_listing.sql",
         "058_community_owner_command_rate_limit.sql",
+        "059_community_agent_ephemeral_cleanup.sql",
+        "060_community_agent_auth_rate_limit.sql",
       ]) {
         const migration = await readFile(
           new URL("../migrations/" + migrationName, import.meta.url),
