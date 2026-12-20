@@ -50,7 +50,7 @@ function Get-AgentServiceRights {
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessDenied -and
         $blockedSids -contains $ace.SecurityIdentifier.Value -and
         ($ace.AccessMask -band 0x0034) -ne 0) {
-      throw "A deny ACE affecting the Agent identity intersects SERVICE_START or SERVICE_STOP. Review the DACL manually; no change was made."
+      throw "A deny ACE affecting the Agent identity intersects SERVICE_QUERY_STATUS, SERVICE_START, or SERVICE_STOP. Review the DACL manually; no change was made."
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $ace.SecurityIdentifier -eq $Sid) {
@@ -69,12 +69,14 @@ if ($missing -eq 0) {
   exit 0
 }
 
-# Keep the DACL canonical: explicit deny ACEs must precede explicit allow ACEs.
+# Keep the DACL canonical: explicit ACEs must precede inherited ACEs, and explicit deny ACEs must precede explicit allow ACEs.
 $firstExplicitAllow = $state.Dacl.Count
 $seenExplicitAllow = $false
+$seenInherited = $false
 for ($i = 0; $i -lt $state.Dacl.Count; $i++) {
   $ace = $state.Dacl[$i]
-  if (($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { continue }
+  if (($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { $seenInherited = $true; continue }
+  if ($seenInherited) { throw "Target service DACL has explicit ACEs after inherited ACEs. Review it manually; no change was made." }
   if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
   if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed) {
     if (-not $seenExplicitAllow) { $firstExplicitAllow = $i }
