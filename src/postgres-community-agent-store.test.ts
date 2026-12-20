@@ -1153,13 +1153,14 @@ test(
         { command_id: tiedHigherCommandId, status: "expired", result_code: "command_superseded" },
       ]);
       // The post-migration partial unique index must reject a second queued lifecycle command.
+      const tiedThirdCommandId = randomUUID();
       await assert.rejects(
         pool.query(
           "INSERT INTO community_server_commands " +
-          "(community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
-          "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'tied-third-command', 'server.restart', 'queued', " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+          "VALUES ($2::uuid, $1::uuid, 'psz-legacy-queue-owner', 'tied-third-command', 'server.restart', 'queued', " +
           "clock_timestamp() + INTERVAL '10 minutes')",
-          [tiedServerId],
+          [tiedServerId, tiedThirdCommandId],
         ),
         (error: unknown) => (error as { code?: string }).code === "23505",
       );
