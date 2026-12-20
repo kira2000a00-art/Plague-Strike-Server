@@ -1274,6 +1274,24 @@ test("Community Agent command routes reject malformed paths and UUIDs before rat
 });
 
 
+test("Community Agent Authorization rejects HTAB instead of the required SP separator", async () => {
+  let authenticationCalls = 0;
+  const { handler } = makeHandler({
+    async authenticateAgent() {
+      authenticationCalls += 1;
+      return { communityServerId: serverId, credentialId };
+    },
+  });
+  const requestWithTab = request(listing);
+  const headers = new Headers(requestWithTab.headers);
+  headers.set("authorization", `Bearer\t${token}`);
+  const response = await handler(new Request(requestWithTab, { headers }));
+
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "AGENT_AUTH_REQUIRED" });
+  assert.equal(authenticationCalls, 0);
+});
+
 test("Community Agent Authorization scheme is case-insensitive and accepts multiple SP separators", async () => {
   for (const authorization of [`bEaReR ${token}`, `Bearer   ${token}`]) {
     const { handler, calls } = makeHandler();
