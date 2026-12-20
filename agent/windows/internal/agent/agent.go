@@ -6,14 +6,16 @@ func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
 	if snap.State == "stopped" {
 		state.ProcessID = 0
+		state.ProcessCreationTime = 0
 	}
-	if snap.State == "running" && snap.ProcessID != 0 && snap.ProcessID != state.ProcessID {
+	if snap.State == "running" && snap.ProcessID != 0 && snap.ProcessCreationTime != 0 && (snap.ProcessID != state.ProcessID || snap.ProcessCreationTime != state.ProcessCreationTime) {
 		generation, err := newUUID()
 		if err != nil {
 			return err
 		}
 		state.Generation = generation
 		state.ProcessID = snap.ProcessID
+		state.ProcessCreationTime = snap.ProcessCreationTime
 	}
 	if state.Generation == "" {
 		generation, err := newUUID()
