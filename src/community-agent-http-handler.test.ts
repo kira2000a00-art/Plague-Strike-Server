@@ -1076,3 +1076,44 @@ test("Community Agent enrollment rejects oversized streamed JSON before creating
   assert.equal(tokenCalls, 0);
   assert.equal(redeemCalls, 0);
 });
+
+test("pairing challenge creation rejects oversized streamed JSON before creating a challenge", async () => {
+  let codeCalls = 0;
+  let insertCalls = 0;
+  let rateLimitCalls = 0;
+  const store = {
+    async consumeRateLimit() {
+      rateLimitCalls += 1;
+      return true;
+    },
+    createPairingCode() {
+      codeCalls += 1;
+      return { challengeId: "a2b8c9d0-1111-4111-8111-111111111111", code: "ABC123", digest: "unused", expiresAt: "2026-12-20T17:00:00.000Z" };
+    },
+    async insertPairingChallenge() {
+      insertCalls += 1;
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const response = await handler(new Request("https://api.example/v1/community-agent/pairing-challenges", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ serverLabel: "Test server" }) + " ".repeat(16 * 1024 + 1),
+  }));
+  assert.equal(response.headers.has("content-length"), false);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(codeCalls, 0);
+  assert.equal(insertCalls, 0);
+  assert.equal(rateLimitCalls, 0);
+});
