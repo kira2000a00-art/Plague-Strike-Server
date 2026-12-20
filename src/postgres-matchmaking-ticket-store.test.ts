@@ -80,7 +80,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       );
       await pool.query(
         "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
-        "VALUES ($1, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
+        "VALUES ($1, 'containment', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
         [matchId],
       );
       await pool.query(
