@@ -163,6 +163,7 @@ func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T
 					CommandID: commandID,
 					CommunityServerID: serverID,
 					Operation: "server.start",
+					ExpiresAt: time.Now().Add(time.Minute),
 					ProtocolVersion: 1,
 				},
 				Generation: generation,
@@ -187,3 +188,59 @@ func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T
 		t.Fatalf("heartbeat missing after terminal result: %#v", heartbeatPayload)
 	}
 }
+
+func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174020"
+	const commandID = "123e4567-e89b-42d3-a456-426614174021"
+	const generation = "123e4567-e89b-42d3-a456-426614174022"
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/v1/community-agent/heartbeat" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		t.Errorf("unexpected API path %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: generation,
+			ProcessID: 41,
+			ProcessCreationTime: 100,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID, CommunityServerID: serverID,
+					Operation: "server.restart", ProtocolVersion: 1,
+					ExpiresAt: time.Now().Add(-time.Minute),
+				},
+				Generation: generation,
+				Phase: "running",
+			},
+		},
+	}
+
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("recover expired command: %v", err)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("expired command was executed: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("expired command was not finalized locally")
+	}
+}
+
