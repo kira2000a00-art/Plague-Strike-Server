@@ -106,3 +106,60 @@ func TestGenerationRotatesOnlyWhenSystemdInvocationChanges(t *testing.T) {
   t.Fatal("generation was not rotated after a new systemd invocation")
  }
 }
+
+
+func TestRejectedCommandIsJournaledAfterSuccessfulAck(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ var ackCount, heartbeatCount int
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   ackCount++
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   heartbeatCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{Generation: "123e4567-e89b-42d3-a456-426614174002", Pending: &PendingCommand{
+   Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "unsupported.operation", ExpiresAt: time.Now().Add(time.Minute), Parameters: map[string]any{}, ProtocolVersion: 1},
+   Generation: "123e4567-e89b-42d3-a456-426614174002",
+   Phase: "rejected",
+   Reason: "unsupported_operation",
+  }},
+ }
+ if err := a.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if ackCount != 1 || heartbeatCount != 1 {
+  t.Fatalf("expected one acknowledgement and one heartbeat; got ack=%d heartbeat=%d", ackCount, heartbeatCount)
+ }
+ if a.state.Pending != nil {
+  t.Fatal("pending rejected command was not cleared")
+ }
+ if !a.state.done(commandID) {
+  t.Fatal("successfully acknowledged rejected command was not added to completion journal")
+ }
+ persisted, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if !persisted.done(commandID) || persisted.Pending != nil {
+  t.Fatalf("completion journal was not persisted: %#v", persisted)
+ }
+}
