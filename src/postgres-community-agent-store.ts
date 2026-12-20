@@ -505,8 +505,8 @@ export class PostgresCommunityAgentStore {
             ? row.status === "running" || row.status === "executing"
             : input.state === "expired"
               ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate" || row.status === "expired"
-              : row.status === "accepted" || row.status === "running" ||
-                row.status === "executing" || row.status === "execution_indeterminate";
+              : row.status === "running" || row.status === "executing" ||
+                row.status === "execution_indeterminate";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
