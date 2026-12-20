@@ -92,7 +92,7 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
  if err := a.processPending(context.Background()); err != nil { t.Fatalf("recover interrupted command: %v", err) }
  if systemd.executeCalls != 0 { t.Fatalf("interrupted operation executed again %d times", systemd.executeCalls) }
  if a.state.Pending != nil || !a.state.done(commandID) { t.Fatal("recovered command was not finalized in local journal") }
- if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_interrupted" {
+ if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
   t.Fatalf("unexpected recovery result: %#v", resultPayload)
  }
  if resultPayload["processGeneration"] != oldGeneration {
