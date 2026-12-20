@@ -11,6 +11,7 @@ import { FakeDedicatedServerProcessBootstrapProvider } from "./dedicated-server-
 import { processServerProcessBootstrapBatch } from "./server-process-bootstrap-worker.js";
 
 const databaseUrl = process.env.DATABASE_URL;
+const adminDatabaseUrl = process.env.DATABASE_ADMIN_URL;
 
 async function migrate(pool: Pool): Promise<void> {
   const names = (await readdir(new URL("../migrations/", import.meta.url)))
@@ -31,13 +32,18 @@ async function makeAvailable(pool: Pool, operationId: string): Promise<void> {
 }
 
 test("process bootstrap replays lost secret/start responses and requires a fresh authenticated ready heartbeat", {
-  skip: !databaseUrl,
+  skip: !databaseUrl || !adminDatabaseUrl,
 }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl, max: 8 });
+  if (!databaseUrl || !adminDatabaseUrl) return;
+  const pool = new Pool({ connectionString: adminDatabaseUrl, max: 8 });
+  let workerPool: Pool | undefined;
+  let loginRole: string | undefined;
+  let createdGroupRole = false;
   const encryptionKey = new Uint8Array(randomBytes(32));
-  const registrations = new PostgresServerRegistrationStore(pool, encryptionKey);
+  const adminRegistrations = new PostgresServerRegistrationStore(pool, encryptionKey);
   const registry = new PostgresDedicatedServerRegistry(pool);
-  const bootstrap = new PostgresServerProcessBootstrapStore(pool);
+  let registrations: PostgresServerRegistrationStore;
+  let bootstrap: PostgresServerProcessBootstrapStore;
   const provider = new FakeDedicatedServerProcessBootstrapProvider();
   const providerServerId = "bootstrap-test-" + randomUUID();
   const provisioningOperationId = randomUUID();
@@ -45,8 +51,124 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   let serverInstanceId: string | undefined;
   let bootstrapOperationId: string | undefined;
   try {
+    const databaseIdentity = await pool.query<{ database_name: string }>(
+      "SELECT current_database() AS database_name",
+    );
+    assert.match(databaseIdentity.rows[0]!.database_name, /_test$/,
+      "restricted-role integration test must only run against a disposable *_test database");
     await migrate(pool);
-    const enqueued = await registrations.enqueue({
+
+    const groupRole = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'psz_server_bootstrap'");
+    assert.equal(groupRole.rowCount, 0,
+      "refusing to reuse an existing psz_server_bootstrap role in the test database");
+    await pool.query(
+      "CREATE ROLE psz_server_bootstrap NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+    );
+    createdGroupRole = true;
+    loginRole = "psz_bootstrap_test_" + randomUUID().replace(/-/g, "");
+    const loginPassword = randomBytes(32).toString("base64url");
+    const createLogin = await pool.query<{ sql: string }>(
+      "SELECT format('CREATE ROLE %I LOGIN PASSWORD %L INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', $1, $2) AS sql",
+      [loginRole, loginPassword],
+    );
+    await pool.query(createLogin.rows[0]!.sql);
+    const grantMembership = await pool.query<{ sql: string }>(
+      "SELECT format('GRANT psz_server_bootstrap TO %I', $1) AS sql",
+      [loginRole],
+    );
+    await pool.query(grantMembership.rows[0]!.sql);
+
+    const grants = await readFile(
+      new URL("../ops/postgres/psz-server-bootstrap-role-grants.sql", import.meta.url),
+      "utf8",
+    );
+    await pool.query(grants);
+
+    const workerUrl = new URL(adminDatabaseUrl);
+    workerUrl.username = loginRole;
+    workerUrl.password = loginPassword;
+    workerPool = new Pool({ connectionString: workerUrl.toString(), max: 8 });
+    await workerPool.query("SELECT 1");
+    registrations = new PostgresServerRegistrationStore(workerPool, encryptionKey);
+    bootstrap = new PostgresServerProcessBootstrapStore(workerPool);
+
+    const effective = await workerPool.query<{
+      can_select_bootstrap: boolean;
+      can_insert_bootstrap: boolean;
+      can_update_bootstrap: boolean;
+      can_insert_provisioning: boolean;
+      can_update_registry: boolean;
+      can_read_provider_id: boolean;
+      can_read_ungranted_spec: boolean;
+    }>(
+      "SELECT " +
+      "has_table_privilege(current_user, 'public.server_process_bootstrap_operations', 'SELECT') AS can_select_bootstrap, " +
+      "has_table_privilege(current_user, 'public.server_process_bootstrap_operations', 'INSERT') AS can_insert_bootstrap, " +
+      "has_table_privilege(current_user, 'public.server_process_bootstrap_operations', 'UPDATE') AS can_update_bootstrap, " +
+      "has_table_privilege(current_user, 'public.provider_provisioning_operations', 'INSERT') AS can_insert_provisioning, " +
+      "has_table_privilege(current_user, 'public.server_instances', 'UPDATE') AS can_update_registry, " +
+      "has_column_privilege(current_user, 'public.server_instances', 'provider_server_id', 'SELECT') AS can_read_provider_id, " +
+      "has_column_privilege(current_user, 'public.provider_provisioning_operations', 'immutable_spec', 'SELECT') AS can_read_ungranted_spec",
+    );
+    assert.deepEqual(effective.rows[0], {
+      can_select_bootstrap: true,
+      can_insert_bootstrap: false,
+      can_update_bootstrap: true,
+      can_insert_provisioning: false,
+      can_update_registry: false,
+      can_read_provider_id: true,
+      can_read_ungranted_spec: false,
+    });
+    await assert.rejects(
+      workerPool.query("SELECT immutable_spec FROM provider_provisioning_operations LIMIT 1"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("SELECT region FROM server_registration_outbox LIMIT 1"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("SELECT heartbeat_token_hash FROM server_instances LIMIT 1"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("UPDATE server_instances SET status = status WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("DELETE FROM server_process_bootstrap_operations WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("TRUNCATE TABLE server_process_bootstrap_operations"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("INSERT INTO provider_provisioning_operations (operation_id) VALUES ($1::uuid)", [randomUUID()]),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("UPDATE provider_provisioning_operations SET status = status WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("INSERT INTO server_registration_outbox (registration_request_id) VALUES ($1::uuid)", [randomUUID()]),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("DELETE FROM server_registration_outbox WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("DELETE FROM server_instances WHERE false"),
+      /permission denied/i,
+    );
+    await assert.rejects(
+      workerPool.query("CREATE TABLE public.psz_bootstrap_forbidden_test (id integer)"),
+      /permission denied/i,
+    );
+
+    const enqueued = await adminRegistrations.enqueue({
       providerServerId,
       region: "europe",
       buildId: "psz-test-build",
@@ -57,7 +179,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     const requestId = enqueued.command.registrationRequestId;
     assert.ok(requestId);
 
-    const registrationLease = (await registrations.claim({
+    const registrationLease = (await adminRegistrations.claim({
       workerId: randomUUID(), limit: 1, leaseSeconds: 30, registrationRequestId: requestId,
     }))[0];
     assert.ok(registrationLease);
@@ -73,7 +195,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     });
     if (typeof provisioned === "string") throw new Error("Unexpected registration conflict.");
     serverInstanceId = provisioned.serverInstanceId;
-    assert.equal(await registrations.complete(
+    assert.equal(await adminRegistrations.complete(
       registrationLease.registrationRequestId, registrationLease.leaseToken, serverInstanceId,
     ), true);
 
@@ -242,6 +364,25 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [providerServerId]).catch(() => undefined);
     if (serverInstanceId) {
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1::uuid", [serverInstanceId]).catch(() => undefined);
+    }
+    if (workerPool) await workerPool.end();
+    if (loginRole) {
+      const revokeMembership = await pool.query<{ sql: string }>(
+        "SELECT format('REVOKE psz_server_bootstrap FROM %I', $1) AS sql", [loginRole],
+      );
+      await pool.query(revokeMembership.rows[0]!.sql).catch(() => undefined);
+      const dropOwnedLogin = await pool.query<{ sql: string }>(
+        "SELECT format('DROP OWNED BY %I', $1) AS sql", [loginRole],
+      );
+      await pool.query(dropOwnedLogin.rows[0]!.sql).catch(() => undefined);
+      const dropLogin = await pool.query<{ sql: string }>(
+        "SELECT format('DROP ROLE IF EXISTS %I', $1) AS sql", [loginRole],
+      );
+      await pool.query(dropLogin.rows[0]!.sql).catch(() => undefined);
+    }
+    if (createdGroupRole) {
+      await pool.query("DROP OWNED BY psz_server_bootstrap").catch(() => undefined);
+      await pool.query("DROP ROLE IF EXISTS psz_server_bootstrap").catch(() => undefined);
     }
     await pool.end();
   }
