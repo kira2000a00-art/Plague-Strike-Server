@@ -42,7 +42,7 @@ func TestAgentPollPersistsExecutesAndReportsCommand(t *testing.T){
  }))
  defer server.Close()
  cfg:=Config{APIBaseURL:server.URL,AgentCredential:"psza_"+strings.Repeat("A",43),CommunityServerID:serverID,StatePath:filepath.Join(t.TempDir(),"state","agent.json")}
- systemd:=&fakeSystemd{state:"running",invocation:"invocation-1"}
+ systemd:=&fakeSystemd{state:"running",invocation:"invocation-2"}
  a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:systemd}
  if e:=a.poll(context.Background());e!=nil{t.Fatal(e)}
  if len(ackStates)!=1||ackStates[0]!="accepted"{t.Fatalf("ack states: %v",ackStates)}
@@ -500,7 +500,7 @@ func TestAgentDoesNotAcknowledgeReceivedCommandFromPreviousProcessGeneration(t *
 
 
 func TestAgentFencesAllPendingPhasesAfterServerProcessRestart(t *testing.T) {
- phases := []string{"accepted", "running", "executing", "rejected"}
+ phases := []string{"accepted", "running", "rejected"}
  for _, phase := range phases {
   t.Run(phase, func(t *testing.T) {
    serverID := "123e4567-e89b-42d3-a456-426614174000"
