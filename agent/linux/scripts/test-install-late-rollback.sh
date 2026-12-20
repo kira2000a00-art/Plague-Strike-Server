@@ -237,7 +237,7 @@ for target in \
 done
 ! grep -q '^user-created$' "$state"
 ! grep -q '^group-created$' "$state"
-grep -Fq 'WARNING: systemd daemon-reload failed after removing psz-community-agent.service; run systemctl daemon-reload manually and inspect ' "${tmp}/daemon-reload.log"
+grep -Fq 'WARNING: systemd daemon-reload failed after removing psz-community-agent.service; the systemd manager state may be stale. Run systemctl daemon-reload manually and verify the service state.' "${tmp}/daemon-reload.log"
 echo "Late installer rollback daemon-reload warning test passed."
 
 # If user removal succeeds but group removal fails, retain the group and warn.

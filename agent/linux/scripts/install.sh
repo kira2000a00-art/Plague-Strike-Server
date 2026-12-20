@@ -81,7 +81,7 @@ cleanup_on_error() {
     if [[ "$UNIT_INSTALL_ATTEMPTED" -eq 1 ]]; then
       if ! systemctl daemon-reload >/dev/null 2>&1; then
         cleanup_status=1
-        printf 'WARNING: systemd daemon-reload failed after removing %s; run systemctl daemon-reload manually and inspect %s.\\n' "$AGENT_UNIT" "$UNIT_FILE" >&2
+        printf 'WARNING: systemd daemon-reload failed after removing %s; the systemd manager state may be stale. Run systemctl daemon-reload manually and verify the service state.\n' "$AGENT_UNIT" >&2
       fi
     fi
 
