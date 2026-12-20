@@ -286,3 +286,14 @@ func TestAgentRestartRejectsPreviouslyCompletedCommand(t *testing.T) {
   t.Fatal("persisted completion journal entry was not loaded")
  }
 }
+
+
+func TestHeartbeatUsesBackendProcessStateField(t *testing.T) {
+ heartbeat := Heartbeat{ProtocolVersion: 1, AgentVersion: Version, ProcessGeneration: "123e4567-e89b-42d3-a456-426614174002", Sequence: 1, ProcessState: "running"}
+ data, err := json.Marshal(heartbeat)
+ if err != nil { t.Fatal(err) }
+ var payload map[string]any
+ if err := json.Unmarshal(data, &payload); err != nil { t.Fatal(err) }
+ if payload["processState"] != "running" { t.Fatalf("processState field missing or wrong: %s", data) }
+ if _, exists := payload["serverProcessState"]; exists { t.Fatalf("legacy serverProcessState field must not be sent: %s", data) }
+}
