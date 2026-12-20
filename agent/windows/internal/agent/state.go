@@ -62,8 +62,7 @@ func validateState(s State) error {
 		return nil
 	}
 	p := s.Pending
-	if !uuidRE.MatchString(p.Command.CommandID) || !uuidRE.MatchString(p.Command.CommunityServerID) ||
-		!uuidRE.MatchString(p.Generation) || p.Command.ProtocolVersion != 1 {
+	if !uuidRE.MatchString(p.Command.CommandID) || !uuidRE.MatchString(p.Generation) {
 		return errors.New("invalid persisted pending command identity")
 	}
 	switch p.Phase {
@@ -73,8 +72,11 @@ func validateState(s State) error {
 	}
 	// A newly received command is deliberately journaled before validation.
 	// Rejected commands may contain the unsupported input that caused rejection.
-	// Only phases that can execute must contain an allowlisted operation.
+	// Only phases that can execute must satisfy the full command contract.
 	if p.Phase != "received" && p.Phase != "rejected" {
+		if !uuidRE.MatchString(p.Command.CommunityServerID) || p.Command.ProtocolVersion != 1 {
+			return errors.New("invalid executable command identity")
+		}
 		switch p.Command.Operation {
 		case "server.start", "server.stop", "server.restart", "server.status.refresh":
 		default:
