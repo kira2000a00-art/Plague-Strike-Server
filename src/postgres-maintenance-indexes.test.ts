@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { Pool } from "pg";
+import { Pool, type QueryResult } from "pg";
 import test from "node:test";
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
+
+interface IndexRow {
+  index_name: string;
+  predicate: string | null;
+  definition: string;
+}
 
 test("PostgreSQL 19: challenge retention indexes cover consumed and unconsumed rows", {
   skip: !databaseUrl,
@@ -49,24 +55,24 @@ test("PostgreSQL 19: challenge retention indexes cover consumed and unconsumed r
     ];
 
     for (const item of expected) {
-      const indexes = await pool.query<{
-        index_name: string;
-        predicate: string | null;
-        definition: string;
-      }>(
+      const queryResult: QueryResult<IndexRow> = await pool.query<IndexRow>(
         "SELECT index_class.relname AS index_name, pg_get_expr(index_data.indpred, index_data.indrelid) AS predicate, " +
         "pg_get_indexdef(index_data.indexrelid) AS definition " +
         "FROM pg_index AS index_data JOIN pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
         "WHERE index_data.indrelid = $1::regclass",
         [item.table],
       );
-      const full = indexes.rows.find(row => row.index_name === item.full);
-      assert.ok(full, `${item.table} must have a full retention index`);
-      assert.equal(full.predicate, null, `${item.table} retention index must include consumed rows`);
-      assert.match(full.definition, /\(expires_at\)/);
-      const partial = indexes.rows.find(row => row.index_name === item.partial);
-      assert.ok(partial, `${item.table} existing partial index must remain`);
-      assert.notEqual(partial.predicate, null, `${item.table} active-challenge index must remain partial`);
+      const fullIndex: IndexRow | undefined = queryResult.rows.find(
+        (candidate: IndexRow) => candidate.index_name === item.full,
+      );
+      assert.ok(fullIndex, `${item.table} must have a full retention index`);
+      assert.equal(fullIndex.predicate, null, `${item.table} retention index must include consumed rows`);
+      assert.match(fullIndex.definition, /\(expires_at\)/);
+      const partialIndex: IndexRow | undefined = queryResult.rows.find(
+        (candidate: IndexRow) => candidate.index_name === item.partial,
+      );
+      assert.ok(partialIndex, `${item.table} existing partial index must remain`);
+      assert.notEqual(partialIndex.predicate, null, `${item.table} active-challenge index must remain partial`);
     }
   } finally {
     if (pool) await pool.end();
