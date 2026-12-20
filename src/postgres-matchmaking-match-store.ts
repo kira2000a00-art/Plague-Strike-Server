@@ -184,15 +184,88 @@ export class PostgresMatchmakingMatchStore {
     if (!UUID.test(matchId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
       throw new TypeError("Invalid match allocation completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
-      "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
-      [matchId, leaseToken, serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN");
+      open = true;
+      const match = await client.query<{
+        allocation_expires_at: Date;
+      }>(
+        "SELECT allocation_expires_at FROM matchmaking_matches " +
+        "WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+        "AND lease_token = $2::uuid AND locked_until > clock_timestamp() " +
+        "AND allocation_expires_at > clock_timestamp() FOR UPDATE",
+        [matchId, leaseToken],
+      );
+      if (match.rows.length !== 1) {
+        await client.query("COMMIT");
+        open = false;
+        return false;
+      }
+
+      const validation = await client.query<{
+        roster_count: number;
+        allocation_count: number;
+        distinct_accounts: number;
+        distinct_requests: number;
+        distinct_servers: number;
+        allocation_total_count: number;
+        valid_allocations: boolean;
+      }>(
+        "SELECT COUNT(*)::int AS roster_count, " +
+        "COUNT(allocation.allocation_request_id)::int AS allocation_count, " +
+        "COUNT(DISTINCT player.account_id)::int AS distinct_accounts, " +
+        "COUNT(DISTINCT player.allocation_request_id)::int AS distinct_requests, " +
+        "COUNT(DISTINCT allocation.server_instance_id)::int AS distinct_servers, " +
+        "(SELECT COUNT(*)::int FROM match_allocations AS all_allocations " +
+        "WHERE all_allocations.match_id = $1::text) AS allocation_total_count, " +
+        "COALESCE(BOOL_AND(" +
+        "allocation.allocation_request_id IS NOT NULL " +
+        "AND allocation.server_instance_id = $2 " +
+        "AND allocation.status = 'allocated' " +
+        "AND allocation.expires_at > clock_timestamp() " +
+        "AND allocation.server_process_generation >= 1 " +
+        "AND server.server_instance_id IS NOT NULL " +
+        "AND server.process_generation = allocation.server_process_generation " +
+        "), false) AS valid_allocations " +
+        "FROM matchmaking_match_players AS player " +
+        "LEFT JOIN match_allocations AS allocation " +
+        "ON allocation.match_id = player.match_id::text " +
+        "AND allocation.account_id = player.account_id " +
+        "AND allocation.allocation_request_id = player.allocation_request_id " +
+        "LEFT JOIN server_instances AS server " +
+        "ON server.server_instance_id::text = allocation.server_instance_id " +
+        "WHERE player.match_id = $1::uuid",
+        [matchId, serverInstanceId],
+      );
+      const row = validation.rows[0];
+      if (!row || row.roster_count !== 10 || row.allocation_count !== 10 ||
+          row.distinct_accounts !== 10 || row.distinct_requests !== 10 ||
+          row.distinct_servers !== 1 || row.allocation_total_count !== 10 ||
+          row.valid_allocations !== true) {
+        await client.query("COMMIT");
+        open = false;
+        return false;
+      }
+
+      const result = await client.query(
+        "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
+        "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
+        "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp()",
+        [matchId, leaseToken, serverInstanceId],
+      );
+      await client.query("COMMIT");
+      open = false;
+      return result.rowCount === 1;
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async failAllocation(input: {

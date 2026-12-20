@@ -17,7 +17,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
     try {
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
+        "022_server_process_credentials.sql", "023_bind_admission_to_server_process_generation.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
         "030_trusted_match_lifecycle_start_and_lease.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
@@ -108,6 +109,46 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
         "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        false,
+        "match must not become allocated before all ten roster allocations exist",
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "SELECT allocation_request_id, account_id, match_id::text, $2, 1, 'allocated', clock_timestamp() + interval '10 minutes' " +
+        "FROM matchmaking_match_players WHERE match_id = $1::uuid",
+        [claimed.matchId, serverId],
+      );
+      const orphanServerId = randomUUID();
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 WHERE match_id = $1",
+        [claimed.matchId, orphanServerId],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        false,
+        "allocations must reference an existing Dedicated Server",
+      );
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 WHERE match_id = $1",
+        [claimed.matchId, serverId],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ('extra-request', 'extra-account', $1, $2, 1, 'allocated', clock_timestamp() + interval '10 minutes')",
+        [claimed.matchId, serverId],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        false,
+        "match must not contain allocations outside its ten-player roster",
+      );
+      await pool.query(
+        "DELETE FROM match_allocations WHERE allocation_request_id = 'extra-request'",
       );
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
