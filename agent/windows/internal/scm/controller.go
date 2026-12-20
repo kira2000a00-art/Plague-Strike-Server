@@ -92,7 +92,7 @@ func (nativeStatusReader) Inspect(ctx context.Context, serviceName string) (Snap
  if snap.State == "running" {
   if snap.ProcessID == 0 { return Snapshot{State:"unknown"}, errors.New("running Dedicated Server service did not report a process ID") }
   creationTime, timeErr := processCreationTime(snap.ProcessID)
-  if timeErr != nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w", timeErr) }
+  if timeErr != nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time (requires PROCESS_QUERY_LIMITED_INFORMATION on the server process): %w", timeErr) }
   // The service may stop between QueryServiceStatusEx and OpenProcess.
   // Re-read SCM after opening the PID so a reused PID is never accepted
   // without confirming it still belongs to the running target service.
