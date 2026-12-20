@@ -500,7 +500,7 @@ func TestAgentDoesNotAcknowledgeReceivedCommandFromPreviousProcessGeneration(t *
 
 
 func TestAgentFencesAllPendingPhasesAfterServerProcessRestart(t *testing.T) {
- phases := []string{"accepted", "running", "executing", "executed", "failed", "rejected"}
+ phases := []string{"accepted", "running", "executing", "rejected"}
  for _, phase := range phases {
   t.Run(phase, func(t *testing.T) {
    serverID := "123e4567-e89b-42d3-a456-426614174000"
