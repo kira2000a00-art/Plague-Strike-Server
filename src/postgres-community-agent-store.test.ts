@@ -103,8 +103,9 @@ test("poll reclaims only expired-lease or previous-generation unacknowledged del
   );
 
   assert.equal(result, null);
-  const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered')"));
-  assert.ok(expiry, "delivered commands must expire with queued commands");
+  const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running')"));
+  assert.ok(expiry, "queued, delivered, accepted and running commands must expire after their command lifetime");
+  assert.match(expiry.sql, /expires_at <= clock_timestamp\\(\\)/);
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
   assert.match(reclaim.sql, /status = 'delivered'/);
