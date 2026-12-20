@@ -307,7 +307,7 @@ export class PostgresCommunityAgentStore {
           "safe_message = 'Agent process generation changed; inspect server state before retrying.', " +
           "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
           "WHERE community_server_id = $1::uuid " +
-          "AND status IN ('delivered','accepted','running') " +
+          "AND status IN ('delivered','accepted','running','executing','execution_indeterminate') " +
           "AND delivered_process_generation IS DISTINCT FROM $2::uuid " +
           "RETURNING community_server_id, command_id, result_code" +
           ") INSERT INTO community_server_audit_events " +
@@ -764,7 +764,7 @@ export class PostgresCommunityAgentStore {
       if (["server.start", "server.stop", "server.restart", "server.update"].includes(input.operation)) {
         const active = await client.query<{ command_id: string }>(
           "SELECT command_id FROM community_server_commands " +
-          "WHERE community_server_id = $1::uuid AND status IN ('queued','delivered','accepted','running') " +
+          "WHERE community_server_id = $1::uuid AND status IN ('queued','delivered','accepted','running','executing','execution_indeterminate') " +
           "AND operation IN ('server.start','server.stop','server.restart','server.update') " +
           "ORDER BY created_at DESC LIMIT 1",
           [input.communityServerId],
