@@ -15,6 +15,7 @@ import (
 )
 
 type recoveryController struct {
+	inspectCalls int
 	startCalls int
 	stopCalls  int
 	startErr   error
@@ -22,6 +23,7 @@ type recoveryController struct {
 }
 
 func (c *recoveryController) Inspect(context.Context) (scm.Snapshot, error) {
+	c.inspectCalls++
 	return scm.Snapshot{State: "running", ProcessID: 42, ProcessCreationTime: 200}, nil
 }
 func (c *recoveryController) Start(context.Context) error {
@@ -467,5 +469,72 @@ func TestHeartbeatPendingRefusesChangedProcessGeneration(t *testing.T) {
 	}
 	if a.state.Generation == oldGeneration {
 		t.Fatal("current process generation was not refreshed locally")
+	}
+}
+
+
+func TestStatusRefreshInspectsServiceWithoutLifecycleMutation(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174070"
+	const commandID = "123e4567-e89b-42d3-a456-426614174071"
+	const generation = "123e4567-e89b-42d3-a456-426614174072"
+	var resultPayload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			if err := json.NewDecoder(r.Body).Decode(&resultPayload); err != nil {
+				t.Errorf("decode result: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+			return
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+		state: State{
+			Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID, CommunityServerID: serverID,
+					Operation: "server.status.refresh", ProtocolVersion: 1,
+					ExpiresAt: time.Now().Add(time.Minute),
+				},
+				Generation: generation, Phase: "running",
+			},
+		},
+	}
+
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("process status refresh: %v", err)
+	}
+	if controller.inspectCalls < 2 {
+		t.Fatalf("Inspect called %d times, want command inspection and terminal generation verification", controller.inspectCalls)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("status refresh changed service lifecycle: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if resultPayload["state"] != "succeeded" {
+		t.Fatalf("status refresh result = %#v, want succeeded", resultPayload)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("status refresh command was not finalized in local journal")
 	}
 }
