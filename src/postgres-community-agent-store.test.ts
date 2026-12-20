@@ -1137,6 +1137,19 @@ test(
         [legacyServerId],
       );
       assert.equal(legacyAudit.rows[0]?.count, "2");
+      const legacyAuditDetails = await pool.query<{
+        command_id: string; outcome_code: string | null;
+      }>(
+        "SELECT command_id, outcome_code FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid " +
+        "AND event_type = 'command.superseded_queue_safety_migration' " +
+        "ORDER BY command_id ASC",
+        [legacyServerId],
+      );
+      assert.deepEqual(legacyAuditDetails.rows, [
+        { command_id: legacyOldestQueuedCommandId, outcome_code: "command_superseded" },
+        { command_id: legacyLaterQueuedCommandId, outcome_code: "command_superseded" },
+      ]);
 
       const queuedOnlyStates = await pool.query<{
         command_id: string; status: string; result_code: string | null;
@@ -1155,6 +1168,18 @@ test(
         [queuedOnlyServerId],
       );
       assert.equal(queuedOnlyAudit.rows[0]?.count, "1");
+      const queuedOnlyAuditDetails = await pool.query<{
+        command_id: string; outcome_code: string | null;
+      }>(
+        "SELECT command_id, outcome_code FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid " +
+        "AND event_type = 'command.superseded_queue_safety_migration' " +
+        "ORDER BY command_id ASC",
+        [queuedOnlyServerId],
+      );
+      assert.deepEqual(queuedOnlyAuditDetails.rows, [
+        { command_id: queuedOnlyLaterCommandId, outcome_code: "command_superseded" },
+      ]);
 
       // Re-running migration 061 must preserve state and must not duplicate audit events.
       await pool.query(lifecycleQueueMigration);
