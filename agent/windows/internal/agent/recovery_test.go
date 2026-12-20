@@ -272,3 +272,59 @@ func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
 	}
 }
 
+
+
+func TestResultConflictRetainsExecutedCommandWithoutReplay(t *testing.T) {
+	const commandID = "123e4567-e89b-42d3-a456-426614174030"
+	const serverID = "123e4567-e89b-42d3-a456-426614174031"
+	const generation = "123e4567-e89b-42d3-a456-426614174032"
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		t.Errorf("unexpected API path %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL,
+			AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: generation,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID,
+					CommunityServerID: serverID,
+					Operation: "server.restart",
+					ProtocolVersion: 1,
+				},
+				Generation: generation,
+				Phase: "executed",
+			},
+		},
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		err := a.process(context.Background())
+		var statusErr *HTTPStatusError
+		if !errors.As(err, &statusErr) || statusErr.Code != http.StatusConflict {
+			t.Fatalf("attempt %d: expected result 409, got %v", attempt+1, err)
+		}
+		if a.state.Pending == nil || a.state.Pending.Phase != "executed" || a.state.done(commandID) {
+			t.Fatalf("attempt %d: conflict must preserve executed command for reconciliation", attempt+1)
+		}
+		if controller.startCalls != 0 || controller.stopCalls != 0 {
+			t.Fatalf("attempt %d replayed service operation: start=%d stop=%d", attempt+1, controller.startCalls, controller.stopCalls)
+		}
+	}
+}
