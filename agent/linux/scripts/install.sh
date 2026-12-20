@@ -1,16 +1,46 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# The installer normally targets the host filesystem. A separate, deliberately
+# narrow test mode can redirect installation paths into a disposable /tmp root.
+INSTALL_ROOT=""
+if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" ]]; then
+  requested_root="${PSZ_INSTALL_ROOT:-}"
+  case "$requested_root" in
+    /tmp/psz-install-test.*) ;;
+    *)
+      printf 'ERROR: test mode requires PSZ_INSTALL_ROOT under /tmp/psz-install-test.*\\n' >&2
+      exit 1
+      ;;
+  esac
+  if [[ ! -d "$requested_root" || -L "$requested_root" ]]; then
+    printf 'ERROR: test installation root must be an existing, non-symlink directory\\n' >&2
+    exit 1
+  fi
+  canonical_root="$(realpath -e -- "$requested_root")" || {
+    printf 'ERROR: cannot resolve test installation root\\n' >&2
+    exit 1
+  }
+  if [[ "$canonical_root" != "$requested_root" || "$canonical_root" == "/" ]]; then
+    printf 'ERROR: test installation root must be a canonical temporary directory\\n' >&2
+    exit 1
+  fi
+  INSTALL_ROOT="$canonical_root"
+elif [[ -n "${PSZ_INSTALL_ROOT:-}" ]]; then
+  printf 'ERROR: PSZ_INSTALL_ROOT is accepted only with PSZ_INSTALL_TEST_MODE=1\\n' >&2
+  exit 1
+fi
+
 readonly AGENT_USER="psz-agent"
 readonly AGENT_GROUP="psz-agent"
 readonly AGENT_UNIT="psz-community-agent.service"
 readonly SERVER_UNIT="psz-dedicated-server.service"
-readonly CONFIG_DIR="/etc/psz-community-agent"
+readonly CONFIG_DIR="${INSTALL_ROOT}/etc/psz-community-agent"
 readonly CONFIG_FILE="${CONFIG_DIR}/config.json"
-readonly STATE_DIR="/var/lib/psz-community-agent"
-readonly BINARY="/usr/local/bin/psz-community-agent"
-readonly UNIT_FILE="/etc/systemd/system/${AGENT_UNIT}"
-readonly SUDOERS_FILE="/etc/sudoers.d/psz-community-agent"
+readonly STATE_DIR="${INSTALL_ROOT}/var/lib/psz-community-agent"
+readonly BINARY="${INSTALL_ROOT}/usr/local/bin/psz-community-agent"
+readonly UNIT_FILE="${INSTALL_ROOT}/etc/systemd/system/${AGENT_UNIT}"
+readonly SUDOERS_FILE="${INSTALL_ROOT}/etc/sudoers.d/psz-community-agent"
 
 GROUP_CREATED=0
 USER_CREATED=0
@@ -108,7 +138,9 @@ config_source="$1"
 for command_name in systemctl systemd-analyze visudo runuser install useradd userdel groupadd groupdel getent stat passwd; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
-[[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
+if [[ "${PSZ_INSTALL_TEST_MODE:-0}" != "1" ]]; then
+  [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
+fi
 systemctl cat "$SERVER_UNIT" >/dev/null 2>&1 || fail "install the Dedicated Server unit $SERVER_UNIT before the Agent"
 if systemctl cat "$AGENT_UNIT" >/dev/null 2>&1; then
   fail "Agent unit $AGENT_UNIT already exists; refusing to modify an existing service"
