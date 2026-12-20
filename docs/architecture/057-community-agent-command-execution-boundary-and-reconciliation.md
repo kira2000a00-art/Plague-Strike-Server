@@ -133,9 +133,11 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 The core state transition, Agent execution-boundary handshake, and focused PostgreSQL 19 expiry/result race tests are implemented. Remaining release blockers are an authenticated operator reconciliation workflow and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
 
 
-## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 4712c225)
+## 10. Repository status-reference inventory (originally reviewed at PR #90 HEAD 4712c225)
 
-This is the concrete inventory from the current implementation, not a claim that every historical document or external consumer has been exhaustively searched.
+This inventory was originally reviewed at `4712c225`. It is retained as a historical implementation inventory and is not an assertion that every item below was re-audited at the current PR HEAD. The focused heartbeat-recovery changes added later do not change the command-status inventory below.
+
+This is the concrete inventory from the implementation at that review point, not a claim that every historical document or external consumer has been exhaustively searched.
 
 ### Database
 
@@ -189,4 +191,4 @@ This is the concrete inventory from the current implementation, not a claim that
 
 The protocol version remains 1. Older version-1 Agents do not report `executing`, but their `running` commands are retained as `execution_indeterminate` at expiry and same-generation late terminal reports remain accepted. Updated Agents report `executing` and require its acknowledgement before SCM. CI has passed on intermediate commits; the current PR HEAD must pass its own complete workflow before this change is considered verified.
 
-Migration 057 and the runtime state changes are present on the PR branch; this inventory records the implemented behavior and remaining verification work.
+Migration 057 and the runtime state changes are present on the PR branch. At PR HEAD `5bc72ec`, both the push and pull-request CI workflows completed successfully, with all three jobs passing in each workflow. This confirms the repository's automated checks for that commit; it does not replace real Windows host validation or the remaining release gates above.
