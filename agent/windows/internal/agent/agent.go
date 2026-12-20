@@ -3,7 +3,29 @@ import("context";"errors";"fmt";"time";"github.com/kira2000a00-art/Plague-Strike
 type Agent struct{cfg Config;client *Client;controller *scm.Controller;state State}
 func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg,NewClient(cfg),c,s},nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
-func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if snap.State=="running"&&snap.ProcessID!=0&&snap.ProcessID!=a.state.ProcessID{g,x:=newUUID();if x!=nil{return "unknown","",x};a.state.Generation=g;a.state.ProcessID=snap.ProcessID};if a.state.Generation==""{g,x:=newUUID();if x!=nil{return "unknown","",x};a.state.Generation=g};return snap.State,a.state.Generation,nil}
+func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
+	if snap.State == "stopped" {
+		state.ProcessID = 0
+	}
+	if snap.State == "running" && snap.ProcessID != 0 && snap.ProcessID != state.ProcessID {
+		generation, err := newUUID()
+		if err != nil {
+			return err
+		}
+		state.Generation = generation
+		state.ProcessID = snap.ProcessID
+	}
+	if state.Generation == "" {
+		generation, err := newUUID()
+		if err != nil {
+			return err
+		}
+		state.Generation = generation
+	}
+	return nil
+}
+
+func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return snap.State,a.state.Generation,nil}
 func(a *Agent)heartbeat(ctx context.Context)error{ps,g,e:=a.generation(ctx);if e!=nil{return e};a.state.Sequence++;if e=a.save();e!=nil{return e};return a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps})}
 func(a *Agent)poll(ctx context.Context)error{if a.state.Pending!=nil{return a.process(ctx)};_,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e};cs,e:=a.client.Poll(ctx,g);if e!=nil{return e};for _,c:=range cs{a.state.Pending=&Pending{Command:c,Generation:g,Phase:"received"};if e=a.save();e!=nil{return e};return a.process(ctx)};return nil}
 func(a *Agent)clear(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
