@@ -877,4 +877,45 @@ export class PostgresCommunityAgentStore {
     }));
   }
 
+
+  /**
+   * Bounded cleanup for ephemeral Agent control-plane records.
+   * Pairing digests are no longer redeemable after expiry; rate-limit buckets
+   * before the current fixed window cannot affect admission decisions.
+   * Command/idempotency and audit rows are intentionally not deleted here.
+   */
+  async cleanupExpiredEphemeralData(batchSize = 1000): Promise<{
+    pairingChallengesDeleted: number;
+    rateLimitBucketsDeleted: number;
+  }> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 10000) {
+      throw new TypeError("Cleanup batch size must be from 1 to 10000.");
+    }
+    const pairing = await this.pool.query(
+      "WITH doomed AS (" +
+      "SELECT ctid FROM community_agent_pairing_challenges " +
+      "WHERE expires_at < clock_timestamp() - INTERVAL '24 hours' " +
+      "ORDER BY expires_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED" +
+      ") DELETE FROM community_agent_pairing_challenges AS challenge " +
+      "USING doomed WHERE challenge.ctid = doomed.ctid",
+      [batchSize],
+    );
+    const buckets = await this.pool.query(
+      "WITH current_window AS (" +
+      "SELECT date_bin(make_interval(secs => $1::integer), clock_timestamp(), " +
+      "TIMESTAMPTZ '1970-01-01 00:00:00+00') AS started_at" +
+      "), doomed AS (" +
+      "SELECT bucket.ctid FROM community_agent_rate_limit_buckets AS bucket, current_window " +
+      "WHERE bucket.window_started_at < current_window.started_at " +
+      "ORDER BY bucket.window_started_at ASC LIMIT $2 FOR UPDATE OF bucket SKIP LOCKED" +
+      ") DELETE FROM community_agent_rate_limit_buckets AS bucket " +
+      "USING doomed WHERE bucket.ctid = doomed.ctid",
+      [this.rateLimitWindowSeconds, batchSize],
+    );
+    return {
+      pairingChallengesDeleted: pairing.rowCount ?? 0,
+      rateLimitBucketsDeleted: buckets.rowCount ?? 0,
+    };
+  }
+
 }
