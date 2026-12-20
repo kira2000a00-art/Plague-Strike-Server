@@ -473,8 +473,8 @@ export class PostgresCommunityAgentStore {
       if (expired.rowCount === 1) {
         await client.query("COMMIT"); open = false; return "conflict";
       }
-      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null }>(
-        "SELECT command.status, command.delivered_process_generation, command.result_code " +
+      const result = await client.query<{ status: string; delivered_process_generation: string }>(
+        "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
         "ON server.community_server_id = command.community_server_id " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
@@ -559,8 +559,8 @@ export class PostgresCommunityAgentStore {
       if (expired.rowCount === 1) {
         await client.query("COMMIT"); open = false; return "conflict";
       }
-      const result = await client.query<{ status: string; delivered_process_generation: string }>(
-        "SELECT command.status, command.delivered_process_generation " +
+      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null }>(
+        "SELECT command.status, command.delivered_process_generation, command.result_code " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
         "ON server.community_server_id = command.community_server_id " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
