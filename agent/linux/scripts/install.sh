@@ -29,39 +29,46 @@ cleanup_on_error() {
   ROLLBACK_ACTIVE=0
   set +e
 
+  local safe_to_remove=1
   if [[ "$SERVICE_ENABLE_ATTEMPTED" -eq 1 ]]; then
-    systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1 || cleanup_status=1
-  fi
-
-  [[ "$UNIT_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$UNIT_FILE"
-  [[ "$SUDOERS_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$SUDOERS_FILE"
-  [[ "$BINARY_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$BINARY"
-  [[ "$CONFIG_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$CONFIG_FILE"
-
-  if [[ "$UNIT_INSTALL_ATTEMPTED" -eq 1 ]]; then
-    systemctl daemon-reload >/dev/null 2>&1 || cleanup_status=1
-  fi
-
-  # Remove only directories this invocation was responsible for creating.
-  # rmdir deliberately preserves any directory that gained data.
-  if [[ "$STATE_DIR_CREATED" -eq 1 ]]; then
-    rmdir -- "$STATE_DIR" 2>/dev/null || true
-  fi
-  if [[ "$CONFIG_DIR_CREATED" -eq 1 ]]; then
-    rmdir -- "$CONFIG_DIR" 2>/dev/null || true
-  fi
-
-  # Never remove a pre-existing account. If userdel fails, retain its group.
-  if [[ "$USER_CREATED" -eq 1 ]]; then
-    if userdel "$AGENT_USER"; then
-      USER_CREATED=0
-    else
+    if ! systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1; then
+      safe_to_remove=0
       cleanup_status=1
-      printf 'WARNING: could not remove installer-created account %s; preserving its group.\n' "$AGENT_USER" >&2
+      printf 'WARNING: could not stop/disable %s; preserving its files, directories and account for manual recovery.\\n' "$AGENT_UNIT" >&2
     fi
   fi
-  if [[ "$GROUP_CREATED" -eq 1 && "$USER_CREATED" -eq 0 ]]; then
-    groupdel "$AGENT_GROUP" || cleanup_status=1
+
+  if [[ "$safe_to_remove" -eq 1 ]]; then
+    [[ "$UNIT_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$UNIT_FILE"
+    [[ "$SUDOERS_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$SUDOERS_FILE"
+    [[ "$BINARY_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$BINARY"
+    [[ "$CONFIG_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$CONFIG_FILE"
+
+    if [[ "$UNIT_INSTALL_ATTEMPTED" -eq 1 ]]; then
+      systemctl daemon-reload >/dev/null 2>&1 || cleanup_status=1
+    fi
+
+    # Remove only directories this invocation was responsible for creating.
+    # rmdir deliberately preserves any directory that gained data.
+    if [[ "$STATE_DIR_CREATED" -eq 1 ]]; then
+      rmdir -- "$STATE_DIR" 2>/dev/null || true
+    fi
+    if [[ "$CONFIG_DIR_CREATED" -eq 1 ]]; then
+      rmdir -- "$CONFIG_DIR" 2>/dev/null || true
+    fi
+
+    # Never remove a pre-existing account. If userdel fails, retain its group.
+    if [[ "$USER_CREATED" -eq 1 ]]; then
+      if userdel "$AGENT_USER"; then
+        USER_CREATED=0
+      else
+        cleanup_status=1
+        printf 'WARNING: could not remove installer-created account %s; preserving its group.\\n' "$AGENT_USER" >&2
+      fi
+    fi
+    if [[ "$GROUP_CREATED" -eq 1 && "$USER_CREATED" -eq 0 ]]; then
+      groupdel "$AGENT_GROUP" || cleanup_status=1
+    fi
   fi
 
   if [[ "$cleanup_status" -ne 0 ]]; then
