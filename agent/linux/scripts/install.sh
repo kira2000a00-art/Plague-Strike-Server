@@ -12,7 +12,70 @@ readonly BINARY="/usr/local/bin/psz-community-agent"
 readonly UNIT_FILE="/etc/systemd/system/${AGENT_UNIT}"
 readonly SUDOERS_FILE="/etc/sudoers.d/psz-community-agent"
 
-fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+GROUP_CREATED=0
+USER_CREATED=0
+CONFIG_DIR_CREATED=0
+STATE_DIR_CREATED=0
+BINARY_INSTALL_ATTEMPTED=0
+CONFIG_INSTALL_ATTEMPTED=0
+SUDOERS_INSTALL_ATTEMPTED=0
+UNIT_INSTALL_ATTEMPTED=0
+SERVICE_ENABLE_ATTEMPTED=0
+ROLLBACK_ACTIVE=0
+
+cleanup_on_error() {
+  local cleanup_status=0
+  trap - ERR
+  ROLLBACK_ACTIVE=0
+  set +e
+
+  if [[ "$SERVICE_ENABLE_ATTEMPTED" -eq 1 ]]; then
+    systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1 || cleanup_status=1
+  fi
+
+  [[ "$UNIT_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$UNIT_FILE"
+  [[ "$SUDOERS_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$SUDOERS_FILE"
+  [[ "$BINARY_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$BINARY"
+  [[ "$CONFIG_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$CONFIG_FILE"
+
+  if [[ "$UNIT_INSTALL_ATTEMPTED" -eq 1 ]]; then
+    systemctl daemon-reload >/dev/null 2>&1 || cleanup_status=1
+  fi
+
+  # Remove only directories this invocation was responsible for creating.
+  # rmdir deliberately preserves any directory that gained data.
+  if [[ "$STATE_DIR_CREATED" -eq 1 ]]; then
+    rmdir -- "$STATE_DIR" 2>/dev/null || true
+  fi
+  if [[ "$CONFIG_DIR_CREATED" -eq 1 ]]; then
+    rmdir -- "$CONFIG_DIR" 2>/dev/null || true
+  fi
+
+  # Never remove a pre-existing account. If userdel fails, retain its group.
+  if [[ "$USER_CREATED" -eq 1 ]]; then
+    if userdel "$AGENT_USER"; then
+      USER_CREATED=0
+    else
+      cleanup_status=1
+      printf 'WARNING: could not remove installer-created account %s; preserving its group.\n' "$AGENT_USER" >&2
+    fi
+  fi
+  if [[ "$GROUP_CREATED" -eq 1 && "$USER_CREATED" -eq 0 ]]; then
+    groupdel "$AGENT_GROUP" || cleanup_status=1
+  fi
+
+  if [[ "$cleanup_status" -ne 0 ]]; then
+    printf 'WARNING: rollback was incomplete; inspect the Agent service account and installation paths.\n' >&2
+  fi
+}
+
+fail() {
+  printf 'ERROR: %s\n' "$*" >&2
+  if [[ "$ROLLBACK_ACTIVE" -eq 1 ]]; then
+    cleanup_on_error
+  fi
+  exit 1
+}
 
 if [[ $# -ne 1 ]]; then
   fail "usage: sudo $0 /path/to/config.json"
@@ -35,7 +98,7 @@ config_source="$1"
 [[ -x "$binary_source" ]] || fail "Agent binary missing; build it first with go build"
 [[ -f "$unit_source" && -f "$sudoers_source" ]] || fail "systemd or sudoers source file missing"
 
-for command_name in systemctl systemd-analyze visudo runuser install useradd groupadd getent stat passwd; do
+for command_name in systemctl systemd-analyze visudo runuser install useradd userdel groupadd groupdel getent stat passwd; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
@@ -48,11 +111,17 @@ for target in "$CONFIG_FILE" "$BINARY" "$UNIT_FILE" "$SUDOERS_FILE"; do
   [[ ! -e "$target" && ! -L "$target" ]] || fail "refusing to overwrite existing file: $target"
 done
 
+# Arm rollback before the first system mutation, including account creation.
+ROLLBACK_ACTIVE=1
+trap cleanup_on_error ERR
+
 if ! getent group "$AGENT_GROUP" >/dev/null; then
   groupadd --system "$AGENT_GROUP"
+  GROUP_CREATED=1
 fi
 if ! getent passwd "$AGENT_USER" >/dev/null; then
   useradd --system --gid "$AGENT_GROUP" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
+  USER_CREATED=1
   # Explicitly lock password authentication; do not rely on distro defaults.
   passwd --lock "$AGENT_USER" >/dev/null
 fi
@@ -69,25 +138,26 @@ existing_groups="$(id -nG "$AGENT_USER")"
 
 source "${script_dir}/directory-guard.sh"
 
-cleanup_on_error() {
-  set +e
-  systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1
-  rm -f "$UNIT_FILE" "$SUDOERS_FILE" "$BINARY" "$CONFIG_FILE"
-  systemctl daemon-reload >/dev/null 2>&1
-}
-trap cleanup_on_error ERR
-
+if [[ ! -e "$CONFIG_DIR" ]]; then CONFIG_DIR_CREATED=1; fi
 psz_ensure_directory "$CONFIG_DIR" root root 755
+if [[ ! -e "$STATE_DIR" ]]; then STATE_DIR_CREATED=1; fi
 psz_ensure_directory "$STATE_DIR" "$AGENT_USER" "$AGENT_GROUP" 700
+
+BINARY_INSTALL_ATTEMPTED=1
 install -o root -g root -m 0755 "$binary_source" "$BINARY"
+CONFIG_INSTALL_ATTEMPTED=1
 install -o "$AGENT_USER" -g "$AGENT_GROUP" -m 0600 "$config_source" "$CONFIG_FILE"
+SUDOERS_INSTALL_ATTEMPTED=1
 install -o root -g root -m 0440 "$sudoers_source" "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE"
+UNIT_INSTALL_ATTEMPTED=1
 install -o root -g root -m 0644 "$unit_source" "$UNIT_FILE"
 systemd-analyze verify "$UNIT_FILE"
 runuser -u "$AGENT_USER" -- "$BINARY" --check-config --config "$CONFIG_FILE"
 systemctl daemon-reload
+SERVICE_ENABLE_ATTEMPTED=1
 systemctl enable --now "$AGENT_UNIT"
 
 trap - ERR
+ROLLBACK_ACTIVE=0
 printf 'Installed and started %s. Check with: systemctl status %s\n' "$AGENT_UNIT" "$AGENT_UNIT"
