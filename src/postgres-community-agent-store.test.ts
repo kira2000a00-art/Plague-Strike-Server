@@ -126,3 +126,63 @@ test("delivery lease rejects unsafe configuration", () => {
     deliveryLeaseSeconds: 1,
   }), /Command delivery lease/);
 });
+
+test("owner command insertion rejects parameters the current Agent protocol cannot execute", async () => {
+  const store = new PostgresCommunityAgentStore({} as Pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+  const base = {
+    accountId: "owner-1",
+    communityServerId: serverId,
+    idempotencyKey: "restart-1",
+    operation: "server.restart" as const,
+  };
+
+  await assert.rejects(
+    store.createOwnerCommand({ ...base, parameters: { force: true } }),
+    /Invalid owner command/,
+  );
+  await assert.rejects(
+    store.createOwnerCommand({ ...base, parameters: [] as unknown as Record<string, unknown> }),
+    /Invalid owner command/,
+  );
+  await assert.rejects(
+    store.createOwnerCommand({ ...base, parameters: Object.assign(Object.create(null), {}) }),
+    /Invalid owner command/,
+  );
+});
+
+test("owner command insertion persists an empty parameter object for the current Agent protocol", async () => {
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      statements.push({ sql, params });
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: serverId }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+
+  const result = await store.createOwnerCommand({
+    accountId: "owner-1",
+    communityServerId: serverId,
+    idempotencyKey: "restart-empty-parameters",
+    operation: "server.restart",
+    parameters: {},
+  });
+
+  assert.equal(result.status, "queued");
+  const insert = statements.find(call => call.sql.includes("INSERT INTO community_server_commands"));
+  assert.ok(insert);
+  assert.equal(insert.params[5], "{}");
+});
+
