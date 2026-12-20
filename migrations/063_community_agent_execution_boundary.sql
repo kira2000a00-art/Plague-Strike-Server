@@ -29,6 +29,7 @@ DROP INDEX IF EXISTS community_server_one_active_lifecycle_command_idx;
 CREATE UNIQUE INDEX community_server_one_active_lifecycle_command_idx
   ON community_server_commands (community_server_id)
   WHERE status IN (
+    'queued',
     'delivered',
     'accepted',
     'running',
