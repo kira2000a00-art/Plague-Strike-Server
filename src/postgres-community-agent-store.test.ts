@@ -172,6 +172,80 @@ test("Community Agent store rejects public listing ports outside the valid range
   }
 });
 
+test("Community Agent store validates public listing DNS and IP address boundaries", async () => {
+  const store = storeThatMustNotConnect();
+  const maxLengthHostname = ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join(".");
+  const validAddresses = [
+    "a",
+    "127.0.0.1",
+    "::1",
+    maxLengthHostname,
+  ];
+  for (const address of validAddresses) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, address } })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+
+  const invalidAddresses = [
+    "",
+    ".example.org",
+    "example.org.",
+    "game..example.org",
+    "-game.example.org",
+    "game-.example.org",
+    "game_server.example.org",
+    "game server.example.org",
+    "a".repeat(64) + ".example",
+    maxLengthHostname + ".a",
+  ];
+  for (const address of invalidAddresses) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, address } })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
+test("Community Agent store accepts every supported public listing region and rejects unknown values", async () => {
+  const store = storeThatMustNotConnect();
+  const validRegions = [
+    "europe",
+    "north_america",
+    "south_america",
+    "asia",
+    "oceania",
+    "middle_east",
+    "africa",
+    "unknown",
+  ];
+  for (const region of validRegions) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({
+        publicListing: {
+          ...listing,
+          region: region as NonNullable<CommunityAgentHeartbeat["publicListing"]>["region"],
+        },
+      })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+
+  const invalidRegions = ["", "Europe", "EUROPE", "europe-west", "antarctica", "unknown-region"];
+  for (const region of invalidRegions) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({
+        publicListing: {
+          ...listing,
+          region: region as NonNullable<CommunityAgentHeartbeat["publicListing"]>["region"],
+        },
+      })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 test("Community Agent store enforces public listing tag count, length, and character boundaries", async () => {
   const store = storeThatMustNotConnect();
   const validTags: string[][] = [
