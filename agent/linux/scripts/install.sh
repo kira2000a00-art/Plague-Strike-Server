@@ -6,13 +6,10 @@ set -Eeuo pipefail
 INSTALL_ROOT=""
 if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" ]]; then
   requested_root="${PSZ_INSTALL_ROOT:-}"
-  case "$requested_root" in
-    /tmp/psz-install-test.*) ;;
-    *)
-      printf 'ERROR: test mode requires PSZ_INSTALL_ROOT under /tmp/psz-install-test.*\n' >&2
-      exit 1
-      ;;
-  esac
+  if [[ ! "$requested_root" =~ ^/tmp/psz-install-test\.[A-Za-z0-9._-]+$ ]]; then
+    printf 'ERROR: test mode requires a direct child of /tmp named psz-install-test.<safe-id>\n' >&2
+    exit 1
+  fi
   if [[ ! -d "$requested_root" || -L "$requested_root" || ! -O "$requested_root" ]]; then
     printf 'ERROR: test installation root must be an existing directory owned by the installer user, not a symlink\n' >&2
     exit 1
@@ -55,6 +52,7 @@ BINARY_INSTALL_ATTEMPTED=0
 CONFIG_INSTALL_ATTEMPTED=0
 SUDOERS_INSTALL_ATTEMPTED=0
 UNIT_INSTALL_ATTEMPTED=0
+UNIT_STAGING_FILE=""
 SERVICE_ENABLE_ATTEMPTED=0
 ROLLBACK_ACTIVE=0
 
@@ -74,6 +72,7 @@ cleanup_on_error() {
   fi
 
   if [[ "$safe_to_remove" -eq 1 ]]; then
+    [[ -z "$UNIT_STAGING_FILE" ]] || rm -f -- "$UNIT_STAGING_FILE"
     [[ "$UNIT_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$UNIT_FILE"
     [[ "$SUDOERS_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$SUDOERS_FILE"
     [[ "$BINARY_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$BINARY"
@@ -195,8 +194,22 @@ SUDOERS_INSTALL_ATTEMPTED=1
 install -o root -g root -m 0440 "$sudoers_source" "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE"
 UNIT_INSTALL_ATTEMPTED=1
-install -o root -g root -m 0644 "$unit_source" "$UNIT_FILE"
+unit_install_source="$unit_source"
+if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" ]]; then
+  UNIT_STAGING_FILE="$(mktemp "${INSTALL_ROOT}/.psz-community-agent.service.XXXXXX")"
+  sed \
+    -e "s|/usr/local/bin/psz-community-agent|${BINARY}|g" \
+    -e "s|/etc/psz-community-agent/config.json|${CONFIG_FILE}|g" \
+    -e "s|/var/lib/psz-community-agent|${STATE_DIR}|g" \
+    "$unit_source" > "$UNIT_STAGING_FILE" || fail "could not prepare isolated test systemd unit"
+  unit_install_source="$UNIT_STAGING_FILE"
+fi
+install -o root -g root -m 0644 "$unit_install_source" "$UNIT_FILE"
 systemd-analyze verify "$UNIT_FILE"
+if [[ -n "$UNIT_STAGING_FILE" ]]; then
+  rm -f -- "$UNIT_STAGING_FILE"
+  UNIT_STAGING_FILE=""
+fi
 runuser -u "$AGENT_USER" -- "$BINARY" --check-config --config "$CONFIG_FILE"
 systemctl daemon-reload
 SERVICE_ENABLE_ATTEMPTED=1
