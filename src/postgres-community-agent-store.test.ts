@@ -391,6 +391,46 @@ test("stale Agent generation cannot report a command result", async () => {
   assert.ok(statements.includes("ROLLBACK"));
 });
 
+test("Agent execution_indeterminate results expire commands instead of marking them failed", async () => {
+  const statements: string[] = [];
+  const calls: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push(sql);
+      calls.push({ sql, values });
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{ status: "running", delivered_process_generation: generation }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "failed",
+    resultCode: "execution_indeterminate",
+    safeMessage: "Operation did not complete cleanly; inspect the server before retrying.",
+  });
+  assert.equal(result, "updated");
+  const update = calls.find(call => call.sql.includes("UPDATE community_server_commands SET status = $2"));
+  assert.ok(update);
+  assert.equal(update.values[1], "expired");
+  assert.equal(update.values[2], "execution_indeterminate");
+  assert.match(update.sql, /'expired'/);
+  const audit = calls.find(call => call.sql.includes("INSERT INTO community_server_audit_events") && call.sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)"));
+  assert.ok(audit);
+  assert.equal(audit.values[1], "command.execution_indeterminate");
+  assert.equal(audit.values[3], "execution_indeterminate");
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.includes("ROLLBACK"), false);
+});
+
 test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
   const statements: string[] = [];
   const client = {
