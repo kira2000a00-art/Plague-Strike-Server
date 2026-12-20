@@ -204,7 +204,7 @@ test("PostgreSQL 19: generation switch fences old poll and makes an unacknowledg
   });
 });
 
-test("PostgreSQL 19: stale process generation cannot report a command result after generation switch", {
+test("PostgreSQL 19: stale process cannot report a result after command redelivery to a new generation", {
   skip: !databaseUrl,
 }, async () => {
   await withCommunityAgentSchema(async pool => {
@@ -212,13 +212,6 @@ test("PostgreSQL 19: stale process generation cannot report a command result aft
     const nextGeneration = randomUUID();
     const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
     const store = createStore(pool);
-
-    assert.equal(await store.acknowledgeCommand({
-      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
-      processGeneration: identity.generation,
-      commandId,
-      accepted: true,
-    }), "updated");
 
     const heartbeat = await store.heartbeat(
       { communityServerId: identity.serverId, credentialId: identity.credentialId },
@@ -232,21 +225,29 @@ test("PostgreSQL 19: stale process generation cannot report a command result aft
     );
     assert.equal(heartbeat.status, "accepted");
 
+    const redelivered = await store.pollCommand(
+      { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      nextGeneration,
+    );
+    assert.ok(redelivered && typeof redelivered === "object");
+    assert.equal(redelivered.commandId, commandId);
+
     assert.equal(await store.reportCommandResult({
       identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
       processGeneration: identity.generation,
       commandId,
       state: "succeeded",
       resultCode: "stale_process_result",
-    }), "conflict");
+    }), "not_found");
 
     const stored = await pool.query(
-      "SELECT status, result_code, completed_at FROM community_server_commands WHERE command_id = $1::uuid",
+      "SELECT status, result_code, completed_at, delivered_process_generation FROM community_server_commands WHERE command_id = $1::uuid",
       [commandId],
     );
-    assert.equal(stored.rows[0]?.status, "accepted");
+    assert.equal(stored.rows[0]?.status, "delivered");
     assert.equal(stored.rows[0]?.result_code, null);
     assert.equal(stored.rows[0]?.completed_at, null);
+    assert.equal(stored.rows[0]?.delivered_process_generation, nextGeneration);
   });
 });
 
