@@ -53,6 +53,10 @@ go build -trimpath -ldflags="-s -w" -o psz-community-agent.exe ./cmd/psz-agent
 
 The installer refuses to overwrite an existing Agent service or data directory and requires the target Dedicated Server service to exist. On setup failure it attempts to delete only the service and directories created by that run; if SCM deletion remains pending, it preserves the files rather than removing a possibly referenced binary. This rollback path has CI syntax coverage only and still needs a real Windows runtime test. Uninstall with `scripts\uninstall.ps1`; it stops the Agent, revokes its SCM lifecycle ACE through `grant-dedicated-server-access.ps1 -Revoke -Apply`, then waits for SCM to release the service before deleting binaries. If revocation or deletion cannot be verified, it preserves the service files and data. Persistent data is preserved unless `-RemoveData` is supplied. If the Agent service was removed outside this uninstaller, it warns that the Dedicated Server DACL must be reviewed for an orphaned service SID ACE.
 
+## Process identity architecture contract
+
+The required service topology, process-object ACL boundary, wrapper/child-process restriction, and release gates are specified in [`docs/architecture/056-windows-dedicated-server-process-identity.md`](../../docs/architecture/056-windows-dedicated-server-process-identity.md). The contract is not evidence that a UE Dedicated Server Windows service or process ACL integration exists; both remain unimplemented and require Windows runtime verification.
+
 ## Not production-certified
 
 No real Windows VPS, Windows Dedicated Server, Backend enrollment, service DACL, installer rollback runtime, or end-to-end lifecycle test has been performed. Do not issue production credentials or expose this Agent publicly until those checks pass.
