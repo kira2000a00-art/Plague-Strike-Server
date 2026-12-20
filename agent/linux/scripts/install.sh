@@ -101,7 +101,10 @@ cleanup_on_error() {
       fi
     fi
     if [[ "$GROUP_CREATED" -eq 1 && "$USER_CREATED" -eq 0 ]]; then
-      groupdel "$AGENT_GROUP" || cleanup_status=1
+      if ! groupdel "$AGENT_GROUP"; then
+        cleanup_status=1
+        printf 'WARNING: could not remove installer-created group %s; it was left for manual cleanup.\\n' "$AGENT_GROUP" >&2
+      fi
     fi
   fi
 
