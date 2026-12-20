@@ -3,6 +3,8 @@ package scm
 import (
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"reflect"
 	"testing"
 )
@@ -161,12 +163,13 @@ func TestQueryRejectsMalformedAndFailedResponses(t *testing.T) {
 }
 
 func TestInspectReadsProcessID(t *testing.T) {
-	r := &fakeRunner{outputs: []string{"SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : 4  RUNNING\n        PID                : 2468"}}
+	pid := strconv.Itoa(os.Getpid())
+	r := &fakeRunner{outputs: []string{"SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : 4  RUNNING\n        PID                : " + pid}}
 	c, err := New(scPath, r)
 	if err != nil { t.Fatal(err) }
 	s, err := c.Inspect(context.Background())
 	if err != nil { t.Fatal(err) }
-	if s.State != "running" || s.ProcessID != 2468 { t.Fatalf("unexpected snapshot: %#v", s) }
+	if s.State != "running" || s.ProcessID != uint32(os.Getpid()) || s.ProcessCreationTime == 0 { t.Fatalf("unexpected snapshot: %#v", s) }
 	if !reflect.DeepEqual(r.calls[0][1:], []string{"queryex", DedicatedServerService}) { t.Fatalf("unexpected args: %#v", r.calls) }
 }
 
@@ -198,4 +201,16 @@ func TestStopWaitsForStartingServiceBeforeStopping(t *testing.T) {
 		{scPath, "stop", DedicatedServerService},
 	}
 	if !reflect.DeepEqual(r.calls, want) { t.Fatalf("calls mismatch: got %#v want %#v", r.calls, want) }
+}
+
+func TestProcessCreationTimeReadsCurrentProcess(t *testing.T) {
+ creation, err := processCreationTime(uint32(os.Getpid()))
+ if err != nil { t.Fatal(err) }
+ if creation == 0 { t.Fatal("current process creation time is zero") }
+}
+
+func TestProcessCreationTimeRejectsMissingProcess(t *testing.T) {
+ if _, err := processCreationTime(0); err == nil {
+  t.Fatal("expected invalid process ID to fail")
+ }
 }
