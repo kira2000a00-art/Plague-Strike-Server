@@ -123,7 +123,16 @@ func(a *Agent)poll(ctx context.Context)error{
  if a.state.Pending!=nil{return a.processPending(ctx)}
  _,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e}
  commands,e:=a.client.poll(ctx,g);if e!=nil{return e}
- for _,command:=range commands{if e=a.handle(ctx,command,g);e!=nil{return e};if a.state.Pending!=nil{return nil}}
+ for _,command:=range commands{
+  if !uuidRE.MatchString(command.CommandID){return errors.New("backend returned an invalid command ID")}
+  if a.state.done(command.CommandID){
+   e=a.client.ack(ctx,command.CommandID,g,"rejected","duplicate_command_id")
+   if e!=nil&&!terminalCommandError(e){return e}
+   continue
+  }
+  if e=a.handle(ctx,command,g);e!=nil{return e}
+  if a.state.Pending!=nil{return nil}
+ }
  return nil
 }
 func(a *Agent)handle(ctx context.Context,c Command,g string)error{
