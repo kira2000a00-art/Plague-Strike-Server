@@ -132,20 +132,28 @@ func(a *Agent)handle(ctx context.Context,c Command,g string)error{
  if e:=a.save();e!=nil{return e}
  return a.processPending(ctx)
 }
-func(a *Agent)discardPending(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
+func(a *Agent)finishPending(ctx context.Context)error{
+ p:=a.state.Pending
+ if p==nil{return nil}
+ if uuidRE.MatchString(p.Command.CommandID){a.state.mark(p.Command.CommandID)}
+ a.state.Pending=nil
+ if e:=a.save();e!=nil{return e}
+ return a.heartbeat(ctx)
+}
+func(a *Agent)discardPending(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)processPending(ctx context.Context)error{
  p:=a.state.Pending;if p==nil{return nil};c:=p.Command;g:=p.Generation
  if p.Phase=="received"{
   reason:=""
-  if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()}
-  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){if uuidRE.MatchString(c.CommandID){e:=a.client.ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminalCommandError(e){return e}};a.state.Pending=nil;return a.save()}
+  if !uuidRE.MatchString(c.CommandID){return a.finishPending(ctx)}
+  if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){if uuidRE.MatchString(c.CommandID){e:=a.client.ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminalCommandError(e){return e}};return a.finishPending(ctx)}
   if !strings.EqualFold(c.CommunityServerID,a.cfg.CommunityServerID)||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"}
   if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.processPending(ctx)}
   if e:=a.client.ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="rejected"{
-  if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{if terminalCommandError(e){a.state.Pending=nil;return a.save()};return e}
+  if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{if terminalCommandError(e){return a.finishPending(ctx)};return e}
   a.state.Pending=nil;return a.save()
  }
  if p.Phase=="accepted"{
