@@ -127,10 +127,10 @@ if ! getent group "$AGENT_GROUP" >/dev/null; then
   GROUP_CREATED=1
 fi
 if ! getent passwd "$AGENT_USER" >/dev/null; then
-  useradd --system --gid "$AGENT_GROUP" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
+  useradd --system --gid "$AGENT_GROUP" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER" || fail "could not create service account $AGENT_USER"
   USER_CREATED=1
   # Explicitly lock password authentication; do not rely on distro defaults.
-  passwd --lock "$AGENT_USER" >/dev/null
+  passwd --lock "$AGENT_USER" >/dev/null || fail "could not lock password for newly created account $AGENT_USER"
 fi
 
 # Keep account policy independently testable without running the full installer.
