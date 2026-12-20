@@ -469,6 +469,10 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
+      if (input.state === "executing" &&
+          activeServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
+        await client.query("ROLLBACK"); open = false; return "conflict";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = CASE WHEN status = 'running' " +
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
