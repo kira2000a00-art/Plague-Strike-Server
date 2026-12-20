@@ -28,7 +28,7 @@ The match schema provides:
 5. Marks exactly those ten tickets `matched` and binds their match ID in the same transaction.
 6. Rolls back the entire formation if any of the ten ticket state changes unexpectedly.
 
-The formation lock prevents concurrent matcher workers from forming duplicate matches from the same queue. Ticket cancellation locks the ticket row; if formation wins the row lock, cancellation observes the matched state and cannot cancel the formed match.
+The global formation lock prevents concurrent matcher workers from forming duplicate matches from the same queue. Per-account advisory locks serialize formation with enqueue and cancellation. The shared lock order is account advisory lock first, ticket row lock second; this prevents a new waiting ticket from being inserted after an account's existing ticket is matched, and avoids a row-lock/advisory-lock inversion.
 
 ## Allocation handoff and recovery
 
