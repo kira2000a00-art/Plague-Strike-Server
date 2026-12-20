@@ -401,6 +401,7 @@ test("Agent execution_indeterminate results expire commands instead of marking t
       if (sql.includes("SELECT server.process_generation")) {
         return { rows: [{ process_generation: generation }], rowCount: 1 };
       }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: [{ status: "running", delivered_process_generation: generation }], rowCount: 1 };
       }
