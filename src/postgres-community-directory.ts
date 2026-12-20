@@ -28,7 +28,7 @@ function parseSnapshot(value: unknown): PSServerDirectoryResponse {
   }
   const record = value as Record<string, unknown>;
   if (record.schemaVersion !== 1 || typeof record.generatedAt !== "number" ||
-      !Number.isFinite(record.generatedAt) || typeof record.stale !== "boolean" ||
+      !Number.isFinite(record.generatedAt) || record.generatedAt < 0 || typeof record.stale !== "boolean" ||
       typeof record.truncated !== "boolean" || !Array.isArray(record.servers)) {
     throw new TypeError("Stored community directory snapshot metadata is invalid.");
   }
