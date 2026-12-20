@@ -11,6 +11,7 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - Process generation rotates when the Dedicated Server process ID or process creation timestamp changes, fencing stale lifecycle commands across restarts even if Windows reuses a PID while the Agent is offline.
 - State journal is capped at 500 completed command IDs; command phase is persisted before execution. If the Agent restarts after persisting phase `executing`, it reports `execution_indeterminate` and does not replay the operation. The server operator must inspect the Dedicated Server before issuing a new lifecycle command.
+- Start/stop operations are not reported as successful until SCM reaches the requested terminal state. If a transition times out or its post-command state cannot be inspected, the Agent reports `execution_indeterminate`; it does not replay the command, and the server operator must inspect the service before retrying.
 - The Agent runs as the low-privilege `NT AUTHORITY\LocalService` account but uses its own unrestricted service SID (`NT SERVICE\psz-community-agent`) for resource ACLs. The protected config parent grants that service SID read/execute; the config file grants it read only; the separate protected `State` directory grants it full control; the binary grants it read/execute. Other LocalService services do not receive these per-service SID grants.
 - No ARM64 target.
 
