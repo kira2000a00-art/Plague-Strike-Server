@@ -522,3 +522,34 @@ test("owner credential rotation rejects cross-site cookie requests before changi
   assert.equal(csrfChecks, 0);
   assert.equal(rotations, 0);
 });
+
+
+test("Community Agent heartbeat rejects wrong types for optional fields instead of silently dropping them", async () => {
+  const { handler, calls } = makeHandler();
+  const base = {
+    protocolVersion: 1,
+    agentVersion: "0.1.0",
+    processGeneration: generation,
+    sequence: 8,
+    serverProcessState: "running",
+    publicListing: listing,
+  };
+  for (const body of [
+    { ...base, playerCount: "4" },
+    { ...base, serverBuild: 42 },
+    { ...base, currentMap: false },
+    { ...base, currentMode: [] },
+    { ...base, telemetry: { cpuPercent: "12" } },
+    { ...base, telemetry: { memoryBytes: "1024" } },
+    { ...base, telemetry: { diskFreeBytes: null } },
+  ]) {
+    const response = await handler(new Request("https://api.example/v1/community-agent/heartbeat", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+  assert.equal(calls.length, 0);
+});
