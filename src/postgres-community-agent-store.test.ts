@@ -139,6 +139,39 @@ test("Community Agent store rejects invalid public listing ports and duplicate t
   );
 });
 
+test("Community Agent store accepts public listing port and capacity boundaries", async () => {
+  const store = storeThatMustNotConnect();
+  const validListings = [
+    { ...listing, gamePort: 1, queryPort: 1, maxPlayers: 1 },
+    { ...listing, gamePort: 65535, queryPort: 65535, maxPlayers: 512 },
+    { ...listing, queryPort: null },
+  ];
+  for (const publicListing of validListings) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing, playerCount: 0 })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+});
+
+test("Community Agent store rejects public listing ports outside the valid range", async () => {
+  const store = storeThatMustNotConnect();
+  const invalidListings = [
+    { ...listing, gamePort: 0 },
+    { ...listing, gamePort: 65536 },
+    { ...listing, queryPort: 0 },
+    { ...listing, queryPort: 65536 },
+    { ...listing, maxPlayers: 0 },
+    { ...listing, maxPlayers: 513 },
+  ];
+  for (const publicListing of invalidListings) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 
 test("Community Agent store enforces owner command parameter schemas before database access", async () => {
   const store = storeThatMustNotConnect();
