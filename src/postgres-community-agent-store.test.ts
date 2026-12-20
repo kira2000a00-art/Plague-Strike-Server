@@ -80,6 +80,25 @@ test("Community Agent store rejects out-of-range and unsafe telemetry values bef
   }
 });
 
+test("Community Agent store accepts telemetry boundary values", async () => {
+  const store = storeThatMustNotConnect();
+  const validTelemetry: Array<Partial<CommunityAgentHeartbeat>> = [
+    { cpuPercent: 0 },
+    { cpuPercent: 100 },
+    { memoryBytes: 0 },
+    { memoryBytes: Number.MAX_SAFE_INTEGER },
+    { diskFreeBytes: 0 },
+    { diskFreeBytes: Number.MAX_SAFE_INTEGER },
+  ];
+
+  for (const telemetry of validTelemetry) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat(telemetry)),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+});
+
 test("Community Agent store rejects player counts above the advertised server capacity", async () => {
   const store = storeThatMustNotConnect();
   await assert.rejects(
