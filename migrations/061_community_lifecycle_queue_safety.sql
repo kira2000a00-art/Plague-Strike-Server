@@ -7,12 +7,12 @@ WITH ranked AS (
          row_number() OVER (
            PARTITION BY community_server_id
            ORDER BY
-             CASE WHEN status IN ('delivered','accepted','running') THEN 0 ELSE 1 END,
+             CASE WHEN status IN ('delivered','accepted','running','executing','execution_indeterminate') THEN 0 ELSE 1 END,
              created_at ASC,
              command_id ASC
          ) AS position
   FROM community_server_commands
-  WHERE status IN ('queued','delivered','accepted','running')
+  WHERE status IN ('queued','delivered','accepted','running','executing','execution_indeterminate')
     AND operation IN ('server.start','server.stop','server.restart','server.update')
 ),
 superseded AS (
@@ -37,5 +37,5 @@ DROP INDEX IF EXISTS community_server_one_active_lifecycle_command_idx;
 
 CREATE UNIQUE INDEX community_server_one_active_lifecycle_command_idx
   ON community_server_commands (community_server_id)
-  WHERE status IN ('queued','delivered','accepted','running')
+  WHERE status IN ('queued','delivered','accepted','running','executing','execution_indeterminate')
     AND operation IN ('server.start','server.stop','server.restart','server.update');
