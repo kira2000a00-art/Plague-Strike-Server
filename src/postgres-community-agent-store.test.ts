@@ -759,7 +759,7 @@ test("owner command creation returns conflict when another lifecycle command is 
 const integrationDatabaseUrl = process.env.DATABASE_URL;
 
 test(
-  "PostgreSQL serializes concurrent lifecycle delivery so only one command becomes active",
+  "PostgreSQL allows only one queued or active lifecycle command per server",
   { skip: !integrationDatabaseUrl },
   async () => {
     const schema = "psz_community_agent_concurrency_" + randomUUID().replaceAll("-", "");
@@ -784,6 +784,49 @@ test(
         );
         await pool.query(migration);
       }
+
+      // Simulate legacy queued duplicates before migration 061. Keep the oldest queued
+      // command and mark the later command expired with an audit event.
+      const legacyServerId = randomUUID();
+      const legacyProcessGeneration = randomUUID();
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+        "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'Legacy queue migration server', $2::uuid, 'running')",
+        [legacyServerId, legacyProcessGeneration],
+      );
+      const legacyOldestCommandId = randomUUID();
+      const legacySupersededCommandId = randomUUID();
+      await pool.query(
+        "INSERT INTO community_server_commands " +
+        "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, created_at, expires_at) " +
+        "VALUES " +
+        "($1::uuid, $3::uuid, 'psz-legacy-queue-owner', 'legacy-oldest', 'server.start', 'queued', " +
+        "clock_timestamp() - INTERVAL '2 seconds', clock_timestamp() + INTERVAL '10 minutes'), " +
+        "($2::uuid, $3::uuid, 'psz-legacy-queue-owner', 'legacy-later', 'server.restart', 'queued', " +
+        "clock_timestamp() - INTERVAL '1 second', clock_timestamp() + INTERVAL '10 minutes')",
+        [legacyOldestCommandId, legacySupersededCommandId, legacyServerId],
+      );
+      const lifecycleQueueMigration = await readFile(
+        new URL("../migrations/061_community_lifecycle_queue_safety.sql", import.meta.url),
+        "utf8",
+      );
+      await pool.query(lifecycleQueueMigration);
+      const legacyStates = await pool.query<{ command_id: string; status: string; result_code: string | null }>(
+        "SELECT command_id, status, result_code FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid ORDER BY created_at ASC",
+        [legacyServerId],
+      );
+      assert.deepEqual(legacyStates.rows, [
+        { command_id: legacyOldestCommandId, status: "queued", result_code: null },
+        { command_id: legacySupersededCommandId, status: "expired", result_code: "command_superseded" },
+      ]);
+      const legacyAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND event_type = 'command.superseded_queue_safety_migration'",
+        [legacyServerId],
+      );
+      assert.equal(legacyAudit.rows[0]?.count, "1");
 
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
@@ -822,9 +865,11 @@ test(
         }),
       ]);
 
-      assert.equal(first.status, "queued");
-      assert.equal(second.status, "queued");
-      assert.notEqual(first.commandId, second.commandId);
+      const queuedCreation = first.status === "queued" ? first : second.status === "queued" ? second : null;
+      const conflictedCreation = first.status === "conflict" ? first : second.status === "conflict" ? second : null;
+      assert.ok(queuedCreation !== null, "exactly one concurrent lifecycle request must be queued");
+      assert.ok(conflictedCreation !== null, "the competing lifecycle request must conflict");
+      assert.equal(conflictedCreation.commandId, queuedCreation.commandId);
 
       const identity = { communityServerId, credentialId };
       const [pollOne, pollTwo] = await Promise.all([
@@ -836,7 +881,7 @@ test(
       );
 
       assert.equal(delivered.length, 1);
-      assert.ok(delivered[0]!.commandId === first.commandId || delivered[0]!.commandId === second.commandId);
+      assert.equal(delivered[0]!.commandId, queuedCreation.commandId);
 
       const lifecycleConflict = await store.createOwnerCommand({
         accountId,
@@ -930,7 +975,7 @@ test(
       );
       assert.deepEqual(
         Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
-        { expired: 1, queued: 2 },
+        { expired: 1, queued: 1 },
       );
 
       await pool.query(
@@ -955,7 +1000,7 @@ test(
           count: Number(row.count),
         }])),
         {
-          command_expired: { status: "expired", count: 2 },
+          command_expired: { status: "expired", count: 1 },
           execution_indeterminate: { status: "expired", count: 1 },
         },
       );
@@ -970,7 +1015,7 @@ test(
       assert.deepEqual(
         Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
         {
-          "command.expired_before_delivery": 2,
+          "command.expired_before_delivery": 1,
         },
       );
 
