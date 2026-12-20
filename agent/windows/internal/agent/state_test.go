@@ -94,14 +94,14 @@ func TestStorePendingRejectsCompletedCommand(t *testing.T) {
 	if agent.state.Pending != nil { t.Fatal("rejected replay changed pending state") }
 }
 
-func TestStorePendingRollsBackMemoryWhenPersistenceFails(t *testing.T) {
+func TestStorePendingFailsClosedWhenPersistenceFails(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "not-a-directory")
 	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil { t.Fatal(err) }
 	agent := Agent{cfg: Config{StatePath: filepath.Join(blocker, "state.json")}}
 	command := Command{CommandID:testUUID(t), CommunityServerID:testUUID(t), Operation:"server.restart", ProtocolVersion:1}
 	if err := agent.storePending(command, testUUID(t)); err == nil { t.Fatal("expected persistence failure") }
-	if agent.state.Pending != nil { t.Fatal("pending command remained in memory after persistence failure") }
+	if agent.state.Pending == nil || agent.state.Pending.Phase != "rejected" || agent.state.Pending.Reason != "state_persistence_failed" { t.Fatal("persistence failure did not leave a rejection-only transition in memory") }
 }
 
 func TestStateCanJournalUnsupportedCommandBeforeRejectingIt(t *testing.T) {
