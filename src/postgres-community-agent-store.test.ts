@@ -172,6 +172,34 @@ test("Community Agent store rejects public listing ports outside the valid range
   }
 });
 
+test("Community Agent store enforces public listing tag count, length, and character boundaries", async () => {
+  const store = storeThatMustNotConnect();
+  const validTags = [
+    "a".repeat(32),
+    Array.from({ length: 32 }, (_, index) => "tag" + index),
+  ];
+  for (const tags of validTags) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, tags } })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+
+  const invalidTags = [
+    ["a".repeat(33)],
+    Array.from({ length: 33 }, (_, index) => "tag" + index),
+    [""],
+    ["contains space"],
+    ["tag/with/slash"],
+  ];
+  for (const tags of invalidTags) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, tags } })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 
 test("Community Agent store enforces owner command parameter schemas before database access", async () => {
   const store = storeThatMustNotConnect();
