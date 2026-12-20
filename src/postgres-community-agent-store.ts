@@ -309,11 +309,11 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = CASE WHEN status = 'running' " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
-        "completed_at = CASE WHEN status = 'running' THEN NULL ELSE clock_timestamp() END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status IN ('queued','delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
       );
       // "accepted" is persisted before the Agent reports "running" and before
@@ -474,11 +474,11 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = CASE WHEN status = 'running' " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
-        "completed_at = CASE WHEN status = 'running' THEN NULL ELSE clock_timestamp() END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
