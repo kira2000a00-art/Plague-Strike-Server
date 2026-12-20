@@ -29,7 +29,7 @@ Any implementation must preserve all of the following:
 - Backend expiry must not turn a possibly executed lifecycle operation into an apparently safe-to-retry command.
 - A command with an unresolved side effect must continue to block another lifecycle command for the same community server.
 - A terminal result may be accepted after the command's delivery deadline if it belongs to the same command, credential, and delivery process generation, and the command has not been administratively resolved.
-- A stale process generation must never resolve or mutate a command delivered to another generation.
+- A stale process generation must never resolve or mutate a command delivered to another generation. The `executing` transition additionally requires the server's current generation to equal the delivery generation; terminal results remain bound to the original delivery generation so a successful restart can report completion after rotating the server generation.
 - The Agent's durable completion journal must not be deleted or reset as a recovery mechanism.
 - Operator resolution must be auditable and must not itself execute or replay a Windows service operation.
 
@@ -82,7 +82,7 @@ A terminal result for a `running`, `executing`, or `execution_indeterminate` com
 - community server ID;
 - active credential ID and non-revoked server/credential;
 - command ID;
-- the exact `delivered_process_generation` recorded for the command;
+- the exact `delivered_process_generation` recorded for the command;\n- for the `executing` transition, the current `community_servers.process_generation` must still equal that delivery generation;
 - an allowed current state (`running`, `executing`, or `execution_indeterminate`).
 
 The current server process generation need not equal the command's delivery generation for a terminal result: a successful restart can itself change the observed process generation. This behavior is already covered by the existing result-reporting test and must not regress.
@@ -151,7 +151,7 @@ This is the concrete inventory from the current implementation, not a claim that
 - Poll reclaim currently requeues `delivered` on lease/generation change and `accepted` only on generation change. It never requeues `running`.
 - Acknowledgement accepts only a `delivered` row and expires only `delivered/accepted` rows; it does not convert `running` to a safely terminal state.
 - Result reporting accepts `running`, `executing`, `execution_indeterminate`, `succeeded`, `failed`, and explicit pre-execution `expired`. `running` advances `accepted -> running`; `executing` advances only `running -> executing` before the deadline; late terminal outcomes are accepted only for the bound delivery generation.
-- Result reporting converts expired `running` to `execution_indeterminate` before validating the report; same-generation terminal or explicit pre-execution `expired` reports can then resolve the race safely. An `executing` report is rejected after this transition.
+- Result reporting converts expired `running` to `execution_indeterminate` before validating the report; same-generation terminal or explicit pre-execution `expired` reports can then resolve the race safely. An `executing` report is rejected after this transition and is accepted only while the server's current process generation still matches the command's delivery generation.
 - Owner command creation relies on the partial unique index to prevent concurrent lifecycle operations. It does not independently inspect a status list.
 
 ### HTTP protocol
