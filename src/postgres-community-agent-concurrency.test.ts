@@ -422,6 +422,52 @@ test("PostgreSQL 19: expired commands cannot be revived by ACK or result reporti
   });
 });
 
+
+test("PostgreSQL 19: concurrent owner command requests with the same idempotency key create one command", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const store = createStore(pool);
+    const input = {
+      accountId: "integration-test-owner",
+      communityServerId: identity.serverId,
+      idempotencyKey: "concurrent-stable-command-key",
+      operation: "server.status.refresh" as const,
+      parameters: {
+        filters: { state: "running", region: "eu" },
+        includeMetrics: true,
+      },
+    };
+
+    const results = await Promise.all([
+      store.createOwnerCommand(input),
+      store.createOwnerCommand(input),
+    ]);
+
+    assert.deepEqual(
+      results.map(result => result.status).sort(),
+      ["existing", "queued"],
+      "one request must create the command and the other must observe it as existing",
+    );
+    assert.equal(results[0]?.commandId, results[1]?.commandId,
+      "both concurrent requests must return the same command ID");
+
+    const stored = await pool.query(
+      "SELECT count(*)::integer AS count FROM community_server_commands WHERE community_server_id = $1::uuid",
+      [identity.serverId],
+    );
+    assert.equal(stored.rows[0]?.count, 1, "concurrent retries must not create duplicate commands");
+
+    const audit = await pool.query(
+      "SELECT count(*)::integer AS count FROM community_server_audit_events " +
+      "WHERE community_server_id = $1::uuid AND event_type = 'command.queued'",
+      [identity.serverId],
+    );
+    assert.equal(audit.rows[0]?.count, 1, "only the command creator may emit the queued audit event");
+  });
+});
+
 test("PostgreSQL 19: owner command idempotency compares JSON parameters independent of key order", {
   skip: !databaseUrl,
 }, async () => {
