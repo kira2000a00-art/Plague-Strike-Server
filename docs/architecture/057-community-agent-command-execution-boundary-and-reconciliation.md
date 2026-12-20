@@ -130,48 +130,48 @@ The migration and first runtime changes are implemented. Remaining rollout and v
 
 ## 9. Implementation gate
 
-The implementation is intentionally incomplete until PostgreSQL concurrency/race tests, operator reconciliation design, and Windows host validation are complete. Implementation may begin only after the complete status-reference inventory, protocol compatibility decision, and expiry-race test plan are reviewed. Until then, the current fail-closed behavior remains, and this unresolved reconciliation capability remains a release blocker.
+The core state transition and Agent execution-boundary handshake are implemented. Remaining release blockers are PostgreSQL concurrency/race tests, an authenticated operator reconciliation workflow, and real Windows host validation. The retained `execution_indeterminate` state intentionally blocks further lifecycle commands until that reconciliation capability exists.
 
 
-## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 18038e1)
+## 10. Repository status-reference inventory (reviewed at PR #90 HEAD 61a8c6e)
 
 This is the concrete inventory from the current implementation, not a claim that every historical document or external consumer has been exhaustively searched.
 
 ### Database
 
-- `migrations/055_community_agent_control_plane.sql` defines the command status CHECK constraint:
-  `queued, delivered, accepted, running, succeeded, failed, rejected, expired, cancelled`.
-- The same migration defines the partial unique lifecycle-command index over `delivered, accepted, running`. This is the critical lock that must be extended to `executing, execution_indeterminate` before those states can be written.
+- `migrations/055_community_agent_control_plane.sql` defines the original command status CHECK constraint.
+- `migrations/057_community_agent_execution_boundary.sql` replaces that constraint to include `executing` and `execution_indeterminate`.
+- Migration 057 rebuilds the partial unique lifecycle-command index to cover `delivered, accepted, running, executing, execution_indeterminate`, retaining the server's lifecycle lock throughout ambiguity.
 - The poll index selects only `queued`; this should remain unchanged.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql` adds `delivered_process_generation` and the generation/status lookup index. It does not define command status values.
 
 ### PostgreSQL store
 
-- `src/postgres-community-agent-store.ts` poll expiration currently expires `queued, delivered, accepted, running`.
+- `src/postgres-community-agent-store.ts` poll expiration marks `queued, delivered, accepted` as `expired` and `running` as `execution_indeterminate`.
 - Poll reclaim currently requeues `delivered` on lease/generation change and `accepted` only on generation change. It never requeues `running`.
-- Acknowledgement accepts only a `delivered` row and currently expires `delivered, accepted, running` rows before checking the acknowledgement.
-- Result reporting accepts only `running, succeeded, failed`; a `running` result advances only `accepted -> running`, while terminal results currently accept `accepted` or `running`.
-- Result reporting currently expires `delivered, accepted, running` before validating the result. This is the specific behavior that must change for `running`: expiration must retain the row as `execution_indeterminate`, and same-delivery-generation terminal results must remain admissible.
+- Acknowledgement accepts only a `delivered` row and expires only `delivered/accepted` rows; it does not convert `running` to a safely terminal state.
+- Result reporting accepts `running`, `executing`, `execution_indeterminate`, `succeeded`, `failed`, and explicit pre-execution `expired`. `running` advances `accepted -> running`; `executing` advances `running/execution_indeterminate -> executing`; late terminal outcomes are accepted only for the bound delivery generation.
+- Result reporting converts expired `running` to `execution_indeterminate` before validating the report; same-generation `executing`, terminal, or explicit pre-execution `expired` reports can then resolve the race safely.
 - Owner command creation relies on the partial unique index to prevent concurrent lifecycle operations. It does not independently inspect a status list.
 
 ### HTTP protocol
 
 - `src/community-agent-http-handler.ts` acknowledgement validation allows `accepted/rejected`.
-- Result validation allows `running/succeeded/failed`.
+- Result validation allows `running/executing/execution_indeterminate/succeeded/failed/expired`; unsupported fields and states remain rejected.
 - Adding `executing` requires changing the HTTP validator and the typed store input together. The handler must continue rejecting unsupported keys and states.
 
 ### Windows Agent
 
 - `agent/windows/internal/agent/state.go` persists phases `received, accepted, running, executing, executed, failed, rejected`.
-- `agent/windows/internal/agent/agent.go` currently sends Backend `running`, persists local `running`, checks expiry, persists local `executing`, then invokes SCM. There is currently no Backend acknowledgement for the local `executing` boundary.
-- Recovery from local `executing` changes the local phase to `failed` with `execution_indeterminate`; it does not replay SCM.
+- `agent/windows/internal/agent/agent.go` sends `running`, persists local `running`, checks expiry, persists local `executing`, reports `executing`, and invokes SCM only after the Backend returns success.
+- Recovery from local `executing` reports `execution_indeterminate`; it does not replay SCM. If the execution-boundary response is lost or rejected, SCM is not invoked. The local `executing` record is retained until the Agent can safely report the indeterminate outcome.
 - The future ordering must be: persist local `executing` -> report `executing` -> require a successful Backend acknowledgement -> invoke SCM. If the report response is lost or rejected, SCM must not be invoked. After a restart with local `executing`, the Agent must retain the no-replay rule and report an indeterminate outcome or retry only the non-mutating report path according to the final protocol.
 
 ### Migration runner and tests
 
 - `src/migration-runner.ts` sorts migrations by numeric-prefix string, takes a PostgreSQL advisory lock, validates the complete applied checksum history before applying pending migrations, and applies each migration plus its history row in one transaction.
 - `src/migration-runner.test.ts` exercises ordered application, idempotent second application, and checksum-drift refusal, but skips without `DATABASE_URL`. It is not a PostgreSQL 19 migration-upgrade test by itself.
-- `src/postgres-community-agent-store.test.ts` currently asserts expiry of `queued/delivered/accepted/running`, no reclaim of `running`, and rejection of a late terminal result after expiry. These assertions must be deliberately rewritten alongside the new state machine; merely adding status strings would leave the old unsafe semantics in place.
+- `src/postgres-community-agent-store.test.ts` covers retained indeterminate expiry, late same-generation terminal results, execution-boundary acceptance from `running/indeterminate`, and explicit indeterminate reporting. Full concurrent PostgreSQL transaction tests remain outstanding.
 
 ## 11. Required race tests before implementation is considered complete
 
@@ -186,6 +186,6 @@ This is the concrete inventory from the current implementation, not a claim that
 
 ## 12. Remaining compatibility decision
 
-Protocol version 1 Agents currently do not report `executing`. A safe migration can preserve their no-replay behavior by treating expired `running` as `execution_indeterminate` and accepting same-generation late terminal results. New Agents can additionally report `executing`. This is the current compatibility approach. CI and integration tests still need to prove old-Agent terminal reports, retries, expiry races, and the rule that the updated Agent does not invoke SCM until the new execution-boundary acknowledgement succeeds.
+The protocol version remains 1. Older version-1 Agents do not report `executing`, but their `running` commands are retained as `execution_indeterminate` at expiry and same-generation late terminal reports remain accepted. Updated Agents report `executing` and require its acknowledgement before SCM. CI has passed on intermediate commits; the current PR HEAD must pass its own complete workflow before this change is considered verified.
 
-No migration or runtime state change is made by this inventory.
+Migration 057 and the runtime state changes are present on the PR branch; this inventory records the implemented behavior and remaining verification work.
