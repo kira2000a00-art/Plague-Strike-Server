@@ -217,6 +217,32 @@ test(
         state: "running",
       });
       assert.equal(currentResult, "updated");
+
+      // Two simultaneous polls for one server must not deliver the same queued command twice.
+      const concurrentPollCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "fencing-concurrent-poll",
+        operation: "server.status.refresh",
+      });
+      assert.equal(concurrentPollCommand.status, "queued");
+
+      const concurrentPolls = await Promise.all([
+        store.pollCommand(authenticatedNew, newGeneration),
+        store.pollCommand(authenticatedNew, newGeneration),
+      ]);
+      const deliveredResults = concurrentPolls.filter(
+        (value): value is NonNullable<typeof value> => value !== null && value !== "stale_generation",
+      );
+      assert.equal(deliveredResults.length, 1);
+      assert.equal(deliveredResults[0]?.commandId, concurrentPollCommand.commandId);
+      assert.equal(concurrentPolls.filter(value => value === null).length, 1);
+
+      const concurrentPollState = await pool.query<{ status: string }>(
+        "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+        [concurrentPollCommand.commandId],
+      );
+      assert.equal(concurrentPollState.rows[0]?.status, "delivered");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
