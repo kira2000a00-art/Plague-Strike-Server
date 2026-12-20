@@ -9,7 +9,6 @@ $installDir = Join-Path $env:ProgramFiles "PlagueStrike\Agent"
 $dataDir = Join-Path $env:ProgramData "PlagueStrike\Agent"
 $stateDir = Join-Path $dataDir "State"
 $configDest = Join-Path $dataDir "config.json"
-$statePath = Join-Path $dataDir "state.json"
 $sc = "$env:WINDIR\System32\sc.exe"
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw "Run installer from an elevated PowerShell session." }
