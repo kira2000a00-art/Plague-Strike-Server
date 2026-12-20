@@ -331,6 +331,54 @@ test("Community Agent polling expires queued and in-flight commands without rede
 });
 
 
+test("stale Agent generation cannot acknowledge a command", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: "55ac8d42-9a10-4a23-8f45-4f96bcf4e8d2" }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.acknowledgeCommand({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    accepted: true,
+  });
+  assert.equal(result, "conflict");
+  assert.equal(statements.some(sql => sql.includes("WITH expired AS")), false);
+  assert.ok(statements.includes("ROLLBACK"));
+});
+
+test("stale Agent generation cannot report a command result", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: "55ac8d42-9a10-4a23-8f45-4f96bcf4e8d2" }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "succeeded",
+  });
+  assert.equal(result, "conflict");
+  assert.equal(statements.some(sql => sql.includes("WITH expired AS")), false);
+  assert.ok(statements.includes("ROLLBACK"));
+});
+
 test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
   const statements: string[] = [];
   const client = {
