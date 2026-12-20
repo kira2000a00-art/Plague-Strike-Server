@@ -47,7 +47,7 @@ func (s *recoverySystemd) execute(context.Context, string) error {
  return nil
 }
 
-func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
+func TestInterruptedExecutionIsFencedAfterServerRestart(t *testing.T) {
  const serverID = "123e4567-e89b-42d3-a456-426614174000"
  const commandID = "123e4567-e89b-42d3-a456-426614174001"
  const oldGeneration = "123e4567-e89b-42d3-a456-426614174002"
@@ -92,11 +92,8 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
  if err := a.processPending(context.Background()); err != nil { t.Fatalf("recover interrupted command: %v", err) }
  if systemd.executeCalls != 0 { t.Fatalf("interrupted operation executed again %d times", systemd.executeCalls) }
  if a.state.Pending != nil || !a.state.done(commandID) { t.Fatal("recovered command was not finalized in local journal") }
- if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
-  t.Fatalf("unexpected recovery result: %#v", resultPayload)
- }
- if resultPayload["processGeneration"] != oldGeneration {
-  t.Fatalf("result generation = %v, want original generation %s", resultPayload["processGeneration"], oldGeneration)
+ if resultPayload != nil {
+  t.Fatalf("stale command result was reported after server restart: %#v", resultPayload)
  }
  if heartbeatPayload["processGeneration"] == nil || heartbeatPayload["processGeneration"] == oldGeneration {
   t.Fatalf("heartbeat did not publish a new process generation: %#v", heartbeatPayload)
