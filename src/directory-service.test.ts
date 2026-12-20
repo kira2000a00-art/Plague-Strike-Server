@@ -28,7 +28,8 @@ const server = (overrides: Partial<PSServer> = {}): PSServer => ({
 
 class MemorySnapshotStore implements DirectorySnapshotStore {
   value: PSServerDirectoryResponse | null = null;
-  async load() { return this.value ? structuredClone(this.value) : null; }
+  loadCalls = 0;
+  async load() { this.loadCalls += 1; return this.value ? structuredClone(this.value) : null; }
   async save(snapshot: PSServerDirectoryResponse) { this.value = structuredClone(snapshot); }
 }
 
@@ -179,4 +180,25 @@ test("refreshIfDue throttles repeated public reads without serving an overdue sn
   now = 16_000;
   await service.refreshIfDue();
   assert.equal(calls, 2);
+});
+
+
+test("HTTP handler reuses the throttled refresh snapshot instead of loading it twice", async () => {
+  const store = new MemorySnapshotStore();
+  let now = 1_000;
+  const service = new CommunityDirectoryService(
+    { fetchServers: async () => [server()] },
+    store,
+    { now: () => now, refreshIntervalSeconds: 15 },
+  );
+  const handler = createCommunityDirectoryHttpHandler({ service, refreshBeforeRead: true });
+
+  const initial = await handler(new Request("https://api.example.test/v1/community-servers"));
+  assert.equal(initial.status, 200);
+
+  now = 2_000;
+  store.loadCalls = 0;
+  const cachedInterval = await handler(new Request("https://api.example.test/v1/community-servers"));
+  assert.equal(cachedInterval.status, 200);
+  assert.equal(store.loadCalls, 1, "the handler should reuse the snapshot returned by refreshIfDue");
 });
