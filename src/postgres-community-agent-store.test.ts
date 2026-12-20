@@ -24,6 +24,9 @@ function makeStore(selectRows: Array<{ status: string; delivered_process_generat
       if (sql.includes("SELECT server.process_generation FROM community_servers")) {
         return { rows: activeServerRows === 1 ? [{ process_generation: serverGeneration }] : [], rowCount: activeServerRows };
       }
+      if (sql.includes("UPDATE community_server_commands SET status = 'expired'")) {
+        return { rows: [], rowCount: 0 };
+      }
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: selectRows, rowCount: selectRows.length };
       }
