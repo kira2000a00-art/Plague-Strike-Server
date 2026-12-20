@@ -496,7 +496,7 @@ export class PostgresCommunityAgentStore {
       const allowed = input.state === "running"
         ? row.status === "accepted"
         : input.state === "executing"
-          ? row.status === "running" || row.status === "execution_indeterminate"
+          ? row.status === "running"
           : input.state === "execution_indeterminate"
             ? row.status === "running" || row.status === "executing"
             : input.state === "expired"
