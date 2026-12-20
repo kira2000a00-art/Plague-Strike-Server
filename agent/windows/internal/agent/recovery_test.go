@@ -375,3 +375,97 @@ func TestExecutedCommandNotFoundRetainsJournalWithoutReplay(t *testing.T) {
 		}
 	}
 }
+
+
+func TestHeartbeatPendingRefreshesClockWithoutChangingCommandGeneration(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174050"
+	const generation = "123e4567-e89b-42d3-a456-426614174051"
+	var heartbeatPayload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/community-agent/heartbeat" {
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&heartbeatPayload); err != nil {
+			t.Errorf("decode heartbeat: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+	}))
+	defer api.Close()
+
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: &recoveryController{},
+		state: State{
+			Generation: generation, ProcessID: 42, ProcessCreationTime: 200, Sequence: 4,
+			Pending: &Pending{
+				Command: Command{CommandID: "123e4567-e89b-42d3-a456-426614174052"},
+				Generation: generation, Phase: "running",
+			},
+		},
+	}
+
+	if err := a.heartbeatPending(context.Background()); err != nil {
+		t.Fatalf("refresh pending heartbeat: %v", err)
+	}
+	if heartbeatPayload["processGeneration"] != generation {
+		t.Fatalf("heartbeat generation = %v, want pending generation %s", heartbeatPayload["processGeneration"], generation)
+	}
+	if heartbeatPayload["sequence"] != float64(5) {
+		t.Fatalf("heartbeat sequence = %v, want 5", heartbeatPayload["sequence"])
+	}
+	if a.clock.serverTime.IsZero() || a.clock.receivedAt.IsZero() {
+		t.Fatal("successful heartbeat did not refresh trusted Backend clock")
+	}
+}
+
+func TestHeartbeatPendingRefusesChangedProcessGeneration(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174060"
+	const oldGeneration = "123e4567-e89b-42d3-a456-426614174061"
+	requests := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer api.Close()
+
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: &recoveryController{},
+		state: State{
+			Generation: oldGeneration, ProcessID: 41, ProcessCreationTime: 100,
+			Pending: &Pending{
+				Command: Command{CommandID: "123e4567-e89b-42d3-a456-426614174062"},
+				Generation: oldGeneration, Phase: "running",
+			},
+		},
+	}
+
+	err := a.heartbeatPending(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "reconciliation required") {
+		t.Fatalf("expected generation reconciliation error, got %v", err)
+	}
+	if requests != 0 {
+		t.Fatalf("sent %d heartbeat requests after process generation changed", requests)
+	}
+	if a.state.Pending == nil || a.state.Pending.Generation != oldGeneration {
+		t.Fatal("pending command generation was silently rebound")
+	}
+	if a.state.Generation == oldGeneration {
+		t.Fatal("current process generation was not refreshed locally")
+	}
+}
