@@ -213,23 +213,34 @@ test("an expired running command retains its lock and accepts a late same-genera
   assert.deepEqual(transition.params.slice(1, 3), ["succeeded", "completed"]);
 });
 
-test("execution boundary can be acknowledged from running or an expiry-created indeterminate state", async () => {
-  for (const status of ["running", "execution_indeterminate"]) {
-    const { store, statements } = makeStore([{
-      status,
-      delivered_process_generation: deliveredGeneration,
-    }]);
-    const result = await store.reportCommandResult({
-      identity: { communityServerId: serverId, credentialId },
-      processGeneration: deliveredGeneration,
-      commandId: "40000000-0000-4000-8000-000000000004",
-      state: "executing",
-    });
-    assert.equal(result, "updated", status);
-    const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
-    assert.ok(transition);
-    assert.equal(transition.params[1], "executing");
-  }
+test("execution boundary is accepted only from running and rejected after expiry", async () => {
+  const current = makeStore([{
+    status: "running",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const accepted = await current.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "executing",
+  });
+  assert.equal(accepted, "updated");
+  const transition = current.statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
+  assert.ok(transition);
+  assert.equal(transition.params[1], "executing");
+
+  const expired = makeStore([{
+    status: "execution_indeterminate",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const rejected = await expired.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "executing",
+  });
+  assert.equal(rejected, "conflict");
+  assert.equal(expired.statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
 });
 
 test("Agent can report execution_indeterminate from executing state", async () => {
