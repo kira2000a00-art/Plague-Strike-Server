@@ -232,7 +232,7 @@ test(
         store.pollCommand(authenticatedNew, newGeneration),
       ]);
       const deliveredResults = concurrentPolls.filter(
-        (value): value is NonNullable<typeof value> => value !== null && value !== "stale_generation",
+        (value): value is Exclude<NonNullable<typeof value>, "stale_generation"> => value !== null && value !== "stale_generation",
       );
       assert.equal(deliveredResults.length, 1);
       assert.equal(deliveredResults[0]?.commandId, concurrentPollCommand.commandId);
