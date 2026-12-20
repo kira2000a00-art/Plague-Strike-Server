@@ -269,6 +269,7 @@ test("Community Agent store accepts every supported public listing region and re
 test("Community Agent store accepts all permitted public listing tag characters", async () => {
   const store = storeThatMustNotConnect();
   const validTags = [
+    [],
     ["A"],
     ["tag.with.dots"],
     ["tag_with_underscores"],
