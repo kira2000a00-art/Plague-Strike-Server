@@ -123,10 +123,11 @@ test("maintenance previews and removes only records past documented retention", 
     );
 
     await pool.query(
-      "INSERT INTO community_agent_pairing_challenges (challenge_id, code_digest, account_id, server_label, expires_at) " +
-      "VALUES ($1, decode($2, 'hex'), $3, 'stale-agent', $4), ($5, decode($6, 'hex'), $3, 'fresh-agent', $7)",
-      [staleAgentPairingId, staleAgentRateHash, accountId, new Date(Date.now() - 26 * 60 * 60 * 1000),
-        freshAgentPairingId, freshAgentRateHash, new Date(Date.now() + 60 * 60 * 1000)],
+      "INSERT INTO community_agent_pairing_challenges (challenge_id, code_digest, account_id, server_label, created_at, expires_at) " +
+      "VALUES ($1, decode($2, 'hex'), $3, 'stale-agent', $4, $5), ($6, decode($7, 'hex'), $3, 'fresh-agent', $8, $9)",
+      [staleAgentPairingId, staleAgentRateHash, accountId,
+        new Date(Date.now() - 27 * 60 * 60 * 1000), new Date(Date.now() - 26 * 60 * 60 * 1000),
+        freshAgentPairingId, freshAgentRateHash, recent, new Date(Date.now() + 60 * 60 * 1000)],
     );
     await pool.query(
       "INSERT INTO community_agent_rate_limit_buckets (scope_type, scope_hash, action, window_started_at, request_count) " +
