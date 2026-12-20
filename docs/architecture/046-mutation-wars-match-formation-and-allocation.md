@@ -43,7 +43,7 @@ There is not yet a trusted match-start/match-end signal, active-allocation renew
 - No ready server capacity is retryable with bounded backoff.
 - Unexpected allocator/storage failures are retried with the same stable match identity.
 - A permanent allocation conflict or exhausted retry/deadline window marks the match failed and expires its matched tickets so those accounts can queue again.
-- Lease tokens fence stale workers. A worker whose lease expired cannot finalize or fail a match after another worker has claimed it.
+- Lease tokens fence stale workers. A worker whose lease expired cannot finalize or fail a match after another worker has claimed it. Allocation completion also requires the fixed admission deadline to remain open; a still-active worker lease cannot extend that deadline.
 - An abandoned allocation-pending match whose lease expires beyond its allocation deadline is failed and its tickets are expired during a later claim cycle.
 
 Exact allocation retries remain valid while the assigned server is draining, because draining prevents new assignments but must not invalidate a previously committed match reservation. This does not permit new allocations on a draining server.
