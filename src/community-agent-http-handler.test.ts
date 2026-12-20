@@ -856,3 +856,46 @@ test("owner command endpoint returns 409 when an idempotency key is reused for a
     },
   ]);
 });
+
+
+test("owner command endpoint rejects missing and malformed idempotency keys", async () => {
+  let rateLimitCalls = 0;
+  let commandCalls = 0;
+  const store = {
+    async consumeRateLimit() { rateLimitCalls += 1; return true; },
+    async createOwnerCommand() {
+      commandCalls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
+  const send = (key?: string) => handler(new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(key === undefined ? {} : { "idempotency-key": key }),
+    },
+    body: JSON.stringify({ operation: "server.start" }),
+  }));
+
+  const missing = await send();
+  const malformed = await send("contains spaces");
+
+  assert.equal(missing.status, 400);
+  assert.deepEqual(await missing.json(), { error: "IDEMPOTENCY_KEY_REQUIRED" });
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { error: "IDEMPOTENCY_KEY_REQUIRED" });
+  assert.equal(rateLimitCalls, 2);
+  assert.equal(commandCalls, 0);
+});
