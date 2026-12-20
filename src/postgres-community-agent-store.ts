@@ -775,6 +775,18 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId],
       );
       await client.query(
+        "WITH fenced AS (" +
+        "UPDATE community_server_commands SET status = 'expired', result_code = 'execution_indeterminate', " +
+        "safe_message = 'Agent credential revoked while command was in flight; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, actor_account_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, $2, 'command.fenced_credential_revoked', command_id, result_code FROM fenced",
+        [input.communityServerId, input.accountId],
+      );
+      await client.query(
         "UPDATE community_servers SET is_listed = FALSE WHERE community_server_id = $1::uuid",
         [input.communityServerId],
       );
@@ -819,6 +831,18 @@ export class PostgresCommunityAgentStore {
         "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
         "WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
         [input.communityServerId],
+      );
+      await client.query(
+        "WITH fenced AS (" +
+        "UPDATE community_server_commands SET status = 'expired', result_code = 'execution_indeterminate', " +
+        "safe_message = 'Agent credential rotated while command was in flight; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, actor_account_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, $2, 'command.fenced_credential_rotated', command_id, result_code FROM fenced",
+        [input.communityServerId, input.accountId],
       );
       // A replacement credential requires a fresh authenticated heartbeat before public listing resumes.
       await client.query(
