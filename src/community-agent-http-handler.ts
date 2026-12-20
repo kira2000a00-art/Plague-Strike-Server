@@ -61,7 +61,7 @@ function digest(value: string): string {
 }
 function bearer(request: Request): string | null {
   const value = request.headers.get("authorization");
-  if (!value || !/^Bearer psza_[A-Za-z0-9_-]{43}$/.test(value)) return null;
+  if (!value || !/^Bearer psza_[A-Za-z0-9_-]{43}$/i.test(value)) return null;
   return value.slice(7);
 }
 
