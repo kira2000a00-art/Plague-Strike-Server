@@ -171,7 +171,7 @@ func(a *Agent)processPending(ctx context.Context)error{
   }
  }
  // Any other invocation change fences the old command generation.
- if !ownRestart&&(p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executed"||p.Phase=="rejected"){
+ if !ownRestart&&(p.Phase=="received"||p.Phase=="accepted"||p.Phase=="running"||p.Phase=="executing"||p.Phase=="executed"||p.Phase=="rejected"){
   ps,currentGeneration,e:=a.generation(ctx);if e!=nil{return e}
   if p.Generation!=currentGeneration{
    if e=a.save();e!=nil{return e}
