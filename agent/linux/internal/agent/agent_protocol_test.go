@@ -628,3 +628,98 @@ func TestAgentFencesExternalRestartAfterOwnRestartBeforeResult(t *testing.T) {
  }
  if a.state.Pending!=nil||!a.state.done(commandID){t.Fatalf("stale pending command was not safely discarded: %#v",a.state)}
 }
+
+
+func TestAgentRecoversExecutedOwnRestartAfterProcessRestart(t *testing.T) {
+ const serverID = "123e4567-e89b-42d3-a456-426614174000"
+ const commandID = "123e4567-e89b-42d3-a456-426614174001"
+ const oldGeneration = "123e4567-e89b-42d3-a456-426614174002"
+ var mu sync.Mutex
+ var resultStates, resultGenerations, heartbeatGenerations []string
+
+ api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  var body map[string]any
+  if r.Method == http.MethodPost {
+   if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+    t.Errorf("decode request: %v", err)
+   }
+  }
+  mu.Lock()
+  defer mu.Unlock()
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   resultStates = append(resultStates, body["state"].(string))
+   resultGenerations = append(resultGenerations, body["processGeneration"].(string))
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   heartbeatGenerations = append(heartbeatGenerations, body["processGeneration"].(string))
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer api.Close()
+
+ cfg := Config{
+  APIBaseURL: api.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ persisted := State{
+  Generation: oldGeneration,
+  InvocationID: "invocation-1",
+  Pending: &PendingCommand{
+   Command: Command{
+    CommandID: commandID,
+    CommunityServerID: serverID,
+    Operation: "server.restart",
+    ExpiresAt: time.Now().Add(time.Minute),
+    Parameters: map[string]any{},
+    ProtocolVersion: 1,
+   },
+   Generation: oldGeneration,
+   Phase: "executed",
+   ExpectedInvocationID: "invocation-2",
+  },
+ }
+ if err := saveState(cfg.StatePath, persisted); err != nil {
+  t.Fatal(err)
+ }
+
+ // New loads the exact persisted pending command as a fresh Agent process would.
+ restarted, err := New(cfg)
+ if err != nil {
+  t.Fatal(err)
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-2"}
+ restarted.systemd = systemd
+ if err := restarted.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+
+ mu.Lock()
+ defer mu.Unlock()
+ if len(resultStates) != 1 || resultStates[0] != "succeeded" {
+  t.Fatalf("expected one successful terminal result after recovery, got %v", resultStates)
+ }
+ if len(resultGenerations) != 1 || resultGenerations[0] != oldGeneration {
+  t.Fatalf("terminal result must retain the command's original generation %q, got %v", oldGeneration, resultGenerations)
+ }
+ if len(heartbeatGenerations) != 1 || heartbeatGenerations[0] == oldGeneration || !uuidRE.MatchString(heartbeatGenerations[0]) {
+  t.Fatalf("recovered Agent did not publish a new process generation: %v", heartbeatGenerations)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("recovery repeated the already-completed restart: %v", systemd.calls)
+ }
+ if restarted.state.Pending != nil || !restarted.state.done(commandID) {
+  t.Fatalf("recovered command was not durably completed: %#v", restarted.state)
+ }
+ saved, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if saved.Pending != nil || !saved.done(commandID) {
+  t.Fatalf("completed command was not persisted after recovery: %#v", saved)
+ }
+}
