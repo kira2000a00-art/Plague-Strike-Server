@@ -507,7 +507,7 @@ func TestHeartbeatPendingReconcilesPreExecutionCommandAfterProcessGenerationChan
 				t.Fatalf("heartbeat requests = %d, want 1", heartbeatRequests)
 			}
 			wantResultRequests := 0
-			if phase == "running" {
+			if phase == "accepted" || phase == "running" {
 				wantResultRequests = 1
 				if result["state"] != "expired" || result["resultCode"] != "process_generation_changed" {
 					t.Fatalf("running phase reconciliation result = %#v", result)
@@ -629,11 +629,19 @@ func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t 
 	const commandID = "123e4567-e89b-42d3-a456-426614174081"
 	const generation = "123e4567-e89b-42d3-a456-426614174082"
 
-	resultCalls := 0
+	terminalResultDeliveries := 0
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/result"):
-			resultCalls++
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode result: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if state, _ := payload["state"].(string); state == "succeeded" || state == "failed" || state == "execution_indeterminate" {
+				terminalResultDeliveries++
+			}
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			w.Header().Set("Content-Type", "application/json")
@@ -714,8 +722,8 @@ func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t 
 	if err := second.process(context.Background()); err != nil {
 		t.Fatalf("retry result delivery after restart: %v", err)
 	}
-	if resultCalls != 1 {
-		t.Fatalf("Backend result requests = %d, want exactly one successful delivery", resultCalls)
+	if terminalResultDeliveries != 1 {
+		t.Fatalf("Backend terminal result deliveries = %d, want exactly one successful delivery", terminalResultDeliveries)
 	}
 	if controller.stopCalls != 1 || controller.startCalls != 1 {
 		t.Fatalf("service operation replayed after restart: stop=%d start=%d", controller.stopCalls, controller.startCalls)
