@@ -26,8 +26,8 @@ func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
 }
 
 func backendProcessState(state string) string {
-\tif state == "paused" { return "unknown" }
-\tswitch state { case "stopped", "starting", "running", "stopping", "failed", "unknown": return state; default: return "unknown" }
+	if state == "paused" { return "unknown" }
+	switch state { case "stopped", "starting", "running", "stopping", "failed", "unknown": return state; default: return "unknown" }
 }
 
 func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return backendProcessState(snap.State),a.state.Generation,nil}
