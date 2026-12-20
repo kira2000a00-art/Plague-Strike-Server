@@ -930,10 +930,17 @@ func TestAgentClearsExecutedPendingCommandAfterBackendConflict(t *testing.T) {
  serverID := "123e4567-e89b-42d3-a456-426614174000"
  commandID := "123e4567-e89b-42d3-a456-426614174001"
  resultAttempts := 0
+ heartbeatAttempts := 0
  server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
   if strings.HasSuffix(r.URL.Path, "/result") {
    resultAttempts++
    http.Error(w, "command is already in a conflicting terminal state", http.StatusConflict)
+   return
+  }
+  if strings.HasSuffix(r.URL.Path, "/heartbeat") {
+   heartbeatAttempts++
+   w.WriteHeader(http.StatusOK)
+   _, _ = w.Write([]byte("{}"))
    return
   }
   t.Errorf("unexpected API path %s", r.URL.Path)
@@ -977,6 +984,9 @@ func TestAgentClearsExecutedPendingCommandAfterBackendConflict(t *testing.T) {
  }
  if resultAttempts != 1 {
   t.Fatalf("expected one terminal result attempt after Backend conflict, got %d", resultAttempts)
+ }
+ if heartbeatAttempts != 1 {
+  t.Fatalf("expected one heartbeat after discarding conflicted command, got %d", heartbeatAttempts)
  }
  if a.state.Pending != nil || !a.state.done(commandID) {
   t.Fatalf("conflicted command was not cleared and journaled: %#v", a.state)
