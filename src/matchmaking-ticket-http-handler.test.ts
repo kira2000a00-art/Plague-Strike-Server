@@ -80,7 +80,17 @@ test("rejects extra fields and invalid queue identifiers", async () => {
   assert.ok(!calls.some(call => call.startsWith("enqueue:")));
 });
 
-test("rejects the retired mutation-wars ID", async () => {\n  const { handler, calls } = harness();\n  const response = await handler(createRequest({\n    requestId: "request-legacy", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",\n  }));\n  assert.equal(response.status, 400);\n  assert.deepEqual(await response.json(), { error: "UNSUPPORTED_PLAYLIST" });\n  assert.ok(!calls.some(call => call.startsWith("enqueue:")));\n});\n\ntest("rejects playlists that do not have an implemented matcher", async () => {
+test("rejects the retired mutation-wars ID", async () => {
+  const { handler, calls } = harness();
+  const response = await handler(createRequest({
+    requestId: "request-legacy", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+  }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "UNSUPPORTED_PLAYLIST" });
+  assert.ok(!calls.some(call => call.startsWith("enqueue:")));
+});
+
+test("rejects playlists that do not have an implemented matcher", async () => {
   const { handler, calls } = harness();
   const response = await handler(createRequest({
     requestId: "request-biohazard", region: "europe", playlist: "biohazard", buildId: "psz-0.1.0",
