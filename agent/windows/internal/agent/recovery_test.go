@@ -653,3 +653,79 @@ func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t 
 		t.Fatal("successfully acknowledged result was not finalized in durable journal")
 	}
 }
+
+
+func TestRestartStopsAfterIndeterminateTransitionWithoutBlindContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stopErr error
+		startErr error
+		wantStops int
+		wantStarts int
+	}{
+		{name: "stop outcome indeterminate", stopErr: scm.ErrExecutionIndeterminate, wantStops: 1, wantStarts: 0},
+		{name: "start outcome indeterminate", startErr: scm.ErrExecutionIndeterminate, wantStops: 1, wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const serverID = "123e4567-e89b-42d3-a456-426614174090"
+			const commandID = "123e4567-e89b-42d3-a456-426614174091"
+			const generation = "123e4567-e89b-42d3-a456-426614174092"
+			var resultPayload map[string]any
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/result") {
+					if err := json.NewDecoder(r.Body).Decode(&resultPayload); err != nil {
+						t.Errorf("decode result: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if r.URL.Path == "/v1/community-agent/heartbeat" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+					return
+				}
+				t.Errorf("unexpected API path %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer api.Close()
+
+			controller := &recoveryController{stopErr: tc.stopErr, startErr: tc.startErr}
+			a := &Agent{
+				cfg: Config{
+					APIBaseURL: api.URL, AgentCredential: "test-token",
+					CommunityServerID: serverID,
+					StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+				},
+				client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+				controller: controller,
+				clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+				state: State{
+					Generation: generation, ProcessID: 41, ProcessCreationTime: 100,
+					Pending: &Pending{
+						Command: Command{
+							CommandID: commandID, CommunityServerID: serverID,
+							Operation: "server.restart", ProtocolVersion: 1,
+							ExpiresAt: time.Now().Add(time.Minute),
+						},
+						Generation: generation, Phase: "running",
+					},
+				},
+			}
+			if err := a.process(context.Background()); err != nil {
+				t.Fatalf("process restart with indeterminate transition: %v", err)
+			}
+			if controller.stopCalls != tc.wantStops || controller.startCalls != tc.wantStarts {
+				t.Fatalf("lifecycle calls stop=%d start=%d, want stop=%d start=%d",
+					controller.stopCalls, controller.startCalls, tc.wantStops, tc.wantStarts)
+			}
+			if resultPayload["state"] != "failed" || resultPayload["resultCode"] != "execution_indeterminate" {
+				t.Fatalf("restart result = %#v, want failed/execution_indeterminate", resultPayload)
+			}
+			if a.state.Pending != nil || !a.state.done(commandID) {
+				t.Fatal("indeterminate restart result was not finalized in local journal")
+			}
+		})
+	}
+}
