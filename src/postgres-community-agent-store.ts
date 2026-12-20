@@ -357,14 +357,22 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      // Lock the server first, matching credential rotation's lock order. Then read and
+      // lock the credential in a separate READ COMMITTED statement so a poll that waited
+      // behind rotation cannot continue using a pre-rotation credential snapshot.
       const server = await client.query<{ process_generation: string | null }>(
-        "SELECT server.process_generation FROM community_servers AS server JOIN community_agent_credentials AS credential " +
-        "ON credential.community_server_id = server.community_server_id " +
-        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
-        [identity.communityServerId, identity.credentialId],
+        "SELECT process_generation FROM community_servers " +
+        "WHERE community_server_id = $1::uuid AND revoked_at IS NULL FOR UPDATE",
+        [identity.communityServerId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
+      const credential = await client.query(
+        "SELECT credential_id FROM community_agent_credentials " +
+        "WHERE community_server_id = $1::uuid AND credential_id = $2::uuid " +
+        "AND revoked_at IS NULL FOR UPDATE",
+        [identity.communityServerId, identity.credentialId],
+      );
+      if (credential.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
       if (server.rows[0]?.process_generation?.toLowerCase() !== processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
