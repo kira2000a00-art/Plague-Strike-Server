@@ -41,6 +41,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     assert.equal(lifecycleIndex.rows[0]!.is_unique, true);
     assert.match(lifecycleIndex.rows[0]!.definition, /executing/);
     assert.match(lifecycleIndex.rows[0]!.definition, /execution_indeterminate/);
+    assert.match(lifecycleIndex.rows[0]!.definition, /queued/);
 
     for (const status of ["executing", "execution_indeterminate"]) {
       const client = await pool.connect();
