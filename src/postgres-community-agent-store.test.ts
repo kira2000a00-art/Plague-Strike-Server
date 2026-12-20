@@ -15,6 +15,9 @@ function makeStore(selectRows: Array<{ status: string; delivered_process_generat
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
         return { rows: [], rowCount: 0 };
       }
+      if (sql.includes("SELECT server.process_generation, server.heartbeat_sequence::text")) {
+        return { rows: [{ process_generation: serverGeneration, heartbeat_sequence: "0" }], rowCount: activeServerRows };
+      }
       if (sql.includes("SELECT server.process_generation FROM community_servers")) {
         return { rows: activeServerRows === 1 ? [{ process_generation: serverGeneration }] : [], rowCount: activeServerRows };
       }
@@ -53,6 +56,8 @@ test("command result remains reportable after its own start or restart changes s
   const serverLock = statements.findIndex(call => call.sql.includes("SELECT server.process_generation FROM community_servers"));
   const expiryUpdate = statements.findIndex(call => call.sql.includes("SET status = 'expired'"));
   assert.ok(serverLock >= 0 && expiryUpdate > serverLock, "server must be locked before command rows");
+  assert.match(statements[serverLock]!.sql, /FOR UPDATE OF server, credential/,
+    "result transaction must lock the credential row so revocation cannot race it");
   const select = statements.find(call => call.sql.includes("SELECT command.status, command.delivered_process_generation"));
   assert.ok(select);
   assert.match(select.sql, /command\.delivered_process_generation = \$4::uuid/);
@@ -107,6 +112,9 @@ test("poll reclaims only expired-lease or previous-generation unacknowledged del
   assert.ok(expiry, "queued, delivered, accepted and running commands must expire after their command lifetime");
   assert.ok(expiry.sql.includes("expires_at <= clock_timestamp()"), "expiry must use the database clock");
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
+  assert.match(calls.find(call => call.sql.includes("SELECT server.process_generation FROM community_servers"))!.sql,
+    /FOR UPDATE OF server, credential/,
+    "poll transaction must lock the credential row so revocation cannot race it");
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
   assert.match(reclaim.sql, /status = 'delivered'/);
   assert.match(reclaim.sql, /last_transition_at <= clock_timestamp\(\) - \(\$3 \* INTERVAL '1 second'\)/);
@@ -220,4 +228,66 @@ test("repeated failed command result is idempotent and preserves the first failu
     "duplicate failure must preserve the first result details");
   assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
     "duplicate failure must not emit another command.result audit event");
+});
+
+
+test("heartbeat, poll, acknowledgement and result lock the Agent credential with the server", async () => {
+  const heartbeatFixture = makeStore([], deliveredGeneration);
+  const heartbeat = await heartbeatFixture.store.heartbeat(
+    { communityServerId: serverId, credentialId },
+    {
+      protocolVersion: 1,
+      agentVersion: "1.0.0",
+      processGeneration: deliveredGeneration,
+      sequence: 1,
+      processState: "running",
+    },
+  );
+  assert.equal(heartbeat.status, "accepted");
+  const heartbeatLock = heartbeatFixture.statements.find(call =>
+    call.sql.includes("SELECT server.process_generation, server.heartbeat_sequence::text"));
+  assert.ok(heartbeatLock);
+  assert.match(heartbeatLock.sql, /FOR UPDATE OF server, credential/);
+
+  const pollFixture = makeStore([], deliveredGeneration);
+  await pollFixture.store.pollCommand(
+    { communityServerId: serverId, credentialId },
+    deliveredGeneration,
+  );
+  const pollLock = pollFixture.statements.find(call =>
+    call.sql.includes("SELECT server.process_generation FROM community_servers"));
+  assert.ok(pollLock);
+  assert.match(pollLock.sql, /FOR UPDATE OF server, credential/);
+
+  const ackFixture = makeStore([{
+    status: "delivered",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const ack = await ackFixture.store.acknowledgeCommand({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    accepted: true,
+  });
+  assert.equal(ack, "updated");
+  const ackLock = ackFixture.statements.find(call =>
+    call.sql.includes("SELECT server.process_generation FROM community_servers"));
+  assert.ok(ackLock);
+  assert.match(ackLock.sql, /FOR UPDATE OF server, credential/);
+
+  const resultFixture = makeStore([{
+    status: "accepted",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const result = await resultFixture.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "running",
+  });
+  assert.equal(result, "updated");
+  const resultLock = resultFixture.statements.find(call =>
+    call.sql.includes("SELECT server.process_generation FROM community_servers"));
+  assert.ok(resultLock);
+  assert.match(resultLock.sql, /FOR UPDATE OF server, credential/);
 });
