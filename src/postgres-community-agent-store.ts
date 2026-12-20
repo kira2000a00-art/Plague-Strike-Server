@@ -401,7 +401,7 @@ export class PostgresCommunityAgentStore {
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
         "completed_at = CASE WHEN status = 'running' THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
@@ -450,7 +450,7 @@ export class PostgresCommunityAgentStore {
   }): Promise<CommunityAgentAckResult> {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
         !UUID.test(input.processGeneration) || !UUID.test(input.commandId) ||
-        !["running", "executing", "execution_indeterminate", "succeeded", "failed"].includes(input.state) ||
+        !["running", "executing", "execution_indeterminate", "succeeded", "failed", "expired"].includes(input.state) ||
         (input.resultCode !== undefined && (typeof input.resultCode !== "string" || !RESULT_CODE.test(input.resultCode))) ||
         (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.safeMessage)))) {
       throw new TypeError("Invalid command result.");
@@ -499,13 +499,15 @@ export class PostgresCommunityAgentStore {
           ? row.status === "running" || row.status === "execution_indeterminate"
           : input.state === "execution_indeterminate"
             ? row.status === "running" || row.status === "executing"
-            : row.status === "accepted" || row.status === "running" ||
-              row.status === "executing" || row.status === "execution_indeterminate";
+            : input.state === "expired"
+              ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate"
+              : row.status === "accepted" || row.status === "running" ||
+                row.status === "executing" || row.status === "execution_indeterminate";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
         "started_at = CASE WHEN $2 IN ('running','executing') THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
-        "completed_at = CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE NULL END, " +
+        "completed_at = CASE WHEN $2 IN ('succeeded','failed','expired') THEN clock_timestamp() ELSE NULL END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid",
         [input.commandId, input.state, input.resultCode ?? null, input.safeMessage ?? null],
       );
