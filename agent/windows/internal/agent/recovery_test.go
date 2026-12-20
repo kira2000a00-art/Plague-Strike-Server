@@ -839,6 +839,84 @@ func TestExpiredPreExecutionCommandIsClearedWithoutBackendMutation(t *testing.T)
 
 
 
+func TestAcceptedCommandExpiryAfterLostRunningAcknowledgementIsReported(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174110"
+	const commandID = "123e4567-e89b-42d3-a456-426614174111"
+	const generation = "123e4567-e89b-42d3-a456-426614174112"
+	var a *Agent
+	var reported []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode result: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			state, _ := payload["state"].(string)
+			reported = append(reported, state)
+			if state == "running" {
+				// Simulate Backend expiry winning immediately after the Agent's
+				// initial deadline check but before it receives the running ACK.
+				a.clock = serverClock{serverTime: time.Now().Add(time.Minute), receivedAt: time.Now()}
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if state == "expired" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			t.Errorf("unexpected result state %q", state)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/v1/community-agent/heartbeat" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"accepted": true, "serverTime": time.Now().UTC().Format(time.RFC3339Nano),
+			})
+			return
+		}
+		t.Errorf("unexpected API path %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a = &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+		state: State{
+			Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID, CommunityServerID: serverID,
+					Operation: "server.restart", ProtocolVersion: 1,
+					ExpiresAt: time.Now().Add(30 * time.Second),
+				},
+				Generation: generation, Phase: "accepted",
+			},
+		},
+	}
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("resolve expiry race: %v", err)
+	}
+	if len(reported) != 2 || reported[0] != "running" || reported[1] != "expired" {
+		t.Fatalf("reported states = %#v, want [running expired]", reported)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("expired pre-execution command mutated SCM: starts=%d stops=%d", controller.startCalls, controller.stopCalls)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("expired command was not finalized after explicit Backend expiry report")
+	}
+}
+
 func TestExecutionBoundaryMustBeAcknowledgedBeforeSCMMutation(t *testing.T) {
 	const serverID = "123e4567-e89b-42d3-a456-426614174100"
 	const commandID = "123e4567-e89b-42d3-a456-426614174101"
