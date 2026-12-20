@@ -14,6 +14,10 @@ if (-not (Get-Service -Name $agentServiceName -ErrorAction SilentlyContinue)) {
 if (-not (Get-Service -Name $serverServiceName -ErrorAction SilentlyContinue)) {
   throw "Dedicated Server service '$serverServiceName' does not exist."
 }
+$agentService = Get-Service -Name $agentServiceName
+if ($agentService.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+  throw "Stop the Agent service before changing the Dedicated Server service DACL."
+}
 $sidType = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$agentServiceName" -Name ServiceSidType -ErrorAction Stop).ServiceSidType
 if ($sidType -ne 1) {
   throw "Agent service SID must be UNRESTRICTED before granting service access."
