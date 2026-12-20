@@ -171,7 +171,7 @@ func(a *Agent)processPending(ctx context.Context)error{
  }
  if p.Phase=="running"{
   p.Phase="executing";if e:=a.save();e!=nil{return e}
-  if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="systemd_operation_failed";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
+  if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="execution_indeterminate";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
   p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="executing"{
@@ -181,7 +181,7 @@ func(a *Agent)processPending(ctx context.Context)error{
  if p.Phase=="executed"||p.Phase=="failed"{
   if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e}
   state,code,message:="succeeded","completed","Systemd operation completed."
-  if p.Phase=="failed"{state="failed";code=p.ErrorCode;if code==""{code="operation_failed"};message="Operation did not complete cleanly; inspect the server before retrying."}
+  if p.Phase=="failed"{code=p.ErrorCode;if code=="execution_indeterminate"{state="execution_indeterminate"}else{state="failed"};if code==""{code="operation_failed"};message="Operation did not complete cleanly; inspect the server before retrying."}
   if e:=a.client.result(ctx,c.CommandID,g,state,code,message);e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
   a.state.mark(c.CommandID);a.state.Pending=nil
   if e:=a.save();e!=nil{return e}
