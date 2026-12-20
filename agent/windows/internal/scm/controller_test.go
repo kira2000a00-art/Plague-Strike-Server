@@ -8,16 +8,25 @@ import (
 )
 
 type fakeRunner struct {
-	output string
-	err error
-	path string
-	args []string
+	outputs []string
+	errors  []error
+	calls   [][]string
 }
 
 func (f *fakeRunner) Run(_ context.Context, path string, args ...string) ([]byte, error) {
-	f.path = path
-	f.args = append([]string(nil), args...)
-	return []byte(f.output), f.err
+	f.calls = append(f.calls, append([]string{path}, args...))
+	i := len(f.calls) - 1
+	var out string
+	if i < len(f.outputs) { out = f.outputs[i] }
+	var err error
+	if i < len(f.errors) { err = f.errors[i] }
+	return []byte(out), err
+}
+
+const scPath = "C:\\Windows\\System32\\sc.exe"
+
+func stateOutput(code string) string {
+	return "SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : " + code + "  STATE"
 }
 
 func TestNewRequiresAbsoluteSCExecutable(t *testing.T) {
@@ -33,35 +42,70 @@ func TestQueryMapsServiceStates(t *testing.T) {
 		{"1", "stopped"}, {"2", "starting"}, {"3", "stopping"}, {"4", "running"}, {"7", "paused"},
 	}
 	for _, tc := range cases {
-		r := &fakeRunner{output: "SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : " + tc.code + "  RUNNING"}
-		c, err := New("C:\\Windows\\System32\\sc.exe", r)
+		r := &fakeRunner{outputs: []string{stateOutput(tc.code)}}
+		c, err := New(scPath, r)
 		if err != nil { t.Fatal(err) }
 		got, err := c.Query(context.Background())
 		if err != nil || got != tc.want { t.Fatalf("code %s: got %q, err %v", tc.code, got, err) }
-		if !reflect.DeepEqual(r.args, []string{"queryex", DedicatedServerService}) { t.Fatalf("unexpected args: %#v", r.args) }
+		if !reflect.DeepEqual(r.calls[0][1:], []string{"queryex", DedicatedServerService}) {
+			t.Fatalf("unexpected args: %#v", r.calls)
+		}
 	}
 }
 
-func TestStartAndStopUseOnlyFixedService(t *testing.T) {
-	r := &fakeRunner{}
-	c, _ := New("C:\\Windows\\System32\\sc.exe", r)
+func TestStartAndStopIssueFixedServiceCommands(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("1"), "", stateOutput("4"), ""}}
+	c, err := New(scPath, r)
+	if err != nil { t.Fatal(err) }
 	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
-	if !reflect.DeepEqual(r.args, []string{"start", DedicatedServerService}) { t.Fatalf("unexpected start args: %#v", r.args) }
 	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
-	if !reflect.DeepEqual(r.args, []string{"stop", DedicatedServerService}) { t.Fatalf("unexpected stop args: %#v", r.args) }
+	want := [][]string{
+		{scPath, "queryex", DedicatedServerService},
+		{scPath, "start", DedicatedServerService},
+		{scPath, "queryex", DedicatedServerService},
+		{scPath, "stop", DedicatedServerService},
+	}
+	if !reflect.DeepEqual(r.calls, want) { t.Fatalf("calls mismatch:\n got %#v\nwant %#v", r.calls, want) }
+}
+
+func TestStartIsNoopWhenAlreadyRunning(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("4")}}
+	c, _ := New(scPath, r)
+	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 1 { t.Fatalf("expected query only, got %#v", r.calls) }
+}
+
+func TestStopIsNoopWhenAlreadyStopped(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("1")}}
+	c, _ := New(scPath, r)
+	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 1 { t.Fatalf("expected query only, got %#v", r.calls) }
+}
+
+func TestStartAndStopFailClosedWhenInspectionFails(t *testing.T) {
+	for _, operation := range []string{"start", "stop"} {
+		r := &fakeRunner{errors: []error{errors.New("SCM unavailable")}}
+		c, _ := New(scPath, r)
+		var err error
+		if operation == "start" { err = c.Start(context.Background()) } else { err = c.Stop(context.Background()) }
+		if err == nil { t.Fatalf("%s unexpectedly succeeded", operation) }
+		if len(r.calls) != 1 { t.Fatalf("%s issued command after failed inspection: %#v", operation, r.calls) }
+	}
 }
 
 func TestQueryRejectsMalformedAndFailedResponses(t *testing.T) {
-	for _, r := range []*fakeRunner{{output: "no state here"}, {err: errors.New("failure")}} {
-		c, _ := New("C:\\Windows\\System32\\sc.exe", r)
+	for _, r := range []*fakeRunner{{outputs: []string{"no state here"}}, {errors: []error{errors.New("failure")}}} {
+		c, _ := New(scPath, r)
 		if _, err := c.Query(context.Background()); err == nil { t.Fatal("expected query failure") }
 	}
 }
 
 func TestInspectReadsProcessID(t *testing.T) {
-	r := &fakeRunner{output:"SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : 4  RUNNING\n        PID                : 2468"}
-	c,err:=New("C:\\Windows\\System32\\sc.exe",r);if err!=nil{t.Fatal(err)}
-	s,err:=c.Inspect(context.Background());if err!=nil{t.Fatal(err)}
-	if s.State!="running"||s.ProcessID!=2468{t.Fatalf("unexpected snapshot: %#v",s)}
-	if !reflect.DeepEqual(r.args,[]string{"queryex",DedicatedServerService}){t.Fatalf("unexpected args: %#v",r.args)}
+	r := &fakeRunner{outputs: []string{"SERVICE_NAME: PlagueStrikeDedicatedServer\n        STATE              : 4  RUNNING\n        PID                : 2468"}}
+	c, err := New(scPath, r)
+	if err != nil { t.Fatal(err) }
+	s, err := c.Inspect(context.Background())
+	if err != nil { t.Fatal(err) }
+	if s.State != "running" || s.ProcessID != 2468 { t.Fatalf("unexpected snapshot: %#v", s) }
+	if !reflect.DeepEqual(r.calls[0][1:], []string{"queryex", DedicatedServerService}) { t.Fatalf("unexpected args: %#v", r.calls) }
 }
