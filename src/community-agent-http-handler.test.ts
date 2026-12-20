@@ -702,3 +702,43 @@ test("owner command endpoint returns 429 when the account rate limit is exhauste
   }]);
   assert.equal(commandCalls, 0);
 });
+
+
+test("owner command endpoint fails closed when account rate limiting is unavailable", async () => {
+  const internalRateLimitError = 'relation "community_rate_limits" does not exist; SQLSTATE 42P01';
+  let commandCalls = 0;
+  const store = {
+    async consumeRateLimit() { throw new Error(internalRateLimitError); },
+    async createOwnerCommand() {
+      commandCalls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "start-rate-limit-error-1" },
+      body: JSON.stringify({ operation: "server.start" }),
+    },
+  ));
+
+  assert.equal(response.status, 503);
+  const body = await response.text();
+  assert.deepEqual(JSON.parse(body), { error: "COMMUNITY_AGENT_UNAVAILABLE" });
+  assert.equal(body.includes(internalRateLimitError), false);
+  assert.equal(body.includes("SQLSTATE"), false);
+  assert.equal(commandCalls, 0);
+});
