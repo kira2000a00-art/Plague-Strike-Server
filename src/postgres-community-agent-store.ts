@@ -311,7 +311,7 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
       );
       // "accepted" is persisted before the Agent reports "running" and before
