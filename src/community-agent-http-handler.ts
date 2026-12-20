@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
+type RateAction = "agent_auth" | "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -127,6 +127,16 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
   async function authenticateAgent(request: Request): Promise<AgentIdentity | Response> {
     const token = bearer(request);
     if (!token || !TOKEN.test(token)) return json({ error: "AGENT_AUTH_REQUIRED" }, 401);
+    let key: string;
+    try { key = clientKey(request); }
+    catch { return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503); }
+    try {
+      if (!(await rateLimit("agent_auth", "client", key, 600))) {
+        return json({ error: "RATE_LIMITED" }, 429);
+      }
+    } catch {
+      return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503);
+    }
     let identity: AgentIdentity | null;
     try { identity = await dependencies.store.authenticateAgent(token); }
     catch { return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503); }
