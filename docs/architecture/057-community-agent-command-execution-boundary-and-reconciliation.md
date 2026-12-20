@@ -83,10 +83,9 @@ A terminal result for a `running`, `executing`, or `execution_indeterminate` com
 - active credential ID and non-revoked server/credential;
 - command ID;
 - the exact `delivered_process_generation` recorded for the command;
-- for pre-execution reports (`running`, `executing`, `expired`), the current `community_servers.process_generation` must still equal that delivery generation;
 - an allowed current state (`running`, `executing`, or `execution_indeterminate`).
 
-The current server process generation need not equal the command's delivery generation for a terminal result: a successful restart can itself change the observed process generation. This behavior is already covered by the existing result-reporting test and must not regress.
+Pre-execution reports (`running`, `executing`, `expired`) additionally require the current server process generation to equal the delivery generation. The current server process generation need not equal the command's delivery generation for a terminal result: a successful restart can itself change the observed process generation. This behavior is already covered by the existing result-reporting test and must not regress.
 
 A result from a different delivery generation must not be accepted, even if the command ID is known.
 
