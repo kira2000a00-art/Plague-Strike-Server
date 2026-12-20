@@ -21,6 +21,25 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     assert.equal(first.length, migrations.length);
     assert.ok(first.every(item => item.state === "applied"));
 
+    const statusConstraint = await pool.query<{ definition: string }>(
+      "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint " +
+      "WHERE conrelid = 'community_server_commands'::regclass " +
+      "AND conname = 'community_server_commands_status_check'",
+    );
+    assert.equal(statusConstraint.rowCount, 1);
+    assert.match(statusConstraint.rows[0]!.definition, /executing/);
+    assert.match(statusConstraint.rows[0]!.definition, /execution_indeterminate/);
+
+    const lifecycleIndex = await pool.query<{ definition: string; is_unique: boolean }>(
+      "SELECT indexdef AS definition, indisunique AS is_unique " +
+      "FROM pg_indexes JOIN pg_index ON indexrelid = (schemaname || '.' || indexname)::regclass " +
+      "WHERE schemaname = 'public' AND indexname = 'community_server_one_active_lifecycle_command_idx'",
+    );
+    assert.equal(lifecycleIndex.rowCount, 1);
+    assert.equal(lifecycleIndex.rows[0]!.is_unique, true);
+    assert.match(lifecycleIndex.rows[0]!.definition, /executing/);
+    assert.match(lifecycleIndex.rows[0]!.definition, /execution_indeterminate/);
+
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
