@@ -67,6 +67,17 @@ test("directory sorts by player count descending by default", () => {
   assert.deepEqual(result.map((item) => item.players), [9, 5, 2]);
 });
 
+test("directory sorting uses server ID as a stable tie-breaker", () => {
+  const first = server({ serverId: "server-b", name: "Same", players: 4 });
+  const second = server({ serverId: "server-a", name: "Same", players: 4 });
+
+  const forward = filterAndSortServers([first, second]);
+  const reverse = filterAndSortServers([second, first]);
+
+  assert.deepEqual(forward.map(item => item.serverId), ["server-a", "server-b"]);
+  assert.deepEqual(reverse.map(item => item.serverId), ["server-a", "server-b"]);
+});
+
 test("directory rejects negative minimum free slots", () => {
   assert.throws(
     () => filterAndSortServers([], { minFreeSlots: -1 }),
