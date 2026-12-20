@@ -137,7 +137,7 @@ test("owner command endpoint authorizes the account and validates Agent-compatib
     communityServerId: serverId,
     idempotencyKey: "restart-1",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   }]);
 });
 
