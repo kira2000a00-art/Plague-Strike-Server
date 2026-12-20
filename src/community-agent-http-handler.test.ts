@@ -524,6 +524,42 @@ test("owner credential rotation rejects cross-site cookie requests before changi
 });
 
 
+
+test("Community Agent heartbeat rejects oversized, malformed, and non-JSON bodies before persistence", async () => {
+  const { handler, calls } = makeHandler();
+  const endpoint = "https://api.example/v1/community-agent/heartbeat";
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const cases: Request[] = [
+    new Request(endpoint, {
+      method: "POST",
+      headers: { ...headers, "content-length": String(16 * 1024 + 1) },
+      body: "{}",
+    }),
+    new Request(endpoint, {
+      method: "POST",
+      headers,
+      body: " ".repeat(16 * 1024 + 1),
+    }),
+    new Request(endpoint, {
+      method: "POST",
+      headers,
+      body: "{not-json",
+    }),
+    new Request(endpoint, {
+      method: "POST",
+      headers: { authorization: headers.authorization, "content-type": "text/plain" },
+      body: "{}",
+    }),
+  ];
+
+  for (const request of cases) {
+    const response = await handler(request);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("Community Agent heartbeat rejects wrong types for optional fields instead of silently dropping them", async () => {
   const { handler, calls } = makeHandler();
   const base = {
