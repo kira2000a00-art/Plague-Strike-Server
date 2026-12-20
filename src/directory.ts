@@ -145,13 +145,13 @@ export function filterAndSortServers(
 
   switch (query.sort ?? "players_desc") {
     case "players_desc":
-      result.sort((a, b) => b.players - a.players || a.name.localeCompare(b.name));
+      result.sort((a, b) => b.players - a.players || a.name.localeCompare(b.name) || a.serverId.localeCompare(b.serverId));
       break;
     case "players_asc":
-      result.sort((a, b) => a.players - b.players || a.name.localeCompare(b.name));
+      result.sort((a, b) => a.players - b.players || a.name.localeCompare(b.name) || a.serverId.localeCompare(b.serverId));
       break;
     case "name_asc":
-      result.sort((a, b) => a.name.localeCompare(b.name));
+      result.sort((a, b) => a.name.localeCompare(b.name) || a.serverId.localeCompare(b.serverId));
       break;
   }
 
