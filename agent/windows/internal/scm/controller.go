@@ -75,7 +75,7 @@ func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
 			case "7":
 				snap.State = "paused"
 			default:
-				snap.State = "unknown"
+				return Snapshot{State: "unknown"}, fmt.Errorf("unsupported SCM service state code %q", code)
 			}
 		}
 		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "PID") {
