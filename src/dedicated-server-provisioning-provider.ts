@@ -7,8 +7,13 @@ export interface ProviderServerResource {
   state: "creating" | "running" | "stopped" | "terminated" | "unknown";
 }
 
+export type ProviderOperationLookup =
+  | { status: "found"; resource: ProviderServerResource }
+  | { status: "confirmed_absent" }
+  | { status: "indeterminate" };
+
 export interface DedicatedServerProvisioningProvider {
-  findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderServerResource | null>;
+  findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderOperationLookup>;
   createServer(input: {
     idempotencyKey: string;
     operationId: string;
@@ -45,14 +50,14 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
   failAfterCreateOnce = false;
   duplicateLookupResults = false;
 
-  async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderServerResource | null> {
+  async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderOperationLookup> {
     if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
     const id = this.operationIndex.get(operationId);
-    if (!id) return null;
+    if (!id) return { status: "confirmed_absent" };
     const resource = this.resources.get(id);
-    if (!resource) return null;
-    if (this.duplicateLookupResults) throw new ProviderProvisioningError("provider_ambiguous_resource", false);
-    return structuredClone(resource);
+    if (!resource) return { status: "indeterminate" };
+    if (this.duplicateLookupResults) return { status: "indeterminate" };
+    return { status: "found", resource: structuredClone(resource) };
   }
 
   async createServer(input: {
