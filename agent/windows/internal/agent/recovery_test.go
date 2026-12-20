@@ -252,23 +252,14 @@ func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
 		},
 	}
 
-	err := a.process(context.Background())
-	var statusErr *HTTPStatusError
-	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound {
-		t.Fatalf("expected result 404 to remain an explicit reconciliation error, got %v", err)
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("expired command with no side effect should be finalized after Backend 404: %v", err)
 	}
 	if controller.startCalls != 0 || controller.stopCalls != 0 {
 		t.Fatalf("expired command was executed: start=%d stop=%d", controller.startCalls, controller.stopCalls)
 	}
-	if a.state.Pending == nil || a.state.Pending.Phase != "failed" || a.state.done(commandID) {
-		t.Fatal("missing Backend result must preserve the failed command in the durable journal")
-	}
-	// A retry may report the stored outcome, but must never execute the operation again.
-	if err := a.process(context.Background()); !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound {
-		t.Fatalf("expected repeated result 404, got %v", err)
-	}
-	if controller.startCalls != 0 || controller.stopCalls != 0 {
-		t.Fatalf("retry replayed expired command: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("expired command without a side effect was not finalized locally")
 	}
 }
 
@@ -322,6 +313,62 @@ func TestResultConflictRetainsExecutedCommandWithoutReplay(t *testing.T) {
 		}
 		if a.state.Pending == nil || a.state.Pending.Phase != "executed" || a.state.done(commandID) {
 			t.Fatalf("attempt %d: conflict must preserve executed command for reconciliation", attempt+1)
+		}
+		if controller.startCalls != 0 || controller.stopCalls != 0 {
+			t.Fatalf("attempt %d replayed service operation: start=%d stop=%d", attempt+1, controller.startCalls, controller.stopCalls)
+		}
+	}
+}
+
+
+func TestExecutedCommandNotFoundRetainsJournalWithoutReplay(t *testing.T) {
+	const commandID = "123e4567-e89b-42d3-a456-426614174040"
+	const serverID = "123e4567-e89b-42d3-a456-426614174041"
+	const generation = "123e4567-e89b-42d3-a456-426614174042"
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		t.Errorf("unexpected API path %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL,
+			AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		state: State{
+			Generation: generation,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID,
+					CommunityServerID: serverID,
+					Operation: "server.restart",
+					ProtocolVersion: 1,
+				},
+				Generation: generation,
+				Phase: "executed",
+			},
+		},
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		err := a.process(context.Background())
+		var statusErr *HTTPStatusError
+		if !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound {
+			t.Fatalf("attempt %d: expected result 404, got %v", attempt+1, err)
+		}
+		if a.state.Pending == nil || a.state.Pending.Phase != "executed" || a.state.done(commandID) {
+			t.Fatalf("attempt %d: missing result must preserve executed command for reconciliation", attempt+1)
 		}
 		if controller.startCalls != 0 || controller.stopCalls != 0 {
 			t.Fatalf("attempt %d replayed service operation: start=%d stop=%d", attempt+1, controller.startCalls, controller.stopCalls)
