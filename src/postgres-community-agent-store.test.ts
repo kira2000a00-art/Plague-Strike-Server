@@ -312,8 +312,11 @@ test("Community Agent polling expires queued and in-flight commands without rede
   const client = {
     async query(sql: string) {
       statements.push(sql);
-      if (sql.includes("SELECT server.process_generation")) {
+      if (sql.includes("SELECT process_generation FROM community_servers")) {
         return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT credential_id FROM community_agent_credentials")) {
+        return { rows: [{ credential_id: identity.credentialId }], rowCount: 1 };
       }
       if (sql.includes("SELECT command_id, community_server_id, idempotency_key")) {
         return { rows: [], rowCount: 0 };
@@ -326,6 +329,12 @@ test("Community Agent polling expires queued and in-flight commands without rede
   const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
   const result = await store.pollCommand(identity, generation);
   assert.equal(result, null);
+  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT process_generation FROM community_servers"));
+  const credentialLockIndex = statements.findIndex(sql => sql.includes("SELECT credential_id FROM community_agent_credentials"));
+  assert.ok(serverLockIndex > 0, "poll must lock the server row first");
+  assert.ok(credentialLockIndex > serverLockIndex, "poll must re-read and lock the credential after acquiring the server lock");
+  assert.match(statements[serverLockIndex]!, /FOR UPDATE/);
+  assert.match(statements[credentialLockIndex]!, /revoked_at IS NULL FOR UPDATE/);
   const expiry = statements.find(sql => sql.includes("WITH expired AS"));
   assert.ok(expiry, "poll must atomically expire overdue commands and write audit events");
   assert.match(expiry, /status IN \('queued','delivered','accepted','running'\)/);
