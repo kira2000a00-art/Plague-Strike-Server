@@ -81,7 +81,7 @@ test("Community Agent store enforces owner command parameter schemas before data
       communityServerId: identity.communityServerId,
       idempotencyKey: "restart-1",
       operation: "server.restart",
-      parameters: {},
+      parameters: { unsupportedOption: true },
     }),
     TypeError,
   );
