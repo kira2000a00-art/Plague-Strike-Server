@@ -269,14 +269,14 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       const value = await readJson(request);
       if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
-          !["running", "succeeded", "failed"].includes(String(value.state)) ||
+          !["running", "executing", "execution_indeterminate", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
           (value.safeMessage !== undefined && typeof value.safeMessage !== "string")) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
         identity, processGeneration: value.processGeneration, commandId,
-        state: value.state as "running" | "succeeded" | "failed",
+        state: value.state as "running" | "executing" | "execution_indeterminate" | "succeeded" | "failed",
         ...(typeof value.resultCode === "string" ? { resultCode: value.resultCode } : {}),
         ...(typeof value.safeMessage === "string" ? { safeMessage: value.safeMessage } : {}),
       });
