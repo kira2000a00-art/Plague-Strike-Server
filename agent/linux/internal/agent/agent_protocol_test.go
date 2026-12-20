@@ -1002,3 +1002,80 @@ func TestAgentClearsExecutedPendingCommandAfterBackendConflict(t *testing.T) {
   t.Fatalf("conflict cleanup was not persisted: %#v", persisted)
  }
 }
+
+
+func TestAgentDoesNotExecuteAcceptedCommandAfterBackendExpiryConflict(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ resultAttempts := 0
+ heartbeatAttempts := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   resultAttempts++
+   // The Backend has authoritatively expired the accepted command.
+   http.Error(w, "command expired before execution could start", http.StatusConflict)
+  case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+   heartbeatAttempts++
+   w.WriteHeader(http.StatusOK)
+   _, _ = w.Write([]byte("{}"))
+  default:
+   t.Errorf("unexpected API path %s", r.URL.Path)
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ generation := "123e4567-e89b-42d3-a456-426614174002"
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{
+  cfg: cfg,
+  client: newClient(cfg),
+  systemd: systemd,
+  state: State{
+   Generation: generation,
+   InvocationID: "invocation-1",
+   Pending: &PendingCommand{
+    Command: Command{
+     CommandID: commandID,
+     CommunityServerID: serverID,
+     Operation: "server.restart",
+     ExpiresAt: time.Now().Add(-time.Minute),
+     Parameters: map[string]any{},
+     ProtocolVersion: 1,
+    },
+    Generation: generation,
+    Phase: "accepted",
+   },
+  },
+ }
+
+ if err := a.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+ if resultAttempts != 1 {
+  t.Fatalf("expected one Backend running-result attempt, got %d", resultAttempts)
+ }
+ if heartbeatAttempts != 1 {
+  t.Fatalf("expected one heartbeat after clearing expired command, got %d", heartbeatAttempts)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("expired command was executed: %v", systemd.calls)
+ }
+ if a.state.Pending != nil || !a.state.done(commandID) {
+  t.Fatalf("expired command was not cleared and journaled: %#v", a.state)
+ }
+ persisted, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if persisted.Pending != nil || !persisted.done(commandID) {
+  t.Fatalf("expired command cleanup was not persisted: %#v", persisted)
+ }
+}
