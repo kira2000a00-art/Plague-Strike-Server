@@ -436,7 +436,7 @@ export class PostgresCommunityAgentStore {
       if (lockedServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      await client.query(
+      const expired = await client.query(
         "WITH expired AS (" +
         "UPDATE community_server_commands SET status = 'expired', " +
         "result_code = 'execution_indeterminate', " +
@@ -450,6 +450,10 @@ export class PostgresCommunityAgentStore {
         "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
+      // Persist the expiry transition and audit event before returning a late-result conflict.
+      if (expired.rowCount === 1) {
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -518,7 +522,7 @@ export class PostgresCommunityAgentStore {
       if (lockedServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      await client.query(
+      const expired = await client.query(
         "WITH expired AS (" +
         "UPDATE community_server_commands SET status = 'expired', " +
         "result_code = 'execution_indeterminate', " +
@@ -532,6 +536,10 @@ export class PostgresCommunityAgentStore {
         "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
+      // Persist the expiry transition and audit event before returning a late-result conflict.
+      if (expired.rowCount === 1) {
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
