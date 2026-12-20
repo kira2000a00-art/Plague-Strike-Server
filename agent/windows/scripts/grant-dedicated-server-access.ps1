@@ -42,6 +42,7 @@ function Get-AgentServiceRights {
   if ($null -eq $dacl) { throw "Target service has a NULL DACL; refusing to modify it automatically." }
 
   $granted = 0
+  $genericAccessMask = 0xF0000000
   $blockedAccessMask = 0x0034 -bor 0x10000000 -bor 0x20000000 -bor 0x80000000
   $blockedSids = @(
     $Sid.Value,
@@ -59,6 +60,9 @@ function Get-AgentServiceRights {
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $ace.SecurityIdentifier -eq $Sid) {
+      if (($ace.AccessMask -band $genericAccessMask) -ne 0) {
+        throw "Agent SID has a generic allow ACE; review and narrow it manually before adding or revoking lifecycle rights."
+      }
       $granted = $granted -bor $ace.AccessMask
     }
   }
@@ -77,6 +81,9 @@ if ($Revoke) {
     if ($ace -isnot [System.Security.AccessControl.CommonAce]) { continue }
     if ($ace.IsCallback -or ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { continue }
     if ($ace.AceQualifier -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed -or $ace.SecurityIdentifier -ne $serviceSid) { continue }
+    if (($ace.AccessMask -band 0xF0000000) -ne 0) {
+      throw "Agent SID has a generic allow ACE; review and remove it manually before revoking lifecycle rights."
+    }
     $overlap = $ace.AccessMask -band $requiredRights
     if ($overlap -eq 0) { continue }
     $remaining = $ace.AccessMask -band (-bnot $requiredRights)
