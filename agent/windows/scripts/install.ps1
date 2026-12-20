@@ -128,4 +128,5 @@ catch {
 }
 
 Write-Warning "The Dedicated Server process must separately grant PROCESS_QUERY_LIMITED_INFORMATION (0x1000) to the Agent service SID. This installer and the SCM DACL helper do not configure that process-object ACL; do not start the Agent until the Dedicated Server launcher provides and verifies it."
-Write-Output "Agent installed with a per-service SID. Reboot Windows before starting the Agent so the service SID is active; then preview and apply the Dedicated Server DACL with scripts\grant-dedicated-server-access.ps1 -Apply."
+$daclHelperPath = Join-Path $PSScriptRoot "grant-dedicated-server-access.ps1"
+Write-Output "Agent installed with a per-service SID. Reboot Windows before starting the Agent so the service SID is active. After reboot, preview with: & '$daclHelperPath'; apply with: & '$daclHelperPath' -Apply."
