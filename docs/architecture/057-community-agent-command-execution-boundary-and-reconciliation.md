@@ -1,6 +1,6 @@
 # Community Agent Command Execution Boundary and Reconciliation
 
-Status: partially implemented on PR #90. Migration 057, Backend transitions, HTTP validation, Windows Agent execution-boundary acknowledgement, and PostgreSQL 19 migration/integration race tests are implemented. Operator reconciliation and real Windows host validation remain release blockers; the current race tests are focused cases, not a repeated stress test.
+Status: partially implemented on PR #90. Migration 063, Backend transitions, HTTP validation, Windows Agent execution-boundary acknowledgement, and PostgreSQL 19 migration/integration race tests are implemented. Operator reconciliation and real Windows host validation remain release blockers; the current race tests are focused cases, not a repeated stress test.
 
 Scope: Plague-Strike-Zombie Community Agent command lifecycle for Windows SCM operations. This proposal addresses the gap between Backend command state and the Agent's durable local execution journal.
 
@@ -35,7 +35,7 @@ Any implementation must preserve all of the following:
 
 ## 3. Backend lifecycle
 
-The following states are implemented by migration 057 and the current Backend/Agent code:
+The following states are implemented by migration 063 and the current Backend/Agent code:
 
 - `executing`: Agent has durably persisted its local `executing` phase and has explicitly reported that boundary to Backend.
 - `execution_indeterminate`: Backend can no longer prove whether a side effect completed. This is a retained, non-replayable state requiring reconciliation.
@@ -144,8 +144,8 @@ This is the concrete inventory from the implementation at that review point, not
 ### Database
 
 - `migrations/055_community_agent_control_plane.sql` defines the original command status CHECK constraint.
-- `migrations/057_community_agent_execution_boundary.sql` replaces that constraint to include `executing` and `execution_indeterminate`.
-- Migration 057 rebuilds the partial unique lifecycle-command index to cover `delivered, accepted, running, executing, execution_indeterminate`, retaining the server's lifecycle lock throughout ambiguity.
+- `migrations/063_community_agent_execution_boundary.sql` replaces that constraint to include `executing` and `execution_indeterminate`.
+- Migration 063 rebuilds the partial unique lifecycle-command index to cover `delivered, accepted, running, executing, execution_indeterminate`, retaining the server's lifecycle lock throughout ambiguity.
 - The poll index selects only `queued`; this should remain unchanged.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql` adds `delivered_process_generation` and the generation/status lookup index. It does not define command status values.
 
@@ -193,7 +193,7 @@ This is the concrete inventory from the implementation at that review point, not
 
 The protocol version remains 1. Older version-1 Agents do not report `executing`, but their `running` commands are retained as `execution_indeterminate` at expiry and same-generation late terminal reports remain accepted. Updated Agents report `executing` and require its acknowledgement before SCM. CI has passed on intermediate commits; the current PR HEAD must pass its own complete workflow before this change is considered verified.
 
-Migration 057 and the runtime state changes are present on the PR branch. At PR HEAD `5bc72ec`, both the push and pull-request CI workflows completed successfully, with all three jobs passing in each workflow. This confirms the repository's automated checks for that commit; it does not replace real Windows host validation or the remaining release gates above.
+Migration 063 and the runtime state changes are present on the PR branch. At PR HEAD `5bc72ec`, both the push and pull-request CI workflows completed successfully, with all three jobs passing in each workflow. This confirms the repository's automated checks for that commit; it does not replace real Windows host validation or the remaining release gates above.
 
 ## 13. Existing account authorization boundary — verified at PR HEAD 77c1f27
 
