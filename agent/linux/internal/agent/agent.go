@@ -151,7 +151,23 @@ func(a *Agent)finishPending(ctx context.Context)error{
 }
 func(a *Agent)discardPending(ctx context.Context)error{return a.finishPending(ctx)}
 func(a *Agent)processPending(ctx context.Context)error{
- p:=a.state.Pending;if p==nil{return nil};c:=p.Command;g:=p.Generation
+ p:=a.state.Pending;if p==nil{return nil}
+ // A command that has only been received must not be acknowledged after the
+ // dedicated server process has changed. Publish the new generation first so
+ // the Backend fences the old delivery, then discard the unaccepted command.
+ if p.Phase=="received"{
+  ps,currentGeneration,e:=a.generation(ctx);if e!=nil{return e}
+  if p.Generation!=currentGeneration{
+   if e=a.save();e!=nil{return e}
+   a.state.Sequence++
+   if e=a.save();e!=nil{return e}
+   if e=a.client.heartbeat(ctx,Heartbeat{1,Version,currentGeneration,a.state.Sequence,ps});e!=nil{return e}
+   a.state.mark(p.Command.CommandID)
+   a.state.Pending=nil
+   return a.save()
+  }
+ }
+ c:=p.Command;g:=p.Generation
  if p.Phase=="received"{
   reason:=""
   if !uuidRE.MatchString(c.CommandID){return a.finishPending(ctx)}
