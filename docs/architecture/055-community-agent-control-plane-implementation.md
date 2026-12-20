@@ -29,8 +29,9 @@ All routes require HTTPS and JSON POST bodies.
 - Pairing redemption locks and consumes the challenge in one PostgreSQL transaction.
 - Agent credentials are scoped to one community server and checked against active credential/server rows.
 - Heartbeats are serialized per server; sequence numbers must increase within a generation. A previously retired generation cannot become current again.
-- Command polling uses a transaction and `FOR UPDATE SKIP LOCKED`; delivery records the process generation.
-- Acknowledgement and result transitions are checked against the active credential, current process generation, command state and expiry.
+- Command polling uses a transaction and `FOR UPDATE SKIP LOCKED`; delivery records the process generation. Unacknowledged deliveries are reclaimed after a lease or generation change; `accepted` commands are reclaimed only after a generation change; `running` commands are never replayed.
+- Acknowledgement and result transitions are checked against the active credential, current process generation, command state and expiry. Polling expires all nonterminal commands, including `accepted` and `running`, so an abandoned lifecycle command cannot hold the active-command lock indefinitely.
+- Windows Agent clears only pre-execution local phases (`received`, `accepted`, `running`) when the Dedicated Server generation changes, without adding the command to its completed journal. The durable `executing` phase remains indeterminate after interruption and is never replayed.
 - Owner command insertion checks account ownership and idempotency. `server.update` is rejected until signed-artifact verification and rollback exist.
 - Rate-limit buckets are PostgreSQL-backed and keyed with a dedicated pepper; deployment must install the new systemd credential.
 
@@ -53,5 +54,6 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 5. The current Agent protocol accepts only empty parameter objects for `server.start`, `server.stop`, `server.restart` and `server.status.refresh`; the store rejects non-empty or non-plain parameter objects before database insertion. Signed server update artifact verification and rollback are not implemented, so `server.update` remains disabled.
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
+8. Native Windows SCM behavior, service ACLs and actual Dedicated Server process identity still require validation on a Windows host; CI does not replace that environment test.
 
-GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
+The initial control-plane implementation was documented before its CI baseline was available. Current CI results are tracked on the active pull request; they do not establish production readiness or replace PostgreSQL 19 integration, load or real-host validation.
