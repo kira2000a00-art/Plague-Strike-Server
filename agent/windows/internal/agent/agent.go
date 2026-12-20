@@ -32,7 +32,54 @@ func backendProcessState(state string) string {
 
 func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return backendProcessState(snap.State),a.state.Generation,nil}
 func(a *Agent)heartbeat(ctx context.Context)error{ps,g,e:=a.generation(ctx);if e!=nil{return e};a.state.Sequence++;if e=a.save();e!=nil{return e};return a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps})}
-func(a *Agent)poll(ctx context.Context)error{if a.state.Pending!=nil{return a.process(ctx)};_,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e};cs,e:=a.client.Poll(ctx,g);if e!=nil{return e};for _,c:=range cs{a.state.Pending=&Pending{Command:c,Generation:g,Phase:"received"};if e=a.save();e!=nil{return e};return a.process(ctx)};return nil}
+func (a *Agent) storePending(command Command, generation string) error {
+	if a.state.Pending != nil {
+		return errors.New("cannot replace an existing pending command")
+	}
+	if a.state.done(command.CommandID) {
+		return errors.New("command is already present in the completion journal")
+	}
+	a.state.Pending = &Pending{Command: command, Generation: generation, Phase: "received"}
+	if err := a.save(); err != nil {
+		a.state.Pending = nil
+		return err
+	}
+	return nil
+}
+
+func (a *Agent) poll(ctx context.Context) error {
+	if a.state.Pending != nil {
+		return a.process(ctx)
+	}
+	_, generation, err := a.generation(ctx)
+	if err != nil {
+		return err
+	}
+	if err = a.save(); err != nil {
+		return err
+	}
+	commands, err := a.client.Poll(ctx, generation)
+	if err != nil {
+		return err
+	}
+	for _, command := range commands {
+		if !uuidRE.MatchString(command.CommandID) {
+			return errors.New("backend returned an invalid command ID")
+		}
+		if a.state.done(command.CommandID) {
+			err = a.client.Ack(ctx, command.CommandID, generation, "rejected", "duplicate_command_id")
+			if err != nil && !terminal(err) {
+				return err
+			}
+			continue
+		}
+		if err = a.storePending(command, generation); err != nil {
+			return err
+		}
+		return a.process(ctx)
+	}
+	return nil
+}
 func(a *Agent)clear(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
 func(a *Agent)process(ctx context.Context)error{p:=a.state.Pending;if p==nil{return nil};c,g:=p.Command,p.Generation
 if p.Phase=="received"{reason:="";if !uuidRE.MatchString(c.CommandID){a.state.Pending=nil;return a.save()};if c.ExpiresAt.IsZero()||time.Now().After(c.ExpiresAt){e:=a.client.Ack(ctx,c.CommandID,g,"rejected","invalid_or_expired");if e!=nil&&!terminal(e){return e};a.state.Pending=nil;return a.save()};if c.CommunityServerID!=a.cfg.CommunityServerID||c.ProtocolVersion!=1{reason="invalid_command"}else if len(c.Parameters)!=0{reason="unsupported_parameters"}else if c.Operation!="server.start"&&c.Operation!="server.stop"&&c.Operation!="server.restart"&&c.Operation!="server.status.refresh"{reason="unsupported_operation"};if reason!=""{p.Phase="rejected";p.Reason=reason;if e:=a.save();e!=nil{return e};return a.process(ctx)};if e:=a.client.Ack(ctx,c.CommandID,g,"accepted","");e!=nil{if terminal(e){return a.clear(ctx)};return e};p.Phase="accepted";if e:=a.save();e!=nil{return e};return a.process(ctx)}
