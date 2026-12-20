@@ -309,9 +309,9 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "stale_generation";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = CASE WHEN status = 'executing' " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
-        "completed_at = CASE WHEN status = 'executing' THEN NULL ELSE clock_timestamp() END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
         "AND status IN ('queued','delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
@@ -474,9 +474,9 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = CASE WHEN status = 'executing' " +
+        "UPDATE community_server_commands SET status = CASE WHEN status IN ('running','executing') " +
         "THEN 'execution_indeterminate' ELSE 'expired' END, " +
-        "completed_at = CASE WHEN status = 'executing' THEN NULL ELSE clock_timestamp() END, " +
+        "completed_at = CASE WHEN status IN ('running','executing') THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
         "AND status IN ('delivered','accepted','running','executing') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
@@ -504,7 +504,7 @@ export class PostgresCommunityAgentStore {
           : input.state === "execution_indeterminate"
             ? row.status === "running" || row.status === "executing"
             : input.state === "expired"
-              ? row.status === "accepted" || row.status === "running"
+              ? row.status === "accepted" || row.status === "running" || row.status === "execution_indeterminate"
               : row.status === "accepted" || row.status === "running" ||
                 row.status === "executing" || row.status === "execution_indeterminate";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
