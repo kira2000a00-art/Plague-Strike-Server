@@ -297,6 +297,25 @@ export class PostgresCommunityAgentStore {
           [identity.communityServerId, incomingGeneration, heartbeat.sequence],
         );
       }
+      if (isNewGeneration) {
+        // A new process generation proves the prior Agent process is no longer authoritative.
+        // Never replay its in-flight lifecycle operations: persist them as indeterminate.
+        await client.query(
+          "WITH fenced AS (" +
+          "UPDATE community_server_commands SET status = 'expired', " +
+          "result_code = 'execution_indeterminate', " +
+          "safe_message = 'Agent process generation changed; inspect server state before retrying.', " +
+          "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+          "WHERE community_server_id = $1::uuid " +
+          "AND status IN ('delivered','accepted','running') " +
+          "AND delivered_process_generation IS DISTINCT FROM $2::uuid " +
+          "RETURNING community_server_id, command_id, result_code" +
+          ") INSERT INTO community_server_audit_events " +
+          "(community_server_id, event_type, command_id, outcome_code) " +
+          "SELECT community_server_id, 'command.fenced_process_generation_changed', command_id, result_code FROM fenced",
+          [identity.communityServerId, incomingGeneration],
+        );
+      }
       const updated = await client.query<{ last_seen_at: Date }>(
         "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $2, protocol_version = 1, " +
         "process_generation = $3::uuid, heartbeat_sequence = $4, server_process_state = $5, " +
