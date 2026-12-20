@@ -63,6 +63,11 @@ function Get-AgentServiceRights {
       if (($ace.AccessMask -band $genericAccessMask) -ne 0) {
         throw "Agent SID has a generic allow ACE; review and narrow it manually before adding or revoking lifecycle rights."
       }
+      if (($ace.AccessMask -band $requiredRights) -ne 0 -and
+          ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback -or
+           ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0)) {
+        throw "Agent SID lifecycle rights are stored in an unsupported or inherited ACE; manual DACL review is required."
+      }
       $granted = $granted -bor $ace.AccessMask
     }
   }
