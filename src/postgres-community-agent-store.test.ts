@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Pool } from "pg";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import type { CommunityAgentHeartbeat } from "./postgres-community-agent-store.js";
@@ -81,7 +81,7 @@ test("Community Agent store enforces owner command parameter schemas before data
       communityServerId: identity.communityServerId,
       idempotencyKey: "restart-1",
       operation: "server.restart",
-      parameters: { gracefulTimeoutSeconds: 121 },
+      parameters: { unsupportedOption: true },
     }),
     TypeError,
   );
@@ -207,7 +207,7 @@ test("Community Agent store returns command status only through the owning serve
         rows: [{
           command_id: "a2b8c9d0-1111-4111-8111-111111111111",
           operation: "server.restart",
-          parameters: { gracefulTimeoutSeconds: 30 },
+          parameters: {},
           status: "running",
           result_code: null,
           safe_message: null,
@@ -262,13 +262,15 @@ test("Community Agent credential rotation revokes the prior token before inserti
     tokenDigest: digest,
   });
   const revokeIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_agent_credentials SET revoked_at"));
+  const fenceIndex = statements.findIndex(entry => entry.sql.includes("command.fenced_credential_rotated"));
   const unlistIndex = statements.findIndex(entry => entry.sql.includes("UPDATE community_servers SET is_listed = FALSE"));
   const insertIndex = statements.findIndex(entry => entry.sql.includes("INSERT INTO community_agent_credentials"));
   const auditIndex = statements.findIndex(entry => entry.sql.includes("agent.credential.rotated"));
   const commitIndex = statements.findIndex(entry => entry.sql === "COMMIT");
   assert.ok(statements[0]?.sql === "BEGIN");
   assert.ok(revokeIndex > 0);
-  assert.ok(unlistIndex > revokeIndex);
+  assert.ok(fenceIndex > revokeIndex);
+  assert.ok(unlistIndex > fenceIndex);
   assert.ok(insertIndex > unlistIndex);
   assert.ok(auditIndex > insertIndex);
   assert.ok(commitIndex > auditIndex);
@@ -295,10 +297,12 @@ test("Community Agent credential revocation immediately unlists the server in th
     accountId: "psz-account-owner-1",
     communityServerId: identity.communityServerId,
   });
+  const fenceIndex = statements.findIndex(sql => sql.includes("command.fenced_credential_revoked"));
   const unlistIndex = statements.findIndex(sql => sql.includes("UPDATE community_servers SET is_listed = FALSE"));
   const commitIndex = statements.findIndex(sql => sql === "COMMIT");
   assert.equal(revoked, true);
-  assert.ok(unlistIndex > 0);
+  assert.ok(fenceIndex > 0);
+  assert.ok(unlistIndex > fenceIndex);
   assert.ok(commitIndex > unlistIndex);
 });
 
@@ -387,6 +391,81 @@ test("stale Agent generation cannot report a command result", async () => {
   assert.ok(statements.includes("ROLLBACK"));
 });
 
+test("Agent execution_indeterminate results expire commands instead of marking them failed", async () => {
+  const statements: string[] = [];
+  const calls: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push(sql);
+      calls.push({ sql, values });
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{ status: "running", delivered_process_generation: generation }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "failed",
+    resultCode: "execution_indeterminate",
+    safeMessage: "Operation did not complete cleanly; inspect the server before retrying.",
+  });
+  assert.equal(result, "updated");
+  const update = calls.find(call => call.sql.includes("UPDATE community_server_commands SET status = $2"));
+  assert.ok(update);
+  assert.equal(update.values[1], "expired");
+  assert.equal(update.values[2], "execution_indeterminate");
+  assert.match(update.sql, /'expired'/);
+  const audit = calls.find(call => call.sql.includes("INSERT INTO community_server_audit_events") && call.sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)"));
+  assert.ok(audit);
+  assert.equal(audit.values[1], "command.execution_indeterminate");
+  assert.equal(audit.values[3], "execution_indeterminate");
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.includes("ROLLBACK"), false);
+});
+
+test("retries of a committed indeterminate Agent result are acknowledged as duplicates", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{
+          status: "expired",
+          delivered_process_generation: generation,
+          result_code: "execution_indeterminate",
+        }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "failed",
+    resultCode: "execution_indeterminate",
+  });
+  assert.equal(result, "duplicate");
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.some(sql => sql.includes("UPDATE community_server_commands SET status = $2")), false);
+  assert.equal(statements.some(sql => sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)")), false);
+});
+
 test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
   const statements: string[] = [];
   const client = {
@@ -418,7 +497,9 @@ test("expired Agent acknowledgements record an indeterminate outcome and audit e
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
   assert.match(expiry, /execution_indeterminate/);
   assert.match(expiry, /command\.expired_indeterminate/);
-  assert.ok(statements.includes("ROLLBACK"));
+  assert.ok(statements.includes("COMMIT"), "expiry transition and audit event must commit");
+  assert.equal(statements.includes("ROLLBACK"), false);
+  assert.equal(statements.some(sql => sql.includes("SELECT command.status, command.delivered_process_generation")), false, "late result must stop after persisting expiry");
 });
 
 test("expired Agent results record an indeterminate outcome and audit event", async () => {
@@ -452,7 +533,9 @@ test("expired Agent results record an indeterminate outcome and audit event", as
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
   assert.match(expiry, /execution_indeterminate/);
   assert.match(expiry, /command\.expired_indeterminate/);
-  assert.ok(statements.includes("ROLLBACK"));
+  assert.ok(statements.includes("COMMIT"), "expiry transition and audit event must commit");
+  assert.equal(statements.includes("ROLLBACK"), false);
+  assert.equal(statements.some(sql => sql.includes("SELECT command.status, command.delivered_process_generation")), false, "late result must stop after persisting expiry");
 });
 
 test("owner command idempotency is serialized by locking the owned server row", async () => {
@@ -468,7 +551,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
           rows: [{
             command_id: "a2b8c9d0-1111-4111-8111-111111111111",
             operation: "server.restart",
-            parameters: { gracefulTimeoutSeconds: 30 },
+            parameters: {},
           }],
           rowCount: 1,
         };
@@ -485,7 +568,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-stable-1",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   });
   assert.deepEqual(same, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -501,7 +584,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
   assert.equal(statements.some(sql => sql.includes("command.queued")), false);
 });
 
-test("owner command idempotency rejects reuse of a key with different operation parameters", async () => {
+test("owner command idempotency rejects reuse of a key with a different operation", async () => {
   const statements: string[] = [];
   const client = {
     async query(sql: string) {
@@ -514,7 +597,7 @@ test("owner command idempotency rejects reuse of a key with different operation 
           rows: [{
             command_id: "a2b8c9d0-1111-4111-8111-111111111111",
             operation: "server.restart",
-            parameters: { gracefulTimeoutSeconds: 30 },
+            parameters: {},
           }],
           rowCount: 1,
         };
@@ -530,8 +613,8 @@ test("owner command idempotency rejects reuse of a key with different operation 
     accountId: "psz-account-owner-1",
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-stable-1",
-    operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 60 },
+    operation: "server.stop",
+    parameters: {},
   });
   assert.deepEqual(conflict, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -567,7 +650,7 @@ test("owner command creation returns conflict when another lifecycle command is 
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-new-key",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   });
   assert.deepEqual(conflict, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -622,6 +705,7 @@ test(
       const communityServerId = randomUUID();
       const credentialId = randomUUID();
       const processGeneration = randomUUID();
+      const initialToken = "psza_" + randomBytes(32).toString("base64url");
 
       await pool.query(
         "INSERT INTO community_servers " +
@@ -632,7 +716,7 @@ test(
       await pool.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, $3)",
-        [credentialId, communityServerId, Buffer.alloc(32, 7)],
+        [credentialId, communityServerId, createHash("sha256").update(initialToken).digest()],
       );
 
       const [first, second] = await Promise.all([
@@ -647,7 +731,7 @@ test(
           communityServerId,
           idempotencyKey: "concurrent-restart",
           operation: "server.restart",
-          parameters: { gracefulTimeoutSeconds: 15 },
+          parameters: {},
         }),
       ]);
 
@@ -672,7 +756,7 @@ test(
         communityServerId,
         idempotencyKey: "after-delivery-stop",
         operation: "server.stop",
-        parameters: { gracefulTimeoutSeconds: 15 },
+        parameters: {},
       });
       assert.deepEqual(lifecycleConflict, {
         commandId: delivered[0]!.commandId,
@@ -687,6 +771,71 @@ test(
       });
       assert.equal(statusRefresh.status, "queued");
 
+      const acknowledged = await store.acknowledgeCommand({
+        identity,
+        processGeneration,
+        commandId: delivered[0]!.commandId,
+        accepted: true,
+      });
+      assert.equal(acknowledged, "updated");
+      const indeterminateInput = {
+        identity,
+        processGeneration,
+        commandId: delivered[0]!.commandId,
+        state: "failed" as const,
+        resultCode: "execution_indeterminate",
+        safeMessage: "Operation did not complete cleanly; inspect the server before retrying.",
+      };
+      // Simulate the database committing successfully while the connection drops before
+      // the application receives the COMMIT response. The first call must be treated as unknown;
+      // retrying the same result must discover the committed terminal state without a second audit.
+      let loseCommitResponse = true;
+      const ambiguousCommitPool = {
+        async connect() {
+          const client = await pool.connect();
+          return {
+            async query(sql: string, values?: unknown[]) {
+              const result = await client.query(sql, values as never);
+              if (sql === "COMMIT" && loseCommitResponse) {
+                loseCommitResponse = false;
+                throw new Error("simulated lost COMMIT response");
+              }
+              return result;
+            },
+            release() { client.release(); },
+          };
+        },
+      } as unknown as Pool;
+      const ambiguousCommitStore = new PostgresCommunityAgentStore(ambiguousCommitPool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      await assert.rejects(
+        ambiguousCommitStore.reportCommandResult(indeterminateInput),
+        /simulated lost COMMIT response/,
+      );
+      assert.equal(loseCommitResponse, false);
+      const indeterminateRetry = await store.reportCommandResult(indeterminateInput);
+      assert.equal(indeterminateRetry, "duplicate");
+
+      const persistedIndeterminate = await pool.query<{
+        status: string; result_code: string; safe_message: string;
+      }>(
+        "SELECT status, result_code, safe_message FROM community_server_commands WHERE command_id = $1::uuid",
+        [delivered[0]!.commandId],
+      );
+      assert.deepEqual(persistedIndeterminate.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+        safe_message: indeterminateInput.safeMessage,
+      });
+      const indeterminateAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.execution_indeterminate'",
+        [communityServerId, delivered[0]!.commandId],
+      );
+      assert.equal(Number(indeterminateAudit.rows[0]?.count), 1, "retry must not duplicate the audit event");
+
       const states = await pool.query<{ status: string; count: string }>(
         "SELECT status, count(*)::text AS count FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid GROUP BY status ORDER BY status",
@@ -694,7 +843,7 @@ test(
       );
       assert.deepEqual(
         Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
-        { delivered: 1, queued: 2 },
+        { expired: 1, queued: 2 },
       );
 
       await pool.query(
@@ -735,7 +884,6 @@ test(
         Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
         {
           "command.expired_before_delivery": 2,
-          "command.expired_indeterminate": 1,
         },
       );
 
@@ -744,12 +892,143 @@ test(
         communityServerId,
         idempotencyKey: "post-expiry-restart",
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 15 },
+        parameters: {},
       });
       assert.equal(retry.status, "queued");
       const redelivered = await store.pollCommand(identity, processGeneration);
       assert.ok(redelivered !== null && redelivered !== "stale_generation");
       assert.equal(redelivered.commandId, retry.commandId);
+
+      // Credential rotation must immediately fence the old token from command completion.
+      const replacementToken = "psza_" + randomBytes(32).toString("base64url");
+      const replacementCredentialId = randomUUID();
+      await store.rotateOwnerAgentCredential({
+        accountId,
+        communityServerId,
+        credentialId: replacementCredentialId,
+        tokenDigest: createHash("sha256").update(replacementToken).digest("hex"),
+      });
+      assert.equal(await store.authenticateAgent(initialToken), null);
+      const replacementIdentity = await store.authenticateAgent(replacementToken);
+      assert.deepEqual(replacementIdentity, { communityServerId, credentialId: replacementCredentialId });
+
+      const staleCredentialAck = await store.acknowledgeCommand({
+        identity,
+        processGeneration,
+        commandId: retry.commandId,
+        accepted: true,
+      });
+      assert.equal(staleCredentialAck, "not_found");
+
+      const credentialFencedCommand = await pool.query<{
+        status: string; result_code: string;
+      }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [retry.commandId],
+      );
+      assert.deepEqual(credentialFencedCommand.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const credentialFencingAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.fenced_credential_rotated'",
+        [communityServerId, retry.commandId],
+      );
+      assert.equal(credentialFencingAudit.rows[0]?.count, "1");
+
+      const generationCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "process-generation-fencing",
+        operation: "server.restart",
+      });
+      assert.equal(generationCommand.status, "queued");
+      const generationDelivery = await store.pollCommand(replacementIdentity!, processGeneration);
+      assert.ok(generationDelivery !== null && generationDelivery !== "stale_generation");
+      assert.equal(generationDelivery.commandId, generationCommand.commandId);
+
+      const nextGeneration = randomUUID();
+      const newGenerationHeartbeat = await store.heartbeat(
+        replacementIdentity!,
+        heartbeat({
+          processGeneration: nextGeneration,
+          sequence: 1,
+          publicListing: { ...listing, enabled: false },
+        }),
+      );
+      assert.equal(newGenerationHeartbeat.status, "accepted");
+
+      const fencedCommand = await pool.query<{
+        status: string; result_code: string;
+      }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [generationCommand.commandId],
+      );
+      assert.deepEqual(fencedCommand.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const fencingAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.fenced_process_generation_changed'",
+        [communityServerId, generationCommand.commandId],
+      );
+      assert.equal(fencingAudit.rows[0]?.count, "1");
+
+      const credentialState = await pool.query<{
+        active_credentials: string; is_listed: boolean;
+      }>(
+        "SELECT count(*) FILTER (WHERE credential.revoked_at IS NULL)::text AS active_credentials, " +
+        "server.is_listed FROM community_servers AS server " +
+        "LEFT JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid GROUP BY server.is_listed",
+        [communityServerId],
+      );
+      assert.deepEqual(credentialState.rows[0], { active_credentials: "1", is_listed: false });
+
+      // Race a command ACK against credential rotation. The server-row lock is the
+      // serialization point: either ACK commits first, or rotation fences the ACK.
+      const raceCommand = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "credential-rotation-ack-race",
+        operation: "server.restart",
+      });
+      assert.equal(raceCommand.status, "queued");
+      const raceDelivery = await store.pollCommand(replacementIdentity!, nextGeneration);
+      assert.ok(raceDelivery !== null && raceDelivery !== "stale_generation");
+      assert.equal(raceDelivery.commandId, raceCommand.commandId);
+
+      const finalToken = "psza_" + randomBytes(32).toString("base64url");
+      const finalCredentialId = randomUUID();
+      const [raceAck] = await Promise.all([
+        store.acknowledgeCommand({
+          identity: replacementIdentity!,
+          processGeneration: nextGeneration,
+          commandId: raceCommand.commandId,
+          accepted: true,
+        }),
+        store.rotateOwnerAgentCredential({
+          accountId,
+          communityServerId,
+          credentialId: finalCredentialId,
+          tokenDigest: createHash("sha256").update(finalToken).digest("hex"),
+        }),
+      ]);
+      assert.ok(raceAck === "updated" || raceAck === "not_found");
+      assert.equal(await store.authenticateAgent(replacementToken), null);
+      assert.deepEqual(await store.authenticateAgent(finalToken), {
+        communityServerId,
+        credentialId: finalCredentialId,
+      });
+      const raceState = await pool.query<{ status: string }>(
+        "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+        [raceCommand.commandId],
+      );
+      assert.equal(raceState.rows[0]?.status, "expired");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

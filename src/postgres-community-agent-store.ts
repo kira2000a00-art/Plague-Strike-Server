@@ -297,6 +297,25 @@ export class PostgresCommunityAgentStore {
           [identity.communityServerId, incomingGeneration, heartbeat.sequence],
         );
       }
+      if (isNewGeneration) {
+        // A new process generation proves the prior Agent process is no longer authoritative.
+        // Never replay its in-flight lifecycle operations: persist them as indeterminate.
+        await client.query(
+          "WITH fenced AS (" +
+          "UPDATE community_server_commands SET status = 'expired', " +
+          "result_code = 'execution_indeterminate', " +
+          "safe_message = 'Agent process generation changed; inspect server state before retrying.', " +
+          "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+          "WHERE community_server_id = $1::uuid " +
+          "AND status IN ('delivered','accepted','running') " +
+          "AND delivered_process_generation IS DISTINCT FROM $2::uuid " +
+          "RETURNING community_server_id, command_id, result_code" +
+          ") INSERT INTO community_server_audit_events " +
+          "(community_server_id, event_type, command_id, outcome_code) " +
+          "SELECT community_server_id, 'command.fenced_process_generation_changed', command_id, result_code FROM fenced",
+          [identity.communityServerId, incomingGeneration],
+        );
+      }
       const updated = await client.query<{ last_seen_at: Date }>(
         "UPDATE community_servers SET last_seen_at = clock_timestamp(), agent_version = $2, protocol_version = 1, " +
         "process_generation = $3::uuid, heartbeat_sequence = $4, server_process_state = $5, " +
@@ -436,7 +455,7 @@ export class PostgresCommunityAgentStore {
       if (lockedServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      await client.query(
+      const expired = await client.query(
         "WITH expired AS (" +
         "UPDATE community_server_commands SET status = 'expired', " +
         "result_code = 'execution_indeterminate', " +
@@ -450,6 +469,10 @@ export class PostgresCommunityAgentStore {
         "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
+      // Persist the expiry transition and audit event before returning a late-result conflict.
+      if (expired.rowCount === 1) {
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -518,7 +541,7 @@ export class PostgresCommunityAgentStore {
       if (lockedServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      await client.query(
+      const expired = await client.query(
         "WITH expired AS (" +
         "UPDATE community_server_commands SET status = 'expired', " +
         "result_code = 'execution_indeterminate', " +
@@ -532,8 +555,12 @@ export class PostgresCommunityAgentStore {
         "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
-      const result = await client.query<{ status: string; delivered_process_generation: string }>(
-        "SELECT command.status, command.delivered_process_generation " +
+      // Persist the expiry transition and audit event before returning a late-result conflict.
+      if (expired.rowCount === 1) {
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
+      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null }>(
+        "SELECT command.status, command.delivered_process_generation, command.result_code " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
         "ON server.community_server_id = command.community_server_id " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
@@ -547,22 +574,31 @@ export class PostgresCommunityAgentStore {
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      if (row.status === input.state) { await client.query("COMMIT"); open = false; return "duplicate"; }
+      const sameIndeterminateResult = row.status === "expired" && input.state === "failed" &&
+        input.resultCode === "execution_indeterminate" && row.result_code === "execution_indeterminate";
+      if (row.status === input.state || sameIndeterminateResult) {
+        await client.query("COMMIT"); open = false; return "duplicate";
+      }
       const allowed = input.state === "running"
         ? row.status === "accepted"
         : row.status === "running" || row.status === "accepted";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
+      // An Agent that restarted during an operation cannot know whether its side effect completed.
+      // Preserve that uncertainty as an expired command, never as an ordinary execution failure.
+      const indeterminate = input.state === "failed" && input.resultCode === "execution_indeterminate";
+      const persistedState = indeterminate ? "expired" : input.state;
+      const auditEvent = indeterminate ? "command.execution_indeterminate" : "command.result";
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
         "started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
-        "completed_at = CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE completed_at END, " +
+        "completed_at = CASE WHEN $2 IN ('succeeded','failed','expired') THEN clock_timestamp() ELSE completed_at END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid",
-        [input.commandId, input.state, input.resultCode ?? null, input.safeMessage ?? null],
+        [input.commandId, persistedState, input.resultCode ?? null, input.safeMessage ?? null],
       );
       await client.query(
         "INSERT INTO community_server_audit_events (community_server_id, event_type, command_id, outcome_code) " +
-        "VALUES ($1::uuid, 'command.result', $2::uuid, $3)",
-        [input.identity.communityServerId, input.commandId, input.state],
+        "VALUES ($1::uuid, $2, $3::uuid, $4)",
+        [input.identity.communityServerId, auditEvent, input.commandId, indeterminate ? "execution_indeterminate" : input.state],
       );
       await client.query("COMMIT"); open = false;
       return "updated";
@@ -577,11 +613,11 @@ export class PostgresCommunityAgentStore {
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
-    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
+    action: "agent_auth" | "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
     maxRequests: number;
   }): Promise<boolean> {
     if (!["account", "client", "credential"].includes(input.scopeType) ||
-        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command", "owner_credential", "owner_list", "owner_command_status"].includes(input.action) ||
+        !["agent_auth", "pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_command", "owner_credential", "owner_list", "owner_command_status"].includes(input.action) ||
         typeof input.scopeValue !== "string" || input.scopeValue.length < 1 || input.scopeValue.length > 512 ||
         !Number.isSafeInteger(input.maxRequests) || input.maxRequests < 1 || input.maxRequests > 10000) {
       throw new TypeError("Invalid Community Agent rate-limit request.");
@@ -661,13 +697,8 @@ export class PostgresCommunityAgentStore {
     if (input.operation === "server.update") {
       throw new TypeError("server.update is disabled until signed artifact verification and rollback are implemented.");
     }
-    if (input.operation === "server.start" || input.operation === "server.status.refresh") {
-      if (Object.keys(parameters).length !== 0) throw new TypeError("This community command does not accept parameters.");
-    } else if (Object.keys(parameters).length !== 1 ||
-        !Number.isSafeInteger(parameters.gracefulTimeoutSeconds) ||
-        (parameters.gracefulTimeoutSeconds as number) < 1 ||
-        (parameters.gracefulTimeoutSeconds as number) > 120) {
-      throw new TypeError("Invalid gracefulTimeoutSeconds command parameter.");
+    if (Object.keys(parameters).length !== 0) {
+      throw new TypeError("Community Agent commands do not accept parameters.");
     }
     const client = await this.pool.connect();
     let open = false;
@@ -753,6 +784,18 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId],
       );
       await client.query(
+        "WITH fenced AS (" +
+        "UPDATE community_server_commands SET status = 'expired', result_code = 'execution_indeterminate', " +
+        "safe_message = 'Agent credential revoked while command was in flight; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, actor_account_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, $2, 'command.fenced_credential_revoked', command_id, result_code FROM fenced",
+        [input.communityServerId, input.accountId],
+      );
+      await client.query(
         "UPDATE community_servers SET is_listed = FALSE WHERE community_server_id = $1::uuid",
         [input.communityServerId],
       );
@@ -797,6 +840,18 @@ export class PostgresCommunityAgentStore {
         "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
         "WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
         [input.communityServerId],
+      );
+      await client.query(
+        "WITH fenced AS (" +
+        "UPDATE community_server_commands SET status = 'expired', result_code = 'execution_indeterminate', " +
+        "safe_message = 'Agent credential rotated while command was in flight; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, actor_account_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, $2, 'command.fenced_credential_rotated', command_id, result_code FROM fenced",
+        [input.communityServerId, input.accountId],
       );
       // A replacement credential requires a fresh authenticated heartbeat before public listing resumes.
       await client.query(

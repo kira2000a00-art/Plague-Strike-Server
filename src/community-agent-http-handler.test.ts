@@ -31,6 +31,31 @@ function makeHandler(storeOverrides: Record<string, unknown> = {}) {
   };
 }
 
+test("Agent authentication is rate limited by trusted client before credential lookup", async () => {
+  let authenticationCalls = 0;
+  const rateLimitCalls: unknown[] = [];
+  const { handler } = makeHandler({
+    async authenticateAgent() {
+      authenticationCalls += 1;
+      return null;
+    },
+    async consumeRateLimit(input: unknown) {
+      rateLimitCalls.push(input);
+      return false;
+    },
+  });
+  const response = await handler(request(listing));
+  assert.equal(response.status, 429);
+  assert.deepEqual(await response.json(), { error: "RATE_LIMITED" });
+  assert.equal(authenticationCalls, 0);
+  assert.deepEqual(rateLimitCalls, [{
+    scopeType: "client",
+    scopeValue: "test-client",
+    action: "agent_auth",
+    maxRequests: 600,
+  }]);
+});
+
 function request(publicListing: unknown): Request {
   return new Request("https://api.example/v1/community-agent/heartbeat", {
     method: "POST",
@@ -96,7 +121,7 @@ test("Community Agent heartbeat rejects malformed public listing values", async 
 });
 
 
-test("owner command endpoint authorizes the account and validates typed lifecycle parameters", async () => {
+test("owner command endpoint authorizes the account and validates Agent-compatible parameters", async () => {
   const commands: unknown[] = [];
   const store = {
     async consumeRateLimit() { return true; },
@@ -123,7 +148,7 @@ test("owner command endpoint authorizes the account and validates typed lifecycl
       headers: { "content-type": "application/json", "idempotency-key": "restart-1" },
       body: JSON.stringify({
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 30 },
+        parameters: {},
       }),
     },
   ));
@@ -137,7 +162,7 @@ test("owner command endpoint authorizes the account and validates typed lifecycl
     communityServerId: serverId,
     idempotencyKey: "restart-1",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   }]);
 });
 
@@ -168,7 +193,7 @@ test("owner command endpoint rejects unsafe parameters and disabled update opera
       headers: { "content-type": "application/json", "idempotency-key": "restart-2" },
       body: JSON.stringify({
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 121 },
+        parameters: { unsupportedOption: true },
       }),
     },
   ));
