@@ -667,6 +667,26 @@ test(
       assert.equal(delivered.length, 1);
       assert.ok(delivered[0]!.commandId === first.commandId || delivered[0]!.commandId === second.commandId);
 
+      const lifecycleConflict = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "after-delivery-stop",
+        operation: "server.stop",
+        parameters: { gracefulTimeoutSeconds: 15 },
+      });
+      assert.deepEqual(lifecycleConflict, {
+        commandId: delivered[0]!.commandId,
+        status: "conflict",
+      });
+
+      const statusRefresh = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "status-refresh-during-lifecycle",
+        operation: "server.status.refresh",
+      });
+      assert.equal(statusRefresh.status, "queued");
+
       const states = await pool.query<{ status: string; count: string }>(
         "SELECT status, count(*)::text AS count FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid GROUP BY status ORDER BY status",
@@ -674,7 +694,7 @@ test(
       );
       assert.deepEqual(
         Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
-        { delivered: 1, queued: 1 },
+        { delivered: 1, queued: 2 },
       );
     } finally {
       await pool.end();
