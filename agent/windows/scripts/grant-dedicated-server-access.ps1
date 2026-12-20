@@ -51,7 +51,7 @@ function Get-AgentServiceRights {
     "S-1-5-19",      # LocalService
     "S-1-5-32-545"   # Builtin Users
   )
-  $sharedControlMask = 0x0030 -bor 0x10000000 -bor 0x20000000 -bor 0x40000000
+  $sharedControlMask = 0x0032 -bor 0x00010000 -bor 0x00040000 -bor 0x00080000 -bor 0x10000000 -bor 0x20000000 -bor 0x40000000
   $sharedControlSids = @("S-1-1-0","S-1-5-11","S-1-5-19","S-1-5-32-545")
   foreach ($ace in $dacl) {
     if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
