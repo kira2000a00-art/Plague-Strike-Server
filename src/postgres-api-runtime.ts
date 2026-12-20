@@ -49,6 +49,7 @@ import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.
 import { CommunityDirectoryService } from "./directory-service.js";
 import { createCommunityDirectoryHttpHandler } from "./directory-http-handler.js";
 import { PostgresCommunityDirectoryProvider, PostgresCommunityDirectorySnapshotStore } from "./postgres-community-directory.js";
+import { PostgresDirectoryRefreshCoordinator } from "./postgres-directory-refresh-coordinator.js";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 
@@ -152,6 +153,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
       maxServers: config.communityDirectoryMaxServers ?? 5000,
       staleAfterSeconds: config.communityDirectoryStaleAfterSeconds ?? 90,
       refreshIntervalSeconds: config.communityDirectoryRefreshIntervalSeconds ?? 15,
+      refreshCoordinator: new PostgresDirectoryRefreshCoordinator(config.pool),
     },
   );
   const communityDirectoryHandler = createCommunityDirectoryHttpHandler({ service: communityDirectoryService, refreshBeforeRead: true });
