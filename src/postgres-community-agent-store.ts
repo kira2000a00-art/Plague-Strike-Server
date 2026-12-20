@@ -728,6 +728,27 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId, input.accountId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; throw new Error("COMMUNITY_SERVER_NOT_FOUND"); }
+      // Expire timed-out commands while holding the server-row lock. This releases
+      // lifecycle uniqueness slots even when the Agent is offline and cannot poll.
+      // The state transition and its audit event commit atomically with the new request.
+      await client.query(
+        "WITH expired AS (" +
+        "UPDATE community_server_commands SET status = 'expired', " +
+        "result_code = CASE WHEN status = 'queued' THEN 'command_expired' ELSE 'execution_indeterminate' END, " +
+        "safe_message = CASE WHEN status = 'queued' THEN 'Command expired before delivery.' " +
+        "ELSE 'Execution may have started; inspect server state before retrying.' END, " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid " +
+        "AND status IN ('queued','delivered','accepted','running') " +
+        "AND expires_at <= clock_timestamp() " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, " +
+        "CASE WHEN result_code = 'command_expired' THEN 'command.expired_before_delivery' " +
+        "ELSE 'command.expired_indeterminate' END, command_id, result_code FROM expired",
+        [input.communityServerId],
+      );
       const prior = await client.query<{ command_id: string; operation: string; parameters: Record<string, unknown> }>(
         "SELECT command_id, operation, parameters FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND idempotency_key = $2",
