@@ -183,7 +183,7 @@ jobs:
           $daclHelper = Get-Content -LiteralPath (Join-Path $PWD "scripts/grant-dedicated-server-access.ps1") -Raw
           if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
           if ($daclHelper -notmatch 'if \(-not \$Apply\)') { throw "DACL helper must default to preview-only." }
-          if ($daclHelper -notmatch 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
+          if ($daclHelper -match 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
