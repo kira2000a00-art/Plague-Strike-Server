@@ -172,6 +172,26 @@ test("Community Agent store rejects public listing ports outside the valid range
   }
 });
 
+test("Community Agent store rejects malformed public listing field types before database access", async () => {
+  const store = storeThatMustNotConnect();
+  const invalidListings = [
+    { ...listing, address: 123 },
+    { ...listing, enabled: "true" },
+    { ...listing, enabled: null },
+    { ...listing, passwordProtected: 0 },
+    { ...listing, passwordProtected: null },
+    { ...listing, region: null },
+  ];
+  for (const publicListing of invalidListings) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({
+        publicListing: publicListing as unknown as NonNullable<CommunityAgentHeartbeat["publicListing"]>,
+      })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 test("Community Agent store validates public listing DNS and IP address boundaries", async () => {
   const store = storeThatMustNotConnect();
   const maxLengthHostname = ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join(".");
