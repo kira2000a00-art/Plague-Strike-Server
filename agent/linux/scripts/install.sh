@@ -37,7 +37,7 @@ config_source="$1"
 [[ -x "$binary_source" ]] || fail "Agent binary missing; build it first with go build"
 [[ -f "$unit_source" && -f "$sudoers_source" ]] || fail "systemd or sudoers source file missing"
 
-for command_name in systemctl systemd-analyze visudo runuser install useradd groupadd getent; do
+for command_name in systemctl systemd-analyze visudo runuser install useradd groupadd getent stat; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
@@ -62,6 +62,23 @@ else
   [[ "$existing_groups" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has unexpected supplementary groups"
 fi
 
+ensure_directory() {
+  local path="$1"
+  local owner="$2"
+  local group="$3"
+  local mode="$4"
+
+  if [[ -e "$path" ]]; then
+    [[ -d "$path" && ! -L "$path" ]] || fail "existing path is not a real directory: $path"
+    actual_permissions="$(stat -c '%U:%G:%a' -- "$path")"
+    expected_permissions="${owner}:${group}:${mode}"
+    [[ "$actual_permissions" == "$expected_permissions" ]] || fail "existing directory $path has $actual_permissions; expected $expected_permissions; refusing to change it"
+    return
+  fi
+
+  install -d -o "$owner" -g "$group" -m "$mode" "$path"
+}
+
 cleanup_on_error() {
   set +e
   systemctl disable --now "$AGENT_UNIT" >/dev/null 2>&1
@@ -70,8 +87,8 @@ cleanup_on_error() {
 }
 trap cleanup_on_error ERR
 
-install -d -o root -g root -m 0755 "$CONFIG_DIR"
-install -d -o "$AGENT_USER" -g "$AGENT_GROUP" -m 0700 "$STATE_DIR"
+ensure_directory "$CONFIG_DIR" root root 755
+ensure_directory "$STATE_DIR" "$AGENT_USER" "$AGENT_GROUP" 700
 install -o root -g root -m 0755 "$binary_source" "$BINARY"
 install -o "$AGENT_USER" -g "$AGENT_GROUP" -m 0600 "$config_source" "$CONFIG_FILE"
 install -o root -g root -m 0440 "$sudoers_source" "$SUDOERS_FILE"
