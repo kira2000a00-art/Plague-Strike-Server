@@ -1211,15 +1211,15 @@ test("Community Agent routes reject unsupported methods before authentication or
 
 test("Community Agent command routes reject malformed paths and UUIDs before rate limiting or persistence", async () => {
   let authenticationCalls = 0;
-  let rateLimitCalls = 0;
+  const rateLimitActions: string[] = [];
   let ackCalls = 0;
   const { handler } = makeHandler({
     async authenticateAgent() {
       authenticationCalls += 1;
       return { communityServerId: serverId, credentialId };
     },
-    async consumeRateLimit() {
-      rateLimitCalls += 1;
+    async consumeRateLimit(input: { action: string }) {
+      rateLimitActions.push(input.action);
       return true;
     },
     async acknowledgeCommand() {
@@ -1242,6 +1242,6 @@ test("Community Agent command routes reject malformed paths and UUIDs before rat
   assert.equal(invalidCommandId.status, 400);
   assert.deepEqual(await invalidCommandId.json(), { error: "INVALID_COMMAND_ID" });
   assert.equal(authenticationCalls, 1);
-  assert.equal(rateLimitCalls, 0);
+  assert.deepEqual(rateLimitActions, ["agent_auth"]);
   assert.equal(ackCalls, 0);
 });
