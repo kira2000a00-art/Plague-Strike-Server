@@ -581,3 +581,106 @@ test("owner command creation returns conflict when another lifecycle command is 
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
 });
 
+
+
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+
+const integrationDatabaseUrl = process.env.DATABASE_URL;
+
+test(
+  "PostgreSQL serializes concurrent lifecycle delivery so only one command becomes active",
+  { skip: !integrationDatabaseUrl },
+  async () => {
+    const schema = "psz_community_agent_concurrency_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: integrationDatabaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: integrationDatabaseUrl,
+      max: 6,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_server_public_listing.sql",
+        "058_community_owner_command_rate_limit.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      const accountId = "psz-concurrency-owner";
+      const communityServerId = randomUUID();
+      const credentialId = randomUUID();
+      const processGeneration = randomUUID();
+
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+        "VALUES ($1::uuid, $2, 'Concurrency integration server', $3::uuid, 'running')",
+        [communityServerId, accountId, processGeneration],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, $3)",
+        [credentialId, communityServerId, Buffer.alloc(32, 7)],
+      );
+
+      const [first, second] = await Promise.all([
+        store.createOwnerCommand({
+          accountId,
+          communityServerId,
+          idempotencyKey: "concurrent-start",
+          operation: "server.start",
+        }),
+        store.createOwnerCommand({
+          accountId,
+          communityServerId,
+          idempotencyKey: "concurrent-restart",
+          operation: "server.restart",
+          parameters: { gracefulTimeoutSeconds: 15 },
+        }),
+      ]);
+
+      assert.equal(first.status, "queued");
+      assert.equal(second.status, "queued");
+      assert.notEqual(first.commandId, second.commandId);
+
+      const identity = { communityServerId, credentialId };
+      const [pollOne, pollTwo] = await Promise.all([
+        store.pollCommand(identity, processGeneration),
+        store.pollCommand(identity, processGeneration),
+      ]);
+      const delivered = [pollOne, pollTwo].filter(
+        (command): command is Exclude<typeof command, null | "stale_generation"> => command !== null && command !== "stale_generation",
+      );
+
+      assert.equal(delivered.length, 1);
+      assert.ok(delivered[0]!.commandId === first.commandId || delivered[0]!.commandId === second.commandId);
+
+      const states = await pool.query<{ status: string; count: string }>(
+        "SELECT status, count(*)::text AS count FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid GROUP BY status ORDER BY status",
+        [communityServerId],
+      );
+      assert.deepEqual(
+        Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
+        { delivered: 1, queued: 1 },
+      );
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
