@@ -566,7 +566,7 @@ func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t 
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("{\\"accepted\\":true,\\"serverTime\\":\\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\\",\\"nextHeartbeatSeconds\\":15}"))
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
 		default:
 			t.Errorf("unexpected API path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
