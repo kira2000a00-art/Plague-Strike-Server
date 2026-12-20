@@ -174,8 +174,8 @@ test("Community Agent store rejects public listing ports outside the valid range
 
 test("Community Agent store enforces public listing tag count, length, and character boundaries", async () => {
   const store = storeThatMustNotConnect();
-  const validTags = [
-    "a".repeat(32),
+  const validTags: string[][] = [
+    ["a".repeat(32)],
     Array.from({ length: 32 }, (_, index) => "tag" + index),
   ];
   for (const tags of validTags) {
