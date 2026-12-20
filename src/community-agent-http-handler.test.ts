@@ -958,3 +958,44 @@ test("owner command endpoint rejects malformed, non-JSON, and oversized bodies b
   }
   assert.equal(commandCalls, 0);
 });
+
+test("owner command endpoint rejects bodies over the byte limit without Content-Length", async () => {
+  let commandCalls = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand() {
+      commandCalls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
+  const body = JSON.stringify({
+    operation: "server.start",
+    padding: "x".repeat(16 * 1024),
+  });
+  const request = new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": "streamed-oversized-1",
+    },
+    body,
+  });
+
+  assert.equal(request.headers.has("content-length"), false);
+  const response = await handler(request);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(commandCalls, 0);
+});
