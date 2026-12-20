@@ -182,7 +182,7 @@ func TestInspectReadsProcessID(t *testing.T) {
 
 func TestStartWaitsForStoppingServiceBeforeStarting(t *testing.T) {
 	r := &fakeRunner{outputs: []string{
-		stateOutput("3"), stateOutput("1"), stateOutput("1"), "",
+		stateOutput("3"), stateOutput("1"), stateOutput("1"), "", stateOutput("4"),
 	}}
 	c, _ := New(scPath, r)
 	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
@@ -191,13 +191,14 @@ func TestStartWaitsForStoppingServiceBeforeStarting(t *testing.T) {
 		{scPath, "queryex", DedicatedServerService},
 		{scPath, "queryex", DedicatedServerService},
 		{scPath, "start", DedicatedServerService},
+		{scPath, "queryex", DedicatedServerService},
 	}
 	if !reflect.DeepEqual(r.calls, want) { t.Fatalf("calls mismatch: got %#v want %#v", r.calls, want) }
 }
 
 func TestStopWaitsForStartingServiceBeforeStopping(t *testing.T) {
 	r := &fakeRunner{outputs: []string{
-		stateOutput("2"), stateOutput("4"), stateOutput("4"), "",
+		stateOutput("2"), stateOutput("4"), stateOutput("4"), "", stateOutput("1"),
 	}}
 	c, _ := New(scPath, r)
 	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
@@ -206,6 +207,7 @@ func TestStopWaitsForStartingServiceBeforeStopping(t *testing.T) {
 		{scPath, "queryex", DedicatedServerService},
 		{scPath, "queryex", DedicatedServerService},
 		{scPath, "stop", DedicatedServerService},
+		{scPath, "queryex", DedicatedServerService},
 	}
 	if !reflect.DeepEqual(r.calls, want) { t.Fatalf("calls mismatch: got %#v want %#v", r.calls, want) }
 }
