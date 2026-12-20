@@ -66,18 +66,23 @@ func validateState(s State) error {
 		!uuidRE.MatchString(p.Generation) || p.Command.ProtocolVersion != 1 {
 		return errors.New("invalid persisted pending command identity")
 	}
-	switch p.Command.Operation {
-	case "server.start", "server.stop", "server.restart", "server.status.refresh":
-	default:
-		return errors.New("unsupported persisted command operation")
-	}
-	if len(p.Command.Parameters) != 0 {
-		return errors.New("persisted command contains unsupported parameters")
-	}
 	switch p.Phase {
 	case "received", "accepted", "running", "executing", "executed", "failed", "rejected":
 	default:
 		return errors.New("invalid persisted command phase")
+	}
+	// A newly received command is deliberately journaled before validation.
+	// Rejected commands may contain the unsupported input that caused rejection.
+	// Only phases that can execute must contain an allowlisted operation.
+	if p.Phase != "received" && p.Phase != "rejected" {
+		switch p.Command.Operation {
+		case "server.start", "server.stop", "server.restart", "server.status.refresh":
+		default:
+			return errors.New("unsupported persisted command operation")
+		}
+		if len(p.Command.Parameters) != 0 {
+			return errors.New("persisted command contains unsupported parameters")
+		}
 	}
 	if _, exists := seen[strings.ToLower(p.Command.CommandID)]; exists {
 		return errors.New("pending command already exists in completion journal")
