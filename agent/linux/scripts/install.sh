@@ -79,7 +79,10 @@ cleanup_on_error() {
     [[ "$CONFIG_INSTALL_ATTEMPTED" -eq 0 ]] || rm -f -- "$CONFIG_FILE"
 
     if [[ "$UNIT_INSTALL_ATTEMPTED" -eq 1 ]]; then
-      systemctl daemon-reload >/dev/null 2>&1 || cleanup_status=1
+      if ! systemctl daemon-reload >/dev/null 2>&1; then
+        cleanup_status=1
+        printf 'WARNING: systemd daemon-reload failed after removing %s; run systemctl daemon-reload manually and inspect %s.\\n' "$AGENT_UNIT" "$UNIT_FILE" >&2
+      fi
     fi
 
     # Remove only directories this invocation was responsible for creating.
