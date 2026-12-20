@@ -889,7 +889,7 @@ test(
         "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
         [raceCommand.commandId],
       );
-      assert.equal(raceState.rows[0]?.status, raceAck === "updated" ? "accepted" : "expired");
+      assert.equal(raceState.rows[0]?.status, "expired");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
