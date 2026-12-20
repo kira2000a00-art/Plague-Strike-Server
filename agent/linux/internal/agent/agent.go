@@ -154,7 +154,7 @@ func(a *Agent)processPending(ctx context.Context)error{
  }
  if p.Phase=="rejected"{
   if e:=a.client.ack(ctx,c.CommandID,g,"rejected",p.Reason);e!=nil{if terminalCommandError(e){return a.finishPending(ctx)};return e}
-  a.state.Pending=nil;return a.save()
+  return a.finishPending(ctx)
  }
  if p.Phase=="accepted"{
   if e:=a.client.result(ctx,c.CommandID,g,"running","","");e!=nil{if terminalCommandError(e){return a.discardPending(ctx)};return e}
