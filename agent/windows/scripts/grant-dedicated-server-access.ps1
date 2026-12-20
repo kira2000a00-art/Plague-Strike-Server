@@ -60,13 +60,13 @@ function Get-AgentServiceRights {
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $ace.SecurityIdentifier -eq $Sid) {
-      if (($ace.AccessMask -band $genericAccessMask) -ne 0) {
-        throw "Agent SID has a generic allow ACE; review and narrow it manually before adding or revoking lifecycle rights."
+      if (($ace.AccessMask -band $genericAccessMask) -ne 0 -or
+          ($ace.AccessMask -band (-bnot $requiredRights)) -ne 0) {
+        throw "Agent SID has a generic or additional allow ACE; review and narrow it manually before adding or revoking lifecycle rights."
       }
-      if (($ace.AccessMask -band $requiredRights) -ne 0 -and
-          ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback -or
+      if (($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback -or
            ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0)) {
-        throw "Agent SID lifecycle rights are stored in an unsupported or inherited ACE; manual DACL review is required."
+        throw "Agent SID rights are stored in an unsupported or inherited ACE; manual DACL review is required."
       }
       $granted = $granted -bor $ace.AccessMask
     }
@@ -88,25 +88,18 @@ if ($Revoke) {
     $ace = $dacl[$i]
     if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
     if ($ace.AceQualifier -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed -or $ace.SecurityIdentifier -ne $serviceSid) { continue }
-    if (($ace.AccessMask -band 0xF0000000) -ne 0) {
-      throw "Agent SID has a generic allow ACE; review and remove it manually before revoking lifecycle rights."
+    if (($ace.AccessMask -band 0xF0000000) -ne 0 -or
+        ($ace.AccessMask -band (-bnot $requiredRights)) -ne 0) {
+      throw "Agent SID has a generic or additional allow ACE; manual DACL review is required before revocation."
     }
-    if (($ace.AccessMask -band $requiredRights) -eq 0) { continue }
     if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback -or
         ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) {
-      throw "Agent SID lifecycle rights are stored in an unsupported or inherited ACE; manual DACL review is required."
+      throw "Agent SID rights are stored in an unsupported or inherited ACE; manual DACL review is required."
     }
     $overlap = $ace.AccessMask -band $requiredRights
     if ($overlap -eq 0) { continue }
-    $remaining = $ace.AccessMask -band (-bnot $requiredRights)
     $removedRights = $removedRights -bor $overlap
-    if ($remaining -eq 0) {
-      $dacl.RemoveAce($i)
-    } else {
-      $replacementAce = New-Object System.Security.AccessControl.CommonAce($ace.AceFlags,[System.Security.AccessControl.AceQualifier]::AccessAllowed,$remaining,$serviceSid,$false,$null)
-      $dacl.RemoveAce($i)
-      $dacl.InsertAce($i,$replacementAce)
-    }
+    $dacl.RemoveAce($i)
   }
   if ($removedRights -eq 0) {
     Write-Output "No explicit Agent service SID lifecycle ACE was found; no DACL change is required."
@@ -122,16 +115,16 @@ if ($Revoke) {
   if ($LASTEXITCODE -ne 0) { throw "SCM rejected the Dedicated Server DACL revocation." }
   $verifiedSddl = Get-ServiceSddl -Name $serverServiceName
   $verifiedDescriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($verifiedSddl)
-  $remainingAllowed = 0
+  $remainingAllowed = $false
   foreach ($verifyAce in $verifiedDescriptor.DiscretionaryAcl) {
     if ($verifyAce -is [System.Security.AccessControl.QualifiedAce] -and
         $verifyAce.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
         $verifyAce.SecurityIdentifier -eq $serviceSid) {
-      $remainingAllowed = $remainingAllowed -bor $verifyAce.AccessMask
+      $remainingAllowed = $true
     }
   }
-  if (($remainingAllowed -band $requiredRights) -ne 0) {
-    throw "Post-revocation verification failed: Agent service SID still has one or more lifecycle rights."
+  if ($remainingAllowed) {
+    throw "Post-revocation verification failed: an explicit allow ACE for the Agent service SID remains."
   }
   Write-Output "Verified: Agent service SID query/start/stop rights were removed from the Dedicated Server service DACL."
   return
