@@ -48,6 +48,8 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         ticket_playlist: "containment",
         match_playlist: "containment",
       });
+      await pool.query("DELETE FROM matchmaking_matches WHERE match_id = $1::uuid", [legacyMatchId]);
+      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = $1::uuid", [legacyTicketId]);
 
       await pool.query(await readFile(
         new URL("../migrations/030_trusted_match_lifecycle_start_and_lease.sql", import.meta.url), "utf8",
