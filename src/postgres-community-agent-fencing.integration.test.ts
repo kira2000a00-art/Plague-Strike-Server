@@ -102,6 +102,15 @@ test(
       });
       assert.equal(heartbeat.status, "accepted");
 
+      const staleHeartbeat = await store.heartbeat(authenticatedNew, {
+        protocolVersion: 1,
+        agentVersion: "0.1.0",
+        processGeneration: oldGeneration,
+        sequence: 2,
+        processState: "running",
+      });
+      assert.equal(staleHeartbeat.status, "stale_generation");
+
       const listing = await pool.query<{ is_listed: boolean }>(
         "SELECT is_listed FROM community_servers WHERE community_server_id = $1::uuid",
         [communityServerId],
