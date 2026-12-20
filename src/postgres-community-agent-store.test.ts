@@ -64,3 +64,51 @@ test("command result rejects a generation other than the one that received the c
   });
   assert.equal(result, "not_found");
 });
+
+test("poll reclaims only expired-lease or previous-generation unacknowledged deliveries", async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT server.process_generation FROM community_servers")) {
+        return { rows: [{ process_generation: deliveredGeneration }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, community_server_id, idempotency_key")) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {},
+  };
+  const pool = {
+    async connect() { return client; },
+    async query() { throw new Error("Unexpected pool-level query"); },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+    deliveryLeaseSeconds: 30,
+  });
+
+  const result = await store.pollCommand(
+    { communityServerId: serverId, credentialId },
+    deliveredGeneration,
+  );
+
+  assert.equal(result, null);
+  const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered')"));
+  assert.ok(expiry, "delivered commands must expire with queued commands");
+  const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
+  assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
+  assert.match(reclaim.sql, /status = 'delivered'/);
+  assert.match(reclaim.sql, /last_transition_at <= clock_timestamp\(\) - \(\$3 \* INTERVAL '1 second'\)/);
+  assert.deepEqual(reclaim.params, [serverId, deliveredGeneration, 30]);
+});
+
+test("delivery lease rejects unsafe configuration", () => {
+  const pool = {} as Pool;
+  assert.throws(() => new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+    deliveryLeaseSeconds: 1,
+  }), /Command delivery lease/);
+});
