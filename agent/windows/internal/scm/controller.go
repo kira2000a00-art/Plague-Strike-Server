@@ -113,6 +113,12 @@ func (c *Controller) Start(ctx context.Context) error {
 	if state == "starting" {
 		return c.WaitForState(ctx, "running", 60*time.Second)
 	}
+	if state == "stopping" {
+		if err := c.WaitForState(ctx, "stopped", 60*time.Second); err != nil {
+			return err
+		}
+		return c.Start(ctx)
+	}
 	if state == "paused" {
 		return errors.New("Dedicated Server service is paused; resume is not supported by this Agent")
 	}
@@ -140,7 +146,13 @@ func (c *Controller) Stop(ctx context.Context) error {
 	if state == "stopping" {
 		return c.WaitForState(ctx, "stopped", 60*time.Second)
 	}
- 	_, commandErr := c.run(ctx, "stop", DedicatedServerService)
+	if state == "starting" {
+		if err := c.WaitForState(ctx, "running", 60*time.Second); err != nil {
+			return err
+		}
+		return c.Stop(ctx)
+	}
+	_, commandErr := c.run(ctx, "stop", DedicatedServerService)
 	if commandErr == nil { return nil }
 	// A concurrent controller may have stopped the service after preflight.
 	observed, inspectErr := c.Query(ctx)
