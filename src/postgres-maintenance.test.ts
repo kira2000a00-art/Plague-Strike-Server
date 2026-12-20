@@ -26,6 +26,10 @@ test("maintenance previews and removes only records past documented retention", 
   const freshUnlinkChallengeId = randomUUID();
   const staleMobileChallengeId = randomUUID();
   const freshMobileChallengeId = randomUUID();
+  const staleAgentPairingId = randomUUID();
+  const freshAgentPairingId = randomUUID();
+  const staleAgentRateHash = createHash("sha256").update(randomBytes(32)).digest("hex");
+  const freshAgentRateHash = createHash("sha256").update(randomBytes(32)).digest("hex");
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const staleSessionCreated = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
   const staleSessionExpires = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
@@ -119,6 +123,19 @@ test("maintenance previews and removes only records past documented retention", 
     );
 
     await pool.query(
+      "INSERT INTO community_agent_pairing_challenges (challenge_id, code_digest, account_id, server_label, created_at, expires_at) " +
+      "VALUES ($1, decode($2, 'hex'), $3, 'stale-agent', $4, $5), ($6, decode($7, 'hex'), $3, 'fresh-agent', $8, $9)",
+      [staleAgentPairingId, staleAgentRateHash, accountId,
+        new Date(Date.now() - 27 * 60 * 60 * 1000), new Date(Date.now() - 26 * 60 * 60 * 1000),
+        freshAgentPairingId, freshAgentRateHash, recent, new Date(Date.now() + 60 * 60 * 1000)],
+    );
+    await pool.query(
+      "INSERT INTO community_agent_rate_limit_buckets (scope_type, scope_hash, action, window_started_at, request_count) " +
+      "VALUES ('client', $1, 'pairing_create', $2, 1), ('client', $3, 'pairing_create', $4, 1)",
+      [staleAgentRateHash, old, freshAgentRateHash, recent],
+    );
+
+    await pool.query(
       "INSERT INTO account_sessions (id, account_id, token_hash, created_at, expires_at, absolute_expires_at) " +
       "VALUES ($1, $2, $3, $4, $5, $6), ($7, $2, $8, $9, $10, $11)",
       [staleSessionId, accountId, staleSessionHash, staleSessionCreated, staleSessionExpires, staleSessionAbsoluteExpires,
@@ -165,8 +182,14 @@ test("maintenance previews and removes only records past documented retention", 
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [staleSessionId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_session_tokens WHERE token_hash = $1", [staleSessionHash])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [freshSessionId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_pairing_challenges WHERE challenge_id = $1", [staleAgentPairingId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_pairing_challenges WHERE challenge_id = $1", [freshAgentPairingId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_rate_limit_buckets WHERE scope_hash = $1", [staleAgentRateHash])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_rate_limit_buckets WHERE scope_hash = $1", [freshAgentRateHash])).rowCount, 1);
   } finally {
     await pool.query("DELETE FROM service_request_nonces WHERE principal_id = $1", [accountId]).catch(() => undefined);
+    await pool.query("DELETE FROM community_agent_pairing_challenges WHERE challenge_id IN ($1, $2)", [staleAgentPairingId, freshAgentPairingId]).catch(() => undefined);
+    await pool.query("DELETE FROM community_agent_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleAgentRateHash, freshAgentRateHash]).catch(() => undefined);
     await pool.query("DELETE FROM steam_auth_rate_limit_buckets WHERE client_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM session_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM account_link_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);

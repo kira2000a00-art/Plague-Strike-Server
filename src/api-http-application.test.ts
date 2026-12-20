@@ -14,6 +14,10 @@ function makeApp() {
     steamAuth: async () => { calls.push("steam"); return new Response("steam"); },
     sessions: async () => { calls.push("sessions"); return new Response("sessions"); },
     accountLinks: async () => { calls.push("account-links"); return new Response("account-links"); },
+    communityAgent: async request => {
+      calls.push("community-agent:" + new URL(request.url).pathname);
+      return new Response("community-agent");
+    },
     matchmakingTickets: async () => { calls.push("matchmaking"); return new Response("matchmaking"); },
   });
   return { app, calls };
@@ -77,13 +81,14 @@ test("CORS preflight permits only configured origins, methods and headers", asyn
     headers: {
       origin: "https://game.example",
       "access-control-request-method": "POST",
-      "access-control-request-headers": "authorization, content-type, x-psz-csrf",
+      "access-control-request-headers": "authorization, content-type, x-psz-csrf, idempotency-key",
     },
   }));
   assert.equal(response.status, 204);
   assert.equal(response.headers.get("access-control-allow-origin"), "https://game.example");
   assert.equal(response.headers.get("access-control-allow-credentials"), "true");
   assert.match(response.headers.get("access-control-allow-headers") ?? "", /X-PSZ-CSRF/i);
+  assert.match(response.headers.get("access-control-allow-headers") ?? "", /Idempotency-Key/i);
   assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
     method: "OPTIONS",
     headers: { origin: "https://game.example", "access-control-request-method": "DELETE" },
@@ -221,4 +226,40 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   const response = await configured(new Request("https://api.example/internal/matches/lifecycle", { method: "POST" }));
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
+});
+
+
+test("routes owner community server command endpoints to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request(
+    "https://api.example/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands",
+    { method: "POST" },
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, [
+    "community-agent:/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands",
+  ]);
+});
+
+
+test("routes the owner Community Server list to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request("https://api.example/v1/community-servers/owned"));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, ["community-agent:/v1/community-servers/owned"]);
+});
+
+
+test("routes owner community command status reads to the Community Agent handler", async () => {
+  const { app, calls } = makeApp();
+  const response = await app(new Request(
+    "https://api.example/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands/a2b8c9d0-1111-4111-8111-111111111111",
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "community-agent");
+  assert.deepEqual(calls, [
+    "community-agent:/v1/community-servers/b5a64d52-65bc-4d37-a86e-ef55d2475e1a/commands/a2b8c9d0-1111-4111-8111-111111111111",
+  ]);
 });

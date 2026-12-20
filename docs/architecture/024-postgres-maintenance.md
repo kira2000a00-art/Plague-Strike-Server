@@ -35,6 +35,18 @@ This job does not delete:
 
 No retention policy has been inferred for those records. They remain until an explicit lifecycle and recovery policy is approved.
 
+
+## Community Agent command and audit retention
+
+Community Agent command history and `community_server_audit_events` are intentionally outside the cleanup allowlist.
+
+- `community_server_commands` has a permanent unique constraint on `(community_server_id, idempotency_key)`. Deleting an old command would allow a delayed client retry to reuse that key and create a second operation unless a separate idempotency tombstone is retained.
+- `community_server_audit_events.command_id` references commands with `ON DELETE RESTRICT`. Audit rows therefore prevent command deletion while linked events remain.
+- Command expiry is an execution deadline, not a data-retention deadline. Expired queued commands become `expired`; commands that may already have been delivered or started are recorded as `execution_indeterminate`. Those records remain available for investigation.
+- The existing indexes support queued-command polling, the single active lifecycle-command constraint, idempotency lookup, and per-server audit chronology. They do not define a retention policy.
+
+No age-based deletion or archival is currently implemented for these two tables. Before introducing one, define an explicit maximum client retry/idempotency horizon, retain a durable idempotency tombstone beyond that horizon, define audit retention and export integrity, and test foreign-key-safe archival/restore. Do not partition or detach audit data until those requirements are designed and validated against PostgreSQL 19.
+
 ## Safety
 
 - Dry-run is separate from apply; apply must be explicitly selected.

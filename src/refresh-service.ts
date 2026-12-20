@@ -68,10 +68,10 @@ export function createServerDirectoryRefresher(
         servers = normalized.servers.map(parsePSServer);
         const ids = new Set<string>();
         for (const server of servers) {
-          if (ids.has(server.steamId)) {
+          if (ids.has(server.serverId)) {
             throw new TypeError("Normalized server list contains duplicate Steam IDs.");
           }
-          ids.add(server.steamId);
+          ids.add(server.serverId);
         }
 
         generatedAt = (options.now ?? Date.now)();

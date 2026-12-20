@@ -406,3 +406,98 @@ test("Community Agent routes are mounted and reject unauthenticated or malformed
   assert.equal(heartbeat.status, 401);
   assert.deepEqual(await heartbeat.json(), { error: "AGENT_AUTH_REQUIRED" });
 });
+
+
+test("runtime exposes only the PostgreSQL-backed public directory route", async () => {
+  let stored: unknown;
+  let sourceQueries = 0;
+  const row = {
+    community_server_id: "b5a64d52-65bc-4d37-a86e-ef55d2475e1a",
+    display_name: "Europe Alpha",
+    public_address: "game.example.org",
+    game_port: 27015,
+    query_port: 27016,
+    current_map: "psz_city",
+    current_mode: "containment",
+    server_build: "0.1.0",
+    player_count: 4,
+    max_players: 16,
+    password_protected: false,
+    region: "europe",
+    tags: ["community"],
+    last_seen_at: new Date(),
+  };
+  const pool = {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes("FROM community_servers")) {
+        sourceQueries += 1;
+        assert.match(sql, /is_listed = TRUE/);
+        assert.match(sql, /revoked_at IS NULL/);
+        assert.match(sql, /server_process_state = 'running'/);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (sql.startsWith("INSERT INTO community_directory_snapshots")) {
+        stored = JSON.parse(String(params[0]));
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT snapshot")) {
+        return { rows: stored === undefined ? [] : [{ snapshot: stored }], rowCount: stored === undefined ? 0 : 1 };
+      }
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" ||
+          sql.startsWith("SAVEPOINT ") || sql.startsWith("RELEASE SAVEPOINT ") ||
+          sql.startsWith("ROLLBACK TO SAVEPOINT ")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
+      throw new Error("Unexpected runtime directory SQL: " + sql);
+    },
+    async connect() {
+      return {
+        query: (sql: string, params?: unknown[]) => pool.query(sql, params),
+        release() {},
+      };
+    },
+  } as unknown as Pool;
+  const runtime = await createPostgresApiRuntime({ ...config(), pool });
+  const response = await runtime.application(new Request("https://api.example/v1/community-servers"));
+  assert.equal(response.status, 200);
+  const body = await response.json() as {
+    schemaVersion: number; stale: boolean; servers: Array<{ serverId: string; address: string; gamePort: number; lastSeenAt: number }>;
+  };
+  assert.equal(body.schemaVersion, 1);
+  assert.equal(body.stale, false);
+  assert.equal(body.servers.length, 1);
+  assert.deepEqual(body.servers[0], {
+    serverId: row.community_server_id,
+    name: row.display_name,
+    address: row.public_address,
+    gamePort: row.game_port,
+    queryPort: row.query_port,
+    map: row.current_map,
+    gameMode: row.current_mode,
+    version: row.server_build,
+    players: row.player_count,
+    maxPlayers: row.max_players,
+    passwordProtected: row.password_protected,
+    region: row.region,
+    tags: row.tags,
+    lastSeenAt: body.servers[0]!.lastSeenAt,
+  });
+  assert.equal(sourceQueries, 1);
+});
+
+test("runtime fails closed when the initial PostgreSQL directory refresh is unavailable", async () => {
+  const pool = {
+    async query(sql: string) {
+      if (sql.includes("FROM community_servers")) throw new Error("PostgreSQL unavailable");
+      if (sql.startsWith("SELECT snapshot")) return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected runtime directory SQL: " + sql);
+    },
+  } as unknown as Pool;
+  const runtime = await createPostgresApiRuntime({ ...config(), pool });
+  const response = await runtime.application(new Request("https://api.example/v1/community-servers"));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "DIRECTORY_UNAVAILABLE" });
+});

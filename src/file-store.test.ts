@@ -12,7 +12,7 @@ const snapshot: PSServerDirectoryResponse = {
   stale: false,
   truncated: false,
   servers: [{
-    steamId: "76561198000000001",
+    serverId: "76561198000000001",
     name: "Alpha",
     address: "203.0.113.10",
     gamePort: 27015,
@@ -111,6 +111,6 @@ test("concurrent writes leave one complete valid snapshot", async () => {
       result.generatedAt === snapshot.generatedAt ||
       result.generatedAt === later.generatedAt,
     );
-    assert.equal(result.servers[0]?.steamId, snapshot.servers[0]?.steamId);
+    assert.equal(result.servers[0]?.serverId, snapshot.servers[0]?.serverId);
   });
 });

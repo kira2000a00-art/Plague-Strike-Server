@@ -13,7 +13,7 @@ const snapshot: PSServerDirectoryResponse = {
   stale: false,
   truncated: false,
   servers: [{
-    steamId: "76561198000000001",
+    serverId: "community-alpha",
     name: "Alpha",
     address: "203.0.113.10",
     gamePort: 27015,

@@ -17,6 +17,7 @@ export interface ApiHttpApplicationDependencies {
   dedicatedServerControl?(request: Request): Promise<Response>;
   dedicatedServerAdmission?(request: Request): Promise<Response>;
   communityAgent?(request: Request): Promise<Response>;
+  communityDirectory?(request: Request): Promise<Response>;
   authenticate(request: Request): Promise<AuthenticatedSessionRequest | null>;
   csrf: { issue(sessionBindingSecret: string): string };
   allowedOrigins: readonly string[];
@@ -52,7 +53,7 @@ function parseOrigins(values: readonly string[]): Set<string> {
 }
 
 const ALLOWED_CORS_METHODS = new Set(["GET", "POST"]);
-const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf"]);
+const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf", "idempotency-key"]);
 
 function addCorsHeaders(response: Response, origin: string): Response {
   const headers = new Headers(response.headers);
@@ -79,7 +80,7 @@ function preflightResponse(request: Request, origin: string): Response {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Methods": "GET, POST",
-      "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF, Idempotency-Key",
       "Access-Control-Max-Age": "600",
       Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
     },
@@ -137,7 +138,12 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname.startsWith("/v1/community-agent/")) {
+    if (url.pathname === "/v1/community-servers") {
+      if (!dependencies.communityDirectory) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.communityDirectory(request));
+    }
+
+    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname.startsWith("/v1/community-servers/")) {
       if (!dependencies.communityAgent) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityAgent(request));
     }

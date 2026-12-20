@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "agent_auth" | "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_command" | "owner_credential" | "owner_list" | "owner_command_status";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -61,8 +61,8 @@ function digest(value: string): string {
 }
 function bearer(request: Request): string | null {
   const value = request.headers.get("authorization");
-  if (!value || !/^Bearer psza_[A-Za-z0-9_-]{43}$/.test(value)) return null;
-  return value.slice(7);
+  const match = value?.match(/^Bearer +(psza_[A-Za-z0-9_-]{43})$/i);
+  return match?.[1] ?? null;
 }
 
 export interface CommunityAgentHttpHandlerDependencies {
@@ -107,17 +107,36 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       return json({ error: "AUTHENTICATION_REQUIRED" }, 401);
     }
     if (session.transport === "cookie") {
-      if (!request.headers.has("origin")) return json({ error: "ORIGIN_REQUIRED" }, 403);
-      let valid = false;
-      try { valid = await dependencies.verifyCsrf(request, session); }
-      catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
-      if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+      if (request.method === "GET") {
+        if (request.headers.get("sec-fetch-site") === "cross-site") {
+          return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
+        }
+      } else {
+        if (request.headers.get("sec-fetch-site") === "cross-site") {
+          return json({ error: "CROSS_SITE_REQUEST_REJECTED" }, 403);
+        }
+        if (!request.headers.has("origin")) return json({ error: "ORIGIN_REQUIRED" }, 403);
+        let valid = false;
+        try { valid = await dependencies.verifyCsrf(request, session); }
+        catch { return json({ error: "CSRF_VALIDATION_UNAVAILABLE" }, 503); }
+        if (!valid) return json({ error: "CSRF_REJECTED" }, 403);
+      }
     }
     return session;
   }
   async function authenticateAgent(request: Request): Promise<AgentIdentity | Response> {
     const token = bearer(request);
     if (!token || !TOKEN.test(token)) return json({ error: "AGENT_AUTH_REQUIRED" }, 401);
+    let key: string;
+    try { key = clientKey(request); }
+    catch { return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503); }
+    try {
+      if (!(await rateLimit("agent_auth", "client", key, 600))) {
+        return json({ error: "RATE_LIMITED" }, 429);
+      }
+    } catch {
+      return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503);
+    }
     let identity: AgentIdentity | null;
     try { identity = await dependencies.store.authenticateAgent(token); }
     catch { return json({ error: "AGENT_AUTH_UNAVAILABLE" }, 503); }
@@ -129,19 +148,144 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
+    const ownerCommandMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands$/i);
+    const ownerCommandStatusMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/commands\/([0-9a-f-]{36})$/i);
+    const ownerCredentialMatch = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/agent-credential\/(revoke|rotate)$/);
     const route =
+      path === "/v1/community-servers/owned" ? "owner_list" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
-      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" : null;
+      /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" :
+      ownerCommandMatch ? "owner_command" :
+      ownerCommandStatusMatch ? "owner_command_status" :
+      ownerCredentialMatch ? (ownerCredentialMatch[2] === "rotate" ? "owner_credential_rotate" : "owner_credential_revoke") : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    if (route === "owner_list" || route === "owner_command_status") {
+      if (request.method !== "GET") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "GET");
+        return response;
+      }
+    } else if (request.method !== "POST") {
+      const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+      response.headers.set("allow", "POST");
+      return response;
+    }
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_command_status") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCommandStatusMatch?.[1];
+        const commandId = ownerCommandStatusMatch?.[2];
+        if (!communityServerId || !UUID.test(communityServerId) || !commandId || !UUID.test(commandId)) {
+          return json({ error: "INVALID_COMMAND_ID" }, 400);
+        }
+        if (new URL(request.url).search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_command_status", "account", owner.accountId, 120))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const command = await dependencies.store.getOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId,
+          commandId,
+        });
+        if (!command) return json({ error: "COMMAND_NOT_FOUND" }, 404);
+        return json({ command }, 200);
+      }
+
+      if (route === "owner_list") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        if (new URL(request.url).search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_list", "account", owner.accountId, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const servers = await dependencies.store.listOwnerServers(owner.accountId);
+        return json({ servers }, 200);
+      }
+
+      if (route === "owner_credential_revoke" || route === "owner_credential_rotate") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCredentialMatch?.[1];
+        if (!communityServerId || !UUID.test(communityServerId)) {
+          return json({ error: "INVALID_COMMUNITY_SERVER_ID" }, 400);
+        }
+        if (!(await rateLimit("owner_credential", "account", owner.accountId, 5))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, ["confirm"]) || value.confirm !== true) {
+          return json({ error: "CONFIRMATION_REQUIRED" }, 400);
+        }
+        if (route === "owner_credential_revoke") {
+          const revoked = await dependencies.store.revokeOwnerAgentCredential({
+            accountId: owner.accountId,
+            communityServerId,
+          });
+          return json({ revoked }, 200);
+        }
+        const replacement = dependencies.store.createAgentToken();
+        await dependencies.store.rotateOwnerAgentCredential({
+          accountId: owner.accountId,
+          communityServerId,
+          credentialId: replacement.credentialId,
+          tokenDigest: replacement.digest,
+        });
+        return json({
+          communityServerId,
+          credentialId: replacement.credentialId,
+          agentCredential: replacement.token,
+          protocolVersion: 1,
+        }, 200);
+      }
+
+      if (route === "owner_command") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const communityServerId = ownerCommandMatch?.[1];
+        if (!communityServerId || !UUID.test(communityServerId)) {
+          return json({ error: "INVALID_COMMUNITY_SERVER_ID" }, 400);
+        }
+        if (!(await rateLimit("owner_command", "account", owner.accountId, 30))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const idempotencyKey = request.headers.get("idempotency-key");
+        if (!idempotencyKey || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+          return json({ error: "IDEMPOTENCY_KEY_REQUIRED" }, 400);
+        }
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, ["operation"], ["parameters"]) ||
+            typeof value.operation !== "string" ||
+            !["server.start", "server.stop", "server.restart", "server.status.refresh"].includes(value.operation)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const parameters = value.parameters ?? {};
+        if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const parameterRecord = parameters as Record<string, unknown>;
+        if (!exactKeys(parameterRecord, [])) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const result = await dependencies.store.createOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId,
+          idempotencyKey,
+          operation: value.operation as "server.start" | "server.stop" | "server.restart" | "server.status.refresh",
+          parameters: parameterRecord,
+        });
+        if (result.status === "conflict") return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+        return json({ commandId: result.commandId, status: result.status },
+          result.status === "queued" ? 202 : 200);
+      }
+
       if (route === "pairing_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
@@ -193,15 +337,48 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const value = await readJson(request);
         if (!value || !exactKeys(value,
           ["protocolVersion", "agentVersion", "processGeneration", "sequence", "serverProcessState"],
-          ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry"]) ||
+          ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry", "publicListing"]) ||
           value.protocolVersion !== 1 ||
+          (value.serverBuild !== undefined && typeof value.serverBuild !== "string") ||
+          (value.currentMap !== undefined && typeof value.currentMap !== "string") ||
+          (value.currentMode !== undefined && typeof value.currentMode !== "string") ||
+          (value.playerCount !== undefined && typeof value.playerCount !== "number") ||
           (value.telemetry !== undefined &&
             (typeof value.telemetry !== "object" || value.telemetry === null || Array.isArray(value.telemetry)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const telemetry = (value.telemetry ?? {}) as Record<string, unknown>;
-        if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName))) {
+        if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName)) ||
+            (telemetry.cpuPercent !== undefined && typeof telemetry.cpuPercent !== "number") ||
+            (telemetry.memoryBytes !== undefined && typeof telemetry.memoryBytes !== "number") ||
+            (telemetry.diskFreeBytes !== undefined && typeof telemetry.diskFreeBytes !== "number")) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        let publicListing: CommunityAgentHeartbeat["publicListing"];
+        if (value.publicListing !== undefined) {
+          if (typeof value.publicListing !== "object" || value.publicListing === null || Array.isArray(value.publicListing)) {
+            return json({ error: "INVALID_REQUEST_BODY" }, 400);
+          }
+          const listing = value.publicListing as Record<string, unknown>;
+          if (!exactKeys(listing,
+            ["enabled", "address", "gamePort", "queryPort", "maxPlayers", "region", "passwordProtected", "tags"]) ||
+            typeof listing.enabled !== "boolean" || typeof listing.address !== "string" ||
+            typeof listing.gamePort !== "number" ||
+            !(listing.queryPort === null || typeof listing.queryPort === "number") ||
+            typeof listing.maxPlayers !== "number" || typeof listing.region !== "string" ||
+            typeof listing.passwordProtected !== "boolean" || !Array.isArray(listing.tags)) {
+            return json({ error: "INVALID_REQUEST_BODY" }, 400);
+          }
+          publicListing = {
+            enabled: listing.enabled,
+            address: listing.address,
+            gamePort: listing.gamePort,
+            queryPort: listing.queryPort as number | null,
+            maxPlayers: listing.maxPlayers,
+            region: listing.region as NonNullable<CommunityAgentHeartbeat["publicListing"]>["region"],
+            passwordProtected: listing.passwordProtected,
+            tags: listing.tags as string[],
+          };
         }
         const heartbeat: CommunityAgentHeartbeat = {
           protocolVersion: 1,
@@ -216,6 +393,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ...(typeof telemetry.cpuPercent === "number" ? { cpuPercent: telemetry.cpuPercent } : {}),
           ...(typeof telemetry.memoryBytes === "number" ? { memoryBytes: telemetry.memoryBytes } : {}),
           ...(typeof telemetry.diskFreeBytes === "number" ? { diskFreeBytes: telemetry.diskFreeBytes } : {}),
+          ...(publicListing ? { publicListing } : {}),
         };
         const result = await dependencies.store.heartbeat(identity, heartbeat);
         if (result.status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
@@ -267,13 +445,11 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
 
       if (!(await rateLimit("result", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
       const value = await readJson(request);
-      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage", "startedAt", "completedAt"]) ||
+      if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
-          (value.safeMessage !== undefined && typeof value.safeMessage !== "string") ||
-          (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
-          (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
+          (value.safeMessage !== undefined && typeof value.safeMessage !== "string")) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
@@ -287,6 +463,9 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       return json({ status: status === "duplicate" ? "duplicate" : "accepted" }, 200);
     } catch (error) {
       if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") {
+        return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+      }
       return json({ error: "COMMUNITY_AGENT_UNAVAILABLE" }, 503);
     }
   };

@@ -16,8 +16,8 @@ export type PSRegion =
   | "unknown";
 
 export interface PSServer {
-  /** Steam Game Server ID (SteamID64), represented as a decimal string. */
-  steamId: string;
+  /** Stable, provider-neutral community server identifier (opaque to clients). */
+  serverId: string;
   name: string;
   address: string;
   gamePort: number;
