@@ -31,9 +31,6 @@ try {
   New-Item -ItemType Directory -Path $stateDir | Out-Null
   $stateCreated = $true
 
-  Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $installDir "psz-community-agent.exe")
-  Copy-Item -LiteralPath $ConfigPath -Destination $configDest
-
   # Lock down files before registering the service. The dedicated service SID
   # is added only after SCM has created the service object.
   $dataAcl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -51,6 +48,9 @@ try {
     $stateAcl.AddAccessRule($rule)
   }
   Set-Acl -LiteralPath $stateDir -AclObject $stateAcl
+
+  Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $installDir "psz-community-agent.exe")
+  Copy-Item -LiteralPath $ConfigPath -Destination $configDest
 
   $configAcl = New-Object System.Security.AccessControl.FileSecurity
   $configAcl.SetAccessRuleProtection($true,$false)
