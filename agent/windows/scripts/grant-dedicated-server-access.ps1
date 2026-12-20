@@ -107,7 +107,7 @@ $updatedSddl = $state.Descriptor.GetSddlForm([System.Security.AccessControl.Acce
 
 Write-Output "Target service: $serverServiceName"
 Write-Output "Agent identity: NT SERVICE\$agentServiceName ($($serviceSid.Value))"
-Write-Output "Only missing rights will be added: $(if (($missing -band 0x10) -ne 0) { 'SERVICE_START ' } )$(if (($missing -band 0x20) -ne 0) { 'SERVICE_STOP' })"
+Write-Output ("Only missing rights will be added: 0x{0:X4} (SERVICE_QUERY_STATUS=0x0004, SERVICE_START=0x0010, SERVICE_STOP=0x0020)." -f $missing)
 if (-not $Apply) {
   Write-Output "Preview only. No service security descriptor was changed. Re-run with -Apply after reviewing this host's service security policy."
   exit 0
