@@ -147,6 +147,9 @@ func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T
 			resultPayload = payload
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			heartbeatPayload = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+			return
 		default:
 			t.Errorf("unexpected API path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
