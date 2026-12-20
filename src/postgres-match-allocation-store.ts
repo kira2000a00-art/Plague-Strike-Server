@@ -57,7 +57,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     if (typeof matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(matchId) ||
         !regions.has(region) || typeof buildId !== "string" ||
         !/^[A-Za-z0-9._+-]{1,128}$/.test(buildId) ||
-        !Array.isArray(accountIds) || accountIds.length < 1 || accountIds.length > 256 ||
+        !Array.isArray(accountIds) || accountIds.length !== 10 ||
         !Array.isArray(allocationRequestIds) || allocationRequestIds.length !== accountIds.length ||
         !Number.isSafeInteger(expiresAtSeconds)) {
       throw new TypeError("Invalid trusted match allocation command.");
