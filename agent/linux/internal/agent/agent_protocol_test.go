@@ -297,3 +297,118 @@ func TestHeartbeatUsesBackendProcessStateField(t *testing.T) {
  if payload["serverProcessState"] != "running" { t.Fatalf("processState field missing or wrong: %s", data) }
  if _, exists := payload["processState"]; exists { t.Fatalf("internal processState field must not be sent: %s", data) }
 }
+
+
+func TestAgentRetriesAcceptedAckAfterRestartWithoutRepeatingCommand(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ var mu sync.Mutex
+ ackCount, pollCount, executionResults := 0, 0, 0
+ var ackGeneration string
+ expires := time.Now().Add(2 * time.Minute).UTC()
+
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  if r.Header.Get("Authorization") != "Bearer psza_"+strings.Repeat("A", 43) {
+   t.Errorf("missing Agent bearer credential")
+  }
+  var body map[string]any
+  if r.Method == http.MethodPost {
+   if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+    t.Errorf("decode request: %v", err)
+   }
+  }
+
+  mu.Lock()
+  defer mu.Unlock()
+  switch {
+  case r.URL.Path == "/v1/community-agent/commands/poll":
+   pollCount++
+   _ = json.NewEncoder(w).Encode(map[string]any{"commands": []any{map[string]any{
+    "commandId": commandID,
+    "communityServerId": serverID,
+    "operation": "server.restart",
+    "expiresAt": expires.Format(time.RFC3339Nano),
+    "parameters": map[string]any{},
+    "protocolVersion": 1,
+   }}})
+  case strings.HasSuffix(r.URL.Path, "/ack"):
+   if body["state"] != "accepted" {
+    t.Errorf("unexpected ACK state: %#v", body)
+   }
+   if body["processGeneration"] == nil {
+    t.Errorf("ACK omitted processGeneration: %#v", body)
+   }
+   if ackGeneration == "" {
+    ackGeneration = body["processGeneration"].(string)
+   } else if ackGeneration != body["processGeneration"] {
+    t.Errorf("ACK generation changed across retry: %v", body["processGeneration"])
+   }
+   ackCount++
+   if ackCount == 1 {
+    // Simulate Backend committing the ACK but the response being lost.
+    w.WriteHeader(http.StatusInternalServerError)
+    return
+   }
+   w.WriteHeader(http.StatusOK)
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   executionResults++
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   w.WriteHeader(http.StatusOK)
+  default:
+   t.Errorf("unexpected API path %s", r.URL.Path)
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+
+ cfg := Config{
+  APIBaseURL: server.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ first := &Agent{cfg: cfg, client: newClient(cfg), systemd: systemd}
+ if err := first.poll(context.Background()); err == nil {
+  t.Fatal("expected the first ACK response to fail")
+ }
+ if first.state.Pending == nil || first.state.Pending.Phase != "received" {
+  t.Fatalf("received command was not durably retained after ACK failure: %#v", first.state.Pending)
+ }
+ persisted, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if persisted.Pending == nil || persisted.Pending.Phase != "received" {
+  t.Fatalf("received phase was not persisted: %#v", persisted.Pending)
+ }
+
+ // Recreate the Agent from disk to exercise an actual process restart.
+ restarted, err := New(cfg)
+ if err != nil {
+  t.Fatal(err)
+ }
+ restarted.systemd = systemd
+ if err := restarted.poll(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+
+ mu.Lock()
+ defer mu.Unlock()
+ if ackCount != 2 {
+  t.Fatalf("expected the same accepted ACK to be retried once, got %d attempts", ackCount)
+ }
+ if pollCount != 1 {
+  t.Fatalf("restart should recover the pending command without polling again, got %d polls", pollCount)
+ }
+ if executionResults != 2 {
+  t.Fatalf("expected running and succeeded reports after ACK retry, got %d", executionResults)
+ }
+ if len(systemd.calls) != 1 || systemd.calls[0] != "server.restart" {
+  t.Fatalf("command was not executed exactly once: %v", systemd.calls)
+ }
+ if restarted.state.Pending != nil || !restarted.state.done(commandID) {
+  t.Fatalf("completed command was not journaled after recovery: %#v", restarted.state)
+ }
+}
