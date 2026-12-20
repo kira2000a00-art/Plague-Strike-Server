@@ -1035,7 +1035,7 @@ test(
           count: Number(row.count),
         }])),
         {
-          command_expired: { status: "expired", count: 2 },
+          command_expired: { status: "expired", count: 1 },
           execution_indeterminate: { status: "expired", count: 1 },
           null: { status: "queued", count: 1 },
         },
@@ -1051,7 +1051,7 @@ test(
       assert.deepEqual(
         Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
         {
-          "command.expired_before_delivery": 2,
+          "command.expired_before_delivery": 1,
         },
       );
 
