@@ -96,13 +96,10 @@ MOCK
 cat > "${mock_bin}/userdel" <<'MOCK'
 #!/usr/bin/env bash
 echo "userdel $*" >> "$TEST_STATE"
+if [[ "${FAIL_USERDEL:-0}" == "1" ]]; then exit 46; fi
 sed -i '/^user-created$/d' "$TEST_STATE"
 MOCK
-cat > "${mock_bin}/groupdel" <<'MOCK'
-#!/usr/bin/env bash
-echo "groupdel $*" >> "$TEST_STATE"
-sed -i '/^group-created$/d' "$TEST_STATE"
-MOCK
+
 chmod 0755 "${mock_bin}/"*
 config="${tmp}/config.json"
 echo '{}' > "$config"
@@ -172,3 +169,33 @@ grep -q '^group-created$' "$state"
 grep -q '^systemctl disable --now psz-community-agent.service$' "$state"
 grep -Fq 'WARNING: could not stop/disable psz-community-agent.service; preserving its files, directories and account for manual recovery.' "${tmp}/preserve.log"
 echo "Late installer rollback preservation test passed (systemctl disable failure)."
+
+
+# If removing the installer-created account fails, its group must be retained.
+: > "$state"
+set +e
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_USERDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/userdel.log" 2>&1
+userdel_status=$?
+set -e
+if [[ "$userdel_status" -eq 0 ]]; then
+  echo "Installer unexpectedly succeeded despite systemd validation and userdel failures." >&2
+  cat "${tmp}/userdel.log" >&2
+  exit 1
+fi
+grep -q '^user-created$' "$state"
+grep -q '^group-created$' "$state"
+grep -q '^userdel psz-agent$' "$state"
+! grep -q '^groupdel psz-agent$' "$state"
+! grep -q '^systemctl disable --now psz-community-agent.service$' "$state"
+for target in \
+  "${test_root}/usr/local/bin/psz-community-agent" \
+  "${test_root}/etc/psz-community-agent/config.json" \
+  "${test_root}/etc/sudoers.d/psz-community-agent" \
+  "${test_root}/etc/systemd/system/psz-community-agent.service"; do
+  [[ ! -e "$target" && ! -L "$target" ]] || { echo "Rollback left installed file after account removal failure: $target" >&2; exit 1; }
+done
+for directory in "${test_root}/etc/psz-community-agent" "${test_root}/var/lib/psz-community-agent"; do
+  [[ ! -e "$directory" ]] || { echo "Rollback left created directory after account removal failure: $directory" >&2; exit 1; }
+done
+grep -Fq 'WARNING: could not remove installer-created account psz-agent; preserving its group.' "${tmp}/userdel.log"
+echo "Late installer rollback account-preservation test passed (userdel failure)."
