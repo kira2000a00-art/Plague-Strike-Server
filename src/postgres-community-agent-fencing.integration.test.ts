@@ -126,6 +126,43 @@ test(
         [command.commandId],
       );
       assert.equal(state.rows[0]?.status, "accepted");
+
+      // A non-lifecycle status refresh can run while the lifecycle command is active.
+      const refresh = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "fencing-status-refresh",
+        operation: "server.status.refresh",
+      });
+      assert.equal(refresh.status, "queued");
+
+      const refreshDelivery = await store.pollCommand(authenticatedNew, newGeneration);
+      assert.ok(refreshDelivery !== null && refreshDelivery !== "stale_generation");
+      assert.equal(refreshDelivery.commandId, refresh.commandId);
+
+      const refreshAck = await store.acknowledgeCommand({
+        identity: authenticatedNew,
+        processGeneration: newGeneration,
+        commandId: refresh.commandId,
+        accepted: true,
+      });
+      assert.equal(refreshAck, "updated");
+
+      const staleResult = await store.reportCommandResult({
+        identity: authenticatedNew,
+        processGeneration: oldGeneration,
+        commandId: refresh.commandId,
+        state: "running",
+      });
+      assert.equal(staleResult, "conflict");
+
+      const currentResult = await store.reportCommandResult({
+        identity: authenticatedNew,
+        processGeneration: newGeneration,
+        commandId: refresh.commandId,
+        state: "running",
+      });
+      assert.equal(currentResult, "updated");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
