@@ -103,7 +103,7 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   );
 
   assert.equal(result, null);
-  const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running')"));
+  const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running','executing')"));
   assert.ok(expiry, "delivered commands must expire with queued commands");
 
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
@@ -207,7 +207,7 @@ test("an expired running command retains its lock and accepts a late same-genera
   assert.equal(result, "updated");
   const expiry = statements.find(call => call.sql.includes("THEN 'execution_indeterminate' ELSE 'expired'"));
   assert.ok(expiry, "running expiry must become execution_indeterminate rather than expired");
-  assert.match(expiry.sql, /status IN \('delivered','accepted','running'\)/);
+  assert.match(expiry.sql, /status IN \('delivered','accepted','running','executing'\)/);
   const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
   assert.ok(transition, "late same-generation terminal result must be persisted");
   assert.deepEqual(transition.params.slice(1, 3), ["succeeded", "completed"]);
