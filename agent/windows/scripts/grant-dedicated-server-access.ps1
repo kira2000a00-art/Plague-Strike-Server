@@ -66,8 +66,6 @@ function Get-AgentServiceRights {
 }
 
 $sddl = Get-ServiceSddl -Name $serverServiceName
-$state = Get-AgentServiceRights -Sddl $sddl -Sid $serviceSid
-$missing = $requiredRights -band (-bnot $state.Granted)
 
 if ($Revoke) {
   $descriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl)
@@ -119,6 +117,9 @@ if ($Revoke) {
   Write-Output "Verified: Agent service SID query/start/stop rights were removed from the Dedicated Server service DACL."
   return
 }
+
+$state = Get-AgentServiceRights -Sddl $sddl -Sid $serviceSid
+$missing = $requiredRights -band (-bnot $state.Granted)
 
 if ($missing -eq 0) {
   Write-Output "The Agent service SID already has SERVICE_QUERY_STATUS, SERVICE_START and SERVICE_STOP. No DACL change is required."
