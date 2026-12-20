@@ -93,6 +93,41 @@ func TestStartAndStopFailClosedWhenInspectionFails(t *testing.T) {
 	}
 }
 
+func TestStartTreatsConcurrentSuccessfulTransitionAsSuccess(t *testing.T) {
+	r := &fakeRunner{
+		outputs: []string{stateOutput("1"), "", stateOutput("4")},
+		 errors: []error{nil, errors.New("service already running"), nil},
+	}
+	c, _ := New(scPath, r)
+	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 3 { t.Fatalf("expected preflight, start, and verification; got %#v", r.calls) }
+}
+
+func TestStopTreatsConcurrentSuccessfulTransitionAsSuccess(t *testing.T) {
+	r := &fakeRunner{
+		outputs: []string{stateOutput("4"), "", stateOutput("1")},
+		errors: []error{nil, errors.New("service already stopped"), nil},
+	}
+	c, _ := New(scPath, r)
+	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 3 { t.Fatalf("expected preflight, stop, and verification; got %#v", r.calls) }
+}
+
+func TestFailedTransitionRemainsFailureWhenDesiredStateNotReached(t *testing.T) {
+	for _, tc := range []struct{ operation, initial, final string }{
+		{"start", "1", "1"}, {"stop", "4", "4"},
+	} {
+		r := &fakeRunner{
+			outputs: []string{stateOutput(tc.initial), "", stateOutput(tc.final)},
+			errors: []error{nil, errors.New("SCM rejected transition"), nil},
+		}
+		c, _ := New(scPath, r)
+		var err error
+		if tc.operation == "start" { err = c.Start(context.Background()) } else { err = c.Stop(context.Background()) }
+		if err == nil { t.Fatalf("%s unexpectedly succeeded", tc.operation) }
+	}
+}
+
 func TestQueryRejectsMalformedAndFailedResponses(t *testing.T) {
 	for _, r := range []*fakeRunner{{outputs: []string{"no state here"}}, {errors: []error{errors.New("failure")}}} {
 		c, _ := New(scPath, r)
