@@ -78,11 +78,15 @@ if ($Revoke) {
   $removedRights = 0
   for ($i = $dacl.Count - 1; $i -ge 0; $i--) {
     $ace = $dacl[$i]
-    if ($ace -isnot [System.Security.AccessControl.CommonAce]) { continue }
-    if ($ace.IsCallback -or ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { continue }
+    if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
     if ($ace.AceQualifier -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed -or $ace.SecurityIdentifier -ne $serviceSid) { continue }
     if (($ace.AccessMask -band 0xF0000000) -ne 0) {
       throw "Agent SID has a generic allow ACE; review and remove it manually before revoking lifecycle rights."
+    }
+    if (($ace.AccessMask -band $requiredRights) -eq 0) { continue }
+    if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback -or
+        ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) {
+      throw "Agent SID lifecycle rights are stored in an unsupported or inherited ACE; manual DACL review is required."
     }
     $overlap = $ace.AccessMask -band $requiredRights
     if ($overlap -eq 0) { continue }
