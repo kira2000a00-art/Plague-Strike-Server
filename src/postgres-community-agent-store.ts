@@ -337,6 +337,10 @@ export class PostgresCommunityAgentStore {
       }>(
         "SELECT command_id, community_server_id, idempotency_key, operation, parameters, created_at, expires_at FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND status = 'queued' AND expires_at > clock_timestamp() " +
+        "AND (operation NOT IN ('server.start','server.stop','server.restart','server.update') OR NOT EXISTS (" +
+        "SELECT 1 FROM community_server_commands AS active WHERE active.community_server_id = $1::uuid " +
+        "AND active.status IN ('queued','delivered','accepted','running','executing','execution_indeterminate') " +
+        "AND active.operation IN ('server.start','server.stop','server.restart','server.update'))) " +
         "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
         [identity.communityServerId],
       );
@@ -599,6 +603,18 @@ export class PostgresCommunityAgentStore {
           JSON.stringify(existing.parameters) === JSON.stringify(input.parameters ?? {});
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
+      }
+      if (["server.start", "server.stop", "server.restart", "server.update"].includes(input.operation)) {
+        const activeLifecycle = await client.query(
+          "SELECT command_id FROM community_server_commands WHERE community_server_id = $1::uuid " +
+          "AND status IN ('queued','delivered','accepted','running','executing','execution_indeterminate') " +
+          "AND operation IN ('server.start','server.stop','server.restart','server.update') LIMIT 1",
+          [input.communityServerId],
+        );
+        if (activeLifecycle.rowCount > 0) {
+          await client.query("COMMIT"); open = false;
+          return { commandId: activeLifecycle.rows[0]!.command_id, status: "conflict" };
+        }
       }
       const commandId = randomUUID();
       await client.query(
