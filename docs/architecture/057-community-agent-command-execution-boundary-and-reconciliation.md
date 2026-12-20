@@ -212,3 +212,20 @@ A valid account session alone is insufficient authorization for global/operator 
 
 Before implementing reconciliation, the project must explicitly choose and implement a trusted operator authorization source (for example, a separately provisioned server-side operator identity/role with controlled lifecycle and revocation). The contract must define who can grant/revoke it, how requests are authenticated, how privilege is checked for each server, and how operator actions are audited. Until that model exists, keep reconciliation unavailable and retain the `execution_indeterminate` lifecycle lock.
 
+
+
+## 14. Existing service-request authentication is not operator authorization — verified at PR HEAD 16c0ae3
+
+The repository already contains a reusable HMAC service-request authentication primitive (src/service-request-auth.ts). The receiver owns the key registry; each key maps to a server-configured principal ID and explicit permissions. Requests bind the HTTP method, exact request target, timestamp, nonce, and body digest to the signature; signature comparison is constant-time, and nonce claims are stored through an atomic shared store. The caller cannot supply its own principal ID or permissions.
+
+This primitive does not currently establish an operator identity for Community Agent reconciliation:
+
+- src/server-config.ts configures the matchmaker service key and an optional server-orchestrator service key. The latter is explicitly granted server lifecycle permissions; neither is an operator-reconciliation principal.
+- docs/architecture/022-api-process-bootstrap.md documents those service principals and their bounded permissions. It does not define an operator principal, reconciliation permission, operator provisioning, or operator revocation.
+- The existing service authentication contract is service-to-service HMAC authentication, not an end-user login or a complete operator governance model.
+
+### Design constraint
+
+A future operator control plane may evaluate this HMAC primitive as one authentication building block, but must not reuse the matchmaker or server-orchestrator key, silently broaden their permissions, or treat possession of any internal service key as sufficient authorization. Before implementation, define a distinct operator principal and narrowly scoped reconciliation permission, secure provisioning and rotation, revocation behavior, per-server authorization, and immutable audit attribution. If the project instead selects an account-backed operator role, that role needs a separate trusted grant/revoke and authorization contract; it must not be inferred from request fields or ordinary account ownership.
+
+No operator endpoint, key, permission, database role, or migration is added by this documentation update. Reconciliation remains unavailable and execution_indeterminate continues to retain the lifecycle lock.
