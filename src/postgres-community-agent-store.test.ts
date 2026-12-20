@@ -418,7 +418,9 @@ test("expired Agent acknowledgements record an indeterminate outcome and audit e
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
   assert.match(expiry, /execution_indeterminate/);
   assert.match(expiry, /command\.expired_indeterminate/);
-  assert.ok(statements.includes("ROLLBACK"));
+  assert.ok(statements.includes("COMMIT"), "expiry transition and audit event must commit");
+  assert.equal(statements.includes("ROLLBACK"), false);
+  assert.equal(statements.some(sql => sql.includes("SELECT command.status, command.delivered_process_generation")), false, "late result must stop after persisting expiry");
 });
 
 test("expired Agent results record an indeterminate outcome and audit event", async () => {
@@ -452,7 +454,9 @@ test("expired Agent results record an indeterminate outcome and audit event", as
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
   assert.match(expiry, /execution_indeterminate/);
   assert.match(expiry, /command\.expired_indeterminate/);
-  assert.ok(statements.includes("ROLLBACK"));
+  assert.ok(statements.includes("COMMIT"), "expiry transition and audit event must commit");
+  assert.equal(statements.includes("ROLLBACK"), false);
+  assert.equal(statements.some(sql => sql.includes("SELECT command.status, command.delivered_process_generation")), false, "late result must stop after persisting expiry");
 });
 
 test("owner command idempotency is serialized by locking the owned server row", async () => {
