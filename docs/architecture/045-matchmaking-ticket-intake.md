@@ -38,7 +38,7 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
-Only `containment` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+Only `containment` is currently enabled for queue intake. The HTTP handler returns `400 UNSUPPORTED_PLAYLIST` for other playlist IDs, and the durable ticket store independently rejects them as invalid commands. This prevents both external clients and internal callers from creating tickets that have no implemented matcher. The underlying ticket table retains a generic playlist column for migration compatibility; trusted direct SQL writes are not an application intake path.
 
 Responses:
 - `201 created`: a new ticket was persisted.
