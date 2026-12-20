@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -39,6 +40,37 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     assert.equal(lifecycleIndex.rows[0]!.is_unique, true);
     assert.match(lifecycleIndex.rows[0]!.definition, /executing/);
     assert.match(lifecycleIndex.rows[0]!.definition, /execution_indeterminate/);
+
+    for (const status of ["executing", "execution_indeterminate"]) {
+      const client = await pool.connect();
+      const communityServerId = randomUUID();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) " +
+          "VALUES ($1::uuid, $2, $3)",
+          [communityServerId, "migration-test-owner", "migration lifecycle lock test"],
+        );
+        await client.query(
+          "INSERT INTO community_server_commands " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', $5, clock_timestamp() + INTERVAL '5 minutes')",
+          [randomUUID(), communityServerId, "migration-test-owner", "first-" + status, status],
+        );
+        await assert.rejects(
+          client.query(
+            "INSERT INTO community_server_commands " +
+            "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+            "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.stop', 'running', clock_timestamp() + INTERVAL '5 minutes')",
+            [randomUUID(), communityServerId, "migration-test-owner", "second-" + status],
+          ),
+          /community_server_one_active_lifecycle_command_idx/,
+        );
+      } finally {
+        await client.query("ROLLBACK").catch(() => undefined);
+        client.release();
+      }
+    }
 
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
