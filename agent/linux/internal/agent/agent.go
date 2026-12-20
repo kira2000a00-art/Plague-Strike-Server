@@ -189,6 +189,15 @@ func(a *Agent)processPending(ctx context.Context)error{
  if p.Phase=="running"{
   p.Phase="executing";if e:=a.save();e!=nil{return e}
   if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="systemd_operation_failed";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
+  // A successful start/restart intentionally creates a new systemd
+  // InvocationID. Persist that expected invocation before advancing the
+  // command phase, so normal recovery does not mistake our own restart for
+  // an unrelated server restart. If the Agent crashes before this save,
+  // the old invocation remains and generation fencing safely discards it.
+  if c.Operation=="server.start"||c.Operation=="server.restart"{
+   ps,inv,inspectErr:=a.systemd.inspect(ctx);if inspectErr!=nil{return inspectErr}
+   if ps=="running"&&inv!=""{a.state.InvocationID=inv;if saveErr:=a.save();saveErr!=nil{return saveErr}}
+  }
   p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="executing"{
