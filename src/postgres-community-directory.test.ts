@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
+import type { DirectoryQueryExecutor } from "./directory-query-executor.js";
 import {
   PostgresCommunityDirectoryProvider,
   PostgresCommunityDirectorySnapshotStore,
@@ -138,7 +139,7 @@ test("PostgreSQL directory components use the supplied pinned executor", async (
       if (sql.startsWith("INSERT INTO community_directory_snapshots")) return { rows: [], rowCount: 1 };
       throw new Error("Unexpected pinned-executor SQL: " + sql);
     },
-  };
+  } as unknown as DirectoryQueryExecutor;
   const pool = {
     async query() { throw new Error("The fallback pool must not be used when an executor is supplied."); },
   } as unknown as Pool;
