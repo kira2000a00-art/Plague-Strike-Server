@@ -469,7 +469,7 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
-      if (["running", "executing", "expired"].includes(input.state) &&
+      if (["running", "executing"].includes(input.state) &&
           activeServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
