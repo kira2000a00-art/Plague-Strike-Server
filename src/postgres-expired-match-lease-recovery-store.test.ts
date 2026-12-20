@@ -35,9 +35,25 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
+      "064_expired_match_recovery_query_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
+
+    const recoveryIndexes = await pool.query<{ indexname: string; indexdef: string }>(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = $1 " +
+      "AND indexname IN ($2, $3) ORDER BY indexname",
+      [schema, "match_allocations_match_recovery_idx", "matchmaking_matches_active_server_idx"],
+    );
+    assert.deepEqual(recoveryIndexes.rows.map(row => row.indexname), [
+      "match_allocations_match_recovery_idx",
+      "matchmaking_matches_active_server_idx",
+    ]);
+    assert.ok(recoveryIndexes.rows[0]!.indexdef.includes("(match_id)"));
+    assert.ok(recoveryIndexes.rows[0]!.indexdef.includes("status = 'allocated'"));
+    assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("(server_instance_id)"));
+    assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'allocated'"));
+    assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'in_progress'"));
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
     const serverId = randomUUID();
