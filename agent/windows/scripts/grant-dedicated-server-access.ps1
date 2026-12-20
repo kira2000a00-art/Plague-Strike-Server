@@ -87,8 +87,7 @@ if ($Revoke) {
   $descriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl)
   $dacl = $descriptor.DiscretionaryAcl
   if ($null -eq $dacl) {
-    Write-Warning "Target service has a NULL DACL; there is no explicit Agent SID ACE to revoke. The descriptor was left unchanged."
-    return
+    throw "Target service has a NULL DACL, which grants unrestricted access. Revocation cannot be verified; refusing to continue uninstall."
   }
   $removedRights = 0
   for ($i = $dacl.Count - 1; $i -ge 0; $i--) {
