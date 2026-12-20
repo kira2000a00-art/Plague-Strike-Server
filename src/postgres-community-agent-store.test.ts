@@ -771,6 +771,45 @@ test(
       });
       assert.equal(statusRefresh.status, "queued");
 
+      const acknowledged = await store.acknowledgeCommand({
+        identity,
+        processGeneration,
+        commandId: delivered[0]!.commandId,
+        accepted: true,
+      });
+      assert.equal(acknowledged, "updated");
+      const indeterminateInput = {
+        identity,
+        processGeneration,
+        commandId: delivered[0]!.commandId,
+        state: "failed" as const,
+        resultCode: "execution_indeterminate",
+        safeMessage: "Operation did not complete cleanly; inspect the server before retrying.",
+      };
+      const indeterminate = await store.reportCommandResult(indeterminateInput);
+      assert.equal(indeterminate, "updated");
+      const indeterminateRetry = await store.reportCommandResult(indeterminateInput);
+      assert.equal(indeterminateRetry, "duplicate");
+
+      const persistedIndeterminate = await pool.query<{
+        status: string; result_code: string; safe_message: string;
+      }>(
+        "SELECT status, result_code, safe_message FROM community_server_commands WHERE command_id = $1::uuid",
+        [delivered[0]!.commandId],
+      );
+      assert.deepEqual(persistedIndeterminate.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+        safe_message: indeterminateInput.safeMessage,
+      });
+      const indeterminateAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.execution_indeterminate'",
+        [communityServerId, delivered[0]!.commandId],
+      );
+      assert.equal(Number(indeterminateAudit.rows[0]?.count), 1, "retry must not duplicate the audit event");
+
       const states = await pool.query<{ status: string; count: string }>(
         "SELECT status, count(*)::text AS count FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid GROUP BY status ORDER BY status",
@@ -778,7 +817,7 @@ test(
       );
       assert.deepEqual(
         Object.fromEntries(states.rows.map(row => [row.status, Number(row.count)])),
-        { delivered: 1, queued: 2 },
+        { expired: 1, queued: 2 },
       );
 
       await pool.query(
@@ -819,7 +858,6 @@ test(
         Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
         {
           "command.expired_before_delivery": 2,
-          "command.expired_indeterminate": 1,
         },
       );
 
