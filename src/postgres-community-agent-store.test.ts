@@ -119,3 +119,28 @@ test("delivery lease rejects unsafe configuration", () => {
     deliveryLeaseSeconds: 1,
   }), /Command delivery lease/);
 });
+
+
+test("repeated terminal command result is idempotent and does not emit another audit event", async () => {
+  const commandId = "40000000-0000-4000-8000-000000000004";
+  const { store, statements } = makeStore([{
+    status: "succeeded",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId,
+    state: "succeeded",
+    resultCode: "completed",
+    safeMessage: "Systemd operation completed.",
+  });
+
+  assert.equal(result, "duplicate");
+  assert.ok(statements.some(call => call.sql === "COMMIT"), "duplicate result must commit the read-only transaction");
+  assert.ok(!statements.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+    "duplicate result must not rewrite an already-terminal command");
+  assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
+    "duplicate result must not emit a second command.result audit event");
+});
