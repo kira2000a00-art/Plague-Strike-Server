@@ -22,6 +22,7 @@ All routes require HTTPS and JSON POST bodies.
 - `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
 - `POST /v1/community-agent/commands/{commandId}/result`: records running/succeeded/failed state and bounded diagnostic fields.
+- Result timestamps (`started_at`, `completed_at`, and transition timestamps) are assigned by PostgreSQL; the HTTP protocol does not accept Agent-supplied `startedAt` or `completedAt` fields. This avoids silently accepting client timestamps that are not persisted.
 
 ## Security properties in the current code
 
