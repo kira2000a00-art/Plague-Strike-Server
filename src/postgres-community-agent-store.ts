@@ -314,17 +314,18 @@ export class PostgresCommunityAgentStore {
         "AND status IN ('queued','delivered') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
       );
-      // Only unacknowledged deliveries are reclaimable. An accepted/running
-      // command is never redelivered because the Agent may already be executing it.
-      // A new server process generation may reclaim immediately; otherwise wait
-      // for the delivery lease to expire before making the same command ID visible.
+      // "accepted" is persisted before the Agent reports "running" and before
+      // its durable "executing" phase. Reclaim it only after the Dedicated
+      // Server generation changes. A "running" command is never replayed:
+      // its side effect may already have started before the Agent was interrupted.
+      // Unacknowledged deliveries also use a lease for same-generation recovery.
       await client.query(
         "UPDATE community_server_commands SET status = 'queued', delivered_at = NULL, " +
         "delivered_process_generation = NULL, last_transition_at = clock_timestamp() " +
-        "WHERE community_server_id = $1::uuid AND status = 'delivered' " +
-        "AND expires_at > clock_timestamp() AND " +
-        "(delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
-        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))",
+        "WHERE community_server_id = $1::uuid AND expires_at > clock_timestamp() AND (" +
+        "(status = 'delivered' AND (delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
+        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))) OR " +
+        "(status = 'accepted' AND delivered_process_generation IS DISTINCT FROM $2::uuid))",
         [identity.communityServerId, processGeneration, this.deliveryLeaseSeconds],
       );
       const queued = await client.query<{
