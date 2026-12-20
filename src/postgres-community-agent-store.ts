@@ -878,4 +878,54 @@ export class PostgresCommunityAgentStore {
   }
 
 
+  /**
+   * Removes only ephemeral Agent data after its diagnostic retention window.
+   * Command and audit history are deliberately retained.
+   */
+  async cleanupExpiredEphemeralData(batchSize = 1000): Promise<{
+    pairingChallengesDeleted: number;
+    rateLimitBucketsDeleted: number;
+  }> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 10000) {
+      throw new TypeError("Cleanup batch size must be from 1 to 10000.");
+    }
+    const client = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN");
+      open = true;
+      const pairings = await client.query(
+        "WITH candidates AS (" +
+        "SELECT ctid FROM community_agent_pairing_challenges " +
+        "WHERE expires_at < clock_timestamp() - INTERVAL '24 hours' " +
+        "ORDER BY expires_at, challenge_id FOR UPDATE SKIP LOCKED LIMIT $1" +
+        ") DELETE FROM community_agent_pairing_challenges AS challenge " +
+        "USING candidates WHERE challenge.ctid = candidates.ctid RETURNING challenge.challenge_id",
+        [batchSize],
+      );
+      const buckets = await client.query(
+        "WITH candidates AS (" +
+        "SELECT ctid FROM community_agent_rate_limit_buckets " +
+        "WHERE window_started_at < clock_timestamp() - INTERVAL '24 hours' " +
+        "ORDER BY window_started_at, scope_type, scope_hash, action " +
+        "FOR UPDATE SKIP LOCKED LIMIT $1" +
+        ") DELETE FROM community_agent_rate_limit_buckets AS bucket " +
+        "USING candidates WHERE bucket.ctid = candidates.ctid RETURNING bucket.scope_hash",
+        [batchSize],
+      );
+      await client.query("COMMIT");
+      open = false;
+      return {
+        pairingChallengesDeleted: pairings.rowCount ?? pairings.rows.length,
+        rateLimitBucketsDeleted: buckets.rowCount ?? buckets.rows.length,
+      };
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+
 }
