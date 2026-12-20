@@ -83,31 +83,43 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 	defer api.Close()
 
 	controller := &recoveryController{}
+	statePath := filepath.Join(t.TempDir(), "state", "state.json")
+	interruptedState := State{
+		Generation: oldGeneration,
+		ProcessID:  41,
+		ProcessCreationTime: 100,
+		Pending: &Pending{
+			Command: Command{
+				CommandID: commandID,
+				CommunityServerID: serverID,
+				Operation: "server.restart",
+				ProtocolVersion: 1,
+			},
+			Generation: oldGeneration,
+			Phase: "executing",
+		},
+	}
+	if err := saveState(statePath, interruptedState); err != nil {
+		t.Fatalf("persist executing phase before simulated Agent crash: %v", err)
+	}
+	recoveredState, err := loadState(statePath)
+	if err != nil {
+		t.Fatalf("load executing phase after simulated Agent restart: %v", err)
+	}
+	if recoveredState.Pending == nil || recoveredState.Pending.Phase != "executing" {
+		t.Fatalf("recovered phase = %#v, want executing", recoveredState.Pending)
+	}
 	a := &Agent{
 		cfg: Config{
 			APIBaseURL:        api.URL,
 			AgentCredential:  "test-token",
 			CommunityServerID: serverID,
-			StatePath:         filepath.Join(t.TempDir(), "state", "state.json"),
+			StatePath:         statePath,
 		},
 		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
 		controller: controller,
 		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
-		state: State{
-			Generation: oldGeneration,
-			ProcessID:  41,
-			ProcessCreationTime: 100,
-			Pending: &Pending{
-				Command: Command{
-					CommandID: commandID,
-					CommunityServerID: serverID,
-					Operation: "server.restart",
-					ProtocolVersion: 1,
-				},
-				Generation: oldGeneration,
-				Phase: "executing",
-			},
-		},
+		state: recoveredState,
 	}
 
 	if err := a.process(context.Background()); err != nil {
