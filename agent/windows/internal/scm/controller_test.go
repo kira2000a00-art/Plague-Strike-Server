@@ -75,6 +75,17 @@ func TestStartIsNoopWhenAlreadyRunning(t *testing.T) {
 	if len(r.calls) != 1 { t.Fatalf("expected query only, got %#v", r.calls) }
 }
 
+func TestStartFailsClosedWhenServiceIsPaused(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("7")}}
+	c, _ := New(scPath, r)
+	if err := c.Start(context.Background()); err == nil {
+		t.Fatal("start unexpectedly succeeded for a paused service")
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("paused service should only be inspected, got %#v", r.calls)
+	}
+}
+
 func TestStopIsNoopWhenAlreadyStopped(t *testing.T) {
 	r := &fakeRunner{outputs: []string{stateOutput("1")}}
 	c, _ := New(scPath, r)
