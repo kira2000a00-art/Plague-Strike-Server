@@ -723,3 +723,125 @@ func TestAgentRecoversExecutedOwnRestartAfterProcessRestart(t *testing.T) {
   t.Fatalf("completed command was not persisted after recovery: %#v", saved)
  }
 }
+
+
+func TestAgentRetriesCommittedResultAfterLostResponseWithoutRepeatingRestart(t *testing.T) {
+ const serverID = "123e4567-e89b-42d3-a456-426614174000"
+ const commandID = "123e4567-e89b-42d3-a456-426614174001"
+ const oldGeneration = "123e4567-e89b-42d3-a456-426614174002"
+ const newGeneration = "123e4567-e89b-42d3-a456-426614174003"
+ var mu sync.Mutex
+ resultAttempts, duplicateResults, heartbeatCount := 0, 0, 0
+ var resultGeneration string
+ backendResultCommitted := false
+
+ api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  var body map[string]any
+  if r.Method == http.MethodPost {
+   if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+    t.Errorf("decode request: %v", err)
+   }
+  }
+  mu.Lock()
+  defer mu.Unlock()
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   resultAttempts++
+   resultGeneration = body["processGeneration"].(string)
+   if !backendResultCommitted {
+    backendResultCommitted = true
+    hijacker, ok := w.(http.Hijacker)
+    if !ok {
+     t.Errorf("HTTP test server does not support connection hijacking")
+     return
+    }
+    conn, _, err := hijacker.Hijack()
+    if err != nil {
+     t.Errorf("hijack result connection: %v", err)
+     return
+    }
+    _ = conn.Close()
+    return
+   }
+   duplicateResults++
+   w.Header().Set("Content-Type", "application/json")
+   _ = json.NewEncoder(w).Encode(map[string]string{"status": "duplicate"})
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   heartbeatCount++
+   w.WriteHeader(http.StatusOK)
+  default:
+   t.Errorf("unexpected API path %s", r.URL.Path)
+   http.NotFound(w, r)
+  }
+ }))
+ defer api.Close()
+
+ cfg := Config{
+  APIBaseURL: api.URL,
+  AgentCredential: "psza_" + strings.Repeat("A", 43),
+  CommunityServerID: serverID,
+  StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+ }
+ persisted := State{
+  Generation: newGeneration,
+  InvocationID: "invocation-2",
+  Pending: &PendingCommand{
+   Command: Command{
+    CommandID: commandID,
+    CommunityServerID: serverID,
+    Operation: "server.restart",
+    ExpiresAt: time.Now().Add(time.Minute),
+    Parameters: map[string]any{},
+    ProtocolVersion: 1,
+   },
+   Generation: oldGeneration,
+   Phase: "executed",
+   ExpectedInvocationID: "invocation-2",
+  },
+ }
+ if err := saveState(cfg.StatePath, persisted); err != nil {
+  t.Fatal(err)
+ }
+
+ restarted, err := New(cfg)
+ if err != nil {
+  t.Fatal(err)
+ }
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-2"}
+ restarted.systemd = systemd
+
+ if err := restarted.processPending(context.Background()); err == nil {
+  t.Fatal("expected the first terminal-result response to be lost")
+ }
+ if restarted.state.Pending == nil || restarted.state.Pending.Phase != "executed" {
+  t.Fatalf("executed command was not retained after lost result response: %#v", restarted.state.Pending)
+ }
+ if err := restarted.processPending(context.Background()); err != nil {
+  t.Fatal(err)
+ }
+
+ mu.Lock()
+ defer mu.Unlock()
+ if resultAttempts != 2 || duplicateResults != 1 || !backendResultCommitted {
+  t.Fatalf("expected one committed result and one duplicate retry; attempts=%d duplicates=%d committed=%v", resultAttempts, duplicateResults, backendResultCommitted)
+ }
+ if resultGeneration != oldGeneration {
+  t.Fatalf("result retry did not retain original command generation %q: %q", oldGeneration, resultGeneration)
+ }
+ if heartbeatCount != 1 {
+  t.Fatalf("expected one heartbeat after successful result retry, got %d", heartbeatCount)
+ }
+ if len(systemd.calls) != 0 {
+  t.Fatalf("result retry repeated the completed restart: %v", systemd.calls)
+ }
+ if restarted.state.Pending != nil || !restarted.state.done(commandID) {
+  t.Fatalf("command was not durably completed after duplicate result response: %#v", restarted.state)
+ }
+ saved, err := loadState(cfg.StatePath)
+ if err != nil {
+  t.Fatal(err)
+ }
+ if saved.Pending != nil || !saved.done(commandID) {
+  t.Fatalf("completion journal was not persisted after result retry: %#v", saved)
+ }
+}
