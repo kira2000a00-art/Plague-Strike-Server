@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,16 +28,21 @@ func (execRunner) Run(ctx context.Context, executable string, args ...string) ([
 type Controller struct {
 	scPath string
 	runner Runner
+	statusReader statusReader
 }
 
 func New(scPath string, runner Runner) (*Controller, error) {
 	if !filepath.IsAbs(scPath) || !strings.EqualFold(filepath.Base(scPath), "sc.exe") {
 		return nil, errors.New("SCM executable must be an absolute path to sc.exe")
 	}
+	var reader statusReader = nativeStatusReader{}
 	if runner == nil {
 		runner = execRunner{}
+	} else {
+		// Injected runners are a test seam; production uses the locale-independent Win32 SCM API.
+		reader = scCommandStatusReader{path: filepath.Clean(scPath), runner: runner}
 	}
-	return &Controller{scPath: filepath.Clean(scPath), runner: runner}, nil
+	return &Controller{scPath: filepath.Clean(scPath), runner: runner, statusReader: reader}, nil
 }
 
 func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
@@ -53,59 +59,72 @@ type Snapshot struct {
 	ProcessCreationTime  uint64
 }
 
+type statusReader interface {
+ Inspect(context.Context, string) (Snapshot, error)
+}
+
+type nativeStatusReader struct{}
+
+func (nativeStatusReader) Inspect(ctx context.Context, serviceName string) (Snapshot, error) {
+ if err := ctx.Err(); err != nil { return Snapshot{State:"unknown"}, err }
+ manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+ if err != nil { return Snapshot{State:"unknown"}, fmt.Errorf("open Service Control Manager: %w", err) }
+ defer windows.CloseServiceHandle(manager)
+ name, err := windows.UTF16PtrFromString(serviceName)
+ if err != nil { return Snapshot{State:"unknown"}, err }
+ service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+ if err != nil { return Snapshot{State:"unknown"}, fmt.Errorf("open Dedicated Server service for status: %w", err) }
+ defer windows.CloseServiceHandle(service)
+ var status windows.SERVICE_STATUS_PROCESS
+ var needed uint32
+ if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed); err != nil {
+  return Snapshot{State:"unknown"}, fmt.Errorf("query Dedicated Server service status: %w", err)
+ }
+ snap := Snapshot{ProcessID: status.ProcessId}
+ switch status.CurrentState {
+ case windows.SERVICE_STOPPED: snap.State = "stopped"
+ case windows.SERVICE_START_PENDING: snap.State = "starting"
+ case windows.SERVICE_STOP_PENDING: snap.State = "stopping"
+ case windows.SERVICE_RUNNING: snap.State = "running"
+ case windows.SERVICE_PAUSED: snap.State = "paused"
+ default: return Snapshot{State:"unknown"}, fmt.Errorf("unsupported SCM service state code %d", status.CurrentState)
+ }
+ if snap.State == "running" {
+  if snap.ProcessID == 0 { return Snapshot{State:"unknown"}, errors.New("running Dedicated Server service did not report a process ID") }
+  creationTime, timeErr := processCreationTime(snap.ProcessID)
+  if timeErr != nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w", timeErr) }
+  snap.ProcessCreationTime = creationTime
+ }
+ return snap, nil
+}
+
+type scCommandStatusReader struct { path string; runner Runner }
+
+func (r scCommandStatusReader) Inspect(ctx context.Context, serviceName string) (Snapshot, error) {
+ out, err := r.runner.Run(ctx, r.path, "queryex", serviceName)
+ if err != nil { return Snapshot{State:"unknown"}, fmt.Errorf("Windows service control query failed: %w", err) }
+ var snap Snapshot
+ for _, line := range strings.Split(string(out), "\\n") {
+  fields := strings.Fields(strings.TrimSpace(line))
+  if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
+   code := fields[1]; if code == ":" && len(fields) >= 4 { code = fields[2] }
+   switch code { case "1": snap.State="stopped"; case "2": snap.State="starting"; case "3": snap.State="stopping"; case "4": snap.State="running"; case "7": snap.State="paused"; default: return Snapshot{State:"unknown"}, fmt.Errorf("unsupported SCM service state code %q", code) }
+  }
+  if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "PID") {
+   value:=fields[1]; if value==":" { value=fields[2] }; var pid uint64
+   if _, scanErr:=fmt.Sscanf(value,"%d",&pid); scanErr==nil && pid<=4294967295 { snap.ProcessID=uint32(pid) }
+  }
+ }
+ if snap.State=="" { return snap, errors.New("SCM response did not contain a service state") }
+ if snap.State=="running" {
+  if snap.ProcessID==0 { return Snapshot{State:"unknown"}, errors.New("running Dedicated Server service did not report a process ID") }
+  creationTime, timeErr:=processCreationTime(snap.ProcessID); if timeErr!=nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w",timeErr) }; snap.ProcessCreationTime=creationTime
+ }
+ return snap,nil
+}
+
 func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
-	out, err := c.run(ctx, "queryex", DedicatedServerService)
-	if err != nil {
-		return Snapshot{State: "unknown"}, err
-	}
-	var snap Snapshot
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
-			code := fields[1]
-			if code == ":" && len(fields) >= 4 {
-				code = fields[2]
-			}
-			switch code {
-			case "1":
-				snap.State = "stopped"
-			case "2":
-				snap.State = "starting"
-			case "3":
-				snap.State = "stopping"
-			case "4":
-				snap.State = "running"
-			case "7":
-				snap.State = "paused"
-			default:
-				return Snapshot{State: "unknown"}, fmt.Errorf("unsupported SCM service state code %q", code)
-			}
-		}
-		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "PID") {
-			value := fields[1]
-			if value == ":" {
-				value = fields[2]
-			}
-			var pid uint64
-			if _, scanErr := fmt.Sscanf(value, "%d", &pid); scanErr == nil && pid <= 4294967295 {
-				snap.ProcessID = uint32(pid)
-			}
-		}
-	}
-	if snap.State == "" {
-		return snap, errors.New("SCM response did not contain a service state")
-	}
-	if snap.State == "running" {
-		if snap.ProcessID == 0 {
-			return Snapshot{State: "unknown"}, errors.New("running Dedicated Server service did not report a process ID")
-		}
-		creationTime, timeErr := processCreationTime(snap.ProcessID)
-		if timeErr != nil {
-			return Snapshot{State: "unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w", timeErr)
-		}
-		snap.ProcessCreationTime = creationTime
-	}
-	return snap, nil
+ return c.statusReader.Inspect(ctx, DedicatedServerService)
 }
 
 func (c *Controller) Query(ctx context.Context) (string, error) {
