@@ -1191,8 +1191,9 @@ test(
         [legacyServerId],
       );
       assert.deepEqual(legacyAuditDetails.rows, [
-        { command_id: legacyOldestQueuedCommandId, outcome_code: "command_superseded" },
-        { command_id: legacyLaterQueuedCommandId, outcome_code: "command_superseded" },
+        ...[legacyOldestQueuedCommandId, legacyLaterQueuedCommandId]
+          .sort((left, right) => left.localeCompare(right))
+          .map((command_id) => ({ command_id, outcome_code: "command_superseded" })),
       ]);
 
       const queuedOnlyStates = await pool.query<{
