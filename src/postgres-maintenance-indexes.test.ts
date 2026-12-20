@@ -80,3 +80,53 @@ test("PostgreSQL 19: challenge retention indexes cover consumed and unconsumed r
     await admin.end();
   }
 });
+
+
+test("PostgreSQL 19: dedicated-server maintenance indexes cover every stale-server branch", {
+  skip: !databaseUrl,
+}, async () => {
+  const admin = new Pool({ connectionString: databaseUrl, max: 1 });
+  const schema = "psz_server_maintenance_indexes_" + randomUUID().replaceAll("-", "");
+  let pool: Pool | undefined;
+  try {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${schema}`,
+      max: 1,
+    });
+
+    for (const path of [
+      "../migrations/014_dedicated_server_registry.sql",
+      "../migrations/060_server_instance_maintenance_indexes.sql",
+    ]) {
+      await pool.query(await readFile(new URL(path, import.meta.url), "utf8"));
+    }
+
+    const queryResult: QueryResult<IndexRow> = await pool.query<IndexRow>(
+      "SELECT index_class.relname AS index_name, pg_get_expr(index_data.indpred, index_data.indrelid) AS predicate, " +
+      "pg_get_indexdef(index_data.indexrelid) AS definition " +
+      "FROM pg_index AS index_data JOIN pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
+      "WHERE index_data.indrelid = 'server_instances'::regclass",
+    );
+    const heartbeatIndex: IndexRow | undefined = queryResult.rows.find(
+      (candidate: IndexRow) => candidate.index_name === "server_instances_heartbeat_expiry_idx",
+    );
+    assert.ok(heartbeatIndex, "heartbeat maintenance index must exist");
+    assert.match(heartbeatIndex.definition, /\(last_heartbeat_at\)/);
+    for (const status of ["starting", "ready", "allocated", "in_match", "draining", "unhealthy"]) {
+      assert.ok(heartbeatIndex.predicate?.includes(status), `heartbeat index must cover ${status}`);
+    }
+
+    const provisioningIndex: IndexRow | undefined = queryResult.rows.find(
+      (candidate: IndexRow) => candidate.index_name === "server_instances_provisioning_expiry_idx",
+    );
+    assert.ok(provisioningIndex, "provisioning timeout index must exist");
+    assert.match(provisioningIndex.definition, /\(created_at\)/);
+    assert.ok(provisioningIndex.predicate?.includes("provisioning"));
+  } finally {
+    if (pool) await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+  }
+});
