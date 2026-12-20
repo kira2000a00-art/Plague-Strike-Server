@@ -29,7 +29,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       "SELECT match_id FROM matchmaking_matches " +
       "WHERE (status = 'in_progress' AND lease_expires_at <= clock_timestamp()) " +
       "OR (status = 'allocated' AND allocation_expires_at <= clock_timestamp()) " +
-      "ORDER BY COALESCE(lease_expires_at, allocation_expires_at), match_id LIMIT $1" +
+      "LIMIT $1" +
       ") AS expired",
       [limit],
     );
