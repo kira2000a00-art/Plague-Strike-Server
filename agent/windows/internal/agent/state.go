@@ -134,6 +134,18 @@ func loadState(path string) (State, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return state, errors.New("state file must contain exactly one JSON object")
 	}
+	// encoding/json treats null as a no-op for non-pointer scalar fields.
+	// These fields are always emitted by saveState; accepting null would silently
+	// reset sequence or process identity and could create a false process generation.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return state, fmt.Errorf("decode state fields: %w", err)
+	}
+	for _, name := range []string{"sequence", "processId", "processCreationTime", "processGeneration", "pendingCommand"} {
+		if value, ok := fields[name]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return state, fmt.Errorf("state field %q must not be null", name)
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&state); err != nil {
