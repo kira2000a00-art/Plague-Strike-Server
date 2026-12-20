@@ -3,22 +3,24 @@ import test from "node:test";
 import type { Pool, PoolClient } from "pg";
 import { PostgresDirectoryRefreshCoordinator } from "./postgres-directory-refresh-coordinator.js";
 
-function fakePool(locked: boolean, failOnRefresh = false) {
+function fakePool(locked: boolean, failOnRefresh = false, failOnRollback = false) {
   const statements: string[] = [];
   let released = false;
+  let releasedWithError: Error | undefined;
   const client = {
     async query(sql: string) {
       statements.push(sql);
       if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked }], rowCount: 1 };
       if (failOnRefresh && sql === "REFRESH DIRECTORY") throw new Error("provider query failed");
+      if (failOnRollback && sql === "ROLLBACK") throw new Error("rollback failed");
       return { rows: [], rowCount: 0 };
     },
-    release() { released = true; },
+    release(error?: Error) { released = true; releasedWithError = error; },
   };
   const pool = {
     async connect() { return client; },
   } as unknown as Pool;
-  return { pool, client, statements, wasReleased: () => released };
+  return { pool, client, statements, wasReleased: () => released, releasedWithError: () => releasedWithError };
 }
 
 test("coordinator runs refresh on the locked client and commits", async () => {
@@ -109,4 +111,17 @@ test("coordinator rolls back the transaction and releases the client when fallba
   ), /snapshot unavailable/);
   assert.equal(fake.statements.at(-1), "ROLLBACK");
   assert.equal(fake.wasReleased(), true);
+});
+
+ 
+test("coordinator destroys the client when transaction rollback fails", async () => {
+  const fake = fakePool(true, true, true);
+  const coordinator = new PostgresDirectoryRefreshCoordinator(fake.pool);
+  await assert.rejects(coordinator.execute(
+    async executor => { await executor.query("REFRESH DIRECTORY"); return "fresh"; },
+    async () => { throw new Error("snapshot unavailable"); },
+    async () => "busy",
+  ), /snapshot unavailable/);
+  assert.equal(fake.wasReleased(), true);
+  assert.equal(fake.releasedWithError()?.message, "rollback failed");
 });
