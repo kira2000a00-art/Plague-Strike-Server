@@ -150,8 +150,8 @@ This is the concrete inventory from the current implementation, not a claim that
 - `src/postgres-community-agent-store.ts` poll expiration marks `queued, delivered, accepted` as `expired` and `running` as `execution_indeterminate`.
 - Poll reclaim currently requeues `delivered` on lease/generation change and `accepted` only on generation change. It never requeues `running`.
 - Acknowledgement accepts only a `delivered` row and expires only `delivered/accepted` rows; it does not convert `running` to a safely terminal state.
-- Result reporting accepts `running`, `executing`, `execution_indeterminate`, `succeeded`, `failed`, and explicit pre-execution `expired`. `running` advances `accepted -> running`; `executing` advances `running/execution_indeterminate -> executing`; late terminal outcomes are accepted only for the bound delivery generation.
-- Result reporting converts expired `running` to `execution_indeterminate` before validating the report; same-generation `executing`, terminal, or explicit pre-execution `expired` reports can then resolve the race safely.
+- Result reporting accepts `running`, `executing`, `execution_indeterminate`, `succeeded`, `failed`, and explicit pre-execution `expired`. `running` advances `accepted -> running`; `executing` advances only `running -> executing` before the deadline; late terminal outcomes are accepted only for the bound delivery generation.
+- Result reporting converts expired `running` to `execution_indeterminate` before validating the report; same-generation terminal or explicit pre-execution `expired` reports can then resolve the race safely. An `executing` report is rejected after this transition.
 - Owner command creation relies on the partial unique index to prevent concurrent lifecycle operations. It does not independently inspect a status list.
 
 ### HTTP protocol
@@ -175,7 +175,7 @@ This is the concrete inventory from the current implementation, not a claim that
 
 ## 11. Required race tests before implementation is considered complete
 
-1. Expiry obtains the server/command locks before the `executing` report: `running -> execution_indeterminate`; a subsequent same-generation `executing` report may be acknowledged, but no SCM side effect occurs until that acknowledgement is received.
+1. Expiry obtains the server/command locks before the `executing` report: `running -> execution_indeterminate`; the later `executing` report is rejected and SCM must not be invoked.
 2. `executing` report obtains the locks before expiry: `running -> executing`; the expiry worker must not overwrite it as `expired`.
 3. Terminal result races with expiry: whichever transaction obtains the locks first, the final row must be terminal or `execution_indeterminate` with a later accepted same-generation terminal result; never replayable.
 4. An Agent whose local durable phase is only `accepted` retries `running` after a lost response. Duplicate `running` must be idempotent for the same generation, including after a conservative timeout classification, without authorizing a side effect before the Agent receives the acknowledgement.
