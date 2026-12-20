@@ -187,6 +187,8 @@ jobs:
           if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
           if ($daclHelper -notmatch 'if \(-not \$Apply\)') { throw "DACL helper must default to preview-only." }
           if ($daclHelper -match 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
+          if ($daclHelper -notmatch '(?s)if \(\$null -eq \$dacl\) \{\s*throw "Target service has a NULL DACL, which grants unrestricted access\. Revocation cannot be verified; refusing to continue uninstall\."') { throw "Revoke must fail closed when the target service has a NULL DACL." }
+          if ($daclHelper -notmatch '(?m)^\s*\$sharedControlMask = .*0x0030') { throw "Shared-identity control mask must include SERVICE_START and SERVICE_STOP (0x0030)." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
