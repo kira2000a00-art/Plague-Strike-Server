@@ -93,6 +93,20 @@ func TestStartAndStopFailClosedWhenInspectionFails(t *testing.T) {
 	}
 }
 
+func TestStartWaitsWhenServiceIsAlreadyStarting(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("2"), stateOutput("4")}}
+	c, _ := New(scPath, r)
+	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 2 { t.Fatalf("expected two inspections and no start command, got %#v", r.calls) }
+}
+
+func TestStopWaitsWhenServiceIsAlreadyStopping(t *testing.T) {
+	r := &fakeRunner{outputs: []string{stateOutput("3"), stateOutput("1")}}
+	c, _ := New(scPath, r)
+	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 2 { t.Fatalf("expected two inspections and no stop command, got %#v", r.calls) }
+}
+
 func TestStartTreatsConcurrentSuccessfulTransitionAsSuccess(t *testing.T) {
 	r := &fakeRunner{
 		outputs: []string{stateOutput("1"), "", stateOutput("4")},
