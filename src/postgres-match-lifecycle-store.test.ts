@@ -31,7 +31,8 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "022_server_process_credentials.sql",
       "023_bind_admission_to_server_process_generation.sql",
       "028_matchmaking_tickets.sql",
-      "029_matchmaking_match_formation.sql",\n      "061_rename_matchmaking_playlist_to_containment.sql",
+      "029_matchmaking_match_formation.sql",
+      "061_rename_matchmaking_playlist_to_containment.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
     ]) {
