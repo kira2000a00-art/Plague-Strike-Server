@@ -329,3 +329,58 @@ test("Community Agent polling expires queued and in-flight commands without rede
   assert.match(expiry, /command\.expired_before_delivery/);
   assert.ok(statements.includes("COMMIT"));
 });
+
+
+test("expired Agent acknowledgements record an indeterminate outcome and audit event", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{ status: "expired", delivered_process_generation: generation }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.acknowledgeCommand({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    accepted: true,
+  });
+  assert.equal(result, "conflict");
+  const expiry = statements.find(sql => sql.includes("WITH expired AS"));
+  assert.ok(expiry);
+  assert.match(expiry, /execution_indeterminate/);
+  assert.match(expiry, /command\.expired_indeterminate/);
+  assert.ok(statements.includes("ROLLBACK"));
+});
+
+test("expired Agent results record an indeterminate outcome and audit event", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{ status: "expired", delivered_process_generation: generation }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "succeeded",
+  });
+  assert.equal(result, "conflict");
+  const expiry = statements.find(sql => sql.includes("WITH expired AS"));
+  assert.ok(expiry);
+  assert.match(expiry, /execution_indeterminate/);
+  assert.match(expiry, /command\.expired_indeterminate/);
+  assert.ok(statements.includes("ROLLBACK"));
+});
