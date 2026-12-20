@@ -691,6 +691,20 @@ export class PostgresCommunityAgentStore {
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
       }
+      if (["server.start", "server.stop", "server.restart", "server.update"].includes(input.operation)) {
+        const active = await client.query<{ command_id: string }>(
+          "SELECT command_id FROM community_server_commands " +
+          "WHERE community_server_id = $1::uuid AND status IN ('delivered','accepted','running') " +
+          "AND operation IN ('server.start','server.stop','server.restart','server.update') " +
+          "ORDER BY created_at DESC LIMIT 1",
+          [input.communityServerId],
+        );
+        const activeCommand = active.rows[0];
+        if (activeCommand) {
+          await client.query("COMMIT"); open = false;
+          return { commandId: activeCommand.command_id, status: "conflict" };
+        }
+      }
       const commandId = randomUUID();
       await client.query(
         "INSERT INTO community_server_commands " +
