@@ -46,7 +46,10 @@ async function processOne(input: {
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
         providerServerId: inspected.providerServerId,
-        providerMetadata: inspected.metadata,
+        providerMetadata: {
+          psz_managed_by: inspected.metadata.psz_managed_by!,
+          psz_operation_id: inspected.metadata.psz_operation_id!,
+        },
       });
       return saved ? "resource_saved" : "lease_lost";
     }

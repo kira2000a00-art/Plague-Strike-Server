@@ -186,6 +186,16 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
+    await assert.rejects(provisioning.recordResource({
+      operationId: currentOperationId,
+      leaseToken: secondLease.leaseToken,
+      providerServerId: "provider-resource-with-secret-metadata",
+      providerMetadata: {
+        psz_managed_by: "plague-strike",
+        psz_operation_id: currentOperationId,
+        api_token: "must-never-be-persisted",
+      },
+    }), /Invalid provider resource result/);
     assert.equal(await provisioning.recordResource({
       operationId: currentOperationId, leaseToken: firstLease.leaseToken,
       providerServerId: "stale-provider-resource",

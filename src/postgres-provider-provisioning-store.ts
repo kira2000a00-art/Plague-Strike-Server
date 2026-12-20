@@ -138,9 +138,8 @@ export class PostgresProviderProvisioningStore {
     if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken) ||
         typeof input.providerServerId !== "string" || !IDENTIFIER.test(input.providerServerId) ||
         !input.providerMetadata || typeof input.providerMetadata !== "object" || Array.isArray(input.providerMetadata) ||
-        Object.keys(input.providerMetadata).length > 20 ||
-        Object.entries(input.providerMetadata).some(([key, value]) =>
-          !/^[a-z0-9_.-]{1,64}$/.test(key) || typeof value !== "string" || value.length > 256) ||
+        Object.keys(input.providerMetadata).length !== 2 ||
+        Object.keys(input.providerMetadata).some(key => key !== "psz_operation_id" && key !== "psz_managed_by") ||
         input.providerMetadata.psz_operation_id !== input.operationId ||
         input.providerMetadata.psz_managed_by !== "plague-strike") {
       throw new TypeError("Invalid provider resource result.");
