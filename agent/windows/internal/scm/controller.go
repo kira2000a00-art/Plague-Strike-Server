@@ -194,7 +194,7 @@ func (c *Controller) Start(ctx context.Context) error {
 	if observed == "starting" {
 		return c.WaitForState(ctx, "running", c.transitionTimeout)
 	}
-	return fmt.Errorf("start command failed; service state is %q: %w", observed, commandErr)
+	return fmt.Errorf("%w: start command failed; follow-up inspection observed service state %q: %v", ErrExecutionIndeterminate, observed, commandErr)
 }
 
 // Stop is idempotent when the Dedicated Server is already stopped.
@@ -231,7 +231,7 @@ func (c *Controller) Stop(ctx context.Context) error {
 	if observed == "stopping" {
 		return c.WaitForState(ctx, "stopped", c.transitionTimeout)
 	}
-	return fmt.Errorf("stop command failed; service state is %q: %w", observed, commandErr)
+	return fmt.Errorf("%w: stop command failed; follow-up inspection observed service state %q: %v", ErrExecutionIndeterminate, observed, commandErr)
 }
 
 func (c *Controller) WaitForState(ctx context.Context, desired string, timeout time.Duration) error {
