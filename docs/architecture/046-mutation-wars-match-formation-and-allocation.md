@@ -32,7 +32,7 @@ The global formation lock prevents concurrent matcher workers from forming dupli
 
 ## Allocation handoff and recovery
 
-The worker claims `allocation_pending` matches with a lease and stable roster request IDs, then calls the existing `PostgresMatchAllocationStore.allocateMatch()` trusted backend method. The allocator atomically selects one ready, fresh-heartbeat Dedicated Server in the exact region/build and allocates all ten players to that one server, requiring capacity for ten.
+The worker claims `allocation_pending` matches with a lease and stable roster request IDs, then calls the existing `PostgresMatchAllocationStore.allocateMatch()` trusted backend method. The allocator atomically selects one ready, fresh-heartbeat Dedicated Server in the exact region/build and allocates all ten players to that one server, requiring capacity for ten. It rechecks the match admission deadline immediately before commit and rolls back the entire batch if the deadline elapsed while waiting for account or server locks.
 
 The match stores a fixed 15-minute allocation/admission deadline. This is not the gameplay match duration. Retries reuse the same match ID, player roster, allocation request IDs and expiry timestamp. The allocator's exact-retry behavior therefore recovers a successful database allocation if the worker loses its acknowledgement before marking the match allocated.
 
