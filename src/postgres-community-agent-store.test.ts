@@ -1367,6 +1367,39 @@ test(
         accepted: true,
       });
       assert.equal(acknowledged, "updated");
+
+      // The accepted state must continue to reserve this server's lifecycle slot.
+      const acceptedLifecycleConflict = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "after-accepted-lifecycle",
+        operation: "server.stop",
+      });
+      assert.deepEqual(acceptedLifecycleConflict, {
+        commandId: delivered[0]!.commandId,
+        status: "conflict",
+      });
+
+      const runningResult = await store.reportCommandResult({
+        identity,
+        processGeneration,
+        commandId: delivered[0]!.commandId,
+        state: "running",
+      });
+      assert.equal(runningResult, "updated");
+
+      // The running state must also retain the lifecycle slot until a terminal transition.
+      const runningLifecycleConflict = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "after-running-lifecycle",
+        operation: "server.restart",
+      });
+      assert.deepEqual(runningLifecycleConflict, {
+        commandId: delivered[0]!.commandId,
+        status: "conflict",
+      });
+
       const indeterminateInput = {
         identity,
         processGeneration,
