@@ -538,3 +538,46 @@ test("owner command idempotency rejects reuse of a key with different operation 
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
 });
+
+test("owner command creation returns conflict when another lifecycle command is active", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("SELECT command_id FROM community_server_commands")) {
+        return { rows: [{ command_id: "a2b8c9d0-1111-4111-8111-111111111111" }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+
+  const conflict = await store.createOwnerCommand({
+    accountId: "psz-account-owner-1",
+    communityServerId: identity.communityServerId,
+    idempotencyKey: "restart-new-key",
+    operation: "server.restart",
+    parameters: { gracefulTimeoutSeconds: 30 },
+  });
+  assert.deepEqual(conflict, {
+    commandId: "a2b8c9d0-1111-4111-8111-111111111111",
+    status: "conflict",
+  });
+  const serverLock = statements.findIndex(sql => sql.includes("SELECT community_server_id FROM community_servers"));
+  const priorLookup = statements.findIndex(sql => sql.includes("SELECT command_id, operation, parameters FROM community_server_commands"));
+  const activeLookup = statements.findIndex(sql => sql.includes("SELECT command_id FROM community_server_commands"));
+  assert.ok(serverLock >= 0 && priorLookup > serverLock && activeLookup > priorLookup);
+  assert.match(statements[activeLookup], /status IN \\('delivered','accepted','running'\\)/);
+  assert.match(statements[activeLookup], /operation IN \\('server\\.start','server\\.stop','server\\.restart','server\\.update'\\)/);
+  assert.ok(statements.includes("COMMIT"));
+  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
+});
+
