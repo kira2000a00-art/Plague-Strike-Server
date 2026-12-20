@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { DirectoryQueryExecutor } from "./directory-query-executor.js";
 import type { PSServer, PSServerDirectoryResponse } from "./contracts.js";
 import { parsePSServer } from "./directory.js";
 import type { CommunityDirectoryProvider } from "./directory-service.js";
@@ -58,8 +59,8 @@ export class PostgresCommunityDirectoryProvider implements CommunityDirectoryPro
     }
   }
 
-  async fetchServers(): Promise<readonly unknown[]> {
-    const result = await this.pool.query<DirectoryRow>(
+  async fetchServers(executor: DirectoryQueryExecutor = this.pool): Promise<readonly unknown[]> {
+    const result = await executor.query<DirectoryRow>(
       "SELECT community_server_id::text, display_name, public_address, game_port, query_port, " +
       "current_map, current_mode, server_build, player_count, max_players, password_protected, " +
       "region, tags, last_seen_at " +
@@ -95,17 +96,17 @@ export class PostgresCommunityDirectoryProvider implements CommunityDirectoryPro
 export class PostgresCommunityDirectorySnapshotStore implements DirectorySnapshotStore {
   constructor(private readonly pool: Pool) {}
 
-  async load(): Promise<PSServerDirectoryResponse | null> {
-    const result = await this.pool.query<{ snapshot: unknown }>(
+  async load(executor: DirectoryQueryExecutor = this.pool): Promise<PSServerDirectoryResponse | null> {
+    const result = await executor.query<{ snapshot: unknown }>(
       "SELECT snapshot FROM community_directory_snapshots WHERE snapshot_id = 1",
     );
     const row = result.rows[0];
     return row ? parseSnapshot(row.snapshot) : null;
   }
 
-  async save(snapshot: PSServerDirectoryResponse): Promise<void> {
+  async save(snapshot: PSServerDirectoryResponse, executor: DirectoryQueryExecutor = this.pool): Promise<void> {
     const validated = parseSnapshot(snapshot);
-    await this.pool.query(
+    await executor.query(
       "INSERT INTO community_directory_snapshots (snapshot_id, snapshot, updated_at) " +
       "VALUES (1, $1::jsonb, clock_timestamp()) " +
       "ON CONFLICT (snapshot_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = EXCLUDED.updated_at " +
