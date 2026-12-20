@@ -562,15 +562,14 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId, input.accountId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; throw new Error("COMMUNITY_SERVER_NOT_FOUND"); }
-      const prior = await client.query<{ command_id: string; operation: string; parameters: Record<string, unknown> }>(
-        "SELECT command_id, operation, parameters FROM community_server_commands " +
+      const prior = await client.query<{ command_id: string; operation: string; parameters_match: boolean }>(
+        "SELECT command_id, operation, parameters = $3::jsonb AS parameters_match FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND idempotency_key = $2",
-        [input.communityServerId, input.idempotencyKey],
+        [input.communityServerId, input.idempotencyKey, JSON.stringify(input.parameters ?? {})],
       );
       const existing = prior.rows[0];
       if (existing) {
-        const same = existing.operation === input.operation &&
-          JSON.stringify(existing.parameters) === JSON.stringify(input.parameters ?? {});
+        const same = existing.operation === input.operation && existing.parameters_match === true;
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
       }
