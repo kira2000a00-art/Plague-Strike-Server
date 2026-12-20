@@ -84,8 +84,9 @@ try {
 }
 catch {
   $failure = $_
-  $serviceRemoved = $true
+  $serviceRemoved = -not $serviceCreated
   if ($serviceCreated) {
+    $serviceRemoved = $false
     & $sc stop $serviceName 2>$null | Out-Null
     & $sc delete $serviceName 2>$null | Out-Null
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
