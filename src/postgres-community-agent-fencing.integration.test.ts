@@ -40,6 +40,19 @@ test(
       const store = new PostgresCommunityAgentStore(pool, {
         rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
       });
+      assert.equal(await store.consumeRateLimit({
+        scopeType: "client",
+        scopeValue: "integration-test-agent-client",
+        action: "agent_auth",
+        maxRequests: 1,
+      }), true);
+      assert.equal(await store.consumeRateLimit({
+        scopeType: "client",
+        scopeValue: "integration-test-agent-client",
+        action: "agent_auth",
+        maxRequests: 1,
+      }), false);
+
       const accountId = "psz-agent-fencing-owner";
       const communityServerId = randomUUID();
       const oldGeneration = randomUUID();
