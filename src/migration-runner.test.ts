@@ -76,6 +76,9 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     const communityServerId = randomUUID();
     const credentialId = randomUUID();
     const processGeneration = randomUUID();
+    const store = new PostgresCommunityAgentStore(pool, {
+      rateLimitPepper: "migration-test-rate-limit-pepper-32-bytes",
+    });
     try {
       await pool.query(
         "INSERT INTO community_servers " +
@@ -88,10 +91,6 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "(credential_id, community_server_id, token_digest) VALUES ($1::uuid, $2::uuid, $3)",
         [credentialId, communityServerId, Buffer.alloc(32, 7)],
       );
-      const store = new PostgresCommunityAgentStore(pool, {
-        rateLimitPepper: "migration-test-rate-limit-pepper-32-bytes",
-      });
-
       for (const initialStatus of ["running", "executing"]) {
         const commandId = randomUUID();
         try {
