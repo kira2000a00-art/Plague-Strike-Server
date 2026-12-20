@@ -226,9 +226,10 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json({ status: "ok", ...(await dependencies.workers!.getSummary()) }, 200);
       }
       if (action === "retry_operation") {
-        const retried = await dependencies.operations.retryDeadLetter(operationId!);
+        const retried = await dependencies.operations.retryDeadLetter(operationId!, auth.principal.id);
         if (retried === "not_found") return json({ error: "PROVIDER_OPERATION_NOT_FOUND" }, 404);
         if (retried === "not_dead_letter") return json({ error: "PROVIDER_OPERATION_NOT_DEAD_LETTER" }, 409);
+        if (retried === "retry_limit_reached") return json({ error: "PROVIDER_OPERATION_MANUAL_RETRY_LIMIT_REACHED" }, 429);
         return json({ status: "requeued", operationId }, 202);
       }
       if (action === "sweep") {

@@ -76,8 +76,8 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
         expiredLeases: 0, oldestPendingAgeSeconds: 17,
       };
     },
-    async retryDeadLetter(id: string) {
-      calls.push({ method: "retryDeadLetter", args: [id] });
+    async retryDeadLetter(id: string, actor: string) {
+      calls.push({ method: "retryDeadLetter", args: [id, actor] });
       return "requeued" as const;
     },
   };
@@ -240,7 +240,7 @@ test("orchestrator can explicitly retry a dead-lettered provider operation", asy
   const response = await handler(request("/internal/provider-operations/" + operationId + "/retry", {}));
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { status: "requeued", operationId });
-  assert.deepEqual(calls, [{ method: "retryDeadLetter", args: [operationId] }]);
+  assert.deepEqual(calls, [{ method: "retryDeadLetter", args: [operationId, "server-orchestrator"] }]);
 });
 
 test("orchestrator endpoint rejects missing credentials, wrong permissions and replay", async () => {
