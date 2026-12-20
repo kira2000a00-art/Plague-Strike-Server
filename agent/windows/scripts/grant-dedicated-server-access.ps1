@@ -2,7 +2,7 @@ param([switch]$Apply)
 $ErrorActionPreference = "Stop"
 $agentServiceName = "psz-community-agent"
 $serverServiceName = "PlagueStrikeDedicatedServer"
-$sc = "$env:WINDIR\\System32\\sc.exe"
+$sc = "$env:WINDIR\System32\sc.exe"
 $requiredRights = 0x0034 # SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -14,11 +14,11 @@ if (-not (Get-Service -Name $agentServiceName -ErrorAction SilentlyContinue)) {
 if (-not (Get-Service -Name $serverServiceName -ErrorAction SilentlyContinue)) {
   throw "Dedicated Server service '$serverServiceName' does not exist."
 }
-$sidType = (Get-ItemProperty -LiteralPath "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$agentServiceName" -Name ServiceSidType -ErrorAction Stop).ServiceSidType
+$sidType = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$agentServiceName" -Name ServiceSidType -ErrorAction Stop).ServiceSidType
 if ($sidType -ne 1) {
   throw "Agent service SID must be UNRESTRICTED before granting service access."
 }
-$serviceSid = (New-Object System.Security.Principal.NTAccount("NT SERVICE\\$agentServiceName")).Translate([System.Security.Principal.SecurityIdentifier])
+$serviceSid = (New-Object System.Security.Principal.NTAccount("NT SERVICE\$agentServiceName")).Translate([System.Security.Principal.SecurityIdentifier])
 
 function Get-ServiceSddl {
   param([string]$Name)
@@ -104,7 +104,7 @@ $state.Dacl.InsertAce($firstExplicitAllow, $ace)
 $updatedSddl = $state.Descriptor.GetSddlForm([System.Security.AccessControl.AccessControlSections]::All)
 
 Write-Output "Target service: $serverServiceName"
-Write-Output "Agent identity: NT SERVICE\\$agentServiceName ($($serviceSid.Value))"
+Write-Output "Agent identity: NT SERVICE\$agentServiceName ($($serviceSid.Value))"
 Write-Output "Only missing rights will be added: $(if (($missing -band 0x10) -ne 0) { 'SERVICE_START ' } )$(if (($missing -band 0x20) -ne 0) { 'SERVICE_STOP' })"
 if (-not $Apply) {
   Write-Output "Preview only. No service security descriptor was changed. Re-run with -Apply after reviewing this host's service security policy."
