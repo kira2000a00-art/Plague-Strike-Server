@@ -150,7 +150,7 @@ func TestStopTreatsConcurrentSuccessfulTransitionAsSuccess(t *testing.T) {
 	if len(r.calls) != 3 { t.Fatalf("expected preflight, stop, and verification; got %#v", r.calls) }
 }
 
-func TestFailedTransitionRemainsFailureWhenDesiredStateNotReached(t *testing.T) {
+func TestFailedTransitionWithUnconfirmedOutcomeIsIndeterminate(t *testing.T) {
 	for _, tc := range []struct{ operation, initial, final string }{
 		{"start", "1", "1"}, {"stop", "4", "4"},
 	} {
@@ -161,7 +161,9 @@ func TestFailedTransitionRemainsFailureWhenDesiredStateNotReached(t *testing.T) 
 		c, _ := New(scPath, r)
 		var err error
 		if tc.operation == "start" { err = c.Start(context.Background()) } else { err = c.Stop(context.Background()) }
-		if err == nil { t.Fatalf("%s unexpectedly succeeded", tc.operation) }
+		if !errors.Is(err, ErrExecutionIndeterminate) {
+			t.Fatalf("%s error = %v, want ErrExecutionIndeterminate", tc.operation, err)
+		}
 	}
 }
 
