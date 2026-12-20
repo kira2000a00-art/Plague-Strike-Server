@@ -63,6 +63,11 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if r.URL.Path == "/v1/community-agent/heartbeat" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer api.Close()
@@ -200,7 +205,8 @@ func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/v1/community-agent/heartbeat" {
-			w.WriteHeader(http.StatusOK)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
 			return
 		}
 		t.Errorf("unexpected API path %s", r.URL.Path)
