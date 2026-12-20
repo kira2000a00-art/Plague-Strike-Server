@@ -181,6 +181,8 @@ jobs:
           if ($installer -notmatch 'NT SERVICE\\\$serviceName') { throw "Agent file ACLs must use the per-service SID." }
           if ($installer -notmatch '\$serviceRemoved = -not \$serviceCreated\s+if \(\$serviceCreated\) \{\s+\$serviceRemoved = \$false') { throw "Installer rollback must preserve files until SCM confirms service deletion." }
           $daclHelper = Get-Content -LiteralPath (Join-Path $PWD "scripts/grant-dedicated-server-access.ps1") -Raw
+          if ($installer -notmatch 'Get-CimInstance.*Win32_Service' -or $installer -notmatch 'StartName -notin') { throw "Installer must enforce the Dedicated Server LocalService process-query prerequisite." }
+          if ($daclHelper -notmatch 'Get-CimInstance.*Win32_Service' -or $daclHelper -notmatch 'StartName -notin') { throw "DACL helper must enforce the Dedicated Server LocalService process-query prerequisite." }
           if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
           if ($daclHelper -notmatch 'if \(-not \$Apply\)') { throw "DACL helper must default to preview-only." }
           if ($daclHelper -match 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
