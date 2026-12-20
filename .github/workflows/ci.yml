@@ -159,6 +159,11 @@ jobs:
           bash -n agent/linux/scripts/test-install-rollback.sh
           sudo bash agent/linux/scripts/test-install-rollback.sh
 
+      - name: Test isolated installer rollback after systemd validation failure
+        run: |
+          bash -n agent/linux/scripts/test-install-late-rollback.sh
+          sudo bash agent/linux/scripts/test-install-late-rollback.sh
+
       - name: Verify Agent systemd unit and sudoers policy
         run: |
           if ! getent passwd psz-agent >/dev/null; then
