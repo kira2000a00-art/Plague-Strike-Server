@@ -982,26 +982,30 @@ func TestLostRunningResponseRetriesIdempotentlyBeforeSCMMutation(t *testing.T) {
 	defer api.Close()
 
 	controller := &recoveryController{}
+	statePath := filepath.Join(t.TempDir(), "state", "state.json")
+	initialState := State{
+		Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
+		Pending: &Pending{
+			Command: Command{
+				CommandID: commandID, CommunityServerID: serverID,
+				Operation: "server.start", ProtocolVersion: 1,
+				ExpiresAt: time.Now().Add(time.Minute),
+			},
+			Generation: generation, Phase: "accepted",
+		},
+	}
+	if err := saveState(statePath, initialState); err != nil {
+		t.Fatalf("persist accepted command before simulated request: %v", err)
+	}
 	a := &Agent{
 		cfg: Config{
 			APIBaseURL: api.URL, AgentCredential: "test-token",
-			CommunityServerID: serverID,
-			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+			CommunityServerID: serverID, StatePath: statePath,
 		},
 		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
 		controller: controller,
 		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
-		state: State{
-			Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
-			Pending: &Pending{
-				Command: Command{
-					CommandID: commandID, CommunityServerID: serverID,
-					Operation: "server.start", ProtocolVersion: 1,
-					ExpiresAt: time.Now().Add(time.Minute),
-				},
-				Generation: generation, Phase: "accepted",
-			},
-		},
+		state: initialState,
 	}
 
 	if err := a.process(context.Background()); err == nil {
@@ -1013,9 +1017,28 @@ func TestLostRunningResponseRetriesIdempotentlyBeforeSCMMutation(t *testing.T) {
 	if controller.startCalls != 0 || controller.stopCalls != 0 {
 		t.Fatalf("SCM mutated before running acknowledgement: starts=%d stops=%d", controller.startCalls, controller.stopCalls)
 	}
+	recoveredState, err := loadState(statePath)
+	if err != nil {
+		t.Fatalf("reload durable state after simulated Agent restart: %v", err)
+	}
+	if recoveredState.Pending == nil || recoveredState.Pending.Phase != "accepted" {
+		t.Fatalf("persisted phase after lost running response = %#v, want accepted", recoveredState.Pending)
+	}
+	// Reconstruct the Agent from disk to model a process restart. The same
+	// Backend has committed "running", but the first HTTP response was lost.
+	a = &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID, StatePath: statePath,
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
+		state: recoveredState,
+	}
 
 	if err := a.process(context.Background()); err != nil {
-		t.Fatalf("retry after lost running response: %v", err)
+		t.Fatalf("retry after lost running response and Agent restart: %v", err)
 	}
 	if runningReports != 2 || len(reported) != 4 ||
 		reported[0] != "running" || reported[1] != "running" ||
