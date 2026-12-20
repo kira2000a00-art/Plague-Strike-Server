@@ -5,7 +5,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 ## Implemented files
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
-- `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
+- `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.\n- `migrations/057_community_agent_execution_boundary.sql`: explicit `executing` and retained `execution_indeterminate` states; extends the active lifecycle-command index to keep ambiguous operations locked.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
@@ -21,7 +21,7 @@ All routes require HTTPS and JSON POST bodies.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
 - `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
-- `POST /v1/community-agent/commands/{commandId}/result`: records running/succeeded/failed state and bounded diagnostic fields.
+- `POST /v1/community-agent/commands/{commandId}/result`: records running/executing/execution_indeterminate/succeeded/failed/expired state and bounded diagnostic fields.
 - Result timestamps (`started_at`, `completed_at`, and transition timestamps) are assigned by PostgreSQL; the HTTP protocol does not accept Agent-supplied `startedAt` or `completedAt` fields. This avoids silently accepting client timestamps that are not persisted.
 
 ## Security properties in the current code
@@ -31,8 +31,8 @@ All routes require HTTPS and JSON POST bodies.
 - Agent credentials are scoped to one community server and checked against active credential/server rows.
 - Heartbeats are serialized per server; sequence numbers must increase within a generation. A previously retired generation cannot become current again.
 - Command polling uses a transaction and `FOR UPDATE SKIP LOCKED`; delivery records the process generation. Unacknowledged deliveries are reclaimed after a lease or generation change; `accepted` commands are reclaimed only after a generation change; `running` commands are never replayed.
-- Acknowledgement and result transitions are checked against the active credential, current process generation, command state and expiry. Polling expires all nonterminal commands, including `accepted` and `running`, so an abandoned lifecycle command cannot hold the active-command lock indefinitely.
-- Windows Agent clears only pre-execution local phases (`received`, `accepted`, `running`) when the Dedicated Server generation changes, without adding the command to its completed journal. The durable `executing` phase remains indeterminate after interruption and is never replayed. Commands expiring before `executing` are finalized locally without sending an acknowledgement/result or mutating the service; Backend polling expires their nonterminal rows.
+- Acknowledgement and result transitions are checked against the active credential, command delivery generation, command state and expiry. Polling expires queued/delivered/accepted commands, but moves expired `running` commands to retained `execution_indeterminate`; it never requeues `running`, `executing` or `execution_indeterminate`. Same-delivery-generation late terminal results remain admissible.
+- Windows Agent clears only pre-execution local phases (`received`, `accepted`, `running`) when the Dedicated Server generation changes, without adding the command to its completed journal. It durably writes local `executing`, reports `executing` to Backend, and invokes SCM only after receiving a successful Backend acknowledgement. If that acknowledgement is lost, SCM is not invoked; recovery from local `executing` reports `execution_indeterminate` and never replays. An `accepted`/`running` command that expires before the local execution boundary reports `expired`, allowing Backend to release the lifecycle lock without a service mutation.
 - Owner command insertion checks account ownership and idempotency. `server.update` is rejected until signed-artifact verification and rollback exist.
 - Rate-limit buckets are PostgreSQL-backed and keyed with a dedicated pepper; deployment must install the new systemd credential.
 
@@ -56,6 +56,6 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 8. Native Windows SCM behavior, service ACLs and actual Dedicated Server process identity still require validation on a Windows host; CI does not replace that environment test.
-9. A supported operator reconciliation procedure for retained local pending commands after `execution_indeterminate` or Backend state conflicts is not implemented. In particular, if a command expires while its side effect may already have started, Backend transitions it to `expired` and rejects a later terminal result; the Agent must retain its durable `executed`/`failed` record and must not replay the operation. Manual deletion of the state file is unsafe because it removes the deduplication journal.
+9. A supported operator reconciliation procedure for retained `execution_indeterminate` commands or Backend state conflicts is not implemented. These rows deliberately retain the per-server lifecycle lock; no operator API may be used until its authorization, evidence and audit model are implemented. Manual deletion of the Agent state file is unsafe because it removes the deduplication journal.
 
 The initial control-plane implementation was documented before its CI baseline was available. Current CI results are tracked on the active pull request; they do not establish production readiness or replace PostgreSQL 19 integration, load or real-host validation.
