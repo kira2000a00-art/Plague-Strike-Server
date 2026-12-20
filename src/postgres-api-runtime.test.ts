@@ -443,7 +443,21 @@ test("runtime exposes only the PostgreSQL-backed public directory route", async 
       if (sql.startsWith("SELECT snapshot")) {
         return { rows: stored === undefined ? [] : [{ snapshot: stored }], rowCount: stored === undefined ? 0 : 1 };
       }
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" ||
+          sql.startsWith("SAVEPOINT ") || sql.startsWith("RELEASE SAVEPOINT ") ||
+          sql.startsWith("ROLLBACK TO SAVEPOINT ")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
       throw new Error("Unexpected runtime directory SQL: " + sql);
+    },
+    async connect() {
+      return {
+        query: (sql: string, params?: unknown[]) => pool.query(sql, params),
+        release() {},
+      };
     },
   } as unknown as Pool;
   const runtime = await createPostgresApiRuntime({ ...config(), pool });
