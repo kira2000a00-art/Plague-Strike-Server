@@ -391,6 +391,77 @@ test("stale Agent generation cannot report a command result", async () => {
   assert.ok(statements.includes("ROLLBACK"));
 });
 
+test("duplicate Agent acknowledgement with a different reason code conflicts", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{
+          status: "accepted",
+          delivered_process_generation: generation,
+          result_code: "accepted_originally",
+        }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.acknowledgeCommand({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    accepted: true,
+    reasonCode: "different_reason",
+  });
+  assert.equal(result, "conflict");
+  assert.ok(statements.includes("ROLLBACK"));
+  assert.equal(statements.includes("COMMIT"), false);
+  assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_audit_events")), false);
+});
+
+test("duplicate Agent result with a different result payload conflicts", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("WITH expired AS")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
+        return { rows: [{
+          status: "succeeded",
+          delivered_process_generation: generation,
+          result_code: "success_originally",
+          safe_message: "completed normally",
+        }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.reportCommandResult({
+    identity, processGeneration: generation,
+    commandId: "45ac8d42-9a10-4a23-8f45-4f96bcf4e8d2",
+    state: "succeeded",
+    resultCode: "different_result",
+    safeMessage: "different message",
+  });
+  assert.equal(result, "conflict");
+  assert.ok(statements.includes("ROLLBACK"));
+  assert.equal(statements.includes("COMMIT"), false);
+  assert.equal(statements.some(sql => sql.includes("UPDATE community_server_commands SET status = $2")), false);
+  assert.equal(statements.some(sql => sql.includes("VALUES ($1::uuid, $2, $3::uuid, $4)")), false);
+});
+
 test("Agent execution_indeterminate results expire commands instead of marking them failed", async () => {
   const statements: string[] = [];
   const calls: Array<{ sql: string; values: unknown[] }> = [];
@@ -446,6 +517,7 @@ test("retries of a committed indeterminate Agent result are acknowledged as dupl
           status: "expired",
           delivered_process_generation: generation,
           result_code: "execution_indeterminate",
+          safe_message: null,
         }], rowCount: 1 };
       }
       return { rows: [], rowCount: 1 };
