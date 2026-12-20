@@ -15,6 +15,10 @@ import (
 
 const DedicatedServerService = "PlagueStrikeDedicatedServer"
 
+var ErrExecutionIndeterminate = errors.New("Windows service transition outcome is indeterminate")
+
+const defaultTransitionTimeout = 60 * time.Second
+
 type Runner interface {
 	Run(context.Context, string, ...string) ([]byte, error)
 }
@@ -29,6 +33,7 @@ type Controller struct {
 	scPath string
 	runner Runner
 	statusReader statusReader
+	transitionTimeout time.Duration
 }
 
 func New(scPath string, runner Runner) (*Controller, error) {
@@ -42,7 +47,7 @@ func New(scPath string, runner Runner) (*Controller, error) {
 		// Injected runners are a test seam; production uses the locale-independent Win32 SCM API.
 		reader = scCommandStatusReader{path: filepath.Clean(scPath), runner: runner}
 	}
-	return &Controller{scPath: filepath.Clean(scPath), runner: runner, statusReader: reader}, nil
+	return &Controller{scPath: filepath.Clean(scPath), runner: runner, statusReader: reader, transitionTimeout: defaultTransitionTimeout}, nil
 }
 
 func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
@@ -153,10 +158,10 @@ func (c *Controller) Start(ctx context.Context) error {
 		return nil
 	}
 	if state == "starting" {
-		return c.WaitForState(ctx, "running", 60*time.Second)
+		return c.WaitForState(ctx, "running", c.transitionTimeout)
 	}
 	if state == "stopping" {
-		if err := c.WaitForState(ctx, "stopped", 60*time.Second); err != nil {
+		if err := c.WaitForState(ctx, "stopped", c.transitionTimeout); err != nil {
 			return err
 		}
 		return c.Start(ctx)
@@ -165,12 +170,19 @@ func (c *Controller) Start(ctx context.Context) error {
 		return errors.New("Dedicated Server service is paused; resume is not supported by this Agent")
 	}
 	_, commandErr := c.run(ctx, "start", DedicatedServerService)
-	if commandErr == nil { return c.WaitForState(ctx, "running", 60*time.Second) }
+	if commandErr == nil {
+		return c.WaitForState(ctx, "running", c.transitionTimeout)
+	}
 	// A concurrent controller may have started the service after preflight.
 	observed, inspectErr := c.Query(ctx)
-	if inspectErr == nil && observed == "running" { return nil }
 	if inspectErr != nil {
-		return fmt.Errorf("start command failed (%v); follow-up inspection failed: %w", commandErr, inspectErr)
+		return fmt.Errorf("%w: start command failed (%v); follow-up inspection failed: %v", ErrExecutionIndeterminate, commandErr, inspectErr)
+	}
+	if observed == "running" {
+		return nil
+	}
+	if observed == "starting" {
+		return c.WaitForState(ctx, "running", c.transitionTimeout)
 	}
 	return fmt.Errorf("start command failed; service state is %q: %w", observed, commandErr)
 }
@@ -186,21 +198,28 @@ func (c *Controller) Stop(ctx context.Context) error {
 		return nil
 	}
 	if state == "stopping" {
-		return c.WaitForState(ctx, "stopped", 60*time.Second)
+		return c.WaitForState(ctx, "stopped", c.transitionTimeout)
 	}
 	if state == "starting" {
-		if err := c.WaitForState(ctx, "running", 60*time.Second); err != nil {
+		if err := c.WaitForState(ctx, "running", c.transitionTimeout); err != nil {
 			return err
 		}
 		return c.Stop(ctx)
 	}
 	_, commandErr := c.run(ctx, "stop", DedicatedServerService)
-	if commandErr == nil { return c.WaitForState(ctx, "stopped", 60*time.Second) }
+	if commandErr == nil {
+		return c.WaitForState(ctx, "stopped", c.transitionTimeout)
+	}
 	// A concurrent controller may have stopped the service after preflight.
 	observed, inspectErr := c.Query(ctx)
-	if inspectErr == nil && observed == "stopped" { return nil }
 	if inspectErr != nil {
-		return fmt.Errorf("stop command failed (%v); follow-up inspection failed: %w", commandErr, inspectErr)
+		return fmt.Errorf("%w: stop command failed (%v); follow-up inspection failed: %v", ErrExecutionIndeterminate, commandErr, inspectErr)
+	}
+	if observed == "stopped" {
+		return nil
+	}
+	if observed == "stopping" {
+		return c.WaitForState(ctx, "stopped", c.transitionTimeout)
 	}
 	return fmt.Errorf("stop command failed; service state is %q: %w", observed, commandErr)
 }
@@ -217,9 +236,9 @@ func (c *Controller) WaitForState(ctx context.Context, desired string, timeout t
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%w: context ended before service reached %s: %v", ErrExecutionIndeterminate, desired, ctx.Err())
 		case <-deadline.C:
-			return fmt.Errorf("Dedicated Server service did not reach %s state", desired)
+			return fmt.Errorf("%w: Dedicated Server service did not reach %s state before timeout", ErrExecutionIndeterminate, desired)
 		case <-ticker.C:
 		}
 	}
