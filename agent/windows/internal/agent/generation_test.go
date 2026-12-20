@@ -36,3 +36,17 @@ func TestRefreshProcessGenerationKeepsIdentityForSameRunningProcess(t *testing.T
 		t.Fatalf("same process identity changed: %#v", state)
 	}
 }
+
+func TestBackendProcessStateMapsPausedToUnknown(t *testing.T) {
+	if got := backendProcessState("paused"); got != "unknown" {
+		t.Fatalf("paused backend state = %q, want unknown", got)
+	}
+}
+
+func TestBackendProcessStatePreservesSupportedStates(t *testing.T) {
+	for _, state := range []string{"stopped", "starting", "running", "stopping", "failed", "unknown"} {
+		if got := backendProcessState(state); got != state {
+			t.Errorf("backendProcessState(%q) = %q", state, got)
+		}
+	}
+}
