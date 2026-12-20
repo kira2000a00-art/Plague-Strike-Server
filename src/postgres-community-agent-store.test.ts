@@ -1551,6 +1551,90 @@ test(
       );
       assert.equal(expiredLifecycleAudit.rows[0]?.count, "1");
 
+      const createExpiredDeliveredCommand = async (label: string) => {
+        const lateServerId = randomUUID();
+        const lateCredentialId = randomUUID();
+        const lateGeneration = randomUUID();
+        const lateToken = "psza_" + randomBytes(32).toString("base64url");
+        await pool.query(
+          "INSERT INTO community_servers " +
+          "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+          "VALUES ($1::uuid, $2, $3, $4::uuid, 'running')",
+          [lateServerId, accountId, label, lateGeneration],
+        );
+        await pool.query(
+          "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+          "VALUES ($1::uuid, $2::uuid, $3)",
+          [lateCredentialId, lateServerId, createHash("sha256").update(lateToken).digest()],
+        );
+        const lateIdentity = { communityServerId: lateServerId, credentialId: lateCredentialId };
+        const created = await store.createOwnerCommand({
+          accountId,
+          communityServerId: lateServerId,
+          idempotencyKey: label,
+          operation: "server.restart",
+          parameters: {},
+        });
+        assert.equal(created.status, "queued");
+        const delivery = await store.pollCommand(lateIdentity, lateGeneration);
+        assert.ok(delivery !== null && delivery !== "stale_generation");
+        assert.equal(delivery.commandId, created.commandId);
+        await pool.query(
+          "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+          "WHERE command_id = $1::uuid",
+          [created.commandId],
+        );
+        return { lateIdentity, lateGeneration, commandId: created.commandId, lateServerId };
+      };
+
+      const lateAckCommand = await createExpiredDeliveredCommand("late-ack-integration");
+      const lateAckResult = await store.acknowledgeCommand({
+        identity: lateAckCommand.lateIdentity,
+        processGeneration: lateAckCommand.lateGeneration,
+        commandId: lateAckCommand.commandId,
+        accepted: true,
+      });
+      assert.equal(lateAckResult, "conflict");
+      const lateAckPersisted = await pool.query<{ status: string; result_code: string }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [lateAckCommand.commandId],
+      );
+      assert.deepEqual(lateAckPersisted.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const lateAckAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.expired_indeterminate'",
+        [lateAckCommand.lateServerId, lateAckCommand.commandId],
+      );
+      assert.equal(lateAckAudit.rows[0]?.count, "1");
+
+      const lateResultCommand = await createExpiredDeliveredCommand("late-result-integration");
+      const lateResult = await store.reportCommandResult({
+        identity: lateResultCommand.lateIdentity,
+        processGeneration: lateResultCommand.lateGeneration,
+        commandId: lateResultCommand.commandId,
+        state: "succeeded",
+      });
+      assert.equal(lateResult, "conflict");
+      const lateResultPersisted = await pool.query<{ status: string; result_code: string }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [lateResultCommand.commandId],
+      );
+      assert.deepEqual(lateResultPersisted.rows[0], {
+        status: "expired",
+        result_code: "execution_indeterminate",
+      });
+      const lateResultAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.expired_indeterminate'",
+        [lateResultCommand.lateServerId, lateResultCommand.commandId],
+      );
+      assert.equal(lateResultAudit.rows[0]?.count, "1");
+
       const firstRedelivery = await store.pollCommand(identity, processGeneration);
       const secondRedelivery = await store.pollCommand(identity, processGeneration);
       const redeliveredCommands = [firstRedelivery, secondRedelivery].filter(
