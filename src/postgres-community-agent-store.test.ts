@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Pool } from "pg";
+import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import type { CommunityAgentHeartbeat } from "./postgres-community-agent-store.js";
 
@@ -583,9 +585,6 @@ test("owner command creation returns conflict when another lifecycle command is 
 
 
 
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { Pool } from "pg";
 
 const integrationDatabaseUrl = process.env.DATABASE_URL;
 
