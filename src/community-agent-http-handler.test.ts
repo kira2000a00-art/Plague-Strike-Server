@@ -656,3 +656,49 @@ test("owner command endpoint hides unexpected PostgreSQL errors behind a generic
   assert.equal(body.includes("SQLSTATE"), false);
   assert.equal(body.includes("private_table"), false);
 });
+
+
+test("owner command endpoint returns 429 when the account rate limit is exhausted", async () => {
+  const rateLimitCalls: unknown[] = [];
+  let commandCalls = 0;
+  const store = {
+    async consumeRateLimit(input: unknown) {
+      rateLimitCalls.push(input);
+      return false;
+    },
+    async createOwnerCommand() {
+      commandCalls += 1;
+      return { commandId: "a2b8c9d0-1111-4111-8111-111111111111", status: "queued" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+
+  const response = await handler(new Request(
+    `https://api.example/v1/community-servers/${serverId}/commands`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "start-rate-limit-1" },
+      body: JSON.stringify({ operation: "server.start" }),
+    },
+  ));
+
+  assert.equal(response.status, 429);
+  assert.deepEqual(await response.json(), { error: "RATE_LIMITED" });
+  assert.deepEqual(rateLimitCalls, [{
+    scopeType: "account",
+    scopeValue: "psz-account-owner-1",
+    action: "owner_command",
+    maxRequests: 30,
+  }]);
+  assert.equal(commandCalls, 0);
+});
