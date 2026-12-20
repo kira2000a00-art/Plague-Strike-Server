@@ -218,3 +218,76 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+
+test("resource_created phase rejects an inspected provider resource with a different identity", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let providerServerId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    assert.equal(intent.status, "created");
+    operationId = intent.intent.operationId;
+    const created = await provider.createServer({
+      idempotencyKey: operationId,
+      operationId,
+      spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
+    providerServerId = created.providerServerId;
+    const saved = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(saved.resourcesSaved, 1);
+
+    const mismatchedProvider = {
+      async findServerByProvisioningOperationId() { return null; },
+      async createServer() { throw new Error("create_must_not_run"); },
+      async inspectServer() {
+        return {
+          providerServerId: "different-provider-resource",
+          metadata: {
+            psz_managed_by: "plague-strike",
+            psz_operation_id: operationId!,
+          },
+          spec,
+          state: "running" as const,
+        };
+      },
+    };
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: mismatchedProvider,
+      workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(result.failed, 1);
+    const row = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "dead_letter",
+      last_error_code: "provider_resource_identity_mismatch",
+    });
+    const outbox = await pool.query(
+      "SELECT 1 FROM server_registration_outbox WHERE provider_server_id = $1",
+      ["different-provider-resource"],
+    );
+    assert.equal(outbox.rowCount, 0, "mismatched provider identity must not be registered");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    if (providerServerId) {
+      // The fake provider is process-local; no external resource cleanup is needed.
+    }
+    await pool.end();
+  }
+});
