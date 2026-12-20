@@ -48,6 +48,29 @@ func TestSaveStateReplacesExistingFile(t *testing.T) {
 	}
 }
 
+func TestLoadStateRejectsNullIdentityFields(t *testing.T) {
+	id := testUUID(t)
+	base := `"processId":1,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[]`
+	cases := map[string]string{
+		"sequence": `{"sequence":null,` + base + `}`,
+		"processId": `{"sequence":1,"processId":null,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[]}`,
+		"processCreationTime": `{"sequence":1,"processId":1,"processCreationTime":null,"processGeneration":"` + id + `","completedCommands":[]}`,
+		"processGeneration": `{"sequence":1,"processId":1,"processCreationTime":1,"processGeneration":null,"completedCommands":[]}`,
+		"pendingCommand": `{"sequence":1,"processId":1,"processCreationTime":1,"processGeneration":"` + id + `","completedCommands":[],"pendingCommand":null}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadState(path); err == nil {
+				t.Fatal("expected null state field rejection")
+			}
+		})
+	}
+}
+
 func TestLoadStateRejectsOversizedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	if err := os.WriteFile(path, make([]byte, 128*1024+1), 0600); err != nil { t.Fatal(err) }
