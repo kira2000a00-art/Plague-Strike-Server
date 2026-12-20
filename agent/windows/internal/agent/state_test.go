@@ -85,3 +85,21 @@ func TestLoadStateRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil { t.Skipf("symlink unavailable: %v", err) }
 	if _, err := loadState(path); err == nil { t.Fatal("expected symlink rejection") }
 }
+
+func TestStorePendingRejectsCompletedCommand(t *testing.T) {
+	id := testUUID(t)
+	agent := Agent{cfg: Config{StatePath: filepath.Join(t.TempDir(), "state.json")}, state: State{Completed: []string{id}}}
+	err := agent.storePending(Command{CommandID:id}, testUUID(t))
+	if err == nil { t.Fatal("expected completed command replay to be rejected") }
+	if agent.state.Pending != nil { t.Fatal("rejected replay changed pending state") }
+}
+
+func TestStorePendingRollsBackMemoryWhenPersistenceFails(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil { t.Fatal(err) }
+	agent := Agent{cfg: Config{StatePath: filepath.Join(blocker, "state.json")}}
+	command := Command{CommandID:testUUID(t), CommunityServerID:testUUID(t), Operation:"server.restart", ProtocolVersion:1}
+	if err := agent.storePending(command, testUUID(t)); err == nil { t.Fatal("expected persistence failure") }
+	if agent.state.Pending != nil { t.Fatal("pending command remained in memory after persistence failure") }
+}
