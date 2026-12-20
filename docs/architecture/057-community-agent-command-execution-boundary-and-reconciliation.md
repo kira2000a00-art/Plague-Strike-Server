@@ -1,4 +1,4 @@
-# Community Agent Command Execution Boundary and Reconciliation Proposal
+# Community Agent Command Execution Boundary and Reconciliation
 
 Status: partially implemented on PR #90. Migration 057, Backend transitions, HTTP validation, and Windows Agent execution-boundary acknowledgement are implemented; operator reconciliation and full PostgreSQL concurrency testing remain release blockers.
 
@@ -170,8 +170,8 @@ This is the concrete inventory from the current implementation, not a claim that
 ### Migration runner and tests
 
 - `src/migration-runner.ts` sorts migrations by numeric-prefix string, takes a PostgreSQL advisory lock, validates the complete applied checksum history before applying pending migrations, and applies each migration plus its history row in one transaction.
-- `src/migration-runner.test.ts` exercises ordered application, idempotent second application, and checksum-drift refusal, but skips without `DATABASE_URL`. It is not a PostgreSQL 19 migration-upgrade test by itself.
-- `src/postgres-community-agent-store.test.ts` covers retained indeterminate expiry, late same-generation terminal results, execution-boundary acceptance from `running/indeterminate`, and explicit indeterminate reporting. Full concurrent PostgreSQL transaction tests remain outstanding.
+- `src/migration-runner.test.ts` exercises ordered application, idempotent second application, checksum-drift refusal, the expanded status constraint, and the active lifecycle unique index for both new states. It runs against PostgreSQL 19 in CI and skips without `DATABASE_URL` locally.
+- `src/postgres-community-agent-store.test.ts` covers retained indeterminate expiry, late same-generation terminal results, execution-boundary acceptance from `running/indeterminate`, and explicit indeterminate reporting. Full concurrent PostgreSQL transaction/race tests remain outstanding; the current integration assertion verifies the partial unique index but does not simulate simultaneous expiry/result transactions.
 
 ## 11. Required race tests before implementation is considered complete
 
