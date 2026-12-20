@@ -266,6 +266,43 @@ test("Community Agent store accepts every supported public listing region and re
   }
 });
 
+test("Community Agent store accepts all permitted public listing tag characters", async () => {
+  const store = storeThatMustNotConnect();
+  const validTags = [
+    ["A"],
+    ["tag.with.dots"],
+    ["tag_with_underscores"],
+    ["tag-with-hyphens"],
+    ["A1._-z"],
+  ];
+  for (const tags of validTags) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, tags } })),
+      { message: "Database must not be reached for invalid heartbeat data." },
+    );
+  }
+});
+
+test("Community Agent store rejects public listing tags with unsupported characters or duplicates", async () => {
+  const store = storeThatMustNotConnect();
+  const invalidTags = [
+    ["tag,comma"],
+    ["tag:colon"],
+    ["tag+plus"],
+    ["tag@host"],
+    ["тег"],
+    ["tag\nnewline"],
+    ["same", "same"],
+    ["Case", "case"],
+  ];
+  for (const tags of invalidTags) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat({ publicListing: { ...listing, tags } })),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 test("Community Agent store enforces public listing tag count, length, and character boundaries", async () => {
   const store = storeThatMustNotConnect();
   const validTags: string[][] = [
