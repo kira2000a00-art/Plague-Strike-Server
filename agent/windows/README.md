@@ -11,7 +11,7 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - Process generation rotates when the Dedicated Server process ID or process creation timestamp changes, fencing stale lifecycle commands across restarts even if Windows reuses a PID while the Agent is offline.
 - State journal is capped at 500 completed command IDs; command phase is persisted before execution. A crash during execution is reported as `execution_interrupted`, not blindly repeated.
-- The installer grants SYSTEM and Administrators full control of the config, and LocalService read-only access. The state directory grants LocalService full control so the Agent can persist its journal; the binary is read/execute-only for the service identity.
+- The installer keeps the config in a protected parent directory where LocalService has read/execute only; the config file itself grants LocalService read only. A separate protected `State` subdirectory grants LocalService full control for its journal. LocalService cannot create, replace, or delete the config through parent-directory permissions; the binary is read/execute-only for the service identity.
 - No ARM64 target.
 
 ## Important Windows service permission requirement
