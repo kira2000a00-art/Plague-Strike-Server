@@ -96,17 +96,27 @@ func (nativeStatusReader) Inspect(ctx context.Context, serviceName string) (Snap
  }
  if snap.State == "running" {
   if snap.ProcessID == 0 { return Snapshot{State:"unknown"}, errors.New("running Dedicated Server service did not report a process ID") }
-  creationTime, timeErr := processCreationTime(snap.ProcessID)
+  // Keep the process object handle open across the second SCM query. If the
+  // service exits and Windows reuses its PID during inspection, this handle
+  // still refers to the original process object, not the replacement.
+  processHandle, creationTime, timeErr := openProcessIdentity(snap.ProcessID)
   if timeErr != nil { return Snapshot{State:"unknown"}, fmt.Errorf("inspect Dedicated Server process creation time (requires PROCESS_QUERY_LIMITED_INFORMATION on the server process): %w", timeErr) }
-  // The service may stop between QueryServiceStatusEx and OpenProcess.
-  // Re-read SCM after opening the PID so a reused PID is never accepted
-  // without confirming it still belongs to the running target service.
+  defer windows.CloseHandle(processHandle)
   var confirm windows.SERVICE_STATUS_PROCESS
   if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&confirm)), uint32(unsafe.Sizeof(confirm)), &needed); err != nil {
    return Snapshot{State:"unknown"}, fmt.Errorf("confirm Dedicated Server process identity: %w", err)
   }
   if confirm.CurrentState != windows.SERVICE_RUNNING || confirm.ProcessId != snap.ProcessID {
    return Snapshot{State:"unknown"}, errors.New("Dedicated Server process changed during identity inspection")
+  }
+  // A matching PID is insufficient if the original process object has already
+  // exited. Check the still-open handle rather than reopening the PID.
+  var exitCode uint32
+  if err := windows.GetExitCodeProcess(processHandle, &exitCode); err != nil {
+   return Snapshot{State:"unknown"}, fmt.Errorf("confirm Dedicated Server process is still active: %w", err)
+  }
+  if exitCode != 259 { // STILL_ACTIVE
+   return Snapshot{State:"unknown"}, errors.New("Dedicated Server process exited during identity inspection")
   }
   snap.ProcessCreationTime = creationTime
  }
@@ -244,11 +254,20 @@ func (c *Controller) WaitForState(ctx context.Context, desired string, timeout t
 	}
 }
 
-func processCreationTime(pid uint32) (uint64, error) {
+func openProcessIdentity(pid uint32) (windows.Handle, uint64, error) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil { return 0, 0, err }
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil {
+		windows.CloseHandle(handle)
+		return 0, 0, err
+	}
+	return handle, uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime), nil
+}
+
+func processCreationTime(pid uint32) (uint64, error) {
+	handle, creationTime, err := openProcessIdentity(pid)
 	if err != nil { return 0, err }
 	defer windows.CloseHandle(handle)
-	var creation, exit, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil { return 0, err }
-	return uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime), nil
+	return creationTime, nil
 }
