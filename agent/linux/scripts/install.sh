@@ -110,6 +110,13 @@ cleanup_on_error() {
   fi
 }
 
+handle_error() {
+  local original_status=$?
+  trap - ERR
+  cleanup_on_error
+  exit "$original_status"
+}
+
 fail() {
   printf 'ERROR: %s\n' "$*" >&2
   if [[ "$ROLLBACK_ACTIVE" -eq 1 ]]; then
@@ -156,7 +163,7 @@ done
 
 # Arm rollback before the first system mutation, including account creation.
 ROLLBACK_ACTIVE=1
-trap cleanup_on_error ERR
+trap handle_error ERR
 
 if ! getent group "$AGENT_GROUP" >/dev/null; then
   groupadd --system "$AGENT_GROUP" || fail "could not create service group $AGENT_GROUP"
