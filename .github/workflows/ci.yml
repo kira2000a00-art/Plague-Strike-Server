@@ -179,6 +179,7 @@ jobs:
           if ($installer -notmatch 'directoryReadRule.*"ReadAndExecute"') { throw "Agent config parent must be read/execute-only for LocalService." }
           if ($installer -notmatch '\$stateAcl = New-Object System.Security.AccessControl.DirectorySecurity') { throw "Agent state must use a separate protected directory ACL." }
           if ($installer -notmatch '\$serviceReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule\("NT AUTHORITY\\LOCAL SERVICE","Read","Allow"\)') { throw "Agent config file must be read-only for LocalService." }
+          if ($installer -notmatch '\$serviceRemoved = -not \$serviceCreated\s+if \(\$serviceCreated\) \{\s+\$serviceRemoved = \$false') { throw "Installer rollback must preserve files until SCM confirms service deletion." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
