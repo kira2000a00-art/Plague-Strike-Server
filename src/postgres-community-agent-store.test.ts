@@ -626,6 +626,7 @@ test(
       const communityServerId = randomUUID();
       const credentialId = randomUUID();
       const processGeneration = randomUUID();
+      const initialToken = "psza_" + randomBytes(32).toString("base64url");
 
       await pool.query(
         "INSERT INTO community_servers " +
@@ -636,7 +637,7 @@ test(
       await pool.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, $3)",
-        [credentialId, communityServerId, Buffer.alloc(32, 7)],
+        [credentialId, communityServerId, createHash("sha256").update(initialToken).digest()],
       );
 
       const [first, second] = await Promise.all([
@@ -764,7 +765,7 @@ test(
         credentialId: replacementCredentialId,
         tokenDigest: createHash("sha256").update(replacementToken).digest("hex"),
       });
-      assert.equal(await store.authenticateAgent("psza_" + Buffer.alloc(32, 7).toString("base64url")), null);
+      assert.equal(await store.authenticateAgent(initialToken), null);
       const replacementIdentity = await store.authenticateAgent(replacementToken);
       assert.deepEqual(replacementIdentity, { communityServerId, credentialId: replacementCredentialId });
 
