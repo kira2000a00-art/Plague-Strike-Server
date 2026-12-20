@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Pool } from "pg";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import type { CommunityAgentHeartbeat } from "./postgres-community-agent-store.js";
@@ -754,6 +754,38 @@ test(
       const redelivered = await store.pollCommand(identity, processGeneration);
       assert.ok(redelivered !== null && redelivered !== "stale_generation");
       assert.equal(redelivered.commandId, retry.commandId);
+
+      // Credential rotation must immediately fence the old token from command completion.
+      const replacementToken = "psza_" + randomBytes(32).toString("base64url");
+      const replacementCredentialId = randomUUID();
+      await store.rotateOwnerAgentCredential({
+        accountId,
+        communityServerId,
+        credentialId: replacementCredentialId,
+        tokenDigest: createHash("sha256").update(replacementToken).digest("hex"),
+      });
+      assert.equal(await store.authenticateAgent("psza_" + Buffer.alloc(32, 7).toString("base64url")), null);
+      const replacementIdentity = await store.authenticateAgent(replacementToken);
+      assert.deepEqual(replacementIdentity, { communityServerId, credentialId: replacementCredentialId });
+
+      const staleCredentialAck = await store.acknowledgeCommand({
+        identity,
+        processGeneration,
+        commandId: retry.commandId,
+        accepted: true,
+      });
+      assert.equal(staleCredentialAck, "not_found");
+
+      const credentialState = await pool.query<{
+        active_credentials: string; is_listed: boolean;
+      }>(
+        "SELECT count(*) FILTER (WHERE credential.revoked_at IS NULL)::text AS active_credentials, " +
+        "server.is_listed FROM community_servers AS server " +
+        "LEFT JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid GROUP BY server.is_listed",
+        [communityServerId],
+      );
+      assert.deepEqual(credentialState.rows[0], { active_credentials: "1", is_listed: false });
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
