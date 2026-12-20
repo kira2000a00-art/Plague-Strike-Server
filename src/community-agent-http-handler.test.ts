@@ -525,6 +525,36 @@ test("owner credential rotation rejects cross-site cookie requests before changi
 
 
 
+
+test("Agent command result rejects client timestamps that the server does not persist", async () => {
+  let resultCalls = 0;
+  const { handler } = makeHandler({
+    async reportCommandResult() {
+      resultCalls += 1;
+      return "updated";
+    },
+  });
+  const response = await handler(new Request(
+    "https://api.example/v1/community-agent/commands/a2b8c9d0-1111-4111-8111-111111111111/result",
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        processGeneration: generation,
+        state: "succeeded",
+        startedAt: "2026-12-19T12:00:00.000Z",
+        completedAt: "2026-12-19T12:00:05.000Z",
+      }),
+    },
+  ));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(resultCalls, 0);
+});
+
 test("Community Agent heartbeat rejects oversized, malformed, and non-JSON bodies before persistence", async () => {
   const { handler, calls } = makeHandler();
   const endpoint = "https://api.example/v1/community-agent/heartbeat";
