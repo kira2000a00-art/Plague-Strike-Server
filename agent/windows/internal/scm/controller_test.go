@@ -221,3 +221,22 @@ func TestProcessCreationTimeRejectsMissingProcess(t *testing.T) {
   t.Fatal("expected invalid process ID to fail")
  }
 }
+
+
+func TestStartAndStopWaitThroughPendingTransitions(t *testing.T) {
+	r := &fakeRunner{outputs: []string{
+		stateOutput("1"), "", stateOutput("2"), stateOutput("4"),
+		stateOutput("4"), "", stateOutput("3"), stateOutput("1"),
+	}}
+	c, err := New(scPath, r)
+	if err != nil { t.Fatal(err) }
+	if err := c.Start(context.Background()); err != nil { t.Fatal(err) }
+	if err := c.Stop(context.Background()); err != nil { t.Fatal(err) }
+	if len(r.calls) != 8 {
+		t.Fatalf("expected preflight, command, and two state polls per transition; got %#v", r.calls)
+	}
+	if got := r.calls[2][1]; got != "queryex" { t.Fatalf("start did not verify transition: %#v", r.calls) }
+	if got := r.calls[3][1]; got != "queryex" { t.Fatalf("start did not wait for running: %#v", r.calls) }
+	if got := r.calls[6][1]; got != "queryex" { t.Fatalf("stop did not verify transition: %#v", r.calls) }
+	if got := r.calls[7][1]; got != "queryex" { t.Fatalf("stop did not wait for stopped: %#v", r.calls) }
+}
