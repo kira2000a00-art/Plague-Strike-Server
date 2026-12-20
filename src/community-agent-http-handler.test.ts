@@ -742,3 +742,60 @@ test("owner command endpoint fails closed when account rate limiting is unavaila
   assert.equal(body.includes("SQLSTATE"), false);
   assert.equal(commandCalls, 0);
 });
+
+
+test("owner command endpoint returns the existing command for an idempotent retry", async () => {
+  const calls: unknown[] = [];
+  const commandId = "a2b8c9d0-1111-4111-8111-111111111111";
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand(input: unknown) {
+      calls.push(input);
+      return calls.length === 1
+        ? { commandId, status: "queued" as const }
+        : { commandId, status: "existing" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
+  const makeRequest = () => new Request(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "retry-same-command-1" },
+    body: JSON.stringify({ operation: "server.restart", parameters: {} }),
+  });
+
+  const first = await handler(makeRequest());
+  const retry = await handler(makeRequest());
+
+  assert.equal(first.status, 202);
+  assert.deepEqual(await first.json(), { commandId, status: "queued" });
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { commandId, status: "existing" });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, [
+    {
+      accountId: "psz-account-owner-1",
+      communityServerId: serverId,
+      idempotencyKey: "retry-same-command-1",
+      operation: "server.restart",
+      parameters: {},
+    },
+    {
+      accountId: "psz-account-owner-1",
+      communityServerId: serverId,
+      idempotencyKey: "retry-same-command-1",
+      operation: "server.restart",
+      parameters: {},
+    },
+  ]);
+});
