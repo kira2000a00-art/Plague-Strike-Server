@@ -9,25 +9,25 @@ if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" ]]; then
   case "$requested_root" in
     /tmp/psz-install-test.*) ;;
     *)
-      printf 'ERROR: test mode requires PSZ_INSTALL_ROOT under /tmp/psz-install-test.*\\n' >&2
+      printf 'ERROR: test mode requires PSZ_INSTALL_ROOT under /tmp/psz-install-test.*\n' >&2
       exit 1
       ;;
   esac
   if [[ ! -d "$requested_root" || -L "$requested_root" ]]; then
-    printf 'ERROR: test installation root must be an existing, non-symlink directory\\n' >&2
+    printf 'ERROR: test installation root must be an existing, non-symlink directory\n' >&2
     exit 1
   fi
   canonical_root="$(realpath -e -- "$requested_root")" || {
-    printf 'ERROR: cannot resolve test installation root\\n' >&2
+    printf 'ERROR: cannot resolve test installation root\n' >&2
     exit 1
   }
   if [[ "$canonical_root" != "$requested_root" || "$canonical_root" == "/" ]]; then
-    printf 'ERROR: test installation root must be a canonical temporary directory\\n' >&2
+    printf 'ERROR: test installation root must be a canonical temporary directory\n' >&2
     exit 1
   fi
   INSTALL_ROOT="$canonical_root"
 elif [[ -n "${PSZ_INSTALL_ROOT:-}" ]]; then
-  printf 'ERROR: PSZ_INSTALL_ROOT is accepted only with PSZ_INSTALL_TEST_MODE=1\\n' >&2
+  printf 'ERROR: PSZ_INSTALL_ROOT is accepted only with PSZ_INSTALL_TEST_MODE=1\n' >&2
   exit 1
 fi
 
