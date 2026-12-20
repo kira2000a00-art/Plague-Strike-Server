@@ -31,6 +31,31 @@ function makeHandler(storeOverrides: Record<string, unknown> = {}) {
   };
 }
 
+test("Agent authentication is rate limited by trusted client before credential lookup", async () => {
+  let authenticationCalls = 0;
+  const rateLimitCalls: unknown[] = [];
+  const { handler } = makeHandler({
+    async authenticateAgent() {
+      authenticationCalls += 1;
+      return null;
+    },
+    async consumeRateLimit(input: unknown) {
+      rateLimitCalls.push(input);
+      return false;
+    },
+  });
+  const response = await handler(request(listing));
+  assert.equal(response.status, 429);
+  assert.deepEqual(await response.json(), { error: "RATE_LIMITED" });
+  assert.equal(authenticationCalls, 0);
+  assert.deepEqual(rateLimitCalls, [{
+    scopeType: "client",
+    scopeValue: "test-client",
+    action: "agent_auth",
+    maxRequests: 600,
+  }]);
+});
+
 function request(publicListing: unknown): Request {
   return new Request("https://api.example/v1/community-agent/heartbeat", {
     method: "POST",
