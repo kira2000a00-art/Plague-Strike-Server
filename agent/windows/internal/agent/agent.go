@@ -79,18 +79,19 @@ func(a *Agent)heartbeatPending(ctx context.Context)error{
  if p==nil{return nil}
  ps,g,e:=a.generation(ctx);if e!=nil{return e}
  if g != p.Generation {
-  // The received and accepted phases have not crossed the execution boundary.
-  // Backend can reclaim those deliveries after the generation changes.
+  // A received delivery has not been acknowledged and can be released locally.
+  // Accepted/running phases must report pre-execution expiry: Backend may
+  // already have persisted running even when the local journal still says accepted.
   switch p.Phase {
-  case "received", "accepted":
+  case "received":
    a.state.Pending = nil
    if e = a.save(); e != nil { return e }
    return a.heartbeat(ctx)
-  case "running":
+  case "accepted", "running":
    // Windows persists "executing" before asking Backend to acknowledge that
    // boundary, and performs no SCM side effect until that acknowledgement.
-   // Therefore a durable "running" phase is still safe to expire, even when
-   // the Dedicated Server generation has changed.
+   // Therefore both durable phases are safe to expire against the original
+   // delivery generation, even when the Dedicated Server generation changed.
    e = a.client.Result(ctx, p.Command.CommandID, p.Generation, "expired",
     "process_generation_changed",
     "Command was not executed because the Dedicated Server process generation changed before the execution boundary.")
