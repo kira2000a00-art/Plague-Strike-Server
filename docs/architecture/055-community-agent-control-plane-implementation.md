@@ -6,6 +6,7 @@ Status: partial implementation with an initial Linux Community Agent and Postgre
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
+- `migrations/057_community_agent_pairing_retention.sql`: expiry index for pairing-challenge cleanup.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
@@ -47,6 +48,13 @@ All routes require HTTPS and JSON POST bodies.
 - Agent config and state files are checked for regular-file ownership and mode `0600`; state updates use atomic replacement and directory synchronization.
 - The Agent persists command phases before acknowledgement/execution. If it restarts while execution may have occurred, it reports `execution_indeterminate` and does not replay the operation.
 - Rate-limit buckets are PostgreSQL-backed and keyed with a dedicated pepper; deployment must install the new systemd credential.
+
+## Retention and maintenance
+
+- Community Agent rate-limit buckets are removed when their window start is older than 24 hours.
+- Pairing challenges are removed only when their expiry is older than 24 hours, preserving a 24-hour post-expiry investigation/retry grace period. The cleanup uses the indexed `expires_at` column and the maintenance runner's bounded batches.
+- Process-generation history, command rows and audit events are deliberately not deleted: there is no approved retention contract yet, and generation history participates in fencing against retired Agent processes while command rows preserve idempotency history and audit evidence.
+- A future retention policy for command and audit history must define the effect on idempotency retries, support investigations and compliance before cleanup is implemented.
 
 ## Configuration
 
