@@ -397,9 +397,7 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = CASE WHEN status = 'running' " +
-        "THEN 'execution_indeterminate' ELSE 'expired' END, " +
-        "completed_at = CASE WHEN status = 'running' THEN NULL ELSE clock_timestamp() END, " +
+        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
         "AND status IN ('delivered','accepted') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
