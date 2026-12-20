@@ -419,9 +419,17 @@ export class PostgresCommunityAgentStore {
     try {
       await client.query("BEGIN"); open = true;
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "WITH expired AS (" +
+        "UPDATE community_server_commands SET status = 'expired', " +
+        "result_code = 'execution_indeterminate', " +
+        "safe_message = 'Execution may have started; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
@@ -480,9 +488,17 @@ export class PostgresCommunityAgentStore {
     try {
       await client.query("BEGIN"); open = true;
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
-        "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "WITH expired AS (" +
+        "UPDATE community_server_commands SET status = 'expired', " +
+        "result_code = 'execution_indeterminate', " +
+        "safe_message = 'Execution may have started; inspect server state before retrying.', " +
+        "completed_at = clock_timestamp(), last_transition_at = clock_timestamp() " +
+        "WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING community_server_id, command_id, result_code" +
+        ") INSERT INTO community_server_audit_events " +
+        "(community_server_id, event_type, command_id, outcome_code) " +
+        "SELECT community_server_id, 'command.expired_indeterminate', command_id, result_code FROM expired",
         [input.commandId, input.identity.communityServerId],
       );
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
