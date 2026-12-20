@@ -579,17 +579,22 @@ export class PostgresCommunityAgentStore {
         ? row.status === "accepted"
         : row.status === "running" || row.status === "accepted";
       if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
+      // An Agent that restarted during an operation cannot know whether its side effect completed.
+      // Preserve that uncertainty as an expired command, never as an ordinary execution failure.
+      const indeterminate = input.state === "failed" && input.resultCode === "execution_indeterminate";
+      const persistedState = indeterminate ? "expired" : input.state;
+      const auditEvent = indeterminate ? "command.execution_indeterminate" : "command.result";
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
         "started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
-        "completed_at = CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE completed_at END, " +
+        "completed_at = CASE WHEN $2 IN ('succeeded','failed','expired') THEN clock_timestamp() ELSE completed_at END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid",
-        [input.commandId, input.state, input.resultCode ?? null, input.safeMessage ?? null],
+        [input.commandId, persistedState, input.resultCode ?? null, input.safeMessage ?? null],
       );
       await client.query(
         "INSERT INTO community_server_audit_events (community_server_id, event_type, command_id, outcome_code) " +
-        "VALUES ($1::uuid, 'command.result', $2::uuid, $3)",
-        [input.identity.communityServerId, input.commandId, input.state],
+        "VALUES ($1::uuid, $2, $3::uuid, $4)",
+        [input.identity.communityServerId, auditEvent, input.commandId, indeterminate ? "execution_indeterminate" : input.state],
       );
       await client.query("COMMIT"); open = false;
       return "updated";
