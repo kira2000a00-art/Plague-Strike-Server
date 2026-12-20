@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $agentServiceName = "psz-community-agent"
 $serverServiceName = "PlagueStrikeDedicatedServer"
 $sc = "$env:WINDIR\\System32\\sc.exe"
-$requiredRights = 0x0030 # SERVICE_START | SERVICE_STOP
+$requiredRights = 0x0034 # SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw "Run from an elevated PowerShell session."
@@ -49,7 +49,7 @@ function Get-AgentServiceRights {
     if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessDenied -and
         $blockedSids -contains $ace.SecurityIdentifier.Value -and
-        ($ace.AccessMask -band 0x0030) -ne 0) {
+        ($ace.AccessMask -band 0x0034) -ne 0) {
       throw "A deny ACE affecting the Agent identity intersects SERVICE_START or SERVICE_STOP. Review the DACL manually; no change was made."
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
@@ -65,7 +65,7 @@ $state = Get-AgentServiceRights -Sddl $sddl -Sid $serviceSid
 $missing = $requiredRights -band (-bnot $state.Granted)
 
 if ($missing -eq 0) {
-  Write-Output "The Agent service SID already has SERVICE_START and SERVICE_STOP. No DACL change is required."
+  Write-Output "The Agent service SID already has SERVICE_QUERY_STATUS, SERVICE_START and SERVICE_STOP. No DACL change is required."
   exit 0
 }
 
@@ -117,6 +117,6 @@ if ($LASTEXITCODE -ne 0) { throw "SCM rejected the Dedicated Server DACL update.
 $verifiedSddl = Get-ServiceSddl -Name $serverServiceName
 $verified = Get-AgentServiceRights -Sddl $verifiedSddl -Sid $serviceSid
 if (($verified.Granted -band $requiredRights) -ne $requiredRights) {
-  throw "Post-update verification failed: the Agent service SID does not have both required lifecycle rights."
+  throw "Post-update verification failed: the Agent service SID does not have all required service-control rights."
 }
-Write-Output "Verified: the Agent-specific service SID has only the requested SERVICE_START and SERVICE_STOP rights added."
+Write-Output "Verified: the Agent-specific service SID has only the requested SERVICE_QUERY_STATUS, SERVICE_START and SERVICE_STOP rights added."
