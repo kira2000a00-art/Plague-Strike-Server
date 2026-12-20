@@ -131,11 +131,6 @@ test("migration runner applies ordered migrations once and rejects checksum drif
           await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
         }
       }
-    } finally {
-      await pool.query("DELETE FROM community_agent_credentials WHERE credential_id = $1::uuid", [credentialId]);
-      await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
-    }
-
     for (const race of [
       { state: "succeeded" as const, expected: "succeeded", expectedResult: "updated" as const },
       { state: "executing" as const, expected: "execution_indeterminate", expectedResult: "conflict" as const },
@@ -170,6 +165,11 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         await pool.query("DELETE FROM community_server_audit_events WHERE command_id = $1::uuid", [commandId]);
         await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
       }
+    }
+
+    } finally {
+      await pool.query("DELETE FROM community_agent_credentials WHERE credential_id = $1::uuid", [credentialId]);
+      await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
     }
 
     const second = await runMigrations(pool, migrations, "up");
