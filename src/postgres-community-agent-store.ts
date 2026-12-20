@@ -224,7 +224,7 @@ export class PostgresCommunityAgentStore {
         "FROM community_servers AS server JOIN community_agent_credentials AS credential " +
         "ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [identity.communityServerId, identity.credentialId],
       );
       const server = locked.rows[0];
@@ -301,7 +301,7 @@ export class PostgresCommunityAgentStore {
         "SELECT server.process_generation FROM community_servers AS server JOIN community_agent_credentials AS credential " +
         "ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [identity.communityServerId, identity.credentialId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
@@ -384,7 +384,7 @@ export class PostgresCommunityAgentStore {
         "SELECT server.process_generation FROM community_servers AS server " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [input.identity.communityServerId, input.identity.credentialId],
       );
       if (activeServer.rowCount !== 1) {
@@ -460,7 +460,7 @@ export class PostgresCommunityAgentStore {
         "SELECT server.process_generation FROM community_servers AS server " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [input.identity.communityServerId, input.identity.credentialId],
       );
       if (activeServer.rowCount !== 1) {
