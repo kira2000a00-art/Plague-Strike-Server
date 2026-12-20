@@ -473,8 +473,8 @@ export class PostgresCommunityAgentStore {
       if (expired.rowCount === 1) {
         await client.query("COMMIT"); open = false; return "conflict";
       }
-      const result = await client.query<{ status: string; delivered_process_generation: string }>(
-        "SELECT command.status, command.delivered_process_generation " +
+      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null }>(
+        "SELECT command.status, command.delivered_process_generation, command.result_code " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
         "ON server.community_server_id = command.community_server_id " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
@@ -488,7 +488,12 @@ export class PostgresCommunityAgentStore {
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
-      if (row.status === next) { await client.query("COMMIT"); open = false; return "duplicate"; }
+      if (row.status === next) {
+        if (row.result_code === (input.reasonCode ?? null)) {
+          await client.query("COMMIT"); open = false; return "duplicate";
+        }
+        await client.query("ROLLBACK"); open = false; return "conflict";
+      }
       if (row.status !== "delivered") { await client.query("ROLLBACK"); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, acknowledged_at = clock_timestamp(), " +
@@ -559,8 +564,8 @@ export class PostgresCommunityAgentStore {
       if (expired.rowCount === 1) {
         await client.query("COMMIT"); open = false; return "conflict";
       }
-      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null }>(
-        "SELECT command.status, command.delivered_process_generation, command.result_code " +
+      const result = await client.query<{ status: string; delivered_process_generation: string; result_code: string | null; safe_message: string | null }>(
+        "SELECT command.status, command.delivered_process_generation, command.result_code, command.safe_message " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
         "ON server.community_server_id = command.community_server_id " +
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
@@ -574,10 +579,15 @@ export class PostgresCommunityAgentStore {
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
+      const sameResultPayload = row.result_code === (input.resultCode ?? null) &&
+        row.safe_message === (input.safeMessage ?? null);
       const sameIndeterminateResult = row.status === "expired" && input.state === "failed" &&
         input.resultCode === "execution_indeterminate" && row.result_code === "execution_indeterminate";
-      if (row.status === input.state || sameIndeterminateResult) {
+      if ((row.status === input.state || sameIndeterminateResult) && sameResultPayload) {
         await client.query("COMMIT"); open = false; return "duplicate";
+      }
+      if (row.status === input.state || sameIndeterminateResult) {
+        await client.query("ROLLBACK"); open = false; return "conflict";
       }
       const allowed = input.state === "running"
         ? row.status === "accepted"
