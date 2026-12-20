@@ -143,3 +143,146 @@ test(
     }
   },
 );
+
+
+test(
+  "PostgreSQL ACK waits for poll delivery and accepts the delivered command exactly once",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_agent_poll_ack_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 3 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 8,
+      options: "-c search_path=" + schema,
+    });
+
+    const waitFor = async (predicate: () => Promise<boolean>, description: string) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        if (await predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error("Timed out waiting for " + description);
+    };
+
+    let blocker: import("pg").PoolClient | null = null;
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_server_public_listing.sql",
+        "058_community_owner_command_rate_limit.sql",
+        "059_community_agent_ephemeral_cleanup.sql",
+        "060_community_agent_auth_rate_limit.sql",
+        "061_community_lifecycle_queue_safety.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      const accountId = "psz-poll-ack-owner";
+      const communityServerId = randomUUID();
+      const generation = randomUUID();
+      const credential = store.createAgentToken();
+
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+        "VALUES ($1::uuid, $2, 'Poll ACK race server', $3::uuid, 'running')",
+        [communityServerId, accountId, generation],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_process_generations " +
+        "(community_server_id, process_generation, last_sequence) VALUES ($1::uuid, $2::uuid, 1)",
+        [communityServerId, generation],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [credential.credentialId, communityServerId, credential.digest],
+      );
+      const identity = { communityServerId, credentialId: credential.credentialId };
+      const queued = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "poll-ack-race",
+        operation: "server.status.refresh",
+      });
+      assert.equal(queued.status, "queued");
+
+      blocker = await pool.connect();
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT community_server_id FROM community_servers WHERE community_server_id = $1::uuid FOR UPDATE",
+        [communityServerId],
+      );
+
+      const polling = store.pollCommand(identity, generation);
+      await waitFor(async () => {
+        const result = await admin.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+          "WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT process_generation FROM community_servers%') AS waiting",
+        );
+        return result.rows[0]?.waiting === true;
+      }, "poll to wait for the server lock");
+
+      const acknowledging = store.acknowledgeCommand({
+        identity,
+        processGeneration: generation,
+        commandId: queued.commandId,
+        accepted: true,
+      });
+      await waitFor(async () => {
+        const result = await admin.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+          "WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT server.process_generation FROM community_servers AS server%') AS waiting",
+        );
+        return result.rows[0]?.waiting === true;
+      }, "ACK to queue behind poll on the server lock");
+
+      await blocker.query("COMMIT");
+      blocker.release();
+      blocker = null;
+
+      const [pollResult, ackResult] = await Promise.all([polling, acknowledging]);
+      assert.notEqual(pollResult, null);
+      assert.notEqual(pollResult, "stale_generation");
+      if (pollResult === null || pollResult === "stale_generation") {
+        throw new Error("Poll did not deliver the queued command.");
+      }
+      assert.equal(pollResult.commandId, queued.commandId);
+      assert.equal(ackResult, "updated");
+
+      const persisted = await pool.query<{ status: string; result_code: string | null }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [queued.commandId],
+      );
+      assert.equal(persisted.rows[0]?.status, "accepted");
+      assert.equal(persisted.rows[0]?.result_code, null);
+
+      const duplicateAck = await store.acknowledgeCommand({
+        identity,
+        processGeneration: generation,
+        commandId: queued.commandId,
+        accepted: true,
+      });
+      assert.equal(duplicateAck, "duplicate");
+    } finally {
+      if (blocker) {
+        await blocker.query("ROLLBACK").catch(() => undefined);
+        blocker.release();
+      }
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
