@@ -141,9 +141,15 @@ func loadState(path string) (State, error) {
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		return state, fmt.Errorf("decode state fields: %w", err)
 	}
-	for _, name := range []string{"sequence", "processId", "processCreationTime", "processGeneration", "pendingCommand"} {
-		if value, ok := fields[name]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return state, fmt.Errorf("state field %q must not be null", name)
+	for key, value := range fields {
+		// encoding/json matches struct field names case-insensitively, so apply
+		// the same rule here rather than allowing alternate key casing to bypass
+		// the null check. A null pendingCommand is equivalent to an omitted
+		// optional pointer field and remains compatible with legacy state files.
+		for _, name := range []string{"sequence", "processId", "processCreationTime", "processGeneration"} {
+			if strings.EqualFold(key, name) && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return state, fmt.Errorf("state field %q must not be null", name)
+			}
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
