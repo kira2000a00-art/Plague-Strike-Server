@@ -21,6 +21,11 @@ if [[ "$(id -u)" -ne 0 ]]; then
   fail "run this installer as root"
 fi
 
+# Never let install -d follow a pre-existing symlink and change an unrelated
+# directory's ownership or permissions.
+[[ ! -L "$CONFIG_DIR" ]] || fail "config directory must not be a symlink"
+[[ ! -L "$STATE_DIR" ]] || fail "state directory must not be a symlink"
+
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 agent_dir="$(cd -- "${script_dir}/.." && pwd)"
 binary_source="${agent_dir}/psz-community-agent"
