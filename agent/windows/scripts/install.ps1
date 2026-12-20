@@ -127,4 +127,4 @@ catch {
   throw $failure
 }
 
-Write-Output "Agent installed with a per-service SID. Review and apply the Dedicated Server service DACL using scripts\grant-dedicated-server-access.ps1 -Apply before manually starting the Agent."
+Write-Output "Agent installed with a per-service SID. Reboot Windows before starting the Agent so the service SID is active; then preview and apply the Dedicated Server DACL with scripts\grant-dedicated-server-access.ps1 -Apply."
