@@ -218,3 +218,48 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+
+test("legacy provider metadata migration removes non-orchestration fields", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 3 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    assert.equal(intent.status, "created");
+    operationId = intent.intent.operationId;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'resource_created', " +
+      "provider_server_id = $2, provider_metadata = jsonb_build_object(" +
+      "'psz_managed_by', 'plague-strike', 'psz_operation_id', operation_id::text, " +
+      "'api_token', 'legacy-secret-value', 'bootstrap_secret', 'legacy-bootstrap-value') " +
+      "WHERE operation_id = $1",
+      [operationId, "legacy-provider-" + randomUUID()],
+    );
+
+    const migrationSql = await readFile(
+      new URL("../migrations/036_scrub_legacy_provider_metadata.sql", import.meta.url),
+      "utf8",
+    );
+    await pool.query(migrationSql);
+    const result = await pool.query<{ provider_metadata: Record<string, string> }>(
+      "SELECT provider_metadata FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.deepEqual(Object.keys(result.rows[0]!.provider_metadata).sort(), [
+      "psz_managed_by", "psz_operation_id",
+    ]);
+    assert.equal(result.rows[0]!.provider_metadata.psz_operation_id, operationId);
+    assert.equal(result.rows[0]!.provider_metadata.psz_managed_by, "plague-strike");
+    assert.equal(JSON.stringify(result.rows[0]!.provider_metadata).includes("legacy-secret-value"), false);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
