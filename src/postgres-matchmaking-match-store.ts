@@ -205,7 +205,7 @@ export class PostgresMatchmakingMatchStore {
       "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
       "last_error_code = NULL, updated_at = clock_timestamp() " +
       "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
+      "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp()",
       [matchId, leaseToken, serverInstanceId],
     );
     return result.rowCount === 1;
