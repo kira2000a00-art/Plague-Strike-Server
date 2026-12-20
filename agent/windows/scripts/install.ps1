@@ -17,8 +17,8 @@ if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) { throw "Agent bin
 if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw "Agent service already exists; refusing to overwrite." }
 if (-not (Get-Service -Name $serverServiceName -ErrorAction SilentlyContinue)) { throw "Required Dedicated Server service '$serverServiceName' does not exist." }
 $serverService = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serverServiceName'"
-if ($null -eq $serverService -or $serverService.StartName -notin @("NT AUTHORITY\\LocalService", "LocalService")) {
-  throw "The Dedicated Server service must run as NT AUTHORITY\\LocalService so the Agent can query its process creation time. Other service accounts require an explicit process DACL design and runtime validation."
+if ($null -eq $serverService -or $serverService.StartName -notin @("NT AUTHORITY\LocalService", "LocalService")) {
+  throw "The Dedicated Server service must run as NT AUTHORITY\LocalService so the Agent can query its process creation time. Other service accounts require an explicit process DACL design and runtime validation."
 }
 if (Test-Path -LiteralPath $installDir) { throw "Agent install directory already exists; refusing to overwrite." }
 if (Test-Path -LiteralPath $dataDir) { throw "Agent data directory already exists; refusing to overwrite existing data." }
