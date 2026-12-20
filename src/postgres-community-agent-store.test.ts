@@ -299,3 +299,33 @@ test("Community Agent credential revocation immediately unlists the server in th
   assert.ok(unlistIndex > 0);
   assert.ok(commitIndex > unlistIndex);
 });
+
+
+test("Community Agent polling expires queued and in-flight commands without redelivery ambiguity", async () => {
+  const statements: string[] = [];
+  const client = {
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, community_server_id, idempotency_key")) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.pollCommand(identity, generation);
+  assert.equal(result, null);
+  const expiry = statements.find(sql => sql.includes("WITH expired AS"));
+  assert.ok(expiry, "poll must atomically expire overdue commands and write audit events");
+  assert.match(expiry, /status IN \('queued','delivered','accepted','running'\)/);
+  assert.match(expiry, /execution_indeterminate/);
+  assert.match(expiry, /command_expired/);
+  assert.match(expiry, /command\.expired_indeterminate/);
+  assert.match(expiry, /command\.expired_before_delivery/);
+  assert.ok(statements.includes("COMMIT"));
+});
