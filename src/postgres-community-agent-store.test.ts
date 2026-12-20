@@ -51,7 +51,7 @@ test("command result remains reportable after its own start or restart changes s
 
   assert.equal(result, "updated");
   const serverLock = statements.findIndex(call => call.sql.includes("SELECT server.process_generation FROM community_servers"));
-  const expiryUpdate = statements.findIndex(call => call.sql.includes("SET status = 'expired'"));
+  const expiryUpdate = statements.findIndex(call => call.sql.includes("THEN 'execution_indeterminate' ELSE 'expired'"));
   assert.ok(serverLock >= 0 && expiryUpdate > serverLock, "server must be locked before command rows");
   const select = statements.find(call => call.sql.includes("SELECT command.status, command.delivered_process_generation"));
   assert.ok(select);
