@@ -45,40 +45,86 @@ func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
 	return string(out), nil
 }
 
-type Snapshot struct { State string; ProcessID uint32 }
+type Snapshot struct {
+	State     string
+	ProcessID uint32
+}
 
 func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
 	out, err := c.run(ctx, "queryex", DedicatedServerService)
-	if err != nil { return Snapshot{State:"unknown"}, err }
+	if err != nil {
+		return Snapshot{State: "unknown"}, err
+	}
 	var snap Snapshot
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
 			code := fields[1]
-			if code == ":" && len(fields) >= 4 { code = fields[2] }
-			switch code { case "1": snap.State="stopped"; case "2": snap.State="starting"; case "3": snap.State="stopping"; case "4": snap.State="running"; case "7": snap.State="paused"; default: snap.State="unknown" }
+			if code == ":" && len(fields) >= 4 {
+				code = fields[2]
+			}
+			switch code {
+			case "1":
+				snap.State = "stopped"
+			case "2":
+				snap.State = "starting"
+			case "3":
+				snap.State = "stopping"
+			case "4":
+				snap.State = "running"
+			case "7":
+				snap.State = "paused"
+			default:
+				snap.State = "unknown"
+			}
 		}
 		if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "PID") {
-			value := fields[1]; if value == ":" { value=fields[2] }
+			value := fields[1]
+			if value == ":" {
+				value = fields[2]
+			}
 			var pid uint64
-			if _, scanErr := fmt.Sscanf(value,"%d",&pid); scanErr == nil && pid <= 4294967295 { snap.ProcessID=uint32(pid) }
+			if _, scanErr := fmt.Sscanf(value, "%d", &pid); scanErr == nil && pid <= 4294967295 {
+				snap.ProcessID = uint32(pid)
+			}
 		}
 	}
-	if snap.State=="" { return snap, errors.New("SCM response did not contain a service state") }
-	return snap,nil
+	if snap.State == "" {
+		return snap, errors.New("SCM response did not contain a service state")
+	}
+	return snap, nil
 }
 
-func (c *Controller) Query(ctx context.Context) (string,error) {
-	s,err:=c.Inspect(ctx); return s.State,err
+func (c *Controller) Query(ctx context.Context) (string, error) {
+	s, err := c.Inspect(ctx)
+	return s.State, err
 }
 
+// Start is idempotent when the Dedicated Server is already running.
+// A failed or ambiguous SCM inspection fails closed; it never issues a blind start.
 func (c *Controller) Start(ctx context.Context) error {
-	_, err := c.run(ctx, "start", DedicatedServerService)
+	state, err := c.Query(ctx)
+	if err != nil {
+		return err
+	}
+	if state == "running" {
+		return nil
+	}
+	_, err = c.run(ctx, "start", DedicatedServerService)
 	return err
 }
 
+// Stop is idempotent when the Dedicated Server is already stopped.
+// A failed or ambiguous SCM inspection fails closed; it never issues a blind stop.
 func (c *Controller) Stop(ctx context.Context) error {
-	_, err := c.run(ctx, "stop", DedicatedServerService)
+	state, err := c.Query(ctx)
+	if err != nil {
+		return err
+	}
+	if state == "stopped" {
+		return nil
+	}
+	_, err = c.run(ctx, "stop", DedicatedServerService)
 	return err
 }
 
@@ -89,10 +135,14 @@ func (c *Controller) WaitForState(ctx context.Context, desired string, timeout t
 	defer ticker.Stop()
 	for {
 		state, err := c.Query(ctx)
-		if err == nil && state == desired { return nil }
+		if err == nil && state == desired {
+			return nil
+		}
 		select {
-		case <-ctx.Done(): return ctx.Err()
-		case <-deadline.C: return fmt.Errorf("Dedicated Server service did not reach %s state", desired)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("Dedicated Server service did not reach %s state", desired)
 		case <-ticker.C:
 		}
 	}
