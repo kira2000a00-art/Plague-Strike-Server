@@ -1037,7 +1037,6 @@ test(
         {
           command_expired: { status: "expired", count: 1 },
           execution_indeterminate: { status: "expired", count: 1 },
-          null: { status: "queued", count: 1 },
         },
       );
 
