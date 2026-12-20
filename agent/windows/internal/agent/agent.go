@@ -25,7 +25,12 @@ func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
 	return nil
 }
 
-func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return snap.State,a.state.Generation,nil}
+func backendProcessState(state string) string {
+\tif state == "paused" { return "unknown" }
+\tswitch state { case "stopped", "starting", "running", "stopping", "failed", "unknown": return state; default: return "unknown" }
+}
+
+func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return backendProcessState(snap.State),a.state.Generation,nil}
 func(a *Agent)heartbeat(ctx context.Context)error{ps,g,e:=a.generation(ctx);if e!=nil{return e};a.state.Sequence++;if e=a.save();e!=nil{return e};return a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps})}
 func(a *Agent)poll(ctx context.Context)error{if a.state.Pending!=nil{return a.process(ctx)};_,g,e:=a.generation(ctx);if e!=nil{return e};if e=a.save();e!=nil{return e};cs,e:=a.client.Poll(ctx,g);if e!=nil{return e};for _,c:=range cs{a.state.Pending=&Pending{Command:c,Generation:g,Phase:"received"};if e=a.save();e!=nil{return e};return a.process(ctx)};return nil}
 func(a *Agent)clear(ctx context.Context)error{a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
