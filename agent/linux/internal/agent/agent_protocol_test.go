@@ -2,6 +2,7 @@ package agent
 
 import (
  "context"
+ "errors"
  "encoding/json"
  "net/http"
  "net/http/httptest"
@@ -12,9 +13,9 @@ import (
  "time"
 )
 
-type fakeSystemd struct { mu sync.Mutex; state, invocation string; calls []string }
+type fakeSystemd struct { mu sync.Mutex; state, invocation string; calls []string; executeErr error }
 func(f *fakeSystemd)inspect(context.Context)(string,string,error){f.mu.Lock();defer f.mu.Unlock();return f.state,f.invocation,nil}
-func(f *fakeSystemd)execute(_ context.Context,op string)error{f.mu.Lock();defer f.mu.Unlock();f.calls=append(f.calls,op);if op=="server.restart"{f.invocation="invocation-2";f.state="running"};if op=="server.start"{f.invocation="invocation-2";f.state="running"};if op=="server.stop"{f.state="stopped"};return nil}
+func(f *fakeSystemd)execute(_ context.Context,op string)error{f.mu.Lock();defer f.mu.Unlock();f.calls=append(f.calls,op);if op=="server.restart"{f.invocation="invocation-2";f.state="running"};if op=="server.start"{f.invocation="invocation-2";f.state="running"};if op=="server.stop"{f.state="stopped"};return f.executeErr}
 
 func TestAgentPollPersistsExecutesAndReportsCommand(t *testing.T){
  serverID:="123e4567-e89b-42d3-a456-426614174000"
@@ -72,7 +73,42 @@ func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
  if e:=a.processPending(context.Background());e!=nil{t.Fatal(e)}
  if len(systemd.calls)!=0{t.Fatalf("interrupted operation was re-executed: %v",systemd.calls)}
  if a.state.Pending!=nil{t.Fatal("interrupted pending command was not cleared")}
- if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_indeterminate"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
+ if resultBody["state"]!="execution_indeterminate"||resultBody["resultCode"]!="execution_indeterminate"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
+}
+
+
+  
+func TestSystemdCommandErrorIsReportedAsExecutionIndeterminate(t *testing.T) {
+ serverID := "123e4567-e89b-42d3-a456-426614174000"
+ commandID := "123e4567-e89b-42d3-a456-426614174001"
+ var resultBody map[string]any
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  switch {
+  case strings.HasSuffix(r.URL.Path, "/result"):
+   _ = json.NewDecoder(r.Body).Decode(&resultBody)
+   w.WriteHeader(http.StatusOK)
+  case r.URL.Path == "/v1/community-agent/heartbeat":
+   w.WriteHeader(http.StatusOK)
+  default:
+   http.NotFound(w, r)
+  }
+ }))
+ defer server.Close()
+ cfg := Config{APIBaseURL: server.URL, AgentCredential: "psza_" + strings.Repeat("A", 43), CommunityServerID: serverID, StatePath: filepath.Join(t.TempDir(), "state", "agent.json")}
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-2", executeErr: errors.New("systemctl timed out after applying restart")}
+ a := &Agent{cfg: cfg, client: newClient(cfg), systemd: systemd, state: State{
+  Generation: "123e4567-e89b-42d3-a456-426614174002",
+  Pending: &PendingCommand{
+   Command: Command{CommandID: commandID, CommunityServerID: serverID, Operation: "server.restart", ExpiresAt: time.Now().Add(time.Minute), Parameters: map[string]any{}, ProtocolVersion: 1},
+   Generation: "123e4567-e89b-42d3-a456-426614174002",
+   Phase: "running",
+  },
+ }}
+ if err := a.processPending(context.Background()); err != nil { t.Fatal(err) }
+ if len(systemd.calls) != 1 { t.Fatalf("systemd calls = %v, want one attempted restart", systemd.calls) }
+ if resultBody["state"] != "execution_indeterminate" || resultBody["resultCode"] != "execution_indeterminate" {
+  t.Fatalf("ambiguous systemd error was not retained: %#v", resultBody)
+ }
 }
 
 
