@@ -7,11 +7,13 @@ Status: partial implementation with an initial Linux Community Agent and Postgre
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
 - `migrations/057_community_agent_pairing_retention.sql`: expiry index for pairing-challenge cleanup.
+- `migrations/058_account_identity_link_challenge_retention.sql`: unfiltered expiry index for account-link challenge retention, including consumed challenges.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
 - `src/postgres-community-agent-concurrency.test.ts`: PostgreSQL 19 integration tests for concurrent polling, ACK/result serialization, generation fencing, delivery lease recovery, expiry, credential-revocation serialization and idempotency.
+- `src/postgres-maintenance-indexes.test.ts`: PostgreSQL 19 regression test that verifies the account-link challenge retention index covers consumed and unconsumed rows.
 - `src/community-agent-http-handler.test.ts`: HTTP request validation tests, including rejection of unsupported Agent-supplied transition timestamps.
 
 ## Implemented Linux Agent files
@@ -53,6 +55,7 @@ All routes require HTTPS and JSON POST bodies.
 
 - Community Agent rate-limit buckets are removed when their window start is older than 24 hours.
 - Pairing challenges are removed only when their expiry is older than 24 hours, preserving a 24-hour post-expiry investigation/retry grace period. The cleanup uses the indexed `expires_at` column and the maintenance runner's bounded batches.
+- Account-link challenges are retained for the documented grace period; the unfiltered `expires_at` index supports cleanup of both consumed and unconsumed rows. The older partial index is retained pending a separate index-usage review.
 - Process-generation history, command rows and audit events are deliberately not deleted: there is no approved retention contract yet, and generation history participates in fencing against retired Agent processes while command rows preserve idempotency history and audit evidence.
 - A future retention policy for command and audit history must define the effect on idempotency retries, support investigations and compliance before cleanup is implemented.
 
