@@ -138,4 +138,17 @@ if p.Phase=="running"{expired,clockErr:=a.commandExpired(c.ExpiresAt);if clockEr
 if p.Phase=="executing"{p.Phase="failed";p.ErrorCode="execution_indeterminate";if e:=a.save();e!=nil{return e};return a.process(ctx)}
 if p.Phase=="executed"||p.Phase=="failed"{if _,_,e:=a.generation(ctx);e!=nil{return e};if e:=a.save();e!=nil{return e};state,code,msg:="succeeded","completed","Windows service operation completed.";if p.Phase=="failed"{state="failed";code=p.ErrorCode;msg="Operation did not complete cleanly; inspect the server before retrying."};if e:=a.client.Result(ctx,c.CommandID,g,state,code,msg);e!=nil{if terminal(e){return a.clear(ctx)};return e};a.state.mark(c.CommandID);a.state.Pending=nil;if e:=a.save();e!=nil{return e};return a.heartbeat(ctx)}
 return errors.New("unknown persisted command phase")}
-func(a *Agent)Run(ctx context.Context)error{hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop();poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop();if a.state.Pending!=nil{if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\n",e)}};if a.state.Pending==nil{if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("heartbeat failed: %v\n",e)}};for{select{case<-ctx.Done():return nil;case<-hb.C:var e error;if a.state.Pending!=nil{e=a.process(ctx)}else{e=a.heartbeat(ctx)};if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\n",e)};case<-poll.C:if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll/recovery failed: %v\n",e)}}}}
+func(a *Agent)Run(ctx context.Context)error{
+ hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop()
+ poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop()
+ if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n",e)}else if a.state.Pending!=nil{if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}
+ for{select{
+ case <-ctx.Done():return nil
+ case <-hb.C:
+  var e error
+  if a.state.Pending!=nil{e=a.process(ctx)}else{e=a.heartbeat(ctx)}
+  if e!=nil{fmt.Printf("heartbeat/recovery failed: %v\\n",e)}
+ case <-poll.C:
+  if e:=a.poll(ctx);e!=nil{fmt.Printf("command poll/recovery failed: %v\\n",e)}
+ }}
+}
