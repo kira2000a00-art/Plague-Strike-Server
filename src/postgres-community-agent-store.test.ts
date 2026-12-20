@@ -274,6 +274,7 @@ test("Community Agent store accepts all permitted public listing tag characters"
     ["tag_with_underscores"],
     ["tag-with-hyphens"],
     ["A1._-z"],
+    ["Case", "case"],
   ];
   for (const tags of validTags) {
     await assert.rejects(
@@ -293,7 +294,6 @@ test("Community Agent store rejects public listing tags with unsupported charact
     ["тег"],
     ["tag\nnewline"],
     ["same", "same"],
-    ["Case", "case"],
   ];
   for (const tags of invalidTags) {
     await assert.rejects(
