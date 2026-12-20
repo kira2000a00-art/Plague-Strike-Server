@@ -70,6 +70,9 @@ test("PostgreSQL snapshot store round-trips and validates the shared snapshot", 
         assert.match(sql, /generatedAt/);
         assert.match(sql, /snapshot->>'stale'.*TRUE/);
         assert.match(sql, /EXCLUDED\.snapshot->>'stale'.*FALSE/);
+        assert.match(sql, /snapshot->>'stale'\)::boolean = FALSE AND/);
+        assert.match(sql, /EXCLUDED\.snapshot->>'stale'\)::boolean = TRUE AND/);
+        assert.match(sql, /\(community_directory_snapshots\.snapshot - 'stale'\) = \(EXCLUDED\.snapshot - 'stale'\)/);
         stored = JSON.parse(String(params[0]));
         return { rows: [], rowCount: 1 };
       }
