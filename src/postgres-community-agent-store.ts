@@ -433,7 +433,7 @@ export class PostgresCommunityAgentStore {
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
         "WHERE command.command_id = $1::uuid AND server.community_server_id = $2::uuid " +
         "AND credential.credential_id = $3::uuid AND credential.revoked_at IS NULL AND server.revoked_at IS NULL " +
-        "AND server.process_generation = $4::uuid FOR UPDATE OF command, server",
+        "AND command.delivered_process_generation = $4::uuid FOR UPDATE OF command, server",
         [input.commandId, input.identity.communityServerId, input.identity.credentialId, input.processGeneration],
       );
       const row = result.rows[0];
