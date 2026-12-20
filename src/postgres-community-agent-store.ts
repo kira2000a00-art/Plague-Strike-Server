@@ -378,6 +378,21 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      // Lock the server before touching command rows. Poll, acknowledgement,
+      // result reporting and credential changes must use the same lock order.
+      const activeServer = await client.query<{ process_generation: string | null }>(
+        "SELECT server.process_generation FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeServer.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
+      if (activeServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
+        await client.query("ROLLBACK"); open = false; return "conflict";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
@@ -439,6 +454,18 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
+      // Lock the server before touching command rows. Poll, acknowledgement,
+      // result reporting and credential changes must use the same lock order.
+      const activeServer = await client.query<{ process_generation: string | null }>(
+        "SELECT server.process_generation FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeServer.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
