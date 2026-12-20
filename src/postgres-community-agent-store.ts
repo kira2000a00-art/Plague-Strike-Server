@@ -390,12 +390,18 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
-      await client.query(
+      const expired = await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING command_id",
         [input.commandId, input.identity.communityServerId],
       );
+      if (expired.rowCount === 1) {
+        // Persist expiry before returning conflict; rolling back here would
+        // restore the expired command to an active state.
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -463,12 +469,18 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
-      await client.query(
+      const expired = await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING command_id",
         [input.commandId, input.identity.communityServerId],
       );
+      if (expired.rowCount === 1) {
+        // Persist expiry before returning conflict; rolling back here would
+        // restore the expired command to an active state.
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
