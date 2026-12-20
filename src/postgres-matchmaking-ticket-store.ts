@@ -61,7 +61,7 @@ function mapTicket(row: {
 
 function validCommand(command: EnqueueMatchmakingTicketCommand): boolean {
   return ACCOUNT.test(command.accountId) && REQUEST.test(command.requestId) &&
-    REGIONS.has(command.region) && PLAYLIST.test(command.playlist) && BUILD.test(command.buildId);
+    REGIONS.has(command.region) && command.playlist === "containment" && PLAYLIST.test(command.playlist) && BUILD.test(command.buildId);
 }
 
 /** Durable queue intake. Match formation remains a separate trusted worker responsibility. */
