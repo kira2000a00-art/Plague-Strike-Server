@@ -538,3 +538,32 @@ test("owner command idempotency rejects reuse of a key with different operation 
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
 });
+
+
+test("ephemeral Agent cleanup is bounded and preserves command idempotency and audit history", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const pool = {
+    async query(sql: string, values: unknown[] = []) {
+      statements.push({ sql, values });
+      return { rows: [], rowCount: statements.length === 1 ? 3 : 5 };
+    },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  const result = await store.cleanupExpiredEphemeralData(250);
+  assert.deepEqual(result, { pairingChallengesDeleted: 3, rateLimitBucketsDeleted: 5 });
+  assert.equal(statements.length, 2);
+  assert.match(statements[0]!.sql, /expires_at < clock_timestamp\(\) - INTERVAL '24 hours'/);
+  assert.match(statements[0]!.sql, /LIMIT \$1 FOR UPDATE SKIP LOCKED/);
+  assert.match(statements[1]!.sql, /window_started_at < current_window\.started_at/);
+  assert.match(statements[1]!.sql, /LIMIT \$2 FOR UPDATE OF bucket SKIP LOCKED/);
+  assert.deepEqual(statements[0]!.values, [250]);
+  assert.deepEqual(statements[1]!.values, [60, 250]);
+  assert.equal(statements.some(entry => /DELETE FROM community_server_commands|DELETE FROM community_server_audit_events/.test(entry.sql)), false);
+});
+
+test("ephemeral Agent cleanup rejects unsafe batch sizes", async () => {
+  const pool = { async query() { throw new Error("must not query"); } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "p".repeat(32) });
+  await assert.rejects(store.cleanupExpiredEphemeralData(0), TypeError);
+  await assert.rejects(store.cleanupExpiredEphemeralData(10001), TypeError);
+});
