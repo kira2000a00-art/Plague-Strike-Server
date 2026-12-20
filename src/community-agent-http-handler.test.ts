@@ -858,7 +858,7 @@ test("owner command endpoint returns 409 when an idempotency key is reused for a
 });
 
 
-test("owner command endpoint rejects missing and malformed idempotency keys", async () => {
+test("owner command endpoint validates idempotency key presence, characters, and length", async () => {
   let rateLimitCalls = 0;
   let commandCalls = 0;
   const store = {
@@ -891,11 +891,18 @@ test("owner command endpoint rejects missing and malformed idempotency keys", as
 
   const missing = await send();
   const malformed = await send("contains spaces");
+  const minimumLength = await send("a");
+  const maximumLength = await send("k".repeat(128));
+  const tooLong = await send("k".repeat(129));
 
   assert.equal(missing.status, 400);
   assert.deepEqual(await missing.json(), { error: "IDEMPOTENCY_KEY_REQUIRED" });
   assert.equal(malformed.status, 400);
   assert.deepEqual(await malformed.json(), { error: "IDEMPOTENCY_KEY_REQUIRED" });
-  assert.equal(rateLimitCalls, 2);
-  assert.equal(commandCalls, 0);
+  assert.equal(minimumLength.status, 202);
+  assert.equal(maximumLength.status, 202);
+  assert.equal(tooLong.status, 400);
+  assert.deepEqual(await tooLong.json(), { error: "IDEMPOTENCY_KEY_REQUIRED" });
+  assert.equal(rateLimitCalls, 5);
+  assert.equal(commandCalls, 2);
 });
