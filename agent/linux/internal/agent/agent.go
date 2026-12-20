@@ -74,7 +74,11 @@ func saveState(p string,s State)error{
  if len(s.Completed)>500{s.Completed=s.Completed[len(s.Completed)-500:]};b,e:=json.Marshal(s);if e!=nil{return e}
  dir:=filepath.Dir(p);if e=os.MkdirAll(dir,0700);e!=nil{return e};f,e:=os.CreateTemp(dir,".state-*.tmp");if e!=nil{return e};tmp:=f.Name();defer os.Remove(tmp)
  if e=f.Chmod(0600);e!=nil{f.Close();return e};if _,e=f.Write(b);e!=nil{f.Close();return e};if e=f.Sync();e!=nil{f.Close();return e};if e=f.Close();e!=nil{return e}
- if e=os.Rename(tmp,p);e!=nil{return e};d,e:=os.Open(dir);if e==nil{_ = d.Sync();_ = d.Close()};return nil
+ if e=os.Rename(tmp,p);e!=nil{return e}
+ d,e:=os.Open(dir);if e!=nil{return fmt.Errorf("open state directory for sync: %w",e)}
+ if e=d.Sync();e!=nil{_ = d.Close();return fmt.Errorf("sync state directory: %w",e)}
+ if e=d.Close();e!=nil{return fmt.Errorf("close state directory: %w",e)}
+ return nil
 }
 func(s State)done(id string)bool{for _,v:=range s.Completed{if strings.EqualFold(v,id){return true}};return false}
 func(s *State)mark(id string){if s.done(id){return};s.Completed=append(s.Completed,id);if len(s.Completed)>500{s.Completed=s.Completed[len(s.Completed)-500:]}}
