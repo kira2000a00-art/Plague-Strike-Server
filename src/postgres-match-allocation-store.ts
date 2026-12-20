@@ -198,6 +198,16 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         );
       }
 
+      const deadline = await client.query<{ expiry_future: boolean }>(
+        "SELECT to_timestamp($1) > clock_timestamp() AS expiry_future",
+        [expiresAtSeconds],
+      );
+      if (deadline.rows[0]?.expiry_future !== true) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
       await client.query("COMMIT");
       transactionOpen = false;
       return {
