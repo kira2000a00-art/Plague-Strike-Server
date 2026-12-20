@@ -168,7 +168,7 @@ test("owner command endpoint rejects unsafe parameters and disabled update opera
       headers: { "content-type": "application/json", "idempotency-key": "restart-2" },
       body: JSON.stringify({
         operation: "server.restart",
-        parameters: {},
+        parameters: { unsupportedOption: true },
       }),
     },
   ));
