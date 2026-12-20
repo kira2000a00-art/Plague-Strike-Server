@@ -14,10 +14,6 @@ if (-not (Get-Service -Name $agentServiceName -ErrorAction SilentlyContinue)) {
 if (-not (Get-Service -Name $serverServiceName -ErrorAction SilentlyContinue)) {
   throw "Dedicated Server service '$serverServiceName' does not exist."
 }
-$serverService = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serverServiceName'"
-if ($null -eq $serverService -or $serverService.StartName -notin @("NT AUTHORITY\LocalService", "LocalService")) {
-  throw "The Dedicated Server service must run as NT AUTHORITY\LocalService for the Agent's process-generation inspection."
-}
 $agentService = Get-Service -Name $agentServiceName
 if ($agentService.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
   throw "Stop the Agent service before changing the Dedicated Server service DACL."
