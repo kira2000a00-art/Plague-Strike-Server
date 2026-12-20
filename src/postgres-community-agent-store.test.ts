@@ -106,8 +106,8 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running','executing')"));
   assert.ok(expiry, "delivered commands must expire with queued commands");
   assert.match(expiry.sql, /status IN \('queued','delivered','accepted','running','executing'\)/);
-  assert.match(expiry.sql, /status = 'executing' THEN 'execution_indeterminate'/);
-  assert.match(expiry.sql, /status = 'executing' THEN NULL ELSE clock_timestamp\(\)/);
+  assert.match(expiry.sql, /status IN \('running','executing'\) THEN 'execution_indeterminate'/);
+  assert.match(expiry.sql, /status IN \('running','executing'\) THEN NULL ELSE clock_timestamp\(\)/);
 
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
@@ -232,8 +232,21 @@ test("expired running commands close safely, but execution_indeterminate cannot 
   assert.equal(runningResult, "updated");
   const expiry = running.statements.find(call => call.sql.includes("SET status = CASE"));
   assert.ok(expiry);
-  assert.match(expiry.sql, /status = 'executing' THEN 'execution_indeterminate' ELSE 'expired'/);
-  assert.match(expiry.sql, /status = 'executing' THEN NULL ELSE clock_timestamp\(\)/);
+  assert.match(expiry.sql, /status IN \('running','executing'\) THEN 'execution_indeterminate' ELSE 'expired'/);
+  assert.match(expiry.sql, /status IN \('running','executing'\) THEN NULL ELSE clock_timestamp\(\)/);
+
+  const explicitlyExpired = makeStore([{
+    status: "execution_indeterminate",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const explicitExpiryResult = await explicitlyExpired.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "expired",
+    resultCode: "command_expired",
+  });
+  assert.equal(explicitExpiryResult, "updated", "Agent's durable pre-execution state may resolve an indeterminate expiry");
 
   const ambiguous = makeStore([{
     status: "execution_indeterminate",
