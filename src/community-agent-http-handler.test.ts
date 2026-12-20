@@ -1117,3 +1117,46 @@ test("pairing challenge creation rejects oversized streamed JSON before creating
   assert.equal(insertCalls, 0);
   assert.equal(rateLimitCalls, 0);
 });
+
+test("owner credential revoke and rotate reject oversized streamed JSON before credential changes", async () => {
+  const calls = { revoke: 0, rotate: 0, createToken: 0 };
+  const store = {
+    async consumeRateLimit() { return true; },
+    async revokeOwnerAgentCredential() {
+      calls.revoke += 1;
+      return true;
+    },
+    createAgentToken() {
+      calls.createToken += 1;
+      return { credentialId, token: "unused", digest: "unused" };
+    },
+    async rotateOwnerAgentCredential() {
+      calls.rotate += 1;
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  for (const action of ["revoke", "rotate"] as const) {
+    const response = await handler(new Request(
+      `https://api.example/v1/community-servers/${serverId}/agent-credential/${action}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true }) + " ".repeat(16 * 1024 + 1),
+      },
+    ));
+    assert.equal(response.headers.has("content-length"), false);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "CONFIRMATION_REQUIRED" });
+  }
+  assert.deepEqual(calls, { revoke: 0, rotate: 0, createToken: 0 });
+});
