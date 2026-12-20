@@ -6,7 +6,7 @@ Status: partial Backend implementation committed; not release-ready. This docume
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
-- `migrations/057_community_agent_execution_boundary.sql`: explicit `executing` and retained `execution_indeterminate` states; extends the active lifecycle-command index to keep ambiguous operations locked.
+- `migrations/063_community_agent_execution_boundary.sql`: explicit `executing` and retained `execution_indeterminate` states; extends the active lifecycle-command index to keep ambiguous operations locked.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
