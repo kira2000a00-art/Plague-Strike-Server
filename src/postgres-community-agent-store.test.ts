@@ -1116,11 +1116,54 @@ test(
         "clock_timestamp() - INTERVAL '1 second', clock_timestamp() + INTERVAL '10 minutes')",
         [queuedOnlyOldestCommandId, queuedOnlyLaterCommandId, queuedOnlyServerId],
       );
+      // Equal timestamps must be resolved deterministically by command_id,
+      // independent of insertion order.
+      const tiedServerId = randomUUID();
+      const tiedLowerCommandId = "00000000-0000-4000-8000-000000000001";
+      const tiedHigherCommandId = "00000000-0000-4000-8000-000000000002";
+      const tiedCreatedAt = new Date("2026-01-01T00:00:00.000Z");
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name) " +
+        "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'Tied timestamp migration server')",
+        [tiedServerId],
+      );
+      await pool.query(
+        "INSERT INTO community_server_commands " +
+        "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, created_at, expires_at) " +
+        "VALUES " +
+        "($1::uuid, $3::uuid, 'psz-legacy-queue-owner', 'tied-higher', 'server.stop', 'queued', $4::timestamptz, $5::timestamptz), " +
+        "($2::uuid, $3::uuid, 'psz-legacy-queue-owner', 'tied-lower', 'server.start', 'queued', $4::timestamptz, $5::timestamptz)",
+        [tiedHigherCommandId, tiedLowerCommandId, tiedServerId, tiedCreatedAt, new Date("2026-01-01T00:10:00.000Z")],
+      );
       const lifecycleQueueMigration = await readFile(
         new URL("../migrations/061_community_lifecycle_queue_safety.sql", import.meta.url),
         "utf8",
       );
       await pool.query(lifecycleQueueMigration);
+      const tiedStates = await pool.query<{
+        command_id: string; status: string; result_code: string | null;
+      }>(
+        "SELECT command_id, status, result_code FROM community_server_commands " +
+        "WHERE community_server_id = $1::uuid ORDER BY command_id ASC",
+        [tiedServerId],
+      );
+      assert.deepEqual(tiedStates.rows, [
+        { command_id: tiedLowerCommandId, status: "queued", result_code: null },
+        { command_id: tiedHigherCommandId, status: "expired", result_code: "command_superseded" },
+      ]);
+      // The post-migration partial unique index must reject a second queued lifecycle command.
+      await assert.rejects(
+        pool.query(
+          "INSERT INTO community_server_commands " +
+          "(community_server_id, actor_account_id, idempotency_key, operation, status, expires_at) " +
+          "VALUES ($1::uuid, 'psz-legacy-queue-owner', 'tied-third-command', 'server.restart', 'queued', " +
+          "clock_timestamp() + INTERVAL '10 minutes')",
+          [tiedServerId],
+        ),
+        (error: unknown) => (error as { code?: string }).code === "23505",
+      );
+
       const legacyStates = await pool.query<{ command_id: string; status: string; result_code: string | null }>(
         "SELECT command_id, status, result_code FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid ORDER BY created_at ASC",
@@ -1186,10 +1229,10 @@ test(
       const repeatedAudit = await pool.query<{ count: string }>(
         "SELECT count(*)::text AS count FROM community_server_audit_events " +
         "WHERE event_type = 'command.superseded_queue_safety_migration' " +
-        "AND community_server_id IN ($1::uuid, $2::uuid)",
-        [legacyServerId, queuedOnlyServerId],
+        "AND community_server_id IN ($1::uuid, $2::uuid, $3::uuid)",
+        [legacyServerId, queuedOnlyServerId, tiedServerId],
       );
-      assert.equal(repeatedAudit.rows[0]?.count, "3");
+      assert.equal(repeatedAudit.rows[0]?.count, "4");
 
       const repeatedLegacyStates = await pool.query<{
         command_id: string; status: string; result_code: string | null;
