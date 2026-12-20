@@ -466,6 +466,9 @@ export class PostgresCommunityAgentStore {
       if (activeServer.rowCount !== 1) {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
+      if (activeServer.rows[0]?.process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
+        await client.query("ROLLBACK"); open = false; return "conflict";
+      }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
