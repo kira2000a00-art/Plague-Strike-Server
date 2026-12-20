@@ -59,6 +59,27 @@ test("Community Agent store rejects malformed heartbeat identity, sequence, vers
   }
 });
 
+test("Community Agent store rejects out-of-range and unsafe telemetry values before database access", async () => {
+  const store = storeThatMustNotConnect();
+  const invalidTelemetry: Array<Partial<CommunityAgentHeartbeat>> = [
+    { cpuPercent: -0.01 },
+    { cpuPercent: 100.01 },
+    { cpuPercent: Number.NaN },
+    { cpuPercent: Number.POSITIVE_INFINITY },
+    { memoryBytes: -1 },
+    { memoryBytes: Number.MAX_SAFE_INTEGER + 1 },
+    { diskFreeBytes: -1 },
+    { diskFreeBytes: Number.MAX_SAFE_INTEGER + 1 },
+  ];
+
+  for (const telemetry of invalidTelemetry) {
+    await assert.rejects(
+      () => store.heartbeat(identity, heartbeat(telemetry)),
+      { name: "TypeError", message: "Invalid community Agent heartbeat." },
+    );
+  }
+});
+
 test("Community Agent store rejects player counts above the advertised server capacity", async () => {
   const store = storeThatMustNotConnect();
   await assert.rejects(
