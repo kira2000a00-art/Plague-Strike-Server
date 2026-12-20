@@ -31,7 +31,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "022_server_process_credentials.sql",
       "023_bind_admission_to_server_process_generation.sql",
       "028_matchmaking_tickets.sql",
-      "029_matchmaking_match_formation.sql",
+      "029_matchmaking_match_formation.sql",\n      "061_rename_matchmaking_playlist_to_containment.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
@@ -58,7 +58,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
       "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [matchId, serverId],
@@ -71,7 +71,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accountId, "recovery-request-" + index, matchId],
       );
@@ -175,7 +175,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
       "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [guardedMatchId, guardedServerId],
@@ -187,7 +187,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accountId, "guard-request-" + index, guardedMatchId],
       );
@@ -220,7 +220,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() + interval '15 minutes', $2::uuid, clock_timestamp())",
       [otherMatchId, guardedServerId],
     );
@@ -249,7 +249,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
       [prestartMatchId, prestartServerId],
     );
@@ -260,7 +260,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accountId, "prestart-request-" + index, prestartMatchId],
       );
@@ -315,7 +315,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() + interval '10 minutes', $2::uuid, clock_timestamp())",
       [lateExpiryMatchId, lateExpiryServerId],
     );
@@ -333,7 +333,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "RETURNING server_instance_id) " +
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "SELECT gen_random_uuid(), 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "SELECT gen_random_uuid(), 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', server_instance_id, clock_timestamp() - interval '3 minutes' " +
       "FROM inserted_servers",
     );
@@ -352,7 +352,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
       [starvationMatchId, starvationServerId],
     );
@@ -363,7 +363,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accountId, "starvation-request-" + index, starvationMatchId],
       );
@@ -409,7 +409,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp())",
       [postCeilingMatchId, starvationServerId],
     );
@@ -444,7 +444,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
       "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [concurrentMatchId, concurrentServerId],
@@ -456,7 +456,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accountId, "concurrent-request-" + index, concurrentMatchId],
       );
