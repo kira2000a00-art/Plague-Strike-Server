@@ -159,3 +159,27 @@ test("PostgreSQL directory components use the supplied pinned executor", async (
   assert.match(calls[1]!, /SELECT snapshot/);
   assert.match(calls[2]!, /INSERT INTO community_directory_snapshots/);
 });
+
+test("PostgreSQL snapshot store rejects negative generated timestamps", async () => {
+  const pool = {
+    async query(sql: string) {
+      if (sql.startsWith("SELECT snapshot")) {
+        return {
+          rows: [{
+            snapshot: {
+              schemaVersion: 1,
+              generatedAt: -1,
+              stale: false,
+              truncated: false,
+              servers: [],
+            },
+          }],
+          rowCount: 1,
+        };
+      }
+      throw new Error("Unexpected SQL: " + sql);
+    },
+  } as unknown as Pool;
+  const snapshots = new PostgresCommunityDirectorySnapshotStore(pool);
+  await assert.rejects(snapshots.load(), /metadata is invalid/);
+});
