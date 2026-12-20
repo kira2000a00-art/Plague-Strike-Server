@@ -194,3 +194,21 @@ This is the concrete inventory from the implementation at that review point, not
 The protocol version remains 1. Older version-1 Agents do not report `executing`, but their `running` commands are retained as `execution_indeterminate` at expiry and same-generation late terminal reports remain accepted. Updated Agents report `executing` and require its acknowledgement before SCM. CI has passed on intermediate commits; the current PR HEAD must pass its own complete workflow before this change is considered verified.
 
 Migration 057 and the runtime state changes are present on the PR branch. At PR HEAD `5bc72ec`, both the push and pull-request CI workflows completed successfully, with all three jobs passing in each workflow. This confirms the repository's automated checks for that commit; it does not replace real Windows host validation or the remaining release gates above.
+
+## 13. Existing account authorization boundary — verified at PR HEAD 77c1f27
+
+The repository's current account session is an identity mechanism, not an operator-role system:
+
+- `AuthenticatedSessionRequest` exposes `accountId`, `sessionBindingSecret`, and the `cookie | bearer` transport. It contains no role, privilege, or operator authorization claim (`src/session-http-handler.ts`).
+- The session service resolves a valid token to its stored `accountId` and session binding; it does not assign operator roles (`src/session-service.ts`).
+- The Community Agent owner route authenticates that session and uses its `accountId` to create the pairing challenge. Cookie transport additionally requires Origin and CSRF validation (`src/community-agent-http-handler.ts`).
+- Pairing redemption copies the challenge's `account_id` into `community_servers.owner_account_id`; the enrollment audit event records that account as actor (`src/postgres-community-agent-store.ts`, migration 055).
+- Existing owner command insertion locks the target server only when `owner_account_id = input.accountId`, and records that same account in `actor_account_id` (`src/postgres-community-agent-store.ts`).
+- The API router mounts the Community Agent handler, but the inspected session and Community Agent contracts do not expose a global operator role or privileged reconciliation capability (`src/api-http-application.ts`).
+
+### Consequence for reconciliation design
+
+A valid account session alone is insufficient authorization for global/operator reconciliation. Reusing the owner check would authorize only the owner of the specific community server and would not establish a separate trusted operator identity. Do not add an `isOperator` flag from request data, infer privilege from account ID, or reuse the Agent credential as an operator credential.
+
+Before implementing reconciliation, the project must explicitly choose and implement a trusted operator authorization source (for example, a separately provisioned server-side operator identity/role with controlled lifecycle and revocation). The contract must define who can grant/revoke it, how requests are authenticated, how privilege is checked for each server, and how operator actions are audited. Until that model exists, keep reconciliation unavailable and retain the `execution_indeterminate` lifecycle lock.
+
