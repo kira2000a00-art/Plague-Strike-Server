@@ -10,7 +10,7 @@ Windows x64 implementation in Go 1.23. The Agent runs under the Windows Service 
 - Supports start, stop, restart, and status refresh with empty parameters.
 - Waits up to 60 seconds for start/stop transitions before reporting success; restart waits for stop completion before starting again.
 - Process generation rotates when the Dedicated Server process ID or process creation timestamp changes, fencing stale lifecycle commands across restarts even if Windows reuses a PID while the Agent is offline.
-- State journal is capped at 500 completed command IDs; command phase is persisted before execution. A crash during execution is reported as `execution_interrupted`, not blindly repeated.
+- State journal is capped at 500 completed command IDs; command phase is persisted before execution. If the Agent restarts after persisting phase `executing`, it reports `execution_indeterminate` and does not replay the operation. The server operator must inspect the Dedicated Server before issuing a new lifecycle command.
 - The installer keeps the config in a protected parent directory where LocalService has read/execute only; the config file itself grants LocalService read only. A separate protected `State` subdirectory grants LocalService full control for its journal. LocalService cannot create, replace, or delete the config through parent-directory permissions; the binary is read/execute-only for the service identity.
 - No ARM64 target.
 
