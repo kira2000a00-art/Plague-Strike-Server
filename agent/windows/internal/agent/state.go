@@ -130,6 +130,10 @@ func loadState(path string) (State, error) {
 	if len(data) > 128*1024 {
 		return state, errors.New("state file too large")
 	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return state, errors.New("state file must contain exactly one JSON object")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&state); err != nil {
