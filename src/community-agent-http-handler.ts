@@ -449,9 +449,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
-          (value.safeMessage !== undefined && typeof value.safeMessage !== "string") ||
-          (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
-          (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
+          (value.safeMessage !== undefined && typeof value.safeMessage !== "string")) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
       }
       const status = await dependencies.store.reportCommandResult({
