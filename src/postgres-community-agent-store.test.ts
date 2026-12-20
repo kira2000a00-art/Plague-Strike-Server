@@ -341,3 +341,20 @@ test("Agent can report execution_indeterminate from executing state", async () =
   assert.ok(transition);
   assert.equal(transition.params[1], "execution_indeterminate");
 });
+
+test("an expiry report is idempotently accepted when Backend already expired the accepted command", async () => {
+  const { store } = makeStore([{
+    status: "expired",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "expired",
+    resultCode: "process_generation_changed",
+  });
+
+  assert.equal(result, "duplicate");
+});
