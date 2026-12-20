@@ -70,6 +70,20 @@ const TASKS = [
     predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
   },
   {
+    key: "community_agent_rate_limit_buckets",
+    table: "community_agent_rate_limit_buckets",
+    description: "Old Community Agent rate-limit windows",
+    retention: "window start older than 24 hours",
+    predicate: "window_started_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
+    key: "community_agent_pairing_challenges",
+    table: "community_agent_pairing_challenges",
+    description: "Expired Community Agent pairing challenges after a 24-hour investigation grace period",
+    retention: "expires_at older than 24 hours",
+    predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
     key: "account_sessions",
     table: "account_sessions",
     description: "Expired or revoked sessions after a 30-day retention period",
