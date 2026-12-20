@@ -50,7 +50,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
 3. Agent credential revocation and rotation routes are not implemented.
 4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
-5. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
+5. The current Agent protocol accepts only empty parameter objects for `server.start`, `server.stop`, `server.restart` and `server.status.refresh`; the store rejects non-empty or non-plain parameter objects before database insertion. Signed server update artifact verification and rollback are not implemented, so `server.update` remains disabled.
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
