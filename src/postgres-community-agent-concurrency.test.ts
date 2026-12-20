@@ -148,3 +148,58 @@ test("PostgreSQL 19: poll racing ACK never redelivers an acknowledged command", 
     assert.ok(stored.rows[0]?.acknowledged_at instanceof Date);
   });
 });
+
+test("PostgreSQL 19: generation switch fences old poll and makes an unacknowledged command recoverable", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const nextGeneration = randomUUID();
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "queued");
+    const store = createStore(pool);
+
+    const [oldPoll, heartbeat] = await Promise.all([
+      store.pollCommand(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        identity.generation,
+      ),
+      store.heartbeat(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        {
+          protocolVersion: 1,
+          agentVersion: "integration-test",
+          processGeneration: nextGeneration,
+          sequence: 0,
+          processState: "running",
+        },
+      ),
+    ]);
+
+    assert.equal(heartbeat.status, "accepted");
+    assert.ok(
+      oldPoll === "stale_generation" ||
+      (oldPoll !== null && typeof oldPoll === "object" && oldPoll.commandId === commandId),
+      "the old poll may finish before the generation switch or be fenced after it",
+    );
+
+    const recovered = await store.pollCommand(
+      { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      nextGeneration,
+    );
+    assert.ok(recovered && typeof recovered === "object");
+    assert.equal(recovered.commandId, commandId, "the new generation must recover the unacknowledged command");
+
+    const staleRetry = await store.pollCommand(
+      { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      identity.generation,
+    );
+    assert.equal(staleRetry, "stale_generation");
+
+    const stored = await pool.query(
+      "SELECT status, delivered_process_generation FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "delivered");
+    assert.equal(stored.rows[0]?.delivered_process_generation, nextGeneration);
+  });
+});
