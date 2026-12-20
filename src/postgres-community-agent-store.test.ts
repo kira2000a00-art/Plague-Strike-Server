@@ -145,6 +145,8 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   assert.ok(selection, "poll must select the next eligible command");
   assert.match(selection.sql, /status = 'queued'/);
   assert.match(selection.sql, /expires_at > clock_timestamp\(\)/);
+  assert.match(selection.sql, /NOT EXISTS \\(SELECT 1 FROM community_server_commands AS active/);
+  assert.match(selection.sql, /'execution_indeterminate'/);
   assert.doesNotMatch(selection.sql, /status IN \('accepted','running','succeeded','failed','rejected','expired'\)/);
 });
 
@@ -190,6 +192,9 @@ test("owner command insertion persists an empty parameter object for the current
         return { rows: [{ community_server_id: serverId }], rowCount: 1 };
       }
       if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("SELECT command_id FROM community_server_commands")) {
         return { rows: [], rowCount: 0 };
       }
       return { rows: [], rowCount: 1 };
@@ -408,4 +413,43 @@ test("stale heartbeat sequence returns the locked Backend sequence for recovery"
   assert.deepEqual(result, { status: "stale_sequence", lastAcceptedSequence: "41" });
   assert.ok(statements.some(call => call.sql === "ROLLBACK"));
   assert.equal(statements.some(call => call.sql.includes("UPDATE community_servers SET")), false);
+});
+
+
+test("owner cannot queue a second lifecycle command while one is queued or indeterminate", async () => {
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const activeCommandId = "50000000-0000-4000-8000-000000000005";
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      statements.push({ sql, params });
+      if (sql.includes("SELECT community_server_id FROM community_servers")) {
+        return { rows: [{ community_server_id: serverId }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT command_id, operation, parameters FROM community_server_commands")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("SELECT command_id FROM community_server_commands")) {
+        return { rows: [{ command_id: activeCommandId }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+
+  const result = await store.createOwnerCommand({
+    accountId: "owner-1",
+    communityServerId: serverId,
+    idempotencyKey: "restart-after-ambiguous",
+    operation: "server.restart",
+  });
+
+  assert.deepEqual(result, { commandId: activeCommandId, status: "conflict" });
+  assert.equal(statements.some(call => call.sql.includes("INSERT INTO community_server_commands")), false);
+  const guard = statements.find(call => call.sql.includes("SELECT command_id FROM community_server_commands"));
+  assert.ok(guard);
+  assert.match(guard.sql, /'execution_indeterminate'/);
 });
