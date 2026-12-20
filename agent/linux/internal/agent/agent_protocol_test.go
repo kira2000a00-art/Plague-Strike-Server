@@ -497,3 +497,76 @@ func TestAgentDoesNotAcknowledgeReceivedCommandFromPreviousProcessGeneration(t *
  if a.state.Pending != nil { t.Fatal("stale pending command was not discarded after generation change") }
  if !a.state.done(commandID) { t.Fatal("stale command ID was not journaled after safe discard") }
 }
+
+
+func TestAgentFencesAllPendingPhasesAfterServerProcessRestart(t *testing.T) {
+ phases := []string{"accepted", "running", "executing", "executed", "failed", "rejected"}
+ for _, phase := range phases {
+  t.Run(phase, func(t *testing.T) {
+   serverID := "123e4567-e89b-42d3-a456-426614174000"
+   commandID := "123e4567-e89b-42d3-a456-426614174001"
+   oldGeneration := "123e4567-e89b-42d3-a456-426614174002"
+   var mu sync.Mutex
+   heartbeatCount, mutationCount := 0, 0
+   var heartbeatGeneration string
+   server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    mu.Lock()
+    defer mu.Unlock()
+    if r.URL.Path == "/v1/community-agent/heartbeat" {
+     var body map[string]any
+     if err := json.NewDecoder(r.Body).Decode(&body); err != nil { t.Errorf("decode heartbeat: %v", err) }
+     heartbeatCount++
+     heartbeatGeneration = body["processGeneration"].(string)
+     w.WriteHeader(http.StatusOK)
+     return
+    }
+    if strings.HasSuffix(r.URL.Path, "/ack") || strings.HasSuffix(r.URL.Path, "/result") {
+     mutationCount++
+     w.WriteHeader(http.StatusOK)
+     return
+    }
+    http.NotFound(w, r)
+   }))
+   defer server.Close()
+   cfg := Config{
+    APIBaseURL: server.URL,
+    AgentCredential: "psza_" + strings.Repeat("A", 43),
+    CommunityServerID: serverID,
+    StatePath: filepath.Join(t.TempDir(), "state", "agent.json"),
+   }
+   systemd := &fakeSystemd{state: "running", invocation: "invocation-after-restart"}
+   a := &Agent{
+    cfg: cfg,
+    client: newClient(cfg),
+    systemd: systemd,
+    state: State{
+     Generation: oldGeneration,
+     InvocationID: "invocation-before-restart",
+     Pending: &PendingCommand{
+      Command: Command{
+       CommandID: commandID,
+       CommunityServerID: serverID,
+       Operation: "server.restart",
+       ExpiresAt: time.Now().Add(time.Minute),
+       Parameters: map[string]any{},
+       ProtocolVersion: 1,
+      },
+      Generation: oldGeneration,
+      Phase: phase,
+     },
+    },
+   }
+   if err := a.processPending(context.Background()); err != nil { t.Fatal(err) }
+   mu.Lock()
+   defer mu.Unlock()
+   if heartbeatCount != 1 { t.Fatalf("expected one generation-fencing heartbeat, got %d", heartbeatCount) }
+   if heartbeatGeneration == oldGeneration || !uuidRE.MatchString(heartbeatGeneration) {
+    t.Fatalf("heartbeat did not publish a new generation: %q", heartbeatGeneration)
+   }
+   if mutationCount != 0 { t.Fatalf("stale pending command caused %d ACK/result mutations", mutationCount) }
+   if len(systemd.calls) != 0 { t.Fatalf("stale pending command executed systemd operation: %v", systemd.calls) }
+   if a.state.Pending != nil { t.Fatal("stale pending command was not cleared") }
+   if !a.state.done(commandID) { t.Fatal("stale command was not added to the completion journal") }
+  })
+ }
+}
