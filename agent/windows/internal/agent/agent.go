@@ -28,7 +28,7 @@ func(a *Agent)commandExpired(expiresAt time.Time)(bool,error){
  if err!=nil{return false,err}
  return !now.Add(commandExpirySafetyMargin).Before(expiresAt),nil
 }
-func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg,NewClient(cfg),c,s},nil}
+func New(cfg Config)(*Agent,error){s,e:=loadState(cfg.StatePath);if e!=nil{return nil,e};c,e:=scm.New(cfg.SCPath,nil);if e!=nil{return nil,e};return &Agent{cfg: cfg, client: NewClient(cfg), controller: c, state: s}, nil}
 func(a *Agent)save()error{return saveState(a.cfg.StatePath,a.state)}
 func refreshProcessGeneration(state *State, snap scm.Snapshot) error {
 	if snap.State == "running" && (snap.ProcessID == 0 || snap.ProcessCreationTime == 0) {
