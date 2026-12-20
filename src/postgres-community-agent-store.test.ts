@@ -1247,3 +1247,77 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL rate limits serialize concurrent requests and isolate scopes and actions",
+  { skip: !integrationDatabaseUrl },
+  async () => {
+    const schema = "psz_community_agent_rate_limit_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: integrationDatabaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: integrationDatabaseUrl,
+      max: 8,
+      options: "-c search_path=" + schema,
+    });
+    const pepper = "integration-test-rate-limit-pepper-32-bytes";
+    const scopeValue = "trusted-client-concurrency-test";
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "060_community_agent_auth_rate_limit.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+      const store = new PostgresCommunityAgentStore(pool, {
+        rateLimitPepper: pepper,
+        rateLimitWindowSeconds: 60,
+      });
+      const decisions = await Promise.all(
+        Array.from({ length: 12 }, () => store.consumeRateLimit({
+          scopeType: "client",
+          scopeValue,
+          action: "agent_auth",
+          maxRequests: 5,
+        })),
+      );
+      assert.equal(decisions.filter(Boolean).length, 5);
+      assert.equal(decisions.filter(value => !value).length, 7);
+
+      const otherScope = await store.consumeRateLimit({
+        scopeType: "client",
+        scopeValue: scopeValue + "-other",
+        action: "agent_auth",
+        maxRequests: 5,
+      });
+      const otherAction = await store.consumeRateLimit({
+        scopeType: "client",
+        scopeValue,
+        action: "pairing_redeem",
+        maxRequests: 5,
+      });
+      assert.equal(otherScope, true, "a different client must have an independent bucket");
+      assert.equal(otherAction, true, "a different action must have an independent bucket");
+
+      const scopeHash = createHash("sha256").update(pepper, "utf8")
+        .update("\\0").update(scopeValue, "utf8").digest("hex");
+      const persisted = await pool.query<{ request_count: number; scope_hash: string }>(
+        "SELECT request_count, scope_hash FROM community_agent_rate_limit_buckets " +
+        "WHERE scope_type = 'client' AND action = 'agent_auth' AND scope_hash = $1",
+        [scopeHash],
+      );
+      assert.equal(persisted.rows[0]?.request_count, 12);
+      assert.equal(persisted.rows[0]?.scope_hash, scopeHash);
+      assert.equal(persisted.rows.some(row => row.scope_hash.includes(scopeValue)), false);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
