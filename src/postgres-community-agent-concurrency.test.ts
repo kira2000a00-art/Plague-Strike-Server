@@ -203,3 +203,53 @@ test("PostgreSQL 19: generation switch fences old poll and makes an unacknowledg
     assert.equal(stored.rows[0]?.delivered_process_generation, nextGeneration);
   });
 });
+
+test("PostgreSQL 19: credential revocation serializes with Agent polling", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    await seedCommand(pool, identity.serverId, identity.generation, "queued");
+    const store = createStore(pool);
+    const revoker = await pool.connect();
+    try {
+      await revoker.query("BEGIN");
+      await revoker.query(
+        "SELECT server.community_server_id FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential " +
+        "ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
+        "FOR UPDATE OF server, credential",
+        [identity.serverId, identity.credentialId],
+      );
+      await revoker.query(
+        "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() WHERE credential_id = $1::uuid",
+        [identity.credentialId],
+      );
+
+      const polling = store.pollCommand(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        identity.generation,
+      );
+      await revoker.query("COMMIT");
+      assert.equal(await polling, null, "poll must observe the committed credential revocation");
+
+      const heartbeat = await store.heartbeat(
+        { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        {
+          protocolVersion: 1,
+          agentVersion: "integration-test",
+          processGeneration: identity.generation,
+          sequence: 1,
+          processState: "running",
+        },
+      );
+      assert.equal(heartbeat.status, "not_found");
+    } catch (error) {
+      await revoker.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      revoker.release();
+    }
+  });
+});
