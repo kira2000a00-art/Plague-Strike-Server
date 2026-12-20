@@ -145,7 +145,7 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   assert.ok(selection, "poll must select the next eligible command");
   assert.match(selection.sql, /status = 'queued'/);
   assert.match(selection.sql, /expires_at > clock_timestamp\(\)/);
-  assert.match(selection.sql, /NOT EXISTS \\(SELECT 1 FROM community_server_commands AS active/);
+  assert.match(selection.sql, /NOT EXISTS \(SELECT 1 FROM community_server_commands AS active/);
   assert.match(selection.sql, /'execution_indeterminate'/);
   assert.doesNotMatch(selection.sql, /status IN \('accepted','running','succeeded','failed','rejected','expired'\)/);
 });
