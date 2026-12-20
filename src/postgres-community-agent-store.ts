@@ -445,7 +445,7 @@ export class PostgresCommunityAgentStore {
   async reportCommandResult(input: {
     identity: { communityServerId: string; credentialId: string };
     processGeneration: string; commandId: string;
-    state: "running" | "executing" | "execution_indeterminate" | "succeeded" | "failed";
+    state: "running" | "executing" | "execution_indeterminate" | "succeeded" | "failed" | "expired";
     resultCode?: string; safeMessage?: string;
   }): Promise<CommunityAgentAckResult> {
     if (!UUID.test(input.identity.communityServerId) || !UUID.test(input.identity.credentialId) ||
@@ -472,7 +472,9 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false; return "not_found";
       }
       await client.query(
-        "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
+        "UPDATE community_server_commands SET status = CASE WHEN status = 'running' " +
+        "THEN 'execution_indeterminate' ELSE 'expired' END, " +
+        "completed_at = CASE WHEN status = 'running' THEN NULL ELSE clock_timestamp() END, " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
         "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [input.commandId, input.identity.communityServerId],
