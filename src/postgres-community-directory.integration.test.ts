@@ -82,6 +82,46 @@ test(
         newer,
         "a stale write must not mark different content stale merely because timestamps match",
       );
+
+      // Use independent store instances and a row lock to deterministically queue
+      // a newer write before an older stale write, as happens across API replicas.
+      const blocker = await pool.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(
+          "SELECT snapshot_id FROM community_directory_snapshots WHERE snapshot_id = 1 FOR UPDATE",
+        );
+        const newerConcurrent = snapshot(1_800_000_002_000, "Concurrent newer snapshot");
+        const newerStore = new PostgresCommunityDirectorySnapshotStore(pool);
+        const olderStore = new PostgresCommunityDirectorySnapshotStore(pool);
+        const waitForLock = async (queryFragment: string) => {
+          const deadline = Date.now() + 10_000;
+          while (Date.now() < deadline) {
+            const waiting = await admin.query<{ waiting: boolean }>(
+              "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+              "WHERE wait_event_type = 'Lock' AND query LIKE $1) AS waiting",
+              [queryFragment],
+            );
+            if (waiting.rows[0]?.waiting) return;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          throw new Error("Timed out waiting for concurrent snapshot write lock.");
+        };
+        const newerWrite = newerStore.save(newerConcurrent);
+        await waitForLock("%INSERT INTO community_directory_snapshots%");
+        const olderWrite = olderStore.save({ ...newer, stale: true });
+        await waitForLock("%INSERT INTO community_directory_snapshots%");
+        await blocker.query("COMMIT");
+        await Promise.all([newerWrite, olderWrite]);
+        assert.deepEqual(
+          await store.load(),
+          newerConcurrent,
+          "an older concurrent stale write must not replace a newer committed snapshot",
+        );
+      } finally {
+        await blocker.query("ROLLBACK").catch(() => undefined);
+        blocker.release();
+      }
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
