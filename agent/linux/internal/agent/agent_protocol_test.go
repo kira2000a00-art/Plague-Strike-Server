@@ -74,3 +74,35 @@ func TestAgentDoesNotRepeatCommandInterruptedDuringExecution(t *testing.T){
  if a.state.Pending!=nil{t.Fatal("interrupted pending command was not cleared")}
  if resultBody["state"]!="failed"||resultBody["resultCode"]!="execution_interrupted"{t.Fatalf("unexpected recovery result: %#v",resultBody)}
 }
+
+
+func TestGenerationRotatesOnlyWhenSystemdInvocationChanges(t *testing.T) {
+ cfg := Config{StatePath: filepath.Join(t.TempDir(), "state", "agent.json")}
+ systemd := &fakeSystemd{state: "running", invocation: "invocation-1"}
+ a := &Agent{cfg: cfg, systemd: systemd}
+
+ _, first, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if !uuidRE.MatchString(first) { t.Fatalf("invalid initial generation %q", first) }
+
+ _, same, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if same != first { t.Fatal("generation changed while systemd invocation remained stable") }
+
+ systemd.mu.Lock()
+ systemd.state = "stopped"
+ systemd.mu.Unlock()
+ _, stopped, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if stopped != first { t.Fatal("generation changed merely because the Dedicated Server stopped") }
+
+ systemd.mu.Lock()
+ systemd.state = "running"
+ systemd.invocation = "invocation-2"
+ systemd.mu.Unlock()
+ _, restarted, err := a.generation(context.Background())
+ if err != nil { t.Fatal(err) }
+ if restarted == first || !uuidRE.MatchString(restarted) {
+  t.Fatal("generation was not rotated after a new systemd invocation")
+ }
+}
