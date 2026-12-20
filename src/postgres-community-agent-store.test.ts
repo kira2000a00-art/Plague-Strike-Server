@@ -336,8 +336,8 @@ test("expired Agent acknowledgements record an indeterminate outcome and audit e
   const client = {
     async query(sql: string) {
       statements.push(sql);
-      if (sql.includes("SELECT server.community_server_id")) {
-        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
       }
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: [{ status: "expired", delivered_process_generation: generation }], rowCount: 1 };
@@ -356,7 +356,7 @@ test("expired Agent acknowledgements record an indeterminate outcome and audit e
   assert.equal(result, "conflict");
   const expiry = statements.find(sql => sql.includes("WITH expired AS"));
   assert.ok(expiry);
-  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT server.community_server_id"));
+  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT server.process_generation"));
   const expiryIndex = statements.findIndex(sql => sql.includes("WITH expired AS"));
   assert.ok(serverLockIndex > 0 && serverLockIndex < expiryIndex, "server row must be locked before command expiry updates");
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
@@ -370,8 +370,8 @@ test("expired Agent results record an indeterminate outcome and audit event", as
   const client = {
     async query(sql: string) {
       statements.push(sql);
-      if (sql.includes("SELECT server.community_server_id")) {
-        return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
+      if (sql.includes("SELECT server.process_generation")) {
+        return { rows: [{ process_generation: generation }], rowCount: 1 };
       }
       if (sql.includes("SELECT command.status, command.delivered_process_generation")) {
         return { rows: [{ status: "expired", delivered_process_generation: generation }], rowCount: 1 };
@@ -390,7 +390,7 @@ test("expired Agent results record an indeterminate outcome and audit event", as
   assert.equal(result, "conflict");
   const expiry = statements.find(sql => sql.includes("WITH expired AS"));
   assert.ok(expiry);
-  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT server.community_server_id"));
+  const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT server.process_generation"));
   const expiryIndex = statements.findIndex(sql => sql.includes("WITH expired AS"));
   assert.ok(serverLockIndex > 0 && serverLockIndex < expiryIndex, "server row must be locked before command expiry updates");
   assert.match(statements[serverLockIndex]!, /FOR UPDATE OF server/);
