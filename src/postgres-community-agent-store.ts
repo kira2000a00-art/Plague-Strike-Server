@@ -549,7 +549,13 @@ export class PostgresCommunityAgentStore {
     if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId) ||
         !/^[A-Za-z0-9._:-]{1,128}$/.test(input.idempotencyKey) ||
         !["server.start", "server.stop", "server.restart", "server.update", "server.status.refresh"].includes(input.operation) ||
-        (input.parameters !== undefined && (typeof input.parameters !== "object" || input.parameters === null || Array.isArray(input.parameters)))) {
+        (input.parameters !== undefined && (
+          typeof input.parameters !== "object" ||
+          input.parameters === null ||
+          Array.isArray(input.parameters) ||
+          Object.getPrototypeOf(input.parameters) !== Object.prototype ||
+          Object.keys(input.parameters).length !== 0
+        ))) {
       throw new TypeError("Invalid owner command.");
     }
     if (input.operation === "server.update") {
