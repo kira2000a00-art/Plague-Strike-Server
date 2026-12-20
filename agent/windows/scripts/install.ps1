@@ -7,6 +7,7 @@ $serviceName = "psz-community-agent"
 $serverServiceName = "PlagueStrikeDedicatedServer"
 $installDir = Join-Path $env:ProgramFiles "PlagueStrike\Agent"
 $dataDir = Join-Path $env:ProgramData "PlagueStrike\Agent"
+$stateDir = Join-Path $dataDir "State"
 $configDest = Join-Path $dataDir "config.json"
 $statePath = Join-Path $dataDir "state.json"
 $sc = "$env:WINDIR\System32\sc.exe"
@@ -21,23 +22,36 @@ if (Test-Path -LiteralPath $dataDir) { throw "Agent data directory already exist
 
 $installCreated = $false
 $dataCreated = $false
+$stateCreated = $false
 $serviceCreated = $false
 try {
   New-Item -ItemType Directory -Path $installDir | Out-Null
   $installCreated = $true
   New-Item -ItemType Directory -Path $dataDir | Out-Null
   $dataCreated = $true
+  New-Item -ItemType Directory -Path $stateDir | Out-Null
+  $stateCreated = $true
 
   Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $installDir "psz-community-agent.exe")
   Copy-Item -LiteralPath $ConfigPath -Destination $configDest
 
   $acl = New-Object System.Security.AccessControl.DirectorySecurity
   $acl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
+  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
     $acl.AddAccessRule($rule)
   }
+  $directoryReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\LOCAL SERVICE","ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")
+  $acl.AddAccessRule($directoryReadRule)
   Set-Acl -LiteralPath $dataDir -AclObject $acl
+
+  $stateAcl = New-Object System.Security.AccessControl.DirectorySecurity
+  $stateAcl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
+    $stateAcl.AddAccessRule($rule)
+  }
+  Set-Acl -LiteralPath $stateDir -AclObject $stateAcl
 
   $configAcl = New-Object System.Security.AccessControl.FileSecurity
   $configAcl.SetAccessRuleProtection($true,$false)
@@ -88,6 +102,7 @@ catch {
     }
   }
   if ($serviceRemoved -and $installCreated) { Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($serviceRemoved -and $stateCreated) { Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue }
   if ($serviceRemoved -and $dataCreated) { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }
   throw $failure
 }
