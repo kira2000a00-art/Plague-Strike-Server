@@ -131,8 +131,8 @@ export class CommunityDirectoryService {
     return stale;
   }
 
-  async getSnapshot(): Promise<PSServerDirectoryResponse> {
-    const snapshot = await this.snapshots.load();
+  async getSnapshot(executor?: DirectoryQueryExecutor): Promise<PSServerDirectoryResponse> {
+    const snapshot = await this.snapshots.load(executor);
     if (!snapshot) throw new DirectoryUnavailableError();
     const age = this.now() - snapshot.generatedAt;
     return { ...snapshot, stale: snapshot.stale || this.refreshFailed || age > this.staleAfterMs };
