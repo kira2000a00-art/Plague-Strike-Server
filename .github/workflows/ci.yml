@@ -160,7 +160,7 @@ jobs:
             communityServerId = "123e4567-e89b-42d3-a456-426614174000"
             serviceName = "PlagueStrikeDedicatedServer"
             scPath = "C:\Windows\System32\sc.exe"
-            statePath = "C:\ProgramData\PlagueStrike\Agent\state.json"
+            statePath = "C:\ProgramData\PlagueStrike\Agent\State\state.json"
             heartbeatSeconds = 15
             pollSeconds = 3
           } | ConvertTo-Json
@@ -177,6 +177,9 @@ jobs:
           $installer = Get-Content -LiteralPath (Join-Path $PWD "scripts/install.ps1") -Raw
           if ($installer -notmatch "'start='\s+'demand'") { throw "Agent service must remain demand-start until Dedicated Server SCM permissions are reviewed." }
           if ($installer -match "'start='\s+'auto'") { throw "Agent installer must not enable automatic start before SCM permissions are reviewed." }
+          if ($installer -notmatch 'directoryReadRule.*"ReadAndExecute"') { throw "Agent config parent must be read/execute-only for LocalService." }
+          if ($installer -notmatch '\$stateAcl = New-Object System.Security.AccessControl.DirectorySecurity') { throw "Agent state must use a separate protected directory ACL." }
+          if ($installer -notmatch '\$serviceReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule\("NT AUTHORITY\\LOCAL SERVICE","Read","Allow"\)') { throw "Agent config file must be read-only for LocalService." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
