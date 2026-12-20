@@ -39,6 +39,8 @@ func TestLoadStateRejectsUnknownFieldsAndTrailingJSON(t *testing.T) {
 		"unknown field": `{"sequence":1,"unexpected":true}`,
 		"trailing value": `{"sequence":1} {}`,
 		"truncated": `{"sequence":`,
+		"null document": `null`,
+		"array document": `[]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "state.json")
