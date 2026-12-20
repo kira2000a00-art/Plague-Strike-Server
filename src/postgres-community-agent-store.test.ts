@@ -199,6 +199,7 @@ test("Community Agent store validates public listing DNS and IP address boundari
     "a",
     "127.0.0.1",
     "::1",
+    "fe80::1%eth0",
     maxLengthHostname,
   ];
   for (const address of validAddresses) {
@@ -219,7 +220,6 @@ test("Community Agent store validates public listing DNS and IP address boundari
     "game server.example.org",
     "[::1]",
     "2001:db8::gg",
-    "fe80::1%eth0",
     "a".repeat(64) + ".example",
     maxLengthHostname + ".a",
   ];
