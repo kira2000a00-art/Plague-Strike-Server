@@ -218,3 +218,81 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+
+test("intentional provisioning worker shutdown releases its lease without charging a failure attempt", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const controller = new AbortController();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let signalProviderStarted!: () => void;
+  const providerStarted = new Promise<void>(resolve => { signalProviderStarted = resolve; });
+  const provider = {
+    async findServerByProvisioningOperationId(_operationId: string, signal: AbortSignal) {
+      signalProviderStarted();
+      return await new Promise<null>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error("provider operation aborted"));
+          return;
+        }
+        signal.addEventListener("abort", () => reject(new Error("provider operation aborted")), { once: true });
+      });
+    },
+    async createServer(): Promise<never> { throw new Error("createServer must not be reached"); },
+    async inspectServer(): Promise<never> { throw new Error("inspectServer must not be reached"); },
+  };
+  try {
+    await migrate(pool);
+    const created = await provisioning.createIntent({ idempotencyKey, spec });
+    if (created.status === "conflict") throw new Error("Unexpected idempotency conflict.");
+    operationId = created.intent.operationId;
+
+    const running = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, signal: controller.signal,
+    });
+    await providerStarted;
+    controller.abort();
+    const result = await running;
+    assert.equal(result.claimed, 1);
+    assert.equal(result.released, 1);
+    assert.equal(result.failed, 0);
+
+    const row = await pool.query<{ status: string; failure_attempts: number; locked_by: string | null; locked_until: Date | null }>(
+      "SELECT status, failure_attempts, locked_by, locked_until FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(row.rows[0]?.status, "pending");
+    assert.equal(row.rows[0]?.failure_attempts, 0);
+    assert.equal(row.rows[0]?.locked_by, null);
+    assert.equal(row.rows[0]?.locked_until, null);
+
+    const oldLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
+    assert.ok(oldLease);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    const newLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
+    assert.ok(newLease);
+    assert.notEqual(newLease.leaseToken, oldLease.leaseToken);
+    assert.equal(await provisioning.release(operationId, oldLease.leaseToken), false,
+      "a stale worker must not release a newer worker's lease");
+    assert.equal(await provisioning.release(operationId, newLease.leaseToken), true);
+    const final = await pool.query<{ failure_attempts: number; locked_by: string | null }>(
+      "SELECT failure_attempts, locked_by FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(final.rows[0]?.failure_attempts, 0);
+    assert.equal(final.rows[0]?.locked_by, null);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});

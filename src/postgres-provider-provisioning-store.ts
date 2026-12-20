@@ -213,6 +213,21 @@ export class PostgresProviderProvisioningStore {
     return result.rowCount === 1;
   }
 
+  /** Release a current lease after intentional worker shutdown without charging a failed attempt. */
+  async release(operationId: string, leaseToken: string): Promise<boolean> {
+    if (!UUID.test(operationId) || !UUID.test(leaseToken)) {
+      throw new TypeError("Invalid provisioning lease release.");
+    }
+    const result = await this.pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+      "AND status IN ('pending', 'resource_created', 'registration_pending')",
+      [operationId, leaseToken],
+    );
+    return result.rowCount === 1;
+  }
+
   async fail(input: {
     operationId: string; leaseToken: string; errorCode: string; retryable: boolean;
     retryDelaySeconds: number; maxAttempts?: number;
