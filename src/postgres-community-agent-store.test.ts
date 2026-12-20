@@ -198,6 +198,7 @@ test("Community Agent store validates public listing DNS and IP address boundari
   const validAddresses = [
     "a",
     "127.0.0.1",
+    "Game-01.EU.example.org",
     "::1",
     "fe80::1%eth0",
     maxLengthHostname,
