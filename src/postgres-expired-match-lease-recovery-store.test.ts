@@ -36,24 +36,29 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "064_expired_match_recovery_query_indexes.sql",
+      "065_expired_match_allocation_expiry_index.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
 
     const recoveryIndexes = await pool.query<{ indexname: string; indexdef: string }>(
       "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = $1 " +
-      "AND indexname IN ($2, $3) ORDER BY indexname",
-      [schema, "match_allocations_match_recovery_idx", "matchmaking_matches_active_server_idx"],
+      "AND indexname IN ($2, $3, $4) ORDER BY indexname",
+      [schema, "match_allocations_match_recovery_idx", "matchmaking_matches_active_server_idx",
+        "matchmaking_matches_allocated_expiry_idx"],
     );
     assert.deepEqual(recoveryIndexes.rows.map(row => row.indexname), [
       "match_allocations_match_recovery_idx",
       "matchmaking_matches_active_server_idx",
+      "matchmaking_matches_allocated_expiry_idx",
     ]);
     assert.ok(recoveryIndexes.rows[0]!.indexdef.includes("(match_id)"));
     assert.ok(recoveryIndexes.rows[0]!.indexdef.includes("status = 'allocated'"));
     assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("(server_instance_id)"));
     assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'allocated'"));
     assert.ok(recoveryIndexes.rows[1]!.indexdef.includes("'in_progress'"));
+    assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("(allocation_expires_at)"));
+    assert.ok(recoveryIndexes.rows[2]!.indexdef.includes("status = 'allocated'"));
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
     const serverId = randomUUID();
@@ -624,8 +629,20 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
 });
 
 test("expired match recovery bounds its batch size", async () => {
-  const pool = { query: async () => ({ rows: [{ count: "0" }] }) } as unknown as Pool;
+  let inspectedSql = "";
+  let inspectedValues: readonly unknown[] = [];
+  const pool = {
+    query: async (sql: string, values?: readonly unknown[]) => {
+      inspectedSql = sql;
+      inspectedValues = values ?? [];
+      return { rows: [{ count: "0" }] };
+    },
+  } as unknown as Pool;
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
+  assert.equal(await recovery.inspectExpired(7), 0);
+  assert.match(inspectedSql, /LIMIT \\$1/);
+  assert.doesNotMatch(inspectedSql, /ORDER BY/i);
+  assert.deepEqual(inspectedValues, [7]);
 });
