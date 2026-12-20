@@ -423,7 +423,7 @@ func TestHeartbeatPendingRefreshesClockWithoutChangingCommandGeneration(t *testi
 		state: State{
 			Generation: generation, ProcessID: 42, ProcessCreationTime: 200, Sequence: 4,
 			Pending: &Pending{
-				Command: Command{CommandID: "123e4567-e89b-42d3-a456-426614174052"},
+				Command: Command{CommandID: "123e4567-e89b-42d3-a456-426614174052", CommunityServerID: serverID, Operation: "server.restart", ProtocolVersion: 1},
 				Generation: generation, Phase: "running",
 			},
 		},
