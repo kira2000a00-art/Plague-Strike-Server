@@ -62,22 +62,8 @@ else
   [[ "$existing_groups" == "$AGENT_GROUP" ]] || fail "existing $AGENT_USER account has unexpected supplementary groups"
 fi
 
-ensure_directory() {
-  local path="$1"
-  local owner="$2"
-  local group="$3"
-  local mode="$4"
-
-  if [[ -e "$path" ]]; then
-    [[ -d "$path" && ! -L "$path" ]] || fail "existing path is not a real directory: $path"
-    actual_permissions="$(stat -c '%U:%G:%a' -- "$path")"
-    expected_permissions="${owner}:${group}:${mode}"
-    [[ "$actual_permissions" == "$expected_permissions" ]] || fail "existing directory $path has $actual_permissions; expected $expected_permissions; refusing to change it"
-    return
-  fi
-
-  install -d -o "$owner" -g "$group" -m "$mode" "$path"
-}
+# Keep directory policy independently testable without running the full installer.
+source "${script_dir}/directory-guard.sh"
 
 cleanup_on_error() {
   set +e
@@ -87,8 +73,8 @@ cleanup_on_error() {
 }
 trap cleanup_on_error ERR
 
-ensure_directory "$CONFIG_DIR" root root 755
-ensure_directory "$STATE_DIR" "$AGENT_USER" "$AGENT_GROUP" 700
+psz_ensure_directory "$CONFIG_DIR" root root 755
+psz_ensure_directory "$STATE_DIR" "$AGENT_USER" "$AGENT_GROUP" 700
 install -o root -g root -m 0755 "$binary_source" "$BINARY"
 install -o "$AGENT_USER" -g "$AGENT_GROUP" -m 0600 "$config_source" "$CONFIG_FILE"
 install -o root -g root -m 0440 "$sudoers_source" "$SUDOERS_FILE"

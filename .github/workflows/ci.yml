@@ -167,6 +167,9 @@ jobs:
           sudo install -o root -g root -m 0440 agent/linux/sudoers/psz-community-agent /etc/sudoers.d/psz-community-agent
           sudo visudo -cf /etc/sudoers.d/psz-community-agent
           bash -n agent/linux/scripts/install.sh
+          bash -n agent/linux/scripts/directory-guard.sh
+          bash -n agent/linux/scripts/test-directory-guard.sh
+          sudo bash agent/linux/scripts/test-directory-guard.sh
           python3 - <<'PY'
           import json
           config = {
