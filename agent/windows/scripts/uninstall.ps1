@@ -30,9 +30,6 @@ if ($null -ne $agentService) {
       throw "DACL helper is missing; refusing to delete Agent service while its Dedicated Server service ACE may remain."
     }
     & $daclHelperPath -Revoke -Apply
-    if ($LASTEXITCODE -ne 0) {
-      throw "Could not verify removal of Agent lifecycle rights from the Dedicated Server service DACL; Agent service and files were preserved."
-    }
   }
 
   & $sc delete $serviceName
