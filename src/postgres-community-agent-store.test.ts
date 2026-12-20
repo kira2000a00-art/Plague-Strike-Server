@@ -217,6 +217,9 @@ test("Community Agent store validates public listing DNS and IP address boundari
     "game-.example.org",
     "game_server.example.org",
     "game server.example.org",
+    "[::1]",
+    "2001:db8::gg",
+    "fe80::1%eth0",
     "a".repeat(64) + ".example",
     maxLengthHostname + ".a",
   ];
