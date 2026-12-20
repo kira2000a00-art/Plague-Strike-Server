@@ -799,3 +799,60 @@ test("owner command endpoint returns the existing command for an idempotent retr
     },
   ]);
 });
+
+
+test("owner command endpoint returns 409 when an idempotency key is reused for a different operation", async () => {
+  const calls: unknown[] = [];
+  const commandId = "a2b8c9d0-1111-4111-8111-111111111111";
+  const store = {
+    async consumeRateLimit() { return true; },
+    async createOwnerCommand(input: unknown) {
+      calls.push(input);
+      return calls.length === 1
+        ? { commandId, status: "queued" as const }
+        : { commandId, status: "conflict" as const };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    authenticate: async () => ({
+      accountId: "psz-account-owner-1",
+      sessionBindingSecret: "s".repeat(64),
+      transport: "bearer" as const,
+    }),
+    verifyCsrf: async () => false,
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey: () => "test-client",
+  });
+  const endpoint = `https://api.example/v1/community-servers/${serverId}/commands`;
+  const send = (operation: string) => handler(new Request(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "same-key-different-operation" },
+    body: JSON.stringify({ operation }),
+  }));
+
+  const first = await send("server.start");
+  const conflict = await send("server.stop");
+
+  assert.equal(first.status, 202);
+  assert.deepEqual(await first.json(), { commandId, status: "queued" });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: "IDEMPOTENCY_CONFLICT" });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, [
+    {
+      accountId: "psz-account-owner-1",
+      communityServerId: serverId,
+      idempotencyKey: "same-key-different-operation",
+      operation: "server.start",
+      parameters: {},
+    },
+    {
+      accountId: "psz-account-owner-1",
+      communityServerId: serverId,
+      idempotencyKey: "same-key-different-operation",
+      operation: "server.stop",
+      parameters: {},
+    },
+  ]);
+});
