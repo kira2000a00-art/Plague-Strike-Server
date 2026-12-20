@@ -1,15 +1,15 @@
 param(
   [Parameter(Mandatory=$true)][string]$ConfigPath,
-  [string]$BinaryPath = (Join-Path $PSScriptRoot "..\psz-community-agent.exe")
+  [string]$BinaryPath = (Join-Path $PSScriptRoot "..\\psz-community-agent.exe")
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "psz-community-agent"
 $serverServiceName = "PlagueStrikeDedicatedServer"
-$installDir = Join-Path $env:ProgramFiles "PlagueStrike\Agent"
-$dataDir = Join-Path $env:ProgramData "PlagueStrike\Agent"
+$installDir = Join-Path $env:ProgramFiles "PlagueStrike\\Agent"
+$dataDir = Join-Path $env:ProgramData "PlagueStrike\\Agent"
 $stateDir = Join-Path $dataDir "State"
 $configDest = Join-Path $dataDir "config.json"
-$sc = "$env:WINDIR\System32\sc.exe"
+$sc = "$env:WINDIR\\System32\\sc.exe"
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw "Run installer from an elevated PowerShell session." }
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "Config file not found." }
@@ -34,19 +34,19 @@ try {
   Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $installDir "psz-community-agent.exe")
   Copy-Item -LiteralPath $ConfigPath -Destination $configDest
 
-  $acl = New-Object System.Security.AccessControl.DirectorySecurity
-  $acl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
+  # Lock down files before registering the service. The dedicated service SID
+  # is added only after SCM has created the service object.
+  $dataAcl = New-Object System.Security.AccessControl.DirectorySecurity
+  $dataAcl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
-    $acl.AddAccessRule($rule)
+    $dataAcl.AddAccessRule($rule)
   }
-  $directoryReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\LOCAL SERVICE","ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")
-  $acl.AddAccessRule($directoryReadRule)
-  Set-Acl -LiteralPath $dataDir -AclObject $acl
+  Set-Acl -LiteralPath $dataDir -AclObject $dataAcl
 
   $stateAcl = New-Object System.Security.AccessControl.DirectorySecurity
   $stateAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
+  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","ContainerInherit,ObjectInherit","None","Allow")
     $stateAcl.AddAccessRule($rule)
   }
@@ -54,19 +54,17 @@ try {
 
   $configAcl = New-Object System.Security.AccessControl.FileSecurity
   $configAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators")) {
+  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","Allow")
     $configAcl.AddAccessRule($rule)
   }
-  $serviceReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\LOCAL SERVICE","Read","Allow")
-  $configAcl.AddAccessRule($serviceReadRule)
   Set-Acl -LiteralPath $configDest -AclObject $configAcl
 
   $binaryPathInstalled = Join-Path $installDir "psz-community-agent.exe"
-  $binaryAcl = Get-Acl -LiteralPath $binaryPathInstalled
+  $binaryAcl = New-Object System.Security.AccessControl.FileSecurity
   $binaryAcl.SetAccessRuleProtection($true,$false)
-  foreach ($identity in @("SYSTEM","BUILTIN\Administrators","NT AUTHORITY\LOCAL SERVICE")) {
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"ReadAndExecute","Allow")
+  foreach ($identity in @("SYSTEM","BUILTIN\\Administrators")) {
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,"FullControl","Allow")
     $binaryAcl.AddAccessRule($rule)
   }
   Set-Acl -LiteralPath $binaryPathInstalled -AclObject $binaryAcl
@@ -75,9 +73,31 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Agent configuration validation failed." }
 
   $bin = '"' + $binaryPathInstalled + '" --config "' + $configDest + '"'
-  & $sc create $serviceName 'binPath=' $bin 'start=' 'demand' 'obj=' 'NT AUTHORITY\LocalService' 'DisplayName=' 'Plague-Strike-Zombie Community Agent'
+  & $sc create $serviceName 'binPath=' $bin 'start=' 'demand' 'obj=' 'NT AUTHORITY\\LocalService' 'DisplayName=' 'Plague-Strike-Zombie Community Agent'
   if ($LASTEXITCODE -ne 0) { throw "Could not create Agent Windows service." }
   $serviceCreated = $true
+
+  & $sc sidtype $serviceName unrestricted
+  if ($LASTEXITCODE -ne 0) { throw "Could not enable the Agent-specific service SID." }
+  $serviceSidType = (Get-ItemProperty -LiteralPath "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$serviceName" -Name ServiceSidType -ErrorAction Stop).ServiceSidType
+  if ($serviceSidType -ne 1) { throw "Agent service SID type is not unrestricted." }
+  $serviceSid = (New-Object System.Security.Principal.NTAccount("NT SERVICE\\$serviceName")).Translate([System.Security.Principal.SecurityIdentifier])
+
+  $dataAcl = Get-Acl -LiteralPath $dataDir
+  $dataAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","ContainerInherit,ObjectInherit","None","Allow")))
+  Set-Acl -LiteralPath $dataDir -AclObject $dataAcl
+
+  $stateAcl = Get-Acl -LiteralPath $stateDir
+  $stateAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"FullControl","ContainerInherit,ObjectInherit","None","Allow")))
+  Set-Acl -LiteralPath $stateDir -AclObject $stateAcl
+
+  $configAcl = Get-Acl -LiteralPath $configDest
+  $configAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"Read","Allow")))
+  Set-Acl -LiteralPath $configDest -AclObject $configAcl
+
+  $binaryAcl = Get-Acl -LiteralPath $binaryPathInstalled
+  $binaryAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($serviceSid,"ReadAndExecute","Allow")))
+  Set-Acl -LiteralPath $binaryPathInstalled -AclObject $binaryAcl
 
   & $sc description $serviceName "Communicates with Plague-Strike-Zombie Backend and controls the fixed Dedicated Server service."
   if ($LASTEXITCODE -ne 0) { throw "Could not set Agent service description." }
@@ -107,4 +127,4 @@ catch {
   throw $failure
 }
 
-Write-Output "Agent installed. Service start is intentionally deferred until SCM permissions for the Dedicated Server service are verified."
+Write-Output "Agent installed with a per-service SID. Review and apply the Dedicated Server service DACL using scripts\\grant-dedicated-server-access.ps1 -Apply before manually starting the Agent."
