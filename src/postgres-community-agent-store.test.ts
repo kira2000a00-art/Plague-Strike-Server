@@ -81,7 +81,7 @@ test("Community Agent store enforces owner command parameter schemas before data
       communityServerId: identity.communityServerId,
       idempotencyKey: "restart-1",
       operation: "server.restart",
-      parameters: { gracefulTimeoutSeconds: 121 },
+      parameters: {},
     }),
     TypeError,
   );
@@ -207,7 +207,7 @@ test("Community Agent store returns command status only through the owning serve
         rows: [{
           command_id: "a2b8c9d0-1111-4111-8111-111111111111",
           operation: "server.restart",
-          parameters: { gracefulTimeoutSeconds: 30 },
+          parameters: {},
           status: "running",
           result_code: null,
           safe_message: null,
@@ -468,7 +468,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
           rows: [{
             command_id: "a2b8c9d0-1111-4111-8111-111111111111",
             operation: "server.restart",
-            parameters: { gracefulTimeoutSeconds: 30 },
+            parameters: {},
           }],
           rowCount: 1,
         };
@@ -485,7 +485,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-stable-1",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   });
   assert.deepEqual(same, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -501,7 +501,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
   assert.equal(statements.some(sql => sql.includes("command.queued")), false);
 });
 
-test("owner command idempotency rejects reuse of a key with different operation parameters", async () => {
+test("owner command idempotency rejects reuse of a key with a different operation", async () => {
   const statements: string[] = [];
   const client = {
     async query(sql: string) {
@@ -514,7 +514,7 @@ test("owner command idempotency rejects reuse of a key with different operation 
           rows: [{
             command_id: "a2b8c9d0-1111-4111-8111-111111111111",
             operation: "server.restart",
-            parameters: { gracefulTimeoutSeconds: 30 },
+            parameters: {},
           }],
           rowCount: 1,
         };
@@ -531,7 +531,7 @@ test("owner command idempotency rejects reuse of a key with different operation 
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-stable-1",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 60 },
+    parameters: {},
   });
   assert.deepEqual(conflict, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -567,7 +567,7 @@ test("owner command creation returns conflict when another lifecycle command is 
     communityServerId: identity.communityServerId,
     idempotencyKey: "restart-new-key",
     operation: "server.restart",
-    parameters: { gracefulTimeoutSeconds: 30 },
+    parameters: {},
   });
   assert.deepEqual(conflict, {
     commandId: "a2b8c9d0-1111-4111-8111-111111111111",
@@ -647,7 +647,7 @@ test(
           communityServerId,
           idempotencyKey: "concurrent-restart",
           operation: "server.restart",
-          parameters: { gracefulTimeoutSeconds: 15 },
+          parameters: {},
         }),
       ]);
 
@@ -672,7 +672,7 @@ test(
         communityServerId,
         idempotencyKey: "after-delivery-stop",
         operation: "server.stop",
-        parameters: { gracefulTimeoutSeconds: 15 },
+        parameters: {},
       });
       assert.deepEqual(lifecycleConflict, {
         commandId: delivered[0]!.commandId,
@@ -744,7 +744,7 @@ test(
         communityServerId,
         idempotencyKey: "post-expiry-restart",
         operation: "server.restart",
-        parameters: { gracefulTimeoutSeconds: 15 },
+        parameters: {},
       });
       assert.equal(retry.status, "queued");
       const redelivered = await store.pollCommand(identity, processGeneration);
