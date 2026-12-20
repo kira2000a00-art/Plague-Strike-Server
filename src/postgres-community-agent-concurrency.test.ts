@@ -204,6 +204,81 @@ test("PostgreSQL 19: generation switch fences old poll and makes an unacknowledg
   });
 });
 
+test("PostgreSQL 19: stale process generation cannot report a command result after generation switch", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const nextGeneration = randomUUID();
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const store = createStore(pool);
+
+    assert.equal(await store.acknowledgeCommand({
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId,
+      accepted: true,
+    }), "updated");
+
+    const heartbeat = await store.heartbeat(
+      { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      {
+        protocolVersion: 1,
+        agentVersion: "integration-test",
+        processGeneration: nextGeneration,
+        sequence: 0,
+        processState: "running",
+      },
+    );
+    assert.equal(heartbeat.status, "accepted");
+
+    assert.equal(await store.reportCommandResult({
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId,
+      state: "succeeded",
+      resultCode: "stale_process_result",
+    }), "conflict");
+
+    const stored = await pool.query(
+      "SELECT status, result_code, completed_at FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "accepted");
+    assert.equal(stored.rows[0]?.result_code, null);
+    assert.equal(stored.rows[0]?.completed_at, null);
+  });
+});
+
+test("PostgreSQL 19: expired delivery lease requeues the same unacknowledged command", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    await pool.query(
+      "UPDATE community_server_commands SET last_transition_at = clock_timestamp() - INTERVAL '31 seconds' " +
+      "WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    const store = createStore(pool);
+
+    const recovered = await store.pollCommand(
+      { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      identity.generation,
+    );
+    assert.ok(recovered && typeof recovered === "object");
+    assert.equal(recovered.commandId, commandId);
+
+    const stored = await pool.query(
+      "SELECT status, delivered_process_generation FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    assert.equal(stored.rows[0]?.status, "delivered");
+    assert.equal(stored.rows[0]?.delivered_process_generation, identity.generation);
+  });
+});
+
 test("PostgreSQL 19: credential revocation serializes with Agent polling", {
   skip: !databaseUrl,
 }, async () => {
