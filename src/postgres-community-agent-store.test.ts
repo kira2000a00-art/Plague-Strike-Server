@@ -105,6 +105,9 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   assert.equal(result, null);
   const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running','executing')"));
   assert.ok(expiry, "delivered commands must expire with queued commands");
+  assert.match(expiry.sql, /status IN \\('queued','delivered','accepted','running','executing'\\)/);
+  assert.match(expiry.sql, /status IN \\('running','executing'\\) THEN 'execution_indeterminate'/);
+  assert.match(expiry.sql, /status IN \\('running','executing'\\) THEN NULL ELSE clock_timestamp\(\)/);
 
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
