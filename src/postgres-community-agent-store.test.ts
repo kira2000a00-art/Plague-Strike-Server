@@ -200,6 +200,7 @@ test("Community Agent store validates public listing DNS and IP address boundari
     "127.0.0.1",
     "Game-01.EU.example.org",
     "::1",
+    "::ffff:192.0.2.1",
     "fe80::1%eth0",
     maxLengthHostname,
   ];
