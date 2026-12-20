@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const DedicatedServerService = "PlagueStrikeDedicatedServer"
@@ -46,8 +48,9 @@ func (c *Controller) run(ctx context.Context, args ...string) (string, error) {
 }
 
 type Snapshot struct {
-	State     string
-	ProcessID uint32
+	State                string
+	ProcessID            uint32
+	ProcessCreationTime  uint64
 }
 
 func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
@@ -91,6 +94,16 @@ func (c *Controller) Inspect(ctx context.Context) (Snapshot, error) {
 	}
 	if snap.State == "" {
 		return snap, errors.New("SCM response did not contain a service state")
+	}
+	if snap.State == "running" {
+		if snap.ProcessID == 0 {
+			return Snapshot{State: "unknown"}, errors.New("running Dedicated Server service did not report a process ID")
+		}
+		creationTime, timeErr := processCreationTime(snap.ProcessID)
+		if timeErr != nil {
+			return Snapshot{State: "unknown"}, fmt.Errorf("inspect Dedicated Server process creation time: %w", timeErr)
+		}
+		snap.ProcessCreationTime = creationTime
 	}
 	return snap, nil
 }
@@ -181,4 +194,13 @@ func (c *Controller) WaitForState(ctx context.Context, desired string, timeout t
 		case <-ticker.C:
 		}
 	}
+}
+
+func processCreationTime(pid uint32) (uint64, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil { return 0, err }
+	defer windows.CloseHandle(handle)
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil { return 0, err }
+	return uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime), nil
 }
