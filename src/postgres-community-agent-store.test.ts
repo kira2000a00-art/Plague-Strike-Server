@@ -455,11 +455,9 @@ test("expired Agent results record an indeterminate outcome and audit event", as
 
 test("owner command idempotency is serialized by locking the owned server row", async () => {
   const statements: string[] = [];
-  const parameters: unknown[][] = [];
   const client = {
     async query(sql: string, values: unknown[] = []) {
       statements.push(sql);
-      parameters.push(values);
       if (sql.includes("SELECT community_server_id FROM community_servers")) {
         return { rows: [{ community_server_id: identity.communityServerId }], rowCount: 1 };
       }
@@ -495,7 +493,7 @@ test("owner command idempotency is serialized by locking the owned server row", 
   const serverLockIndex = statements.findIndex(sql => sql.includes("SELECT community_server_id FROM community_servers"));
   const priorLookupIndex = statements.findIndex(sql => sql.includes("SELECT command_id, operation, parameters FROM community_server_commands"));
   assert.ok(serverLockIndex >= 0 && priorLookupIndex > serverLockIndex);
-  assert.match(statements[serverLockIndex], /owner_account_id = \\$2 AND revoked_at IS NULL FOR UPDATE/);
+  assert.match(statements[serverLockIndex], /owner_account_id = \$2 AND revoked_at IS NULL FOR UPDATE/);
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
   assert.equal(statements.some(sql => sql.includes("command.queued")), false);
