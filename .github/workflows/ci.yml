@@ -167,7 +167,7 @@ jobs:
           Set-Content -LiteralPath $configPath -Value $config -Encoding utf8
           & (Join-Path $PWD "psz-community-agent.exe") --check-config --config $configPath
           if ($LASTEXITCODE -ne 0) { throw "Windows Agent config validation failed." }
-          foreach ($script in @("scripts/install.ps1", "scripts/uninstall.ps1")) {
+          foreach ($script in @("scripts/install.ps1", "scripts/uninstall.ps1", "scripts/grant-dedicated-server-access.ps1")) {
             $tokens = $null
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$parseErrors) | Out-Null
@@ -176,10 +176,14 @@ jobs:
           $installer = Get-Content -LiteralPath (Join-Path $PWD "scripts/install.ps1") -Raw
           if ($installer -notmatch "'start='\s+'demand'") { throw "Agent service must remain demand-start until Dedicated Server SCM permissions are reviewed." }
           if ($installer -match "'start='\s+'auto'") { throw "Agent installer must not enable automatic start before SCM permissions are reviewed." }
-          if ($installer -notmatch 'directoryReadRule.*"ReadAndExecute"') { throw "Agent config parent must be read/execute-only for LocalService." }
-          if ($installer -notmatch '\$stateAcl = New-Object System.Security.AccessControl.DirectorySecurity') { throw "Agent state must use a separate protected directory ACL." }
-          if ($installer -notmatch '\$serviceReadRule = New-Object System.Security.AccessControl.FileSystemAccessRule\("NT AUTHORITY\\LOCAL SERVICE","Read","Allow"\)') { throw "Agent config file must be read-only for LocalService." }
+          if ($installer -notmatch '\$dataAcl = New-Object System.Security.AccessControl.DirectorySecurity') { throw "Agent data directory must use a protected ACL." }
+          if ($installer -notmatch '& \$sc sidtype \$serviceName unrestricted') { throw "Agent installer must enable its per-service SID." }
+          if ($installer -notmatch 'NT SERVICE\\\$serviceName') { throw "Agent file ACLs must use the per-service SID." }
           if ($installer -notmatch '\$serviceRemoved = -not \$serviceCreated\s+if \(\$serviceCreated\) \{\s+\$serviceRemoved = \$false') { throw "Installer rollback must preserve files until SCM confirms service deletion." }
+          $daclHelper = Get-Content -LiteralPath (Join-Path $PWD "scripts/grant-dedicated-server-access.ps1") -Raw
+          if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
+          if ($daclHelper -notmatch 'if \(-not \$Apply\)') { throw "DACL helper must default to preview-only." }
+          if ($daclHelper -notmatch 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
 
   linux-community-agent:
     runs-on: ubuntu-latest
