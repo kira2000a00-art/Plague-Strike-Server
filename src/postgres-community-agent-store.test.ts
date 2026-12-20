@@ -195,3 +195,28 @@ test("command result is rejected after its Agent credential is revoked", async (
   assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
     "revoked credential must not emit a command.result audit event");
 });
+
+
+test("repeated failed command result is idempotent and preserves the first failure details", async () => {
+  const { store, statements } = makeStore([{
+    status: "failed",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+
+  const result = await store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "failed",
+    resultCode: "different_late_failure",
+    safeMessage: "A later retry must not replace the original details.",
+  });
+
+  assert.equal(result, "duplicate");
+  assert.ok(statements.some(call => call.sql === "COMMIT"),
+    "same terminal failure must be acknowledged as committed");
+  assert.ok(!statements.some(call => call.sql.includes("SET status = $2, result_code = $3")),
+    "duplicate failure must preserve the first result details");
+  assert.ok(!statements.some(call => call.sql.includes("INSERT INTO community_server_audit_events")),
+    "duplicate failure must not emit another command.result audit event");
+});
