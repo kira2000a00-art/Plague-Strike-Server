@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
@@ -75,8 +75,9 @@ test(
         communityServerId,
         credentialId: replacement.credentialId,
       });
+      assert.ok(authenticatedNew);
 
-      const heartbeat = await store.heartbeat(authenticatedNew!, {
+      const heartbeat = await store.heartbeat(authenticatedNew, {
         protocolVersion: 1,
         agentVersion: "0.1.0",
         processGeneration: newGeneration,
@@ -99,12 +100,12 @@ test(
       });
       assert.equal(command.status, "queued");
 
-      const delivered = await store.pollCommand(authenticatedNew!, newGeneration);
+      const delivered = await store.pollCommand(authenticatedNew, newGeneration);
       assert.ok(delivered !== null && delivered !== "stale_generation");
       assert.equal(delivered.commandId, command.commandId);
 
       const staleAck = await store.acknowledgeCommand({
-        identity: authenticatedNew!,
+        identity: authenticatedNew,
         processGeneration: oldGeneration,
         commandId: command.commandId,
         accepted: true,
@@ -112,7 +113,7 @@ test(
       assert.equal(staleAck, "conflict");
 
       const currentAck = await store.acknowledgeCommand({
-        identity: authenticatedNew!,
+        identity: authenticatedNew,
         processGeneration: newGeneration,
         commandId: command.commandId,
         accepted: true,
