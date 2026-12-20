@@ -44,7 +44,7 @@ done
 systemctl cat "$SERVER_UNIT" >/dev/null 2>&1 || fail "install the Dedicated Server unit $SERVER_UNIT before the Agent"
 
 for target in "$CONFIG_FILE" "$BINARY" "$UNIT_FILE" "$SUDOERS_FILE"; do
-  [[ ! -e "$target" ]] || fail "refusing to overwrite existing file: $target"
+  [[ ! -e "$target" && ! -L "$target" ]] || fail "refusing to overwrite existing file: $target"
 done
 
 if ! getent group "$AGENT_GROUP" >/dev/null; then
