@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { PSServerDirectoryResponse } from "./contracts.js";
+import type { DirectoryQueryExecutor } from "./directory-query-executor.js";
 import { parsePSServer } from "./directory.js";
 
 export interface DirectorySnapshotStore {
-  load(): Promise<PSServerDirectoryResponse | null>;
-  save(snapshot: PSServerDirectoryResponse): Promise<void>;
+  load(executor?: DirectoryQueryExecutor): Promise<PSServerDirectoryResponse | null>;
+  save(snapshot: PSServerDirectoryResponse, executor?: DirectoryQueryExecutor): Promise<void>;
 }
 
 function parseSnapshot(value: unknown): PSServerDirectoryResponse {
