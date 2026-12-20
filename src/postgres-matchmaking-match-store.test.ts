@@ -182,6 +182,58 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
 
+      // An active worker lease must not permit completion beyond the match admission deadline.
+      for (let index = 0; index < 10; index += 1) {
+        await addTicket({ region: "asia", buildId: "deadline-build" });
+      }
+      assert.equal(await matches.formReadyMatches(), 1);
+      const deadlineClaim = await matches.claimPendingMatches({
+        workerId: workerB, limit: 1, leaseSeconds: 60,
+      });
+      assert.equal(deadlineClaim.length, 1);
+      const deadlineServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, $2, 'asia', 'deadline-build', 7781, 10, 'ready', 1, clock_timestamp(), $3, 1)",
+        [deadlineServerId, "deadline-provider-" + deadlineServerId, "b".repeat(64)],
+      );
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1::uuid",
+        [deadlineClaim[0]!.matchId],
+      );
+      assert.equal(await matches.completeAllocation(
+        deadlineClaim[0]!.matchId, deadlineClaim[0]!.leaseToken, deadlineServerId,
+      ), false);
+      const deadlineStillPending = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [deadlineClaim[0]!.matchId],
+      );
+      assert.equal(deadlineStillPending.rows[0]?.status, "allocation_pending");
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1::uuid",
+        [deadlineClaim[0]!.matchId],
+      );
+      assert.equal((await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      })).length, 0);
+      const deadlineFailed = await pool.query<{ status: string; last_error_code: string }>(
+        "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [deadlineClaim[0]!.matchId],
+      );
+      assert.deepEqual(deadlineFailed.rows[0], {
+        status: "failed",
+        last_error_code: "allocation_window_expired",
+      });
+      const deadlineTickets = await pool.query<{ status: string; match_id: string | null; count: number }>(
+        "SELECT status, match_id, COUNT(*)::int AS count FROM matchmaking_tickets " +
+        "WHERE ticket_id IN (SELECT ticket_id FROM matchmaking_match_players WHERE match_id = $1::uuid) " +
+        "GROUP BY status, match_id",
+        [deadlineClaim[0]!.matchId],
+      );
+      assert.deepEqual(deadlineTickets.rows, [{ status: "expired", match_id: null, count: 10 }]);
+
       // A concurrent enqueue must serialize with formation for the same account.
       for (let index = 0; index < 10; index += 1) {
         await tickets.enqueue({
