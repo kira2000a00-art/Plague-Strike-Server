@@ -182,6 +182,8 @@ jobs:
           if ($installer -notmatch '\$installAcl.AddAccessRule.*ReadAndExecute') { throw "Agent service SID must have read/execute access to its protected install directory." }
           if ($installer -notmatch '\$serviceRemoved = -not \$serviceCreated\s+if \(\$serviceCreated\) \{\s+\$serviceRemoved = \$false') { throw "Installer rollback must preserve files until SCM confirms service deletion." }
           $daclHelper = Get-Content -LiteralPath (Join-Path $PWD "scripts/grant-dedicated-server-access.ps1") -Raw
+          $uninstaller = Get-Content -LiteralPath (Join-Path $PWD "scripts/uninstall.ps1") -Raw
+          if ($uninstaller -notmatch 'grant-dedicated-server-access.ps1' -or $uninstaller -notmatch '-Revoke -Apply') { throw "Uninstaller must revoke Agent-specific Dedicated Server service rights before deleting the Agent service." }
           if ($daclHelper -notmatch '\$requiredRights = 0x0034') { throw "DACL helper must grant only query-status, start, and stop rights." }
           if ($daclHelper -notmatch 'if \(-not \$Apply\)') { throw "DACL helper must default to preview-only." }
           if ($daclHelper -match 'SERVICE_CHANGE_CONFIG|WRITE_DAC|DELETE') { throw "DACL helper must not grant dangerous service-control rights." }
