@@ -154,6 +154,11 @@ jobs:
           go vet ./...
           go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
 
+      - name: Test installer rollback after account password-lock failure
+        run: |
+          bash -n agent/linux/scripts/test-install-rollback.sh
+          sudo bash agent/linux/scripts/test-install-rollback.sh
+
       - name: Verify Agent systemd unit and sudoers policy
         run: |
           if ! getent passwd psz-agent >/dev/null; then
