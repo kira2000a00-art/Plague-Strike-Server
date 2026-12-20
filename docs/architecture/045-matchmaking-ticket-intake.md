@@ -69,7 +69,9 @@ Responses are `Cache-Control: no-store`.
 
 ## Persistence and concurrency
 
-Migration 028 creates `matchmaking_tickets` with:
+Migration 028 creates `matchmaking_tickets` with the generic playlist identifier. Migration 061 migrates the former competitive playlist identifier to `containment`; the public HTTP boundary now rejects the retired identifier. The matcher and match table are constrained to `containment`.
+
+The table has:
 - Per-account idempotency uniqueness on `(account_id, request_id)`.
 - A partial unique index allowing at most one `waiting` ticket per account.
 - A queue index ordered by region, playlist, build and creation time.
