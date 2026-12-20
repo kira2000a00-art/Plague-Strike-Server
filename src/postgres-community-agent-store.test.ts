@@ -382,3 +382,30 @@ test("an expiry report is idempotently accepted when Backend already expired the
 
   assert.equal(result, "duplicate");
 });
+
+
+test("stale heartbeat sequence returns the locked Backend sequence for recovery", async () => {
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      statements.push({ sql, params });
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT server.process_generation, server.heartbeat_sequence::text")) {
+        return { rows: [{ process_generation: deliveredGeneration, heartbeat_sequence: "41" }], rowCount: 1 };
+      }
+      throw new Error("Unexpected query after stale sequence detection: " + sql);
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+  const result = await store.heartbeat(
+    { communityServerId: serverId, credentialId },
+    { protocolVersion: 1, agentVersion: "1.0.0", processGeneration: deliveredGeneration, sequence: 9, processState: "running" },
+  );
+  assert.deepEqual(result, { status: "stale_sequence", lastAcceptedSequence: "41" });
+  assert.ok(statements.some(call => call.sql === "ROLLBACK"));
+  assert.equal(statements.some(call => call.sql.includes("UPDATE community_servers SET")), false);
+});

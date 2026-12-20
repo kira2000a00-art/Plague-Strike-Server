@@ -209,7 +209,7 @@ export class PostgresCommunityAgentStore {
   async heartbeat(
     identity: { communityServerId: string; credentialId: string },
     heartbeat: CommunityAgentHeartbeat,
-  ): Promise<{ status: "accepted" | "stale_generation" | "stale_sequence" | "not_found"; serverTime?: string }> {
+  ): Promise<{ status: "accepted" | "stale_generation" | "stale_sequence" | "not_found"; serverTime?: string; lastAcceptedSequence?: string }> {
     if (!UUID.test(identity.communityServerId) || !UUID.test(identity.credentialId) || !validHeartbeat(heartbeat)) {
       throw new TypeError("Invalid community Agent heartbeat.");
     }
@@ -243,7 +243,8 @@ export class PostgresCommunityAgentStore {
         }
       }
       if (!isNewGeneration && BigInt(heartbeat.sequence) <= BigInt(server.heartbeat_sequence)) {
-        await client.query("ROLLBACK"); open = false; return { status: "stale_sequence" };
+        await client.query("ROLLBACK"); open = false;
+        return { status: "stale_sequence", lastAcceptedSequence: server.heartbeat_sequence };
       }
       if (isNewGeneration) {
         await client.query(

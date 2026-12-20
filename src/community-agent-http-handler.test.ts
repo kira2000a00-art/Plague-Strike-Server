@@ -88,3 +88,29 @@ test("community Agent result accepts explicit execution-boundary and indetermina
     assert.equal(calls[0]?.state, state, state);
   }
 });
+
+
+test("heartbeat stale-sequence response exposes the authenticated server sequence", async () => {
+  const calls: unknown[] = [];
+  const store = {
+    async authenticateAgent() {
+      return { communityServerId: serverId, credentialId: "20000000-0000-4000-8000-000000000002" };
+    },
+    async consumeRateLimit() { return true; },
+    async heartbeat(identity: unknown, heartbeat: unknown) {
+      calls.push({ identity, heartbeat });
+      return { status: "stale_sequence", lastAcceptedSequence: "41" };
+    },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store, async authenticate() { return null; }, async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example"], getTrustedClientKey() { return "test-client"; },
+  });
+  const response = await handler(new Request("https://api.example/v1/community-agent/heartbeat", {
+    method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+    body: JSON.stringify({ protocolVersion: 1, agentVersion: "1.0.0", processGeneration: generation, sequence: 9, serverProcessState: "running" }),
+  }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "STALE_HEARTBEAT_SEQUENCE", lastAcceptedSequence: "41" });
+  assert.equal(calls.length, 1);
+});

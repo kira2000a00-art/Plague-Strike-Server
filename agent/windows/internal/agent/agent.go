@@ -63,12 +63,32 @@ func backendProcessState(state string) string {
 }
 
 func(a *Agent)generation(ctx context.Context)(string,string,error){snap,e:=a.controller.Inspect(ctx);if e!=nil{return "unknown","",e};if e=refreshProcessGeneration(&a.state,snap);e!=nil{return "unknown","",e};return backendProcessState(snap.State),a.state.Generation,nil}
+func(a *Agent)sendHeartbeat(ctx context.Context, processState, generation string) error {
+ for attempt := 0; attempt < 2; attempt++ {
+  if a.state.Sequence >= 9007199254740991 { return errors.New("heartbeat sequence reached the Backend safe-integer limit") }
+  a.state.Sequence++
+  if err := a.save(); err != nil { return err }
+  serverTime, err := a.client.Heartbeat(ctx, Heartbeat{1, Version, generation, a.state.Sequence, processState})
+  if err == nil {
+   a.clock = serverClock{serverTime: serverTime, receivedAt: time.Now()}
+   return nil
+  }
+  var statusErr *HTTPStatusError
+  if attempt != 0 || !errors.As(err, &statusErr) || statusErr.Code != 409 ||
+   statusErr.ErrorCode != "STALE_HEARTBEAT_SEQUENCE" || statusErr.LastAcceptedSequence == nil {
+   return err
+  }
+  if *statusErr.LastAcceptedSequence < a.state.Sequence || *statusErr.LastAcceptedSequence >= 9007199254740991 {
+   return errors.New("Backend returned an invalid last accepted heartbeat sequence")
+  }
+  a.state.Sequence = *statusErr.LastAcceptedSequence
+  if err := a.save(); err != nil { return err }
+ }
+ return errors.New("heartbeat sequence resynchronization did not converge")
+}
 func(a *Agent)heartbeat(ctx context.Context)error{
  ps,g,e:=a.generation(ctx);if e!=nil{return e}
- a.state.Sequence++;if e=a.save();e!=nil{return e}
- serverTime,e:=a.client.Heartbeat(ctx,Heartbeat{1,Version,g,a.state.Sequence,ps});if e!=nil{return e}
- a.clock=serverClock{serverTime:serverTime,receivedAt:time.Now()}
- return nil
+ return a.sendHeartbeat(ctx, ps, g)
 }
 
 // heartbeatPending refreshes Backend time without silently rebinding a pending
@@ -104,12 +124,7 @@ func(a *Agent)heartbeatPending(ctx context.Context)error{
   }
  }
  if e = a.save(); e != nil { return e }
- a.state.Sequence++
- if e = a.save(); e != nil { return e }
- serverTime, e := a.client.Heartbeat(ctx, Heartbeat{1, Version, g, a.state.Sequence, ps})
- if e != nil { return e }
- a.clock = serverClock{serverTime: serverTime, receivedAt: time.Now()}
- return nil
+ return a.sendHeartbeat(ctx, ps, g)
 }
 func (a *Agent) storePending(command Command, generation string) error {
 	if a.state.Pending != nil {

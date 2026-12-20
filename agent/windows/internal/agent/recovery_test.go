@@ -1226,3 +1226,55 @@ func TestAcceptedCommandReportsPreExecutionExpiryWhenProcessGenerationChanges(t 
 		t.Fatalf("heartbeat did not publish new process generation: %#v", heartbeatPayload)
 	}
 }
+
+
+func TestHeartbeatResynchronizesRolledBackLocalSequenceWithoutChangingGeneration(t *testing.T) {
+	const generation = "123e4567-e89b-42d3-a456-426614174150"
+	var sequences []uint64
+	requests := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/community-agent/heartbeat" {
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var payload Heartbeat
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode heartbeat: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		sequences = append(sequences, payload.Sequence)
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		if requests == 1 {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"STALE_HEARTBEAT_SEQUENCE","lastAcceptedSequence":"77"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"accepted":true,"serverTime":"2030-01-02T03:04:05Z","nextHeartbeatSeconds":15}`))
+	}))
+	defer api.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state", "state.json")
+	a := &Agent{
+		cfg: Config{APIBaseURL: api.URL, AgentCredential: "test-token", StatePath: statePath},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: &recoveryController{},
+		state: State{Generation: generation, ProcessID: 42, ProcessCreationTime: 200, Sequence: 2},
+	}
+	if err := a.heartbeat(context.Background()); err != nil {
+		t.Fatalf("heartbeat recovery: %v", err)
+	}
+	if requests != 2 || len(sequences) != 2 || sequences[0] != 3 || sequences[1] != 78 {
+		t.Fatalf("heartbeat sequences = %v, want [3 78]", sequences)
+	}
+	if a.state.Sequence != 78 || a.state.Generation != generation {
+		t.Fatalf("recovered state = %#v; sequence must be 78 and generation unchanged", a.state)
+	}
+	persisted, err := loadState(statePath)
+	if err != nil { t.Fatalf("load persisted state: %v", err) }
+	if persisted.Sequence != 78 || persisted.Generation != generation {
+		t.Fatalf("persisted state = %#v; resynchronized sequence was not durable", persisted)
+	}
+}

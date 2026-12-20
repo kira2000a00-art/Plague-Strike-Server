@@ -220,7 +220,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const result = await dependencies.store.heartbeat(identity, heartbeat);
         if (result.status === "not_found") return json({ error: "AGENT_NOT_FOUND" }, 401);
         if (result.status === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
-        if (result.status === "stale_sequence") return json({ error: "STALE_HEARTBEAT_SEQUENCE" }, 409);
+        if (result.status === "stale_sequence") return json({ error: "STALE_HEARTBEAT_SEQUENCE", lastAcceptedSequence: result.lastAcceptedSequence }, 409);
         return json({
           accepted: true,
           serverTime: result.serverTime,
