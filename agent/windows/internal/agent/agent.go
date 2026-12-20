@@ -141,7 +141,7 @@ return errors.New("unknown persisted command phase")}
 func(a *Agent)Run(ctx context.Context)error{
  hb:=time.NewTicker(time.Duration(a.cfg.HeartbeatSeconds)*time.Second);defer hb.Stop()
  poll:=time.NewTicker(time.Duration(a.cfg.PollSeconds)*time.Second);defer poll.Stop()
- if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n",e)}else if a.state.Pending!=nil{if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}
+ if a.state.Pending!=nil&&(a.state.Pending.Phase=="executing"||a.state.Pending.Phase=="executed"||a.state.Pending.Phase=="failed"||a.state.Pending.Phase=="rejected"){if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}else if e:=a.heartbeat(ctx);e!=nil{fmt.Printf("initial heartbeat failed; command execution is blocked until Backend time is refreshed: %v\\n",e)}else if a.state.Pending!=nil{if e:=a.process(ctx);e!=nil{fmt.Printf("pending command recovery failed: %v\\n",e)}}
  for{select{
  case <-ctx.Done():return nil
  case <-hb.C:
