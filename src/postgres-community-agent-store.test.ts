@@ -756,7 +756,7 @@ test("owner command creation returns conflict when another lifecycle command is 
   const priorLookup = statements.findIndex(sql => sql.includes("SELECT command_id, operation, parameters FROM community_server_commands"));
   const activeLookup = statements.findIndex(sql => sql.includes("SELECT command_id FROM community_server_commands"));
   assert.ok(serverLock >= 0 && priorLookup > serverLock && activeLookup > priorLookup);
-  assert.ok(statements[activeLookup].includes("status IN ('queued','delivered','accepted','running')"));
+  assert.ok(statements[activeLookup].includes("status IN ('queued','delivered','accepted','running','executing','execution_indeterminate')"));
   assert.ok(statements[activeLookup].includes("operation IN ('server.start','server.stop','server.restart','server.update')"));
   assert.ok(statements.includes("COMMIT"));
   assert.equal(statements.some(sql => sql.includes("INSERT INTO community_server_commands")), false);
