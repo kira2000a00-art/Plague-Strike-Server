@@ -422,3 +422,55 @@ test("PostgreSQL 19: expired commands cannot be revived by ACK or result reporti
   });
 });
 
+test("PostgreSQL 19: owner command idempotency compares JSON parameters independent of key order", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const store = createStore(pool);
+    const first = await store.createOwnerCommand({
+      accountId: "integration-test-owner",
+      communityServerId: identity.serverId,
+      idempotencyKey: "stable-command-key",
+      operation: "server.status.refresh",
+      parameters: {
+        filters: { state: "running", region: "eu" },
+        includeMetrics: true,
+      },
+    });
+    assert.equal(first.status, "queued");
+
+    const reordered = await store.createOwnerCommand({
+      accountId: "integration-test-owner",
+      communityServerId: identity.serverId,
+      idempotencyKey: "stable-command-key",
+      operation: "server.status.refresh",
+      parameters: {
+        includeMetrics: true,
+        filters: { region: "eu", state: "running" },
+      },
+    });
+    assert.equal(reordered.status, "existing");
+    assert.equal(reordered.commandId, first.commandId);
+
+    const changed = await store.createOwnerCommand({
+      accountId: "integration-test-owner",
+      communityServerId: identity.serverId,
+      idempotencyKey: "stable-command-key",
+      operation: "server.status.refresh",
+      parameters: {
+        includeMetrics: false,
+        filters: { region: "eu", state: "running" },
+      },
+    });
+    assert.equal(changed.status, "conflict");
+    assert.equal(changed.commandId, first.commandId);
+
+    const stored = await pool.query(
+      "SELECT count(*)::integer AS count FROM community_server_commands WHERE community_server_id = $1::uuid",
+      [identity.serverId],
+    );
+    assert.equal(stored.rows[0]?.count, 1, "idempotent retries must not create duplicate commands");
+  });
+});
+
