@@ -275,6 +275,55 @@ test(
         }), { status: "allocation_conflict" });
       });
 
+      await t.test("rolls back a batch allocation when its deadline expires while waiting for account locks", async () => {
+        const serverId = randomUUID();
+        await seedServer(serverId, "ready", 0, "deadline-build", 10);
+        let resumeAllocation!: () => void;
+        const allocationResume = new Promise<void>(resolve => { resumeAllocation = resolve; });
+        let notifyLockAcquired!: () => void;
+        const lockAcquired = new Promise<void>(resolve => { notifyLockAcquired = resolve; });
+        const gatedPool = {
+          connect: async () => {
+            const client = await pool.connect();
+            return {
+              query: async (sql: string, values?: unknown[]) => {
+                const result = await client.query(sql, values as never);
+                if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
+                    values?.[0] === "deadline-account") {
+                  notifyLockAcquired();
+                  await allocationResume;
+                }
+                return result;
+              },
+              release: () => client.release(),
+            };
+          },
+        } as unknown as Pool;
+        const gatedStore = new PostgresMatchAllocationStore(gatedPool, 30);
+        const expiry = Math.floor(Date.now() / 1000) + 2;
+        const pending = gatedStore.allocateMatch({
+          matchId: "deadline-match",
+          region: "europe",
+          buildId: "deadline-build",
+          accountIds: ["deadline-account"],
+          allocationRequestIds: ["deadline-request"],
+          expiresAtSeconds: expiry,
+        });
+        await lockAcquired;
+        await new Promise(resolve => setTimeout(resolve, 2200));
+        resumeAllocation();
+        assert.deepEqual(await pending, { status: "allocation_conflict" });
+        const persisted = await pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = 'deadline-match'",
+        );
+        assert.equal(persisted.rows[0]?.count, 0);
+        const server = await pool.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+          [serverId],
+        );
+        assert.equal(server.rows[0]?.status, "ready");
+      });
+
       await t.test("concurrent matches cannot claim the same final ready server", async () => {
         const attempts = await Promise.all([
           store.allocateMatch({
