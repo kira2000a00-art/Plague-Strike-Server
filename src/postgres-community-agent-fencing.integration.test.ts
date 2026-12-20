@@ -65,6 +65,12 @@ test(
         "VALUES ($1::uuid, $2, 'Credential fencing integration server', $3::uuid, 'running')",
         [communityServerId, accountId, oldGeneration],
       );
+      // Model the prior authenticated heartbeat: the current generation must exist in history.
+      await pool.query(
+        "INSERT INTO community_agent_process_generations " +
+        "(community_server_id, process_generation, last_sequence) VALUES ($1::uuid, $2::uuid, 1)",
+        [communityServerId, oldGeneration],
+      );
       await pool.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
