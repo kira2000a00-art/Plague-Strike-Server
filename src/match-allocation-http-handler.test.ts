@@ -9,8 +9,8 @@ const command = {
   matchId: "match-1001",
   region: "europe",
   buildId: "psz-0.1.0",
-  accountIds: ["psz-account-1", "psz-account-2"],
-  allocationRequestIds: ["allocation-1", "allocation-2"],
+  accountIds: Array.from({ length: 10 }, (_, index) => "psz-account-" + (index + 1)),
+  allocationRequestIds: Array.from({ length: 10 }, (_, index) => "allocation-" + (index + 1)),
   expiresAtSeconds: 1_900_000_000,
 };
 
@@ -76,10 +76,10 @@ test("authenticated matchmaker atomically allocates a pre-formed roster", async 
   assert.deepEqual(await response.json(), {
     status: "allocated",
     serverInstanceId: "10000000-0000-4000-8000-000000000001",
-    allocations: [
-      { accountId: "psz-account-1", allocationRequestId: "allocation-1" },
-      { accountId: "psz-account-2", allocationRequestId: "allocation-2" },
-    ],
+    allocations: command.accountIds.map((accountId, index) => ({
+      accountId,
+      allocationRequestId: command.allocationRequestIds[index],
+    })),
   });
   assert.deepEqual(received, [command]);
 });
@@ -120,6 +120,13 @@ test("match allocation rejects browser origins and malformed or extra request fi
 
   const malformed = await handler(signedRequest(JSON.stringify({ ...command, serverInstanceId: "client-controlled" })));
   assert.equal(malformed.status, 400);
+
+  const incomplete = await handler(signedRequest(JSON.stringify({
+    ...command,
+    accountIds: command.accountIds.slice(0, 9),
+    allocationRequestIds: command.allocationRequestIds.slice(0, 9),
+  })));
+  assert.equal(incomplete.status, 400);
 
   const duplicate = await handler(signedRequest(JSON.stringify({
     ...command,
