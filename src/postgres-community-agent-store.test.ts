@@ -106,8 +106,8 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   const expiry = calls.find(call => call.sql.includes("status IN ('queued','delivered','accepted','running','executing')"));
   assert.ok(expiry, "delivered commands must expire with queued commands");
   assert.match(expiry.sql, /status IN \('queued','delivered','accepted','running','executing'\)/);
-  assert.match(expiry.sql, /status IN \('running','executing'\) THEN 'execution_indeterminate'/);
-  assert.match(expiry.sql, /status IN \('running','executing'\) THEN NULL ELSE clock_timestamp\(\)/);
+  assert.match(expiry.sql, /status = 'executing' THEN 'execution_indeterminate'/);
+  assert.match(expiry.sql, /status = 'executing' THEN NULL ELSE clock_timestamp\(\)/);
 
   const reclaim = calls.find(call => call.sql.includes("delivered_process_generation IS DISTINCT FROM"));
   assert.ok(reclaim, "poll must reclaim an old generation or expired delivery lease");
@@ -193,7 +193,7 @@ test("owner command insertion persists an empty parameter object for the current
 
 
 
-test("an expired running command retains its lock and accepts a late same-generation terminal result", async () => {
+test("an expired executing command retains its lock and accepts a late same-generation terminal result", async () => {
   const { store, statements } = makeStore([{
     status: "execution_indeterminate",
     delivered_process_generation: deliveredGeneration,
@@ -214,6 +214,40 @@ test("an expired running command retains its lock and accepts a late same-genera
   const transition = statements.find(call => call.sql.includes("SET status = $2, result_code = $3"));
   assert.ok(transition, "late same-generation terminal result must be persisted");
   assert.deepEqual(transition.params.slice(1, 3), ["succeeded", "completed"]);
+});
+
+
+test("expired running commands close safely, but execution_indeterminate cannot be expired", async () => {
+  const running = makeStore([{
+    status: "running",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const runningResult = await running.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "expired",
+    resultCode: "command_expired",
+  });
+  assert.equal(runningResult, "updated");
+  const expiry = running.statements.find(call => call.sql.includes("SET status = CASE"));
+  assert.ok(expiry);
+  assert.match(expiry.sql, /status = 'executing' THEN 'execution_indeterminate' ELSE 'expired'/);
+  assert.match(expiry.sql, /status = 'executing' THEN NULL ELSE clock_timestamp\(\)/);
+
+  const ambiguous = makeStore([{
+    status: "execution_indeterminate",
+    delivered_process_generation: deliveredGeneration,
+  }]);
+  const ambiguousResult = await ambiguous.store.reportCommandResult({
+    identity: { communityServerId: serverId, credentialId },
+    processGeneration: deliveredGeneration,
+    commandId: "40000000-0000-4000-8000-000000000004",
+    state: "expired",
+    resultCode: "command_expired",
+  });
+  assert.equal(ambiguousResult, "conflict");
+  assert.equal(ambiguous.statements.some(call => call.sql.includes("SET status = $2, result_code = $3")), false);
 });
 
 test("execution boundary is accepted only from running and rejected after expiry", async () => {
