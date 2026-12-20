@@ -103,3 +103,19 @@ func TestStorePendingRollsBackMemoryWhenPersistenceFails(t *testing.T) {
 	if err := agent.storePending(command, testUUID(t)); err == nil { t.Fatal("expected persistence failure") }
 	if agent.state.Pending != nil { t.Fatal("pending command remained in memory after persistence failure") }
 }
+
+func TestStateCanJournalUnsupportedCommandBeforeRejectingIt(t *testing.T) {
+	command := Command{
+		CommandID: testUUID(t), CommunityServerID: testUUID(t),
+		Operation: "server.execute-arbitrary", ProtocolVersion: 1,
+		Parameters: map[string]any{"input":"must-not-execute"},
+	}
+	for _, phase := range []string{"received", "rejected"} {
+		if err := validateState(State{Pending:&Pending{Command:command, Generation:testUUID(t), Phase:phase}}); err != nil {
+			t.Fatalf("phase %q must remain durably journalable for rejection: %v", phase, err)
+		}
+	}
+	if err := validateState(State{Pending:&Pending{Command:command, Generation:testUUID(t), Phase:"executing"}}); err == nil {
+		t.Fatal("unsupported command reached an executable phase")
+	}
+}
