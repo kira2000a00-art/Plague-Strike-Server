@@ -104,7 +104,7 @@ func (r scCommandStatusReader) Inspect(ctx context.Context, serviceName string) 
  out, err := r.runner.Run(ctx, r.path, "queryex", serviceName)
  if err != nil { return Snapshot{State:"unknown"}, fmt.Errorf("Windows service control query failed: %w", err) }
  var snap Snapshot
- for _, line := range strings.Split(string(out), "\\n") {
+ for _, line := range strings.Split(string(out), "\n") {
   fields := strings.Fields(strings.TrimSpace(line))
   if len(fields) >= 3 && strings.EqualFold(strings.TrimSuffix(fields[0], ":"), "STATE") {
    code := fields[1]; if code == ":" && len(fields) >= 4 { code = fields[2] }
