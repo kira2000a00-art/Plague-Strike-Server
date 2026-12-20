@@ -141,7 +141,7 @@ test("poll reclaims expired-lease deliveries and accepted commands from previous
   assert.doesNotMatch(reclaim.sql, /status = 'running'/);
   assert.deepEqual(reclaim.params, [serverId, deliveredGeneration, 30]);
 
-  const selection = calls.find(call => call.sql.includes("SELECT command_id, community_server_id, idempotency_key"));
+  const selection = calls.find(call => call.sql.includes("SELECT candidate.command_id, candidate.community_server_id, candidate.idempotency_key"));
   assert.ok(selection, "poll must select the next eligible command");
   assert.match(selection.sql, /status = 'queued'/);
   assert.match(selection.sql, /expires_at > clock_timestamp\(\)/);
