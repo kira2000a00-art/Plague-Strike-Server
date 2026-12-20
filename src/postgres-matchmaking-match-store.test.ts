@@ -173,6 +173,78 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A concurrent enqueue must serialize with formation for the same account.
+      for (let index = 0; index < 10; index += 1) {
+        await tickets.enqueue({
+          accountId: "race-account-" + String(index).padStart(2, "0"),
+          requestId: "race-original-" + index,
+          region: "asia",
+          playlist: "containment",
+          buildId: "race-build",
+        });
+      }
+
+      let resumeEnqueue!: () => void;
+      const enqueueResume = new Promise<void>(resolve => { resumeEnqueue = resolve; });
+      let notifyEnqueuePaused!: () => void;
+      const enqueuePaused = new Promise<void>(resolve => { notifyEnqueuePaused = resolve; });
+      const gatedEnqueuePool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              const result = await client.query(sql, values as never);
+              if (sql.includes("FROM matchmaking_match_players AS player")) {
+                notifyEnqueuePaused();
+                await enqueueResume;
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const racingEnqueue = new PostgresMatchmakingTicketStore(gatedEnqueuePool).enqueue({
+        accountId: "race-account-00",
+        requestId: "race-retry",
+        region: "asia",
+        playlist: "containment",
+        buildId: "race-build",
+      });
+      await enqueuePaused;
+
+      let notifyFormationLockAttempt!: () => void;
+      const formationLockAttempt = new Promise<void>(resolve => {
+        notifyFormationLockAttempt = resolve;
+      });
+      const gatedFormationPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
+                  values?.[0] === "matchmaking-account:race-account-00") {
+                notifyFormationLockAttempt();
+              }
+              return client.query(sql, values as never);
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const racingFormation = new PostgresMatchmakingMatchStore(gatedFormationPool).formReadyMatches();
+      await formationLockAttempt;
+      resumeEnqueue();
+
+      const enqueueDuringFormation = await racingEnqueue;
+      assert.equal(enqueueDuringFormation.status, "already_queued");
+      assert.equal(await racingFormation, 1);
+      const raceAccountTickets = await pool.query<{ status: string; count: string }>(
+        "SELECT status, count(*)::text AS count FROM matchmaking_tickets " +
+        "WHERE account_id = 'race-account-00' GROUP BY status",
+      );
+      assert.deepEqual(raceAccountTickets.rows, [{ status: "matched", count: "1" }]);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
