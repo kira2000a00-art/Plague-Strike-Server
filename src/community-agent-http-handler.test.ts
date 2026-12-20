@@ -1051,3 +1051,28 @@ test("Community Agent poll, ACK, and result reject oversized streamed JSON befor
   }
   assert.deepEqual(calls, { poll: 0, ack: 0, result: 0 });
 });
+
+test("Community Agent enrollment rejects oversized streamed JSON before creating credentials", async () => {
+  let tokenCalls = 0;
+  let redeemCalls = 0;
+  const { handler } = makeHandler({
+    createAgentToken() {
+      tokenCalls += 1;
+      return { credentialId, token: "unused", digest: "unused" };
+    },
+    async redeemPairingChallenge() {
+      redeemCalls += 1;
+      return null;
+    },
+  });
+  const response = await handler(new Request("https://api.example/v1/community-agent/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ protocolVersion: "1", pairingCode: "ABC123" }) + " ".repeat(16 * 1024 + 1),
+  }));
+  assert.equal(response.headers.has("content-length"), false);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(tokenCalls, 0);
+  assert.equal(redeemCalls, 0);
+});
