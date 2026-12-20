@@ -987,14 +987,39 @@ test(
         { expired: 1, queued: 1 },
       );
 
+      const expiredLifecycle = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "expired-lifecycle-command",
+        operation: "server.stop",
+      });
+      assert.equal(expiredLifecycle.status, "queued");
+
       await pool.query(
         "UPDATE community_server_commands SET created_at = clock_timestamp() - INTERVAL '2 seconds', " +
         "expires_at = clock_timestamp() - INTERVAL '1 second' " +
         "WHERE community_server_id = $1::uuid",
         [communityServerId],
       );
-      const afterExpiry = await store.pollCommand(identity, processGeneration);
-      assert.equal(afterExpiry, null);
+
+      // A new owner request itself must expire the old lifecycle command; no Agent poll
+      // is required to release the unique lifecycle slot.
+      const retry = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "post-expiry-restart",
+        operation: "server.restart",
+        parameters: {},
+      });
+      assert.equal(retry.status, "queued");
+      const idempotentRetry = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "post-expiry-restart",
+        operation: "server.restart",
+        parameters: {},
+      });
+      assert.deepEqual(idempotentRetry, { commandId: retry.commandId, status: "existing" });
 
       const expiredStates = await pool.query<{
         status: string; result_code: string; count: string;
@@ -1009,7 +1034,7 @@ test(
           count: Number(row.count),
         }])),
         {
-          command_expired: { status: "expired", count: 1 },
+          command_expired: { status: "expired", count: 2 },
           execution_indeterminate: { status: "expired", count: 1 },
         },
       );
@@ -1024,18 +1049,29 @@ test(
       assert.deepEqual(
         Object.fromEntries(expiryEvents.rows.map(row => [row.event_type, Number(row.count)])),
         {
-          "command.expired_before_delivery": 1,
+          "command.expired_before_delivery": 2,
         },
       );
 
-      const retry = await store.createOwnerCommand({
-        accountId,
-        communityServerId,
-        idempotencyKey: "post-expiry-restart",
-        operation: "server.restart",
-        parameters: {},
+      const expiredLifecycleRow = await pool.query<{ status: string; result_code: string }>(
+        "SELECT status, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+        [expiredLifecycle.commandId],
+      );
+      assert.deepEqual(expiredLifecycleRow.rows[0], {
+        status: "expired",
+        result_code: "command_expired",
       });
-      assert.equal(retry.status, "queued");
+      const expiredLifecycleAudit = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid AND command_id = $2::uuid " +
+        "AND event_type = 'command.expired_before_delivery'",
+        [communityServerId, expiredLifecycle.commandId],
+      );
+      assert.equal(expiredLifecycleAudit.rows[0]?.count, "1");
+
+      const redelivered = await store.pollCommand(identity, processGeneration);
+      assert.ok(redelivered !== null && redelivered !== "stale_generation");
+      assert.equal(redelivered.commandId, retry.commandId);
       const redelivered = await store.pollCommand(identity, processGeneration);
       assert.ok(redelivered !== null && redelivered !== "stale_generation");
       assert.equal(redelivered.commandId, retry.commandId);
