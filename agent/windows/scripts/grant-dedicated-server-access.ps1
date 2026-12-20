@@ -38,6 +38,7 @@ function Get-AgentServiceRights {
   if ($null -eq $dacl) { throw "Target service has a NULL DACL; refusing to modify it automatically." }
 
   $granted = 0
+  $blockedAccessMask = 0x0034 -bor 0x10000000 -bor 0x20000000 -bor 0x80000000
   $blockedSids = @(
     $Sid.Value,
     "S-1-1-0",       # Everyone
@@ -49,7 +50,7 @@ function Get-AgentServiceRights {
     if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { continue }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessDenied -and
         $blockedSids -contains $ace.SecurityIdentifier.Value -and
-        ($ace.AccessMask -band 0x0034) -ne 0) {
+        ($ace.AccessMask -band $blockedAccessMask) -ne 0) {
       throw "A deny ACE affecting the Agent identity intersects SERVICE_QUERY_STATUS, SERVICE_START, or SERVICE_STOP. Review the DACL manually; no change was made."
     }
     if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessAllowed -and
