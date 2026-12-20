@@ -58,6 +58,9 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 			resultPayload = payload
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			heartbeatPayload = payload
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+			return
 		default:
 			t.Errorf("unexpected API path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -82,6 +85,7 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 		},
 		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
 		controller: controller,
+		clock: serverClock{serverTime: time.Now(), receivedAt: time.Now()},
 		state: State{
 			Generation: oldGeneration,
 			ProcessID:  41,
@@ -223,6 +227,7 @@ func TestExpiredRunningCommandIsNotExecutedAfterRestart(t *testing.T) {
 		},
 		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
 		controller: controller,
+		clock: serverClock{serverTime: time.Now().Add(time.Minute), receivedAt: time.Now()},
 		state: State{
 			Generation: generation,
 			ProcessID: 41,
