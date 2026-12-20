@@ -329,3 +329,96 @@ test("PostgreSQL 19: credential revocation serializes with Agent polling", {
     }
   });
 });
+
+test("PostgreSQL 19: concurrent ACK and successful result preserve a valid serialized lifecycle", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const commandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const store = createStore(pool);
+
+    const [ack, result] = await Promise.all([
+      store.acknowledgeCommand({
+        identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        processGeneration: identity.generation,
+        commandId,
+        accepted: true,
+      }),
+      store.reportCommandResult({
+        identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+        processGeneration: identity.generation,
+        commandId,
+        state: "succeeded",
+        resultCode: "completed",
+      }),
+    ]);
+
+    assert.equal(ack, "updated");
+    assert.ok(
+      result === "updated" || result === "conflict",
+      "result may succeed only when ACK acquired the server lock first",
+    );
+
+    const stored = await pool.query(
+      "SELECT status, acknowledged_at, completed_at, result_code FROM community_server_commands WHERE command_id = $1::uuid",
+      [commandId],
+    );
+    if (result === "updated") {
+      assert.equal(stored.rows[0]?.status, "succeeded");
+      assert.ok(stored.rows[0]?.acknowledged_at instanceof Date);
+      assert.ok(stored.rows[0]?.completed_at instanceof Date);
+      assert.equal(stored.rows[0]?.result_code, "completed");
+    } else {
+      assert.equal(stored.rows[0]?.status, "accepted");
+      assert.ok(stored.rows[0]?.acknowledged_at instanceof Date);
+      assert.equal(stored.rows[0]?.completed_at, null);
+      assert.equal(stored.rows[0]?.result_code, null);
+    }
+  });
+});
+
+test("PostgreSQL 19: expired commands cannot be revived by ACK or result reporting", {
+  skip: !databaseUrl,
+}, async () => {
+  await withCommunityAgentSchema(async pool => {
+    const identity = await seedServer(pool);
+    const ackCommandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    const resultCommandId = await seedCommand(pool, identity.serverId, identity.generation, "delivered");
+    await pool.query(
+      "UPDATE community_server_commands SET expires_at = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE command_id = ANY($1::uuid[])",
+      [[ackCommandId, resultCommandId]],
+    );
+    const store = createStore(pool);
+
+    assert.equal(await store.acknowledgeCommand({
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId: ackCommandId,
+      accepted: true,
+    }), "conflict");
+
+    assert.equal(await store.reportCommandResult({
+      identity: { communityServerId: identity.serverId, credentialId: identity.credentialId },
+      processGeneration: identity.generation,
+      commandId: resultCommandId,
+      state: "succeeded",
+      resultCode: "late_completion",
+    }), "conflict");
+
+    const stored = await pool.query(
+      "SELECT command_id, status, acknowledged_at, completed_at, result_code FROM community_server_commands " +
+      "WHERE command_id = ANY($1::uuid[]) ORDER BY command_id",
+      [[ackCommandId, resultCommandId]],
+    );
+    assert.equal(stored.rowCount, 2);
+    for (const row of stored.rows) {
+      assert.equal(row.status, "expired");
+      assert.equal(row.acknowledged_at, null);
+      assert.ok(row.completed_at instanceof Date);
+      assert.equal(row.result_code, null);
+    }
+  });
+});
+
