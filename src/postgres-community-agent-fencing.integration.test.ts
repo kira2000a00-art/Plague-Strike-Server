@@ -1,0 +1,133 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+
+test(
+  "PostgreSQL fences revoked credentials and acknowledgements from a retired Agent process generation",
+  { skip: !databaseUrl },
+  async () => {
+    const schema = "psz_agent_fencing_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 6,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_server_public_listing.sql",
+        "058_community_owner_command_rate_limit.sql",
+      ]) {
+        const migration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(migration);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, {
+        rateLimitPepper: "integration-test-rate-limit-pepper-32-bytes",
+      });
+      const accountId = "psz-agent-fencing-owner";
+      const communityServerId = randomUUID();
+      const oldGeneration = randomUUID();
+      const newGeneration = randomUUID();
+      const oldCredential = store.createAgentToken();
+
+      await pool.query(
+        "INSERT INTO community_servers " +
+        "(community_server_id, owner_account_id, display_name, process_generation, server_process_state) " +
+        "VALUES ($1::uuid, $2, 'Credential fencing integration server', $3::uuid, 'running')",
+        [communityServerId, accountId, oldGeneration],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [oldCredential.credentialId, communityServerId, oldCredential.digest],
+      );
+
+      const authenticatedOld = await store.authenticateAgent(oldCredential.token);
+      assert.deepEqual(authenticatedOld, {
+        communityServerId,
+        credentialId: oldCredential.credentialId,
+      });
+
+      const replacement = store.createAgentToken();
+      await store.rotateOwnerAgentCredential({
+        accountId,
+        communityServerId,
+        credentialId: replacement.credentialId,
+        tokenDigest: replacement.digest,
+      });
+
+      assert.equal(await store.authenticateAgent(oldCredential.token), null);
+      const authenticatedNew = await store.authenticateAgent(replacement.token);
+      assert.deepEqual(authenticatedNew, {
+        communityServerId,
+        credentialId: replacement.credentialId,
+      });
+
+      const heartbeat = await store.heartbeat(authenticatedNew!, {
+        protocolVersion: 1,
+        agentVersion: "0.1.0",
+        processGeneration: newGeneration,
+        sequence: 1,
+        processState: "running",
+      });
+      assert.equal(heartbeat.status, "accepted");
+
+      const listing = await pool.query<{ is_listed: boolean }>(
+        "SELECT is_listed FROM community_servers WHERE community_server_id = $1::uuid",
+        [communityServerId],
+      );
+      assert.equal(listing.rows[0]?.is_listed, false);
+
+      const command = await store.createOwnerCommand({
+        accountId,
+        communityServerId,
+        idempotencyKey: "fencing-start",
+        operation: "server.start",
+      });
+      assert.equal(command.status, "queued");
+
+      const delivered = await store.pollCommand(authenticatedNew!, newGeneration);
+      assert.ok(delivered !== null && delivered !== "stale_generation");
+      assert.equal(delivered.commandId, command.commandId);
+
+      const staleAck = await store.acknowledgeCommand({
+        identity: authenticatedNew!,
+        processGeneration: oldGeneration,
+        commandId: command.commandId,
+        accepted: true,
+      });
+      assert.equal(staleAck, "conflict");
+
+      const currentAck = await store.acknowledgeCommand({
+        identity: authenticatedNew!,
+        processGeneration: newGeneration,
+        commandId: command.commandId,
+        accepted: true,
+      });
+      assert.equal(currentAck, "updated");
+
+      const state = await pool.query<{ status: string }>(
+        "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+        [command.commandId],
+      );
+      assert.equal(state.rows[0]?.status, "accepted");
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  },
+);
