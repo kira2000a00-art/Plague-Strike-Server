@@ -118,17 +118,41 @@ UPDATE benchmark_recovery_write_alternative
 SET lease_expires_at = lease_expires_at + interval '30 seconds'
 WHERE status = 'in_progress';
 
-\echo 'BASELINE: extend all allocated admission windows'
+\\echo 'BASELINE: insert 10,000 rows while production indexes are maintained'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
-UPDATE benchmark_recovery_write_baseline
-SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
-WHERE status = 'allocated';
+INSERT INTO benchmark_recovery_write_baseline
+  (recovery_scan_id, match_id, status, lease_expires_at, allocation_expires_at)
+SELECT
+  value,
+  md5(value::text)::uuid,
+  CASE
+    WHEN value % 50 = 0 THEN 'in_progress'
+    WHEN value % 50 = 1 THEN 'allocated'
+    ELSE 'failed'
+  END,
+  CASE WHEN value % 50 = 0
+    THEN statement_timestamp() + interval '15 minutes' ELSE NULL END,
+  CASE WHEN value % 50 = 1
+    THEN statement_timestamp() + interval '15 minutes' ELSE NULL END
+FROM generate_series(500001, 510000) AS value;
 
-\echo 'ALTERNATIVE: extend all allocated admission windows'
+\\echo 'ALTERNATIVE: insert 10,000 rows while expiry indexes are maintained'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
-UPDATE benchmark_recovery_write_alternative
-SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
-WHERE status = 'allocated';
+INSERT INTO benchmark_recovery_write_alternative
+  (recovery_scan_id, match_id, status, lease_expires_at, allocation_expires_at)
+SELECT
+  value,
+  md5(value::text)::uuid,
+  CASE
+    WHEN value % 50 = 0 THEN 'in_progress'
+    WHEN value % 50 = 1 THEN 'allocated'
+    ELSE 'failed'
+  END,
+  CASE WHEN value % 50 = 0
+    THEN statement_timestamp() + interval '15 minutes' ELSE NULL END,
+  CASE WHEN value % 50 = 1
+    THEN statement_timestamp() + interval '15 minutes' ELSE NULL END
+FROM generate_series(500001, 510000) AS value;
 
 \echo 'BASELINE: expire the overdue in-progress subset'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
