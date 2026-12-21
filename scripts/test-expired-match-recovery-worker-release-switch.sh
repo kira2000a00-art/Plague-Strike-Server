@@ -34,8 +34,14 @@ case "$1" in
     [[ "$mode" != "fail-first" || "$count" -ne 1 ]] || exit 1
     touch "$MOCK_STATE/active"
     ;;
-  is-active)
-    [[ -f "$MOCK_STATE/active" ]]
+  show)
+    [[ -f "$MOCK_STATE/active" ]] || exit 1
+    case "$3" in
+      ActiveState) printf 'active\\n' ;;
+      SubState) printf 'running\\n' ;;
+      MainPID) printf '4242\\n' ;;
+      *) exit 91 ;;
+    esac
     ;;
   stop)
     printf 'stop\n' >>"$MOCK_STATE/systemctl.log"
