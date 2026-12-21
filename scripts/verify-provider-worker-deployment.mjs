@@ -133,6 +133,9 @@ for (const [expression, message] of [
   [/^flock -n 9/m, "provisioning switch must serialize concurrent releases"],
   [/^\s*mv -Tf /m, "provisioning switch must atomically replace the active symlink"],
   [/attempting rollback/i, "provisioning switch must attempt rollback on activation failure"],
+  [/PREVIOUS_REAL="\$\(realpath -e "\$CURRENT"\)"\)/, "provisioning rollback target must be resolved before reuse"],
+  [/resolves outside the managed releases directory/, "provisioning switch must reject rollback targets outside its release root"],
+  [/Previous release tree contains symlinks/, "provisioning switch must reject symlinks in the rollback release"],
   [/^RELEASE_ID="\$1"$/m, "provisioning switch must validate a release identifier"],
 ]) requireLine(provisioningReleaseSwitch, expression, message);
 forbidLine(provisioningReleaseSwitch, /npm (?:install|ci|update)/, "provisioning switch must not mutate production dependencies");
