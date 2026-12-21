@@ -478,25 +478,61 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /** Marks a live instance as draining; it can finish existing matches but receives no new allocation. */
-  async markDraining(serverInstanceId: string): Promise<"draining" | "not_found" | "invalid_state"> {
+  async markDraining(serverInstanceId: string): Promise<"draining" | "bootstrap_pending" | "not_found" | "invalid_state"> {
     if (typeof serverInstanceId !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serverInstanceId)) {
       throw new TypeError("Invalid server instance ID.");
     }
-    const result = await this.pool.query<{ status: string }>(
-      "UPDATE server_instances SET status = 'draining', updated_at = clock_timestamp() " +
-      "WHERE server_instance_id = $1::uuid AND status IN " +
-      "('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'unhealthy') " +
-      "RETURNING status",
-      [serverInstanceId],
-    );
-    if (result.rowCount === 1) return "draining";
-    const existing = await this.pool.query<{ status: string }>(
-      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
-      [serverInstanceId],
-    );
-    if (existing.rowCount === 0) return "not_found";
-    return existing.rows[0]?.status === "draining" ? "draining" : "invalid_state";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{ status: string }>(
+        "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      if (server.status === "draining") {
+        await client.query("COMMIT");
+        return "draining";
+      }
+      if (!["provisioning", "starting", "ready", "allocated", "in_match", "unhealthy"].includes(server.status)) {
+        await client.query("COMMIT");
+        return "invalid_state";
+      }
+      const bootstrap = await client.query<{ pending: boolean }>(
+        "SELECT EXISTS (" +
+        " SELECT 1 FROM provider_provisioning_operations AS provisioning " +
+        " JOIN server_registration_outbox AS registration " +
+        " ON registration.registration_request_id = provisioning.registration_request_id " +
+        " AND registration.server_instance_id = provisioning.server_instance_id " +
+        " WHERE provisioning.server_instance_id = $1::uuid " +
+        " AND provisioning.status = 'completed' AND registration.status = 'completed' " +
+        " AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS operation " +
+        " WHERE operation.server_instance_id = $1::uuid AND operation.status IN ('ready', 'dead_letter'))" +
+        ") AS pending",
+        [serverInstanceId],
+      );
+      if (bootstrap.rows[0]?.pending) {
+        await client.query("COMMIT");
+        return "bootstrap_pending";
+      }
+      await client.query(
+        "UPDATE server_instances SET status = 'draining', updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverInstanceId],
+      );
+      await client.query("COMMIT");
+      return "draining";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /** Termination is allowed only after drain/offline and after all players and live reservations are gone. */
