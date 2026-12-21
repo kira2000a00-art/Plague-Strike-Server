@@ -60,7 +60,7 @@ The safe migration procedure is:
 3. Apply the reviewed migrations using the migration-owner credentials.
 4. Run `npm run migrate -- status` and confirm migration 062 is applied with no checksum mismatch or pending migrations.
 5. Activate a provisioning-worker release compatible with the applied schema using `sudo bash scripts/switch-provider-provisioning-worker-release.sh <release-id>`.
-6. Verify the provisioning service journal and DB-backed queue state. Never run old and new provisioning-worker versions concurrently.
+6. Verify the provisioning service journal and DB-backed queue state. Keep old and new provisioning-worker versions from running concurrently.
 
 The API may remain available while provisioning is paused: it can persist durable provisioning intents, but those intents must not be processed until the compatible worker starts. If migration or activation fails, keep provisioning paused until database/code compatibility is reviewed. Application rollback must not roll back schema migrations; use only a worker release compatible with the already-applied schema.
 ## Install the service
