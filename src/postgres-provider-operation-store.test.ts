@@ -57,6 +57,10 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     const claimed = [...batchA, ...batchB];
     assert.equal(claimed.length, 1);
     assert.equal(claimed[0]?.operationId, firstOperationId);
+    await assert.rejects(
+      operations.complete(firstOperationId, claimed[0]!.leaseToken, { status: "accepted", confirmationId: "request-only" } as never),
+      /Invalid provider termination confirmation/,
+    );
     assert.equal(await operations.complete(firstOperationId, claimed[0]!.leaseToken, { status: "terminated", confirmationId: "provider-op-first" }), true);
     assert.deepEqual(await operations.claim({ workerId: workerA, limit: 10 }), []);
 
