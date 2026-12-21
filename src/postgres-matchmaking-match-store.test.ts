@@ -149,6 +149,27 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         "VALUES ($1, 'test-provider-server', 'europe', 'psz-0.1.0', 7777, 10, 'ready', 1, clock_timestamp(), $2, 1)",
         [serverId, "a".repeat(64)],
       );
+      // A live lease alone must not complete a match before all canonical reservations exist.
+      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), false);
+      await pool.query(
+        "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+        "SELECT player.allocation_request_id, player.account_id, player.match_id, $2::uuid::text, " +
+        "server.process_generation, match_record.allocation_expires_at " +
+        "FROM matchmaking_match_players AS player " +
+        "JOIN matchmaking_matches AS match_record ON match_record.match_id = player.match_id " +
+        "JOIN server_instances AS server ON server.server_instance_id = $2::uuid " +
+        "WHERE player.match_id = $1::uuid",
+        [claimed.matchId, serverId],
+      );
+      assert.equal(
+        await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, randomUUID()),
+        false,
+      );
       assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
