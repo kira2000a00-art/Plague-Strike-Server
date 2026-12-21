@@ -54,7 +54,8 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
   async allocateMatch(command: AllocateMatchCommand): Promise<AllocateMatchResult> {
     const { matchId, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
     const regions = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
-    if (typeof matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(matchId) ||
+    const matchUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (typeof matchId !== "string" || !matchUuid.test(matchId) ||
         !regions.has(region) || typeof buildId !== "string" ||
         !/^[A-Za-z0-9._+-]{1,128}$/.test(buildId) ||
         !Array.isArray(accountIds) || accountIds.length !== 10 ||
@@ -82,6 +83,64 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + matchId],
       );
+      // The allocator accepts only the exact roster persisted by the matcher.
+      // Lock the canonical match before reading its player rows so status and roster
+      // cannot change while reservations are being created.
+      const canonicalMatch = await client.query<{
+        playlist: string;
+        region: string;
+        build_id: string;
+        status: string;
+        server_instance_id: string | null;
+        allocation_window_open: boolean;
+      }>(
+        "SELECT playlist, region, build_id, status, server_instance_id, " +
+        "(allocation_expires_at > clock_timestamp()) AS allocation_window_open " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
+        [matchId],
+      );
+      const canonical = canonicalMatch.rows[0];
+      if (!canonical || canonical.playlist !== "containment" ||
+          canonical.region !== region || canonical.build_id !== buildId ||
+          (canonical.status !== "allocation_pending" && canonical.status !== "allocated") ||
+          canonical.allocation_window_open !== true ||
+          (canonical.status === "allocated" && !canonical.server_instance_id)) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      const canonicalPlayers = await client.query<{
+        account_id: string;
+        allocation_request_id: string;
+        team: number;
+        team_slot: number;
+      }>(
+        "SELECT account_id, allocation_request_id, team, team_slot " +
+        "FROM matchmaking_match_players WHERE match_id = $1::uuid " +
+        "ORDER BY team, team_slot FOR UPDATE",
+        [matchId],
+      );
+      const players = canonicalPlayers.rows;
+      const teamZero = players.filter(player => player.team === 0);
+      const teamOne = players.filter(player => player.team === 1);
+      const validSlots = (team: typeof players) =>
+        team.length === 5 && team.map(player => player.team_slot).sort((a, b) => a - b)
+          .every((slot, index) => slot === index);
+      const canonicalByAccount = new Map(players.map(player =>
+        [player.account_id, player.allocation_request_id]));
+      const rosterMatches = players.length === 10 &&
+        validSlots(teamZero) && validSlots(teamOne) &&
+        new Set(players.map(player => player.account_id)).size === 10 &&
+        new Set(players.map(player => player.allocation_request_id)).size === 10 &&
+        accountIds.every((accountId, index) =>
+          canonicalByAccount.get(accountId) === allocationRequestIds[index]);
+      if (!rosterMatches) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
       const existingMatch = await client.query<{
         allocation_request_id: string;
         account_id: string;
@@ -113,6 +172,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         const exactRetry = sameRoster &&
           existingMatch.rows.every(row =>
             row.server_instance_id === first.server_instance_id &&
+            (canonical.status !== "allocated" || canonical.server_instance_id === first.server_instance_id) &&
             row.server_process_generation === row.process_generation &&
             row.status === "allocated" && row.is_active === true &&
             (row.server_status === "allocated" || row.server_status === "in_match" || row.server_status === "draining") &&
@@ -130,6 +190,11 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
             })),
           };
         }
+        return { status: "allocation_conflict" };
+      }
+      if (canonical.status === "allocated") {
+        await client.query("COMMIT");
+        transactionOpen = false;
         return { status: "allocation_conflict" };
       }
       const expiry = await client.query<{ expiry_future: boolean }>(
