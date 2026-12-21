@@ -379,6 +379,22 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         expiresAtSeconds: successorClaim[0]!.allocationExpiresAtSeconds,
       });
       assert.deepEqual(recoveredAllocation, firstAllocation);
+      // A delayed failure from the current lease must not invalidate an
+      // allocation that another worker already committed.
+      assert.equal(await matches.failAllocation({
+        matchId: successorClaim[0]!.matchId,
+        leaseToken: successorClaim[0]!.leaseToken,
+        retryable: false,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "allocation_conflict",
+      }), "lease_lost");
+      const committedReservations = await pool.query<{ count: number }>(
+        "SELECT COUNT(*)::int AS count FROM match_allocations " +
+        "WHERE match_id = $1 AND status = 'allocated'",
+        [successorClaim[0]!.matchId],
+      );
+      assert.equal(committedReservations.rows[0]?.count, 10);
       assert.equal(await matches.completeAllocation(
         successorClaim[0]!.matchId, successorClaim[0]!.leaseToken, recoveryServerId,
       ), true);
