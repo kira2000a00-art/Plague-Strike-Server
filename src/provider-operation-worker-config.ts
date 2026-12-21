@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { readConfigValue, requiredConfigValue } from "./worker-config-value.js";
 import type { ProviderOperationWorkerRuntimeConfig } from "./provider-operation-worker-runtime.js";
 
 export interface ProviderOperationWorkerEnvironment {
@@ -16,9 +17,7 @@ export interface ProviderOperationWorkerEnvironment {
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name]?.trim();
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
-  return value;
+  return requiredConfigValue(env, name);
 }
 
 function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
@@ -46,7 +45,7 @@ export function parseProviderOperationWorkerEnvironment(
     throw new Error("DATABASE_SSL must be explicitly true or false.");
   }
   const databaseSsl = sslRaw === "true";
-  const databaseSslCa = env.DATABASE_SSL_CA?.trim() || undefined;
+  const databaseSslCa = readConfigValue(env, "DATABASE_SSL_CA")?.trim() || undefined;
   if (databaseSslCa && !databaseSsl) throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
 
   const adapterModulePath = required(env, "PROVIDER_WORKER_ADAPTER_MODULE");

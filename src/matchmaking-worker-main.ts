@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
+import { readConfigValue, requiredConfigValue } from "./worker-config-value.js";
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { runMatchmakingWorker } from "./matchmaking-worker-runtime.js";
@@ -9,9 +10,7 @@ import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
 import type { ProvisioningSpec } from "./postgres-provider-provisioning-store.js";
 
 function required(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error("Missing required environment variable: " + name);
-  return value;
+  return requiredConfigValue(process.env, name);
 }
 function integer(name: string, fallback: number, min: number, max: number): number {
   const value = process.env[name]?.trim() || String(fallback);
@@ -26,7 +25,7 @@ async function main(): Promise<void> {
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") throw new Error("DATABASE_URL must be a PostgreSQL URL.");
   const sslValue = required("DATABASE_SSL").toLowerCase();
   if (sslValue !== "true" && sslValue !== "false") throw new Error("DATABASE_SSL must be true or false.");
-  const ca = process.env.DATABASE_SSL_CA?.trim();
+  const ca = readConfigValue(process.env, "DATABASE_SSL_CA")?.trim();
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
   const pool = new Pool({
     connectionString: databaseUrl,

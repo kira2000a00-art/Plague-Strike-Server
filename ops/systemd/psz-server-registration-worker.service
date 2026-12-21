@@ -1,0 +1,38 @@
+[Unit]
+Description=Plague-Strike Zombie server registration worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-worker
+Group=psz-worker
+WorkingDirectory=/opt/plague-strike/current
+EnvironmentFile=/etc/plague-strike/server-registration-worker.env
+LoadCredential=DATABASE_URL:/etc/plague-strike/credentials/DATABASE_URL
+LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/SERVER_ORCHESTRATOR_SERVICE_SECRET
+LoadCredential=SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64
+ExecStart=/usr/bin/node /opt/plague-strike/current/dist/server-registration-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=360s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=server-registration-worker
+
+[Install]
+WantedBy=multi-user.target

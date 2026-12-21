@@ -75,6 +75,37 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+      - name: Verify all worker systemd units and credential source files
+        run: |
+          if ! getent passwd psz-worker >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-worker
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike/current/dist
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
+          for env_file in \
+            provider-worker \
+            matchmaking-worker \
+            provider-provisioning-worker \
+            server-registration-worker \
+            server-process-bootstrap-worker; do
+            sudo install -o root -g root -m 0640 /dev/null "/etc/plague-strike/$env_file.env"
+          done
+          for credential in \
+            DATABASE_URL \
+            SERVER_ORCHESTRATOR_SERVICE_SECRET \
+            SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64; do
+            sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/$credential"
+          done
+          for unit in \
+            psz-provider-worker.service \
+            psz-matchmaking-worker.service \
+            psz-provider-provisioning-worker.service \
+            psz-server-registration-worker.service \
+            psz-server-process-bootstrap-worker.service; do
+            sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/$unit" "/etc/systemd/system/$unit"
+            sudo systemd-analyze verify "/etc/systemd/system/$unit"
+          done
+          echo "All five worker systemd units passed systemd-analyze verify."
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"

@@ -2,15 +2,14 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
+import { readConfigValue, requiredConfigValue } from "./worker-config-value.js";
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import { createServerRegistrationHttpApi } from "./server-registration-http-api.js";
 import { runServerRegistrationWorker } from "./server-registration-worker-runtime.js";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name]?.trim();
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
-  return value;
+  return requiredConfigValue(env, name);
 }
 function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
   const value = env[name]?.trim() || String(fallback);
@@ -40,7 +39,7 @@ async function main(): Promise<void> {
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") throw new Error("DATABASE_URL must be a PostgreSQL URL.");
   const sslValue = required(process.env, "DATABASE_SSL").toLowerCase();
   if (sslValue !== "true" && sslValue !== "false") throw new Error("DATABASE_SSL must be true or false.");
-  const ca = process.env.DATABASE_SSL_CA?.trim();
+  const ca = readConfigValue(process.env, "DATABASE_SSL_CA")?.trim();
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
   const keyId = required(process.env, "SERVER_ORCHESTRATOR_SERVICE_KEY_ID");
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID is invalid.");
