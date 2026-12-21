@@ -1,5 +1,44 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { AdmissionStore, ConsumeGrantCommand, ConsumeGrantResult } from "./admission.js";
+
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
 
 /**
  * PostgreSQL-backed, cross-process admission replay store.
@@ -31,6 +70,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       throw new TypeError("Invalid idempotent reservation issuance data.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
     try {
       await client.query("BEGIN");
@@ -46,7 +86,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
           serverRow.heartbeat_fresh !== true ||
           Number(serverRow.process_generation) !== command.serverProcessGeneration) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_request_conflict" };
       }
@@ -60,7 +100,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration, command.expiresAtSeconds],
       );
       if (allocation.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_request_conflict" };
       }
@@ -124,15 +164,18 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
       };
     } catch (error) {
-      if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
+      if (transactionOpen && !releaseState.discardError) {
+        return await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
 
     try {
@@ -148,12 +191,12 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       );
       const serverRow = server.rows[0];
       if (!serverRow || serverRow.status === "terminated") {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "reservation_mismatch" };
       }
       if (Number(serverRow.process_generation) !== command.serverProcessGeneration) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "stale_process" };
       }
@@ -181,7 +224,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
           [command.reservationId],
         );
 
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
 
         const row = existing.rows[0];
@@ -204,7 +247,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         );
       } catch (error) {
         if (isUniqueViolation(error)) {
-          await client.query("ROLLBACK");
+          await rollbackForResult(client, releaseState);
           transactionOpen = false;
           return { status: "already_consumed" };
         }
@@ -215,12 +258,12 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       transactionOpen = false;
       return { status: "consumed" };
     } catch (error) {
-      if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      if (transactionOpen && !releaseState.discardError) {
+        return await rollbackPreservingError(client, error, releaseState);
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
