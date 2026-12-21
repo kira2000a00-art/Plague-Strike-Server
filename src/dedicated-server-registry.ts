@@ -153,11 +153,11 @@ function validateHeartbeat(token: string, processCredential: string, heartbeat: 
 
 /** PostgreSQL-backed official dedicated-server registry. */
 export class PostgresDedicatedServerRegistry {
-  private readonly rotationProtector: ReturnType<typeof createAesGcmReservationTokenProtector>;
+  private readonly rotationProtector?: ReturnType<typeof createAesGcmReservationTokenProtector>;
 
-  constructor(private readonly pool: Pool, rotationEncryptionKey: Uint8Array) {
+  constructor(private readonly pool: Pool, rotationEncryptionKey?: Uint8Array) {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
-    this.rotationProtector = createAesGcmReservationTokenProtector(rotationEncryptionKey);
+    if (rotationEncryptionKey) this.rotationProtector = createAesGcmReservationTokenProtector(rotationEncryptionKey);
   }
 
   /**
@@ -265,8 +265,12 @@ export class PostgresDedicatedServerRegistry {
         !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential)) {
       throw new TypeError("Invalid process credential rotation command.");
     }
+    if (!this.rotationProtector) {
+      throw new Error("Durable process credential rotation encryption is not configured.");
+    }
+    const protector = this.rotationProtector;
     const context = `server-process-credential-rotation:${command.rotationId}:${serverInstanceId}`;
-    const encryptedCandidate = await this.rotationProtector.seal(command.admissionCredential, context);
+    const encryptedCandidate = await protector.seal(command.admissionCredential, context);
     const candidateHash = hashToken(command.admissionCredential);
     const client = await this.pool.connect();
     try {
@@ -296,7 +300,7 @@ export class PostgresDedicatedServerRegistry {
           await client.query("COMMIT");
           return "generation_conflict";
         }
-        const recovered = await this.rotationProtector.open(row.admission_credential_ciphertext, context);
+        const recovered = await protector.open(row.admission_credential_ciphertext, context);
         if (hashToken(recovered) !== candidateHash) {
           await client.query("COMMIT");
           return "generation_conflict";
