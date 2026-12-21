@@ -75,6 +75,7 @@ export interface PostgresApiRuntimeConfig {
   matchmakerServiceSecret: string;
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
+  serverProcessCredentialRotationEncryptionKey?: Uint8Array;
   serverHeartbeatMaxAgeSeconds: number;
   serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: Array<{ keyId: string; serverInstanceId: string; secret: string }>;
@@ -209,7 +210,13 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     allowedOrigins: origins,
     store: matchmakingTicketStore,
   });
-  const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
+  if (config.serverOrchestratorServiceKeyId && !config.serverProcessCredentialRotationEncryptionKey) {
+    throw new TypeError("Durable process credential rotation encryption key is required.");
+  }
+  const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(
+    config.pool,
+    config.serverProcessCredentialRotationEncryptionKey ?? new Uint8Array(32),
+  );
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
   const providerProvisioningStore = new PostgresProviderProvisioningStore(config.pool);
   const providerWorkerRegistry = new PostgresProviderWorkerRegistry(config.pool);
