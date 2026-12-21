@@ -46,6 +46,17 @@ test(
         "utf8",
       );
       await pool.query(processGenerationMigration);
+      for (const migrationName of [
+        "028_matchmaking_tickets.sql",
+        "029_matchmaking_match_formation.sql",
+        "061_rename_matchmaking_playlist_to_containment.sql",
+      ]) {
+        const matchmakingMigration = await readFile(
+          new URL("../migrations/" + migrationName, import.meta.url),
+          "utf8",
+        );
+        await pool.query(matchmakingMigration);
+      }
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
       const serverIds = Array.from({ length: 13 }, () => randomUUID());
@@ -72,10 +83,48 @@ test(
       await seedServer(serverIds[10]!, "ready", 0, "batch-build", 16);
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 16);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 16);
-      await pool.query(
-        "CREATE TABLE matchmaking_matches (" +
-        "match_id UUID PRIMARY KEY, server_instance_id UUID, status TEXT NOT NULL)",
-      );
+      const matchIds = {
+        "batch-match-1": randomUUID(),
+        "batch-match-duplicate": randomUUID(),
+        "deadline-match": randomUUID(),
+        "single-match-a": randomUUID(),
+        "single-match-b": randomUUID(),
+        "guarded-batch-match": randomUUID(),
+      };
+      async function seedCanonicalMatch(
+        matchId: string,
+        buildId: string,
+        accountIds: string[],
+        allocationRequestIds: string[],
+        options: { status?: string; expiresAtSeconds?: number } = {},
+      ) {
+        if (accountIds.length !== 10 || allocationRequestIds.length !== 10) {
+          throw new TypeError("Canonical test matches require ten players.");
+        }
+        await pool.query(
+          "INSERT INTO matchmaking_matches " +
+          "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+          "VALUES ($1::uuid, 'containment', 'europe', $2, $3, to_timestamp($4))",
+          [matchId, buildId, options.status ?? "allocation_pending",
+            options.expiresAtSeconds ?? now + 300],
+        );
+        for (let index = 0; index < 10; index += 1) {
+          const ticketId = randomUUID();
+          await pool.query(
+            "INSERT INTO matchmaking_tickets " +
+            "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+            "VALUES ($1::uuid, $2, $3, 'europe', 'containment', $4, 'matched', $5, to_timestamp($6))",
+            [ticketId, accountIds[index], "ticket-request-" + ticketId, buildId, matchId, now + 600],
+          );
+          await pool.query(
+            "INSERT INTO matchmaking_match_players " +
+            "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+            [matchId, ticketId, accountIds[index], allocationRequestIds[index],
+              index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+          );
+        }
+      }
 
       await t.test("creates and resolves a trusted allocation", async () => {
         const command = {
@@ -226,7 +275,7 @@ test(
       await t.test("rejects incomplete or oversized rosters before opening a database transaction", async () => {
         await assert.rejects(
           store.allocateMatch({
-            matchId: "invalid-short-roster",
+            matchId: matchIds["invalid-short-roster"],
             region: "europe",
             buildId: "batch-build",
             accountIds: Array.from({ length: 9 }, (_, index) => "short-account-" + index),
@@ -237,7 +286,7 @@ test(
         );
         await assert.rejects(
           store.allocateMatch({
-            matchId: "invalid-oversized-roster",
+            matchId: matchIds["invalid-oversized-roster"],
             region: "europe",
             buildId: "batch-build",
             accountIds: Array.from({ length: 11 }, (_, index) => "large-account-" + index),
@@ -251,8 +300,14 @@ test(
       await t.test("atomically allocates every player in a formed match to one healthy server", async () => {
         const accountIds = Array.from({ length: 10 }, (_, index) => "batch-account-" + index);
         const allocationRequestIds = Array.from({ length: 10 }, (_, index) => "batch-request-" + index);
+        await seedCanonicalMatch(matchIds["batch-match-1"], "batch-build", accountIds, allocationRequestIds);
+        await seedCanonicalMatch(
+          matchIds["batch-match-duplicate"], "batch-build",
+          Array.from({ length: 10 }, (_, index) => "batch-duplicate-account-" + index),
+          Array.from({ length: 10 }, (_, index) => "batch-duplicate-request-" + index),
+        );
         const result = await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId: matchIds["batch-match-1"],
           region: "europe",
           buildId: "batch-build",
           accountIds,
@@ -268,7 +323,7 @@ test(
           [result.serverInstanceId],
         );
         const retry = await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId: matchIds["batch-match-1"],
           region: "europe",
           buildId: "batch-build",
           accountIds,
@@ -283,7 +338,7 @@ test(
           assert.equal(active?.serverInstanceId, result.serverInstanceId);
         }
         assert.deepEqual(await store.allocateMatch({
-          matchId: "batch-match-duplicate",
+          matchId: matchIds["batch-match-duplicate"],
           region: "europe",
           buildId: "batch-build",
           accountIds: Array.from({ length: 10 }, (_, index) => "batch-duplicate-account-" + index),
@@ -291,11 +346,35 @@ test(
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
         assert.deepEqual(await store.allocateMatch({
-          matchId: "batch-match-1",
+          matchId: matchIds["batch-match-1"],
           region: "europe",
           buildId: "batch-build",
           accountIds: Array.from({ length: 10 }, (_, index) => "batch-conflict-account-" + index),
           allocationRequestIds: Array.from({ length: 10 }, (_, index) => "batch-conflict-request-" + index),
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: randomUUID(),
+          region: "europe",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: matchIds["batch-match-1"],
+          region: "north_america",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: matchIds["batch-match-1"],
+          region: "europe",
+          buildId: "different-build",
+          accountIds,
+          allocationRequestIds,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
       });
@@ -326,12 +405,17 @@ test(
         } as unknown as Pool;
         const gatedStore = new PostgresMatchAllocationStore(gatedPool, 30);
         const expiry = Math.floor(Date.now() / 1000) + 2;
+        const deadlineAccounts = Array.from({ length: 10 }, (_, index) => "deadline-account-" + index);
+        const deadlineRequests = Array.from({ length: 10 }, (_, index) => "deadline-request-" + index);
+        await seedCanonicalMatch(matchIds["deadline-match"], "deadline-build", deadlineAccounts, deadlineRequests, {
+          expiresAtSeconds: expiry,
+        });
         const pending = gatedStore.allocateMatch({
           matchId: "deadline-match",
           region: "europe",
           buildId: "deadline-build",
-          accountIds: Array.from({ length: 10 }, (_, index) => "deadline-account-" + index),
-          allocationRequestIds: Array.from({ length: 10 }, (_, index) => "deadline-request-" + index),
+          accountIds: deadlineAccounts,
+          allocationRequestIds: deadlineRequests,
           expiresAtSeconds: expiry,
         });
         await lockAcquired;
@@ -339,7 +423,8 @@ test(
         resumeAllocation();
         assert.deepEqual(await pending, { status: "allocation_conflict" });
         const persisted = await pool.query<{ count: number }>(
-          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = 'deadline-match'",
+          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1",
+          [matchIds["deadline-match"]],
         );
         assert.equal(persisted.rows[0]?.count, 0);
         const server = await pool.query<{ status: string }>(
@@ -350,21 +435,27 @@ test(
       });
 
       await t.test("concurrent matches cannot claim the same final ready server", async () => {
+        const accountIdsA = Array.from({ length: 10 }, (_, index) => "single-account-a-" + index);
+        const requestIdsA = Array.from({ length: 10 }, (_, index) => "single-request-a-" + index);
+        const accountIdsB = Array.from({ length: 10 }, (_, index) => "single-account-b-" + index);
+        const requestIdsB = Array.from({ length: 10 }, (_, index) => "single-request-b-" + index);
+        await seedCanonicalMatch(matchIds["single-match-a"], "single-build", accountIdsA, requestIdsA);
+        await seedCanonicalMatch(matchIds["single-match-b"], "single-build", accountIdsB, requestIdsB);
         const attempts = await Promise.all([
           store.allocateMatch({
-            matchId: "single-match-a",
+            matchId: matchIds["single-match-a"],
             region: "europe",
             buildId: "single-build",
-            accountIds: Array.from({ length: 10 }, (_, index) => "single-account-a-" + index),
-            allocationRequestIds: Array.from({ length: 10 }, (_, index) => "single-request-a-" + index),
+            accountIds: accountIdsA,
+            allocationRequestIds: requestIdsA,
             expiresAtSeconds: now + 120,
           }),
           store.allocateMatch({
-            matchId: "single-match-b",
+            matchId: matchIds["single-match-b"],
             region: "europe",
             buildId: "single-build",
-            accountIds: Array.from({ length: 10 }, (_, index) => "single-account-b-" + index),
-            allocationRequestIds: Array.from({ length: 10 }, (_, index) => "single-request-b-" + index),
+            accountIds: accountIdsB,
+            allocationRequestIds: requestIdsB,
             expiresAtSeconds: now + 120,
           }),
         ]);
@@ -413,12 +504,15 @@ test(
           serverProcessGeneration: 1,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
+        const guardedAccounts = Array.from({ length: 10 }, (_, index) => "guard-account-" + index);
+        const guardedRequests = Array.from({ length: 10 }, (_, index) => "guard-request-" + index);
+        await seedCanonicalMatch(matchIds["guarded-batch-match"], "guard-build", guardedAccounts, guardedRequests);
         assert.deepEqual(await store.allocateMatch({
-          matchId: "guarded-batch-match",
+          matchId: matchIds["guarded-batch-match"],
           region: "europe",
           buildId: "guard-build",
-          accountIds: Array.from({ length: 10 }, (_, index) => "guard-account-" + index),
-          allocationRequestIds: Array.from({ length: 10 }, (_, index) => "guard-request-" + index),
+          accountIds: guardedAccounts,
+          allocationRequestIds: guardedRequests,
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
       });
