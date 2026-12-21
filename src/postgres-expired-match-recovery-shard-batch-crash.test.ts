@@ -60,7 +60,7 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
         "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
         "heartbeat_token_hash, process_generation) " +
         "VALUES ($1::uuid, $2, 'europe', 'batch-crash-test', $3, 10, 10, 'in_match', $4, 1)",
-        [serverId, "psz-batch-crash-" + serverId, 27015 + fixtures.length, "a".repeat(64)],
+        [serverId, "psz-batch-crash-" + serverId, 27015 + fixtures.length, ("a" + fixtures.length).padEnd(64, "b")],
       );
       const inserted = await pool.query<{ scan_id: string }>(
         "INSERT INTO matchmaking_matches " +
