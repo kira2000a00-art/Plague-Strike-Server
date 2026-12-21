@@ -96,7 +96,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         allocation_expires_at_seconds: string;
       }>(
         "SELECT playlist, region, build_id, status, server_instance_id, " +
-        "EXTRACT(EPOCH FROM allocation_expires_at)::bigint::text AS allocation_expires_at_seconds, " +
+        "FLOOR(EXTRACT(EPOCH FROM allocation_expires_at))::bigint::text AS allocation_expires_at_seconds, " +
         "(allocation_expires_at > clock_timestamp()) AS allocation_window_open " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
         [matchId],
