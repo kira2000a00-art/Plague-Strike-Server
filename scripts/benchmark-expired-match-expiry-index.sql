@@ -1,4 +1,7 @@
 -- Compare the current recovery-scan index with expiry-leading indexes.
+-- The alternative uses statement_timestamp() as a stable per-statement cutoff
+-- so PostgreSQL can form expiry index range conditions. Production currently
+-- uses clock_timestamp(); adopting this query shape requires separate review.
 -- Run only against a disposable PostgreSQL database; all data is temporary
 -- and the transaction is rolled back.
 \echo 'Preparing 500,000 synthetic recovery rows for index strategy comparison'
@@ -56,9 +59,9 @@ FROM benchmark_recovery_index_matches
 WHERE recovery_scan_id > 0
   AND recovery_scan_id <= 500000
   AND (
-    (status = 'in_progress' AND lease_expires_at <= clock_timestamp())
+    (status = 'in_progress' AND lease_expires_at <= statement_timestamp())
     OR
-    (status = 'allocated' AND allocation_expires_at <= clock_timestamp())
+    (status = 'allocated' AND allocation_expires_at <= statement_timestamp())
   )
 ORDER BY recovery_scan_id
 LIMIT 100;
