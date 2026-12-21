@@ -108,9 +108,6 @@ test("benchmark full expired-match recovery throughput: one worker versus four w
     for (let index = 0; index < fixtureCount; index += 1) {
       sequentialIds.push(await seedExpiredMatch(index, "sequential"));
     }
-    for (let index = fixtureCount; index < fixtureCount * 2; index += 1) {
-      concurrentIds.push(await seedExpiredMatch(index, "concurrent"));
-    }
 
     // Warm the PostgreSQL connection pool and code path before collecting timings.
     await recovery.inspectExpired(1);
@@ -124,6 +121,13 @@ test("benchmark full expired-match recovery throughput: one worker versus four w
       skipped: 0,
       inconsistent: 0,
     });
+
+    // Insert the second cohort only after the first sweep completes. This
+    // forces the next invocation to wrap and capture a fresh scan ceiling,
+    // matching the production cursor's high-water-mark behavior.
+    for (let index = fixtureCount; index < fixtureCount * 2; index += 1) {
+      concurrentIds.push(await seedExpiredMatch(index, "concurrent"));
+    }
 
     const workerCount = 4;
     const batchSize = fixtureCount / workerCount;
