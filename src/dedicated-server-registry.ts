@@ -692,6 +692,8 @@ export class PostgresDedicatedServerRegistry {
       " OR (status = 'provisioning' AND created_at < clock_timestamp() - ($2 * INTERVAL '1 second')) " +
       " ORDER BY CASE WHEN status = 'provisioning' THEN created_at ELSE COALESCE(last_heartbeat_at, created_at) END " +
       " LIMIT $3 FOR UPDATE SKIP LOCKED" +
+      // Heartbeat expiry proves only loss of telemetry. Preserve current_players so
+      // termination cannot mistake a stale report for a confirmed zero-player process.
       ") UPDATE server_instances AS server SET status = 'offline', updated_at = clock_timestamp() " +
       "FROM stale WHERE server.server_instance_id = stale.server_instance_id",
       [options.staleAfterSeconds, provisioningTimeoutSeconds, limit],
