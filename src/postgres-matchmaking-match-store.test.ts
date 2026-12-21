@@ -297,6 +297,13 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         await addTicket({ region: "asia", buildId: "recovery-build" });
       }
       assert.equal(await matches.formReadyMatches(), 1);
+      // Keep sub-second precision in the canonical deadline; worker leases intentionally
+      // carry whole epoch seconds and allocation expiry must be floored, never rounded up.
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = " +
+        "date_trunc('second', clock_timestamp()) + interval '15 minutes 900 milliseconds' " +
+        "WHERE build_id = 'recovery-build' AND status = 'allocation_pending'",
+      );
       const firstRecoveryClaim = await matches.claimPendingMatches({
         workerId: workerA, limit: 1, leaseSeconds: 30,
       });
