@@ -137,8 +137,8 @@ test("capacity accounting reserves uncertain dead-letter resources but excludes 
     assert.equal(second.status, "fleet_limit_reached",
       "a dead-letter operation with an uncertain external resource must reserve a fleet slot");
     if (second.status === "fleet_limit_reached") {
-      assert.equal(second.inFlightIntents, first.inFlightIntents + 1,
-        "the active intent and uncertain dead-letter resource must both be counted");
+      assert.equal(second.inFlightIntents, first.inFlightIntents + 2,
+        "the newly created active intent and uncertain dead-letter resource must both be counted");
       assert.equal(second.fleetServers, first.fleetServers + 1,
         "the uncertain resource must consume exactly one additional global fleet slot");
     }
