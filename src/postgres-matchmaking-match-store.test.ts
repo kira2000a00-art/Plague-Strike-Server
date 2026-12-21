@@ -264,6 +264,32 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
 
+      // If failure commits first, a delayed allocator must observe the failed
+      // canonical match and must not reserve a server or create player allocations.
+      const lateAllocationServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, $2, 'europe', 'psz-0.1.0', 7780, 10, 'ready', 1, clock_timestamp(), $3, 1)",
+        [lateAllocationServerId, "late-allocation-provider-" + lateAllocationServerId, "d".repeat(64)],
+      );
+      const lateAllocation = await new PostgresMatchAllocationStore(pool).allocateMatch({
+        matchId: secondClaim[0]!.matchId,
+        region: secondClaim[0]!.region,
+        buildId: secondClaim[0]!.buildId,
+        accountIds: secondClaim[0]!.players.map(player => player.accountId),
+        allocationRequestIds: secondClaim[0]!.players.map(player => player.allocationRequestId),
+        expiresAtSeconds: secondClaim[0]!.allocationExpiresAtSeconds,
+      });
+      assert.deepEqual(lateAllocation, { status: "allocation_conflict" });
+      const lateAllocationState = await pool.query<{ count: number; status: string }>(
+        "SELECT COUNT(allocation.allocation_request_id)::int AS count, server.status " +
+        "FROM server_instances AS server LEFT JOIN match_allocations AS allocation " +
+        "ON allocation.server_instance_id = server.server_instance_id::text AND allocation.match_id = $2 " +
+        "WHERE server.server_instance_id = $1::uuid GROUP BY server.status",
+        [lateAllocationServerId, secondClaim[0]!.matchId],
+      );
+      assert.deepEqual(lateAllocationState.rows[0], { count: 0, status: "ready" });
+
       // An active worker lease must not permit completion beyond the match admission deadline.
       for (let index = 0; index < 10; index += 1) {
         await addTicket({ region: "asia", buildId: "deadline-build" });
