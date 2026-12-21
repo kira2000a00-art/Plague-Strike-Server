@@ -44,7 +44,7 @@ The private orchestrator can trigger POST /internal/servers/sweep-stale; alterna
 
 ## Lifecycle vocabulary
 
-provisioning → starting → ready → allocated → in_match → draining → terminated
+provisioning → starting → ready → allocated → in_match → draining/offline → terminated (only after provider confirmation)
 
 Exceptional states include unhealthy and offline. The PostgreSQL match-allocation store now performs an atomic ready → allocated transition for a specific, already-selected server. It serializes writes on the account and server rows, requires a fresh heartbeat, prevents a second match from using an allocated server, and conservatively counts connected players plus live allocation records against max_players. This is a safe persistence primitive, not a complete server-selection allocator or match lifecycle.
 
@@ -52,7 +52,8 @@ Exceptional states include unhealthy and offline. The PostgreSQL match-allocatio
 
 - POST /internal/servers/{serverInstanceId}/drain changes an instance in provisioning, starting, ready, allocated, in_match or unhealthy state to draining. Offline instances cannot be drained because their process is not known to be reachable. The allocator only selects ready instances, so no new match is assigned. Existing active allocations remain resolvable so players already assigned to the server can complete admission.
 - POST /internal/servers/{serverInstanceId}/terminate is accepted only from draining or offline, and only when the registry's last reported player count is zero and there are no unexpired match allocations, reserved admissions, or unresolved matches. A stale heartbeat never resets that count; a non-zero stale count requires a fresh authenticated process report or separate operator reconciliation before termination can be queued. Expired allocations/reservations are transitioned to their expired state in the same transaction.
-- Successful termination changes the registry status to terminated, replaces the stored heartbeat-token digest, and atomically inserts a durable `terminate_server` operation into `provider_operations`. The API returns 202 while that operation is pending; a leased provider worker performs the external action later.
+- Queueing termination immediately revokes the process heartbeat and admission credentials, but preserves the current draining/offline lifecycle status. This prevents further process activity through the registry without falsely asserting that the process has stopped.
+- Only a lease-fenced provider worker completion with a validated authoritative `terminated` or `already_absent` confirmation records the operation receipt and changes the registry status to `terminated` in the same PostgreSQL transaction. A pending, retrying or dead-letter provider operation leaves the server draining/offline; a timeout or accepted deletion request is not stop evidence.
 - The provider operation outbox uses SKIP LOCKED claims, expiring leases, bounded exponential retry, safe error codes and a dead-letter state. Operators can explicitly requeue dead letters after inspecting the provider resource.
 - No provider SDK or worker supervisor is selected/configured yet. The provider adapter must make termination idempotent by operation ID to recover from a crash after provider success but before database acknowledgement.
 
