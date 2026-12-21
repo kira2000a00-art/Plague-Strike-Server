@@ -145,6 +145,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       const originalRuntimeConnect = runtimePool.connect.bind(runtimePool);
       let reconciliationWriteSeen = false;
       const crashAfterCommitPool = {
+        query: runtimePool.query.bind(runtimePool),
         connect: async () => {
           const client = await originalRuntimeConnect();
           return new Proxy(client, {
