@@ -49,7 +49,14 @@ test(
       await pool.query(processGenerationMigration);
       for (const migrationName of [
         "013_session_rate_limits.sql",
+        "016_provider_operation_outbox.sql",
         "021_session_admission_rate_limit.sql",
+        "026_provider_provisioning_operations.sql",
+        "027_server_process_bootstrap.sql",
+        "062_provider_resource_may_exist_capacity_marker.sql",
+        "063_provider_termination_confirmation.sql",
+        "064_provider_provisioning_operator_audit.sql",
+        "065_server_process_credential_rotations.sql",
         "028_matchmaking_tickets.sql",
         "029_matchmaking_match_formation.sql",
         "061_rename_matchmaking_playlist_to_containment.sql",
