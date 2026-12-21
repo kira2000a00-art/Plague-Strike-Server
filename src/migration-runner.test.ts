@@ -43,7 +43,11 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       { version: "032", name: "032_expired_match_recovery_scan_cursor.sql" },
       { version: "033", name: "033_expired_match_recovery_shards.sql" },
     ]);
-    await assertExpiredMatchRecoverySchema(pool!);
+    // The migration-owner connection is intentionally rejected as a worker identity.
+    await assert.rejects(
+      () => assertExpiredMatchRecoverySchema(pool!),
+      /dedicated non-privileged LOGIN role/,
+    );
 
     // Verify the documented grants with a real non-owner PostgreSQL login.
     const roleName = "psz_recovery_test_" + randomUUID().replaceAll("-", "");
