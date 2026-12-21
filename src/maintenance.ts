@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     }
     const results = await runMaintenance(pool);
     const serverResult = await runDedicatedServerMaintenance(pool, { staleAfterSeconds: heartbeatAge, provisioningTimeoutSeconds: provisioningTimeout, limit: 1000 });
-    const matchRecovery = await runExpiredMatchLeaseShardRecovery(pool, { limit: 100, leaseSeconds: 900, maxShards: 16 });
+    const matchRecovery = await runExpiredMatchLeaseShardRecovery(pool, { limit: 6, leaseSeconds: 900, maxShards: 16 });
     process.stdout.write(`- dedicated_servers: marked offline ${serverResult.markedOffline} stale instance(s).\n`);
     process.stdout.write(`- expired_matches (fenced shards): examined ${matchRecovery.examined}, recovered ${matchRecovery.recovered}, skipped ${matchRecovery.skipped}, inconsistent ${matchRecovery.inconsistent}.\n`);
     if (matchRecovery.inconsistent > 0) {
