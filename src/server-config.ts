@@ -38,6 +38,7 @@ export interface ServerEnvironment {
   matchmakerServiceSecret: string;
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
+  serverProcessCredentialRotationEncryptionKey?: Uint8Array;
   serverHeartbeatMaxAgeSeconds: number;
   serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: DedicatedServerServiceKey[];
@@ -180,6 +181,10 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   if (orchestratorSecretRaw && Buffer.byteLength(orchestratorSecretRaw, "utf8") < 32) {
     throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 UTF-8 bytes.");
   }
+  const rotationEncryptionKeyRaw = optionalValue(env, "SERVER_PROCESS_CREDENTIAL_ROTATION_ENCRYPTION_KEY_BASE64");
+  if (orchestratorKeyIdRaw && !rotationEncryptionKeyRaw) {
+    throw new Error("SERVER_PROCESS_CREDENTIAL_ROTATION_ENCRYPTION_KEY_BASE64 is required when the server orchestrator is enabled.");
+  }
   let dedicatedServerServiceKeys: DedicatedServerServiceKey[] = [];
   const dedicatedKeysRaw = optionalValue(env, "DEDICATED_SERVER_SERVICE_KEYS_JSON")?.trim();
   if (dedicatedKeysRaw) {
@@ -250,6 +255,9 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     ...(orchestratorKeyIdRaw && orchestratorSecretRaw ? {
       serverOrchestratorServiceKeyId: orchestratorKeyIdRaw,
       serverOrchestratorServiceSecret: orchestratorSecretRaw,
+      serverProcessCredentialRotationEncryptionKey: base64Key(
+        rotationEncryptionKeyRaw!, "SERVER_PROCESS_CREDENTIAL_ROTATION_ENCRYPTION_KEY_BASE64",
+      ),
     } : {}),
     serverHeartbeatMaxAgeSeconds: positiveInteger(
       env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
