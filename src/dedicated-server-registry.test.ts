@@ -69,7 +69,36 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [concurrentFirst.registration, concurrentSecond.registration].sort(),
       ["created", "replayed"],
     );
+
     concurrentServerInstanceId = concurrentFirst.serverInstanceId;
+
+    const concurrentRotationCommand = {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "W".repeat(43),
+    };
+    const concurrentRotations = await Promise.all([
+      registry.rotateAdmissionCredential(concurrentServerInstanceId, concurrentRotationCommand),
+      registry.rotateAdmissionCredential(concurrentServerInstanceId, concurrentRotationCommand),
+    ]);
+    for (const result of concurrentRotations) {
+      assert.deepEqual(result, {
+        serverInstanceId: concurrentServerInstanceId,
+        admissionCredential: concurrentRotationCommand.admissionCredential,
+        processGeneration: 2,
+      }, "concurrent retries with the same candidate must converge on one generation");
+    }
+    assert.equal(await registry.rotateAdmissionCredential(concurrentServerInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "X".repeat(43),
+    }), "generation_conflict", "a competing candidate must not replace the winner");
+    const concurrentRotationState = await pool.query<{ process_generation: string; heartbeat_sequence: string }>(
+      "SELECT process_generation, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1::uuid",
+      [concurrentServerInstanceId],
+    );
+    assert.deepEqual(concurrentRotationState.rows[0], {
+      process_generation: "2",
+      heartbeat_sequence: "0",
+    });
 
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
