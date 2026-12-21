@@ -42,6 +42,26 @@ Deploy the complete release, including `dist/`, `migrations/`, `package.json`, `
 
 Apply database migrations as a separate controlled release step, using the migration-owner credentials and the project's documented migration procedure. Confirm migration status is clean before starting the API or worker. Do not give schema-owner credentials to the worker.
 
+### Provisioning worker rollout ordering (required)
+
+For any release that applies migration 062 or changes the provisioning worker's database contract, use this exact order. Do not apply the migration while an older provisioning worker process may still claim or create provider resources:
+
+1. Prepare and validate the new immutable release on the deployment host, but do not activate it yet.
+2. Stop the existing worker and wait until systemd confirms it is inactive:
+   `sudo systemctl stop psz-provider-worker.service`
+   `sudo systemctl is-active psz-provider-worker.service`
+   The second command must report `inactive`. The worker handles SIGTERM by stopping new claims and waiting for its active batch to settle. If it does not stop within the unit's configured grace period, do not continue automatically; investigate whether a provider call is still running and reconcile the operation before proceeding.
+3. With the old worker confirmed stopped, apply the reviewed migrations using the migration-owner credentials. For migration 062, this performs the conservative legacy backfill while no old worker can create unmarked post-backfill operations.
+4. Verify migration status:
+   `npm run migrate -- status`
+   Confirm migration 062 is applied and no checksum mismatch or pending migration remains.
+5. Activate the prepared new worker release:
+   `sudo bash scripts/switch-provider-worker-release.sh <release-id>`
+   The switch script restarts the stopped service on the new immutable release and checks systemd activation.
+6. Verify the service and inspect its journal and DB-backed worker/queue summaries before declaring the rollout complete.
+
+The API may remain available while the worker is stopped: it can persist durable provisioning intents, but those intents must not be processed until the new worker starts. Do not run the old worker concurrently with migration 062 or with the new worker. If migration or activation fails, keep the worker stopped until the database and code compatibility state has been reviewed. Application rollback must not roll back schema migrations; use a worker release that is compatible with the already-applied schema.
+
 ## Install the service
 
 Create a dedicated system account and directories (adapt ownership to the release process):
