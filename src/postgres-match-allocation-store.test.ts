@@ -71,7 +71,7 @@ test(
       }
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 15 }, () => randomUUID());
+      const serverIds = Array.from({ length: 16 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(
         serverInstanceId: string,
@@ -96,7 +96,8 @@ test(
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 16);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 16);
       await seedServer(serverIds[13]!, "ready", 0, "drain-race-build", 16);
-      await seedServer(serverIds[14]!, "ready", 0, "batch-build", 16);
+      await seedServer(serverIds[14]!, "ready", 0, "batch-expired-owner-build", 16);
+      await seedServer(serverIds[15]!, "ready", 0, "batch-expired-owner-build", 16);
       const matchIds = {
         "batch-match-1": randomUUID(),
         "batch-match-duplicate": randomUUID(),
@@ -330,7 +331,7 @@ test(
         });
         assert.equal(result.status, "allocated");
         if (result.status !== "allocated") return;
-        assert.equal(result.serverInstanceId, serverIds[14]);
+        assert.equal(result.serverInstanceId, serverIds[10]);
         assert.equal(result.allocations.length, 10);
         await pool.query(
           "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
@@ -516,7 +517,7 @@ test(
         const newAccounts = [oldAccounts[0]!, ...Array.from({ length: 9 }, (_, index) => "batch-expired-retry-" + index)];
         const newRequests = Array.from({ length: 10 }, (_, index) => "batch-expired-retry-request-" + index);
 
-        await seedCanonicalMatch(oldMatchId, "batch-build", oldAccounts, oldRequests);
+        await seedCanonicalMatch(oldMatchId, "batch-expired-owner-build", oldAccounts, oldRequests);
         await pool.query(
           "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
           "allocated_at = clock_timestamp() " +
@@ -536,11 +537,11 @@ test(
           );
         }
 
-        await seedCanonicalMatch(newMatchId, "batch-build", newAccounts, newRequests);
+        await seedCanonicalMatch(newMatchId, "batch-expired-owner-build", newAccounts, newRequests);
         const result = await store.allocateMatch({
           matchId: newMatchId,
           region: "europe",
-          buildId: "batch-build",
+          buildId: "batch-expired-owner-build",
           accountIds: newAccounts,
           allocationRequestIds: newRequests,
           expiresAtSeconds: now + 120,
@@ -563,7 +564,7 @@ test(
           "the conflicting batch must roll back without creating a partial roster");
         const candidateServer = await pool.query<{ status: string }>(
           "SELECT status FROM server_instances WHERE server_instance_id <> $1::uuid " +
-          "AND build_id = 'batch-build' AND status = 'ready' ORDER BY created_at LIMIT 1",
+          "AND build_id = 'batch-expired-owner-build' AND status = 'ready' ORDER BY created_at LIMIT 1",
           [oldServerId],
         );
         assert.equal(candidateServer.rows[0]?.status, "ready",
