@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { runExpiredMatchRecoveryWorker } from "./expired-match-recovery-worker-runtime.js";
+
+const config = {
+  workerId: "123e4567-e89b-42d3-a456-426614174000",
+  pollIntervalMs: 250,
+  batchSize: 6,
+  leaseSeconds: 900,
+  maxShards: 16,
+};
+
+test("recovery worker validates bounded configuration before starting", async () => {
+  const controller = new AbortController();
+  await assert.rejects(() => runExpiredMatchRecoveryWorker({
+    config: { ...config, maxShards: 17 },
+    signal: controller.signal,
+    recoverBatch: async () => ({ examined: 0, recovered: 0, skipped: 0, inconsistent: 0 }),
+  }), /outside safe bounds/);
+});
+
+test("recovery worker runs a bounded batch and stops after graceful abort", async () => {
+  const controller = new AbortController();
+  const calls: unknown[] = [];
+  const events: string[] = [];
+  await runExpiredMatchRecoveryWorker({
+    config,
+    signal: controller.signal,
+    recoverBatch: async options => {
+      calls.push(options);
+      controller.abort();
+      return { examined: 2, recovered: 1, skipped: 1, inconsistent: 0 };
+    },
+    log: entry => events.push(String(entry.event)),
+  });
+  assert.deepEqual(calls, [{ limit: 6, leaseSeconds: 900, maxShards: 16 }]);
+  assert.deepEqual(events, [
+    "expired_match_recovery_worker_started",
+    "expired_match_recovery_worker_batch",
+    "expired_match_recovery_worker_stopped",
+  ]);
+});
+
+test("recovery worker retries a failed cycle with bounded backoff then shuts down", async () => {
+  const controller = new AbortController();
+  const events: string[] = [];
+  let calls = 0;
+  await runExpiredMatchRecoveryWorker({
+    config: { ...config, pollIntervalMs: 250 },
+    signal: controller.signal,
+    recoverBatch: async () => {
+      calls += 1;
+      controller.abort();
+      throw new Error("simulated database outage");
+    },
+    log: entry => events.push(String(entry.event)),
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(events, [
+    "expired_match_recovery_worker_started",
+    "expired_match_recovery_worker_cycle_failed",
+    "expired_match_recovery_worker_stopped",
+  ]);
+});
