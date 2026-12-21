@@ -92,7 +92,7 @@ sudo journalctl -u psz-expired-match-recovery-worker.service -n 200 --no-pager
 sudo systemctl stop psz-expired-match-recovery-worker.service
 ```
 
-The worker logs startup/shutdown, non-empty recovery cycles, and safe failure events. Startup errors are emitted with a generic error code; do not expect raw database errors in application logs. Diagnose connection, permission, schema, and lock issues through approved database/host observability without exposing credentials.
+The worker logs startup/shutdown, every successful recovery cycle (including empty cycles with zero counters), and safe failure events. The `expired_match_recovery_worker_cycle_succeeded` event is the freshness signal for a completed cycle; if it stops appearing beyond the configured poll interval plus bounded retry/backoff and cycle duration, investigate the process and database. The event reports `examined`, `recovered`, `skipped`, and `inconsistent` counts without exposing SQL text, credentials, or raw database errors. Startup errors are emitted with a generic error code; do not expect raw database errors in application logs. Diagnose connection, permission, schema, and lock issues through approved database/host observability without exposing credentials.
 
 A normal SIGTERM/SIGINT stops new cycles and waits for the current recovery cycle to settle before the pool closes. The systemd stop timeout must remain greater than the maximum measured cycle/shutdown duration. If the process is forcibly killed, the shard lease expires and another worker can claim the shard after the fencing lease permits it; inspect recovery lag and database health before repeatedly restarting a failing process.
 
