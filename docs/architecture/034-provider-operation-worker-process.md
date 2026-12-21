@@ -11,7 +11,8 @@ The worker is provider-neutral. It does not contain cloud credentials, vendor SD
 The configured module must export:
 
 - createDedicatedServerProviderAdapter({ signal }): DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>
-- the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<void>
+- the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<ProviderTerminationConfirmation>
+- ProviderTerminationConfirmation is { status: "terminated" | "already_absent"; confirmationId: string }
 
 The worker installs SIGINT/SIGTERM handlers before parsing configuration, importing the adapter or connecting to PostgreSQL. Its factory receives the startup AbortSignal and should stop initialization promptly when aborted. If shutdown is requested during startup, the worker does not begin polling or claiming operations. Any PostgreSQL pool already created is closed before exit.
 
@@ -19,7 +20,8 @@ The adapter module is executable code loaded into the worker process. Its factor
 
 The provider adapter must:
 - use operationId as the provider idempotency key or equivalent reconciliation key;
-- treat an already-absent resource as successfully terminated only after authoritative provider confirmation;
+- return a structured confirmation only after authoritative provider confirmation; an already-absent resource is successful only when a provider lookup confirms absence;
+- never return success merely because a deletion request was accepted or queued;
 - honor AbortSignal and enforce a network timeout;
 - never log provider credentials or raw secret-bearing responses;
 - distinguish retryable provider failures from permanent failures using ProviderOperationError with a safe code;
