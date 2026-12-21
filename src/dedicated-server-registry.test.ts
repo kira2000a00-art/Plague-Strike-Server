@@ -279,8 +279,10 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    assert.deepEqual(offline.rows[0], { status: "offline", current_players: 0 },
-      "offline player count is stale telemetry and must not block a fenced process restart");
+    assert.deepEqual(offline.rows[0], { status: "offline", current_players: 4 },
+      "a missed heartbeat must not be interpreted as proof that connected players disconnected");
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "the last reported non-zero player count must continue to block termination after heartbeat expiry");
 
     const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 5, status: "ready", currentPlayers: 1,
@@ -288,6 +290,14 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(offlineReady, {
       status: "accepted", serverInstanceId, serverStatus: "offline",
     });
+    const refreshedOfflinePlayers = await pool.query<{ status: string; current_players: number }>(
+      "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.deepEqual(refreshedOfflinePlayers.rows[0], { status: "offline", current_players: 1 },
+      "an authenticated heartbeat may refresh telemetry without making an offline server allocatable");
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "a fresh non-zero player count must continue to block termination");
 
     const restarting = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 6, status: "starting", currentPlayers: 0,
