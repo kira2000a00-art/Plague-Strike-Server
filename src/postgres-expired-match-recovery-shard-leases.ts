@@ -31,7 +31,7 @@ export class PostgresExpiredMatchRecoveryShardLeases {
       "lease_expires_at = clock_timestamp() + ($2::int * INTERVAL '1 second'), " +
       "updated_at = clock_timestamp() FROM candidate " +
       "WHERE lease.shard_id = candidate.shard_id " +
-      "RETURNING lease.shard_id, lease.owner_id, lease.ownership_epoch::text, lease.lease_expires_at",
+      "RETURNING lease.shard_id, lease.owner_id, lease.ownership_epoch::text AS ownership_epoch, lease.lease_expires_at",
       [ownerId, leaseSeconds],
     );
     return result.rows[0] ? toLease(result.rows[0]) : null;
