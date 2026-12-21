@@ -104,6 +104,16 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     );
     assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
       "termination must also wait in the gap before the bootstrap outbox row is enqueued");
+    await pool.query(
+      "UPDATE server_instances SET status = 'starting' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
+      "drain must be fenced while provider registration is still pending, before bootstrap enqueue");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
 
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 1);
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 0, "enqueue must be idempotent");
@@ -120,8 +130,32 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       "UPDATE server_instances SET status = 'starting' WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
+    const registrationWorkerId = randomUUID();
+    const registrationLeaseId = randomUUID();
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'registration_pending', server_instance_id = NULL, completed_at = NULL " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'processing', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, registrationWorkerId, registrationLeaseId],
+    );
     assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
-      "a server must not enter drain while its initial process bootstrap is pending");
+      "drain must remain fenced after server creation but before registration completion");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, serverInstanceId],
+    );
     await pool.query(
       "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
