@@ -111,6 +111,35 @@ function validateProvisionCommand(command: ProvisionDedicatedServerCommand): voi
   }
 }
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+/**
+ * Preserve the operation failure while ensuring a client with an uncertain
+ * transaction state is discarded instead of returned to the pool.
+ */
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
 function validateHeartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): void {
   if (typeof token !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(token) ||
       typeof processCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(processCredential) ||
@@ -140,6 +169,7 @@ export class PostgresDedicatedServerRegistry {
     const heartbeatHash = hashToken(command.heartbeatToken);
     const admissionHash = hashToken(command.admissionCredential);
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     try {
       await client.query("BEGIN");
       const inserted = await client.query<{ server_instance_id: string }>(
@@ -210,10 +240,9 @@ export class PostgresDedicatedServerRegistry {
         registration: "replayed",
       };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
+      await rollbackPreservingError(client, error, releaseState);
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -240,6 +269,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid process credential rotation command.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -337,10 +367,9 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
+      await rollbackPreservingError(client, error, releaseState);
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -372,6 +401,7 @@ export class PostgresDedicatedServerRegistry {
   async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
     validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -470,10 +500,9 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { status: "accepted", serverInstanceId: server.server_instance_id, serverStatus: nextStatus };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
+      await rollbackPreservingError(client, error, releaseState);
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -511,6 +540,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid server instance ID.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     try {
       await client.query("BEGIN");
       const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
@@ -575,10 +605,9 @@ export class PostgresDedicatedServerRegistry {
           ? { status: "termination_failed", operationId: operation.operationId }
           : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
+      await rollbackPreservingError(client, error, releaseState);
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
