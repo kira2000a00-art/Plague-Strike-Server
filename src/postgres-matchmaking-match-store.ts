@@ -225,7 +225,7 @@ export class PostgresMatchmakingMatchStore {
       "OR allocation.server_instance_id <> $3::text " +
       "OR allocation.server_process_generation <> (SELECT server.process_generation " +
       "FROM server_instances AS server WHERE server.server_instance_id = $3::uuid) " +
-      "OR allocation.expires_at <> match_record.allocation_expires_at " +
+      "OR allocation.expires_at <> to_timestamp(FLOOR(EXTRACT(EPOCH FROM match_record.allocation_expires_at))) " +
       "OR allocation.expires_at <= clock_timestamp()))",
       [matchId, leaseToken, serverInstanceId],
     );
