@@ -958,3 +958,51 @@ test("provisioning does not enqueue registration until the provider resource is 
     await pool.end();
   }
 });
+
+
+test("worker refuses to create when provider lookup lacks a valid authoritative absence reference", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let createCalls = 0;
+  const provider: DedicatedServerProvisioningProvider = {
+    findServerByProvisioningOperationId: async () => ({
+      status: "authoritatively_absent",
+      absenceConfirmationId: "provider lookup returned 404 without authoritative consistency",
+    }),
+    createServer: async () => {
+      createCalls += 1;
+      throw new Error("create must not run for an invalid absence reference");
+    },
+    inspectServer: async () => { throw new Error("inspect must not run"); },
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(result.failed, 1);
+    assert.equal(createCalls, 0);
+    const row = await pool.query<{ status: string; last_error_code: string; resource_may_exist: boolean }>(
+      "SELECT status, last_error_code, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "dead_letter",
+      last_error_code: "provider_invalid_lookup_result",
+      resource_may_exist: false,
+    });
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
