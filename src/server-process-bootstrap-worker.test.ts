@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import { FakeDedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -36,6 +37,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   const pool = new Pool({ connectionString: databaseUrl, max: 8 });
   const encryptionKey = new Uint8Array(randomBytes(32));
   const registrations = new PostgresServerRegistrationStore(pool, encryptionKey);
+  const provisioning = new PostgresProviderProvisioningStore(pool);
   const registry = new PostgresDedicatedServerRegistry(pool);
   const bootstrap = new PostgresServerProcessBootstrapStore(pool);
   const provider = new FakeDedicatedServerProcessBootstrapProvider();
@@ -111,6 +113,44 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
         spec.gamePort, spec.maxPlayers, providerServerId,
         JSON.stringify({ psz_managed_by: "plague-strike", psz_operation_id: provisioningOperationId }),
         requestId, serverInstanceId],
+    );
+    const completionWorkerId = randomUUID();
+    const completionLeaseId = randomUUID();
+    const registrationCompletionLeaseId = randomUUID();
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'registration_pending', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId, completionWorkerId, completionLeaseId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'processing', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, completionWorkerId, registrationCompletionLeaseId],
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registrations.complete(requestId, registrationCompletionLeaseId, serverInstanceId), false,
+      "registration completion must reject a draining server");
+    assert.equal(await provisioning.complete({
+      operationId: provisioningOperationId, leaseToken: completionLeaseId, serverInstanceId,
+    }), false, "provisioning completion must reject a draining server");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL WHERE operation_id = $1::uuid",
+      [provisioningOperationId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL WHERE registration_request_id = $1::uuid",
+      [requestId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
     );
     assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
       "termination must also wait in the gap before the bootstrap outbox row is enqueued");
