@@ -364,6 +364,13 @@ export class PostgresDedicatedServerRegistry {
         "WHERE server_instance_id = $1::uuid",
         [serverInstanceId, processGeneration, candidateHash],
       );
+      // Only the active generation needs recoverable plaintext-equivalent material.
+      // Older generations are revoked, so discard their encrypted recovery records.
+      await client.query(
+        "DELETE FROM server_process_credential_rotations " +
+        "WHERE server_instance_id = $1::uuid AND process_generation < $2",
+        [serverInstanceId, processGeneration],
+      );
       await client.query(
         "INSERT INTO server_process_credential_rotations " +
         "(rotation_id, server_instance_id, expected_process_generation, process_generation, admission_credential_ciphertext) " +
