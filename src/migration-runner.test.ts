@@ -23,7 +23,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     isolatedUrl.pathname = "/" + databaseName;
     pool = new Pool({ connectionString: isolatedUrl.toString(), max: 20 });
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
-      .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     const migrations = await Promise.all(names.map(async name => ({
       version: name.slice(0, name.indexOf("_")),
       name,
