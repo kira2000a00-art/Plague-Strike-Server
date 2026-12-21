@@ -183,19 +183,38 @@ export class PostgresProviderProvisioningStore {
     if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken) || !UUID.test(input.serverInstanceId)) {
       throw new TypeError("Invalid provisioning completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $3::uuid, " +
-      "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
-      "AND status = 'registration_pending' AND registration_request_id IS NOT NULL AND provider_server_id IS NOT NULL " +
-      "AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
-      "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
-      "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
-      "AND registration.server_instance_id = $3::uuid)",
-      [input.operationId, input.leaseToken, input.serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const server = await client.query<{ status: string; provider_server_id: string }>(
+        "SELECT status, provider_server_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [input.serverInstanceId],
+      );
+      const current = server.rows[0];
+      if (!current || current.status === "draining" || current.status === "terminated") {
+        await client.query("COMMIT");
+        return false;
+      }
+      const result = await client.query(
+        "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $3::uuid, " +
+        "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+        "AND status = 'registration_pending' AND registration_request_id IS NOT NULL " +
+        "AND provider_server_id = $4 AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
+        "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
+        "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
+        "AND registration.provider_server_id = $4 AND registration.server_instance_id = $3::uuid)",
+        [input.operationId, input.leaseToken, input.serverInstanceId, current.provider_server_id],
+      );
+      await client.query("COMMIT");
+      return result.rowCount === 1;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async defer(input: { operationId: string; leaseToken: string; delaySeconds: number }): Promise<boolean> {
