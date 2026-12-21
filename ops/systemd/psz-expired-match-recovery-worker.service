@@ -1,0 +1,37 @@
+[Unit]
+Description=Plague-Strike Zombie expired-match recovery worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-recovery
+Group=psz-recovery
+WorkingDirectory=/opt/plague-strike-recovery/current
+EnvironmentFile=/etc/plague-strike/expired-match-recovery-worker.env
+ExecStart=/usr/bin/node /opt/plague-strike-recovery/current/dist/expired-match-recovery-worker-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=960s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=4096
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-expired-match-recovery-worker
+
+[Install]
+WantedBy=multi-user.target
