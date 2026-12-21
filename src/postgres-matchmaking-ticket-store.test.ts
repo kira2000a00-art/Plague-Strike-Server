@@ -78,6 +78,43 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       if (afterCancel.status !== "created") throw new Error("Expected a new ticket after cancellation.");
       assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
 
+      // The ticket expires after cancel's cleanup UPDATE but before its cancellation UPDATE.
+      const cancelExpiryAccount = "psz-account-cancel-expiry-race";
+      const cancelExpiryTicket = await store.enqueue({
+        ...command, accountId: cancelExpiryAccount, requestId: "cancel-expiry-race",
+      });
+      assert.equal(cancelExpiryTicket.status, "created");
+      await pool.query(
+        "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() + interval '150 milliseconds' " +
+        "WHERE ticket_id = $1::uuid",
+        [cancelExpiryTicket.ticket.ticketId],
+      );
+      const cancelExpiryPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let delayed = false;
+          return {
+            query: async (...args: Parameters<typeof client.query>) => {
+              const result = await client.query(...args);
+              if (!delayed && typeof args[0] === "string" &&
+                  args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+                delayed = true;
+                await pool.query("SELECT pg_sleep(0.3)");
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      assert.equal(await new PostgresMatchmakingTicketStore(cancelExpiryPool).cancel(cancelExpiryAccount), "not_found");
+      const cancelExpiryState = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_tickets WHERE ticket_id = $1::uuid",
+        [cancelExpiryTicket.ticket.ticketId],
+      );
+      assert.equal(cancelExpiryState.rows[0]?.status, "expired",
+        "cancel must persist expiry when the ticket crosses its deadline after cleanup");
+
       const matchId = randomUUID();
       const serverInstanceId = randomUUID();
       await pool.query(
