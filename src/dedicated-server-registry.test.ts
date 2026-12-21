@@ -470,3 +470,70 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     await admin.end();
   }
 });
+
+test("dedicated server registry discards a client when transaction rollback fails", async () => {
+  const operationError = new Error("operation failed");
+  const rollbackError = new Error("rollback failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined;
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql === "BEGIN") throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const registry = new PostgresDedicatedServerRegistry(pool);
+
+  await assert.rejects(registry.provision({
+    registrationRequestId: randomUUID(),
+    providerServerId: `rollback-failure-${randomUUID()}`,
+    region: "europe",
+    buildId: "psz-test",
+    gamePort: 27015,
+    maxPlayers: 10,
+    heartbeatToken: "pszsrv_" + "R".repeat(43),
+    admissionCredential: "pszproc_" + "S".repeat(43),
+  }), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, operationError);
+    assert.deepEqual(error.errors, [operationError, rollbackError]);
+    return true;
+  });
+
+  assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+  assert.equal(releasedWith, rollbackError, "pg must discard the client after rollback failure");
+});
+
+test("dedicated server registry preserves the operation error when rollback succeeds", async () => {
+  const operationError = new Error("operation failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined = new Error("not released");
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql === "BEGIN") throw operationError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const registry = new PostgresDedicatedServerRegistry(pool);
+
+  await assert.rejects(registry.provision({
+    registrationRequestId: randomUUID(),
+    providerServerId: `rollback-success-${randomUUID()}`,
+    region: "europe",
+    buildId: "psz-test",
+    gamePort: 27015,
+    maxPlayers: 10,
+    heartbeatToken: "pszsrv_" + "T".repeat(43),
+    admissionCredential: "pszproc_" + "U".repeat(43),
+  }), error => error === operationError);
+
+  assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+  assert.equal(releasedWith, undefined, "a successfully rolled-back client remains reusable");
+});
