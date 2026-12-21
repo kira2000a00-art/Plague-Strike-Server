@@ -63,7 +63,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         grantClient.release();
       }
 
-      const runtimeUrl = new URL(databaseUrl!);
+      const runtimeUrl = new URL(isolatedUrl.toString());
       runtimeUrl.username = roleName;
       runtimeUrl.password = password;
       runtimePool = new Pool({ connectionString: runtimeUrl.toString(), max: 20 });
@@ -158,7 +158,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
 
     const changed = [
       ...migrations.map((migration, index) => index === 0
-        ? { ...migration, sql: migration.sql + "\\n-- intentional checksum test\\n" }
+        ? { ...migration, sql: migration.sql + "\n-- intentional checksum test\n" }
         : migration),
       { version: "999", name: "999_pending_probe.sql", sql: "CREATE TABLE migration_pending_probe (id INTEGER);" },
     ];
