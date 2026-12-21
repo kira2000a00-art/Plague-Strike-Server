@@ -30,15 +30,15 @@ const migrations = [
   "066_expired_match_inspection_indexes.sql",
 ] as const;
 
-test("benchmark full expired-match recovery throughput: one worker versus four workers", {
+test("benchmark expired-match recovery scaling across one, two, four, eight, and sixteen workers", {
   skip: !databaseUrl,
 }, async () => {
-  const schema = "psz_recovery_throughput_" + randomUUID().replaceAll("-", "");
+  const schema = "psz_recovery_scaling_" + randomUUID().replaceAll("-", "");
   const admin = new Pool({ connectionString: databaseUrl, max: 2 });
   await admin.query('CREATE SCHEMA "' + schema + '"');
   const pool = new Pool({
     connectionString: databaseUrl,
-    max: 16,
+    max: 18,
     options: "-c search_path=" + schema,
   });
 
@@ -48,11 +48,18 @@ test("benchmark full expired-match recovery throughput: one worker versus four w
     }
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
-    const fixtureCount = 40;
-    const sequentialIds: string[] = [];
-    const concurrentIds: string[] = [];
+    const matchesPerScenario = 48;
+    const workerCounts = [1, 2, 4, 8, 16] as const;
+    const results: Array<{
+      workers: number;
+      batchSizePerWorker: number;
+      elapsedMs: number;
+      matchesPerSecond: number;
+      speedup: number;
+    }> = [];
 
-    async function seedExpiredMatch(index: number, label: string): Promise<string> {
+    async function seedExpiredMatch(index: number, scenario: number): Promise<string> {
+      const label = "scale-" + scenario;
       const serverId = randomUUID();
       const matchId = randomUUID();
       const heartbeatToken = "pszsrv_" + String(index).padStart(2, "0") + "A".repeat(41);
@@ -64,7 +71,7 @@ test("benchmark full expired-match recovery throughput: one worker versus four w
         "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
         "VALUES ($1::uuid, $2, 'europe', 'benchmark-build', $3, 10, 10, 'in_match', 1, " +
         "clock_timestamp() - interval '1 hour', $4, 1, $5)",
-        [serverId, "provider-" + label + "-" + index, 7800 + index, hash(heartbeatToken), hash(processCredential)],
+        [serverId, "provider-" + label + "-" + index, 7800 + (index % 1000), hash(heartbeatToken), hash(processCredential)],
       );
 
       await pool.query(
@@ -105,81 +112,74 @@ test("benchmark full expired-match recovery throughput: one worker versus four w
       return matchId;
     }
 
-    for (let index = 0; index < fixtureCount; index += 1) {
-      sequentialIds.push(await seedExpiredMatch(index, "sequential"));
-    }
-
-    // Warm the PostgreSQL connection pool and code path before collecting timings.
+    // Warm up the connection pool and recovery code before measurements.
     await recovery.inspectExpired(1);
-    const sequentialStarted = performance.now();
-    const sequential = await recovery.recoverExpired(fixtureCount);
-    const sequentialMs = performance.now() - sequentialStarted;
+    let baselineRate: number | undefined;
 
-    assert.deepEqual(sequential, {
-      examined: fixtureCount,
-      recovered: fixtureCount,
-      skipped: 0,
-      inconsistent: 0,
-    });
+    for (let scenario = 0; scenario < workerCounts.length; scenario += 1) {
+      const workers = workerCounts[scenario];
+      const batchSizePerWorker = matchesPerScenario / workers;
+      assert.equal(Number.isInteger(batchSizePerWorker), true);
 
-    // Insert the second cohort only after the first sweep completes. This
-    // forces the next invocation to wrap and capture a fresh scan ceiling,
-    // matching the production cursor's high-water-mark behavior.
-    for (let index = fixtureCount; index < fixtureCount * 2; index += 1) {
-      concurrentIds.push(await seedExpiredMatch(index, "concurrent"));
+      const matchIds: string[] = [];
+      const firstIndex = scenario * matchesPerScenario;
+      for (let index = firstIndex; index < firstIndex + matchesPerScenario; index += 1) {
+        matchIds.push(await seedExpiredMatch(index, scenario));
+      }
+
+      const started = performance.now();
+      const workerResults = await Promise.all(
+        Array.from({ length: workers }, () => recovery.recoverExpired(batchSizePerWorker)),
+      );
+      const elapsedMs = performance.now() - started;
+
+      const totals = workerResults.reduce(
+        (total, result) => ({
+          examined: total.examined + result.examined,
+          recovered: total.recovered + result.recovered,
+          skipped: total.skipped + result.skipped,
+          inconsistent: total.inconsistent + result.inconsistent,
+        }),
+        { examined: 0, recovered: 0, skipped: 0, inconsistent: 0 },
+      );
+
+      assert.deepEqual(totals, {
+        examined: matchesPerScenario,
+        recovered: matchesPerScenario,
+        skipped: 0,
+        inconsistent: 0,
+      }, workers + " worker scenario must account for every candidate exactly once");
+
+      const finalStates = await pool.query<{ status: string; count: number }>(
+        "SELECT status, COUNT(*)::int AS count FROM matchmaking_matches " +
+        "WHERE match_id = ANY($1::uuid[]) GROUP BY status ORDER BY status",
+        [matchIds],
+      );
+      assert.deepEqual(finalStates.rows, [{ status: "failed", count: matchesPerScenario }]);
+
+      const matchesPerSecond = matchesPerScenario / (elapsedMs / 1000);
+      if (workers === 1) baselineRate = matchesPerSecond;
+      results.push({
+        workers,
+        batchSizePerWorker,
+        elapsedMs: Number(elapsedMs.toFixed(2)),
+        matchesPerSecond: Number(matchesPerSecond.toFixed(2)),
+        speedup: 0,
+      });
     }
 
-    const workerCount = 4;
-    const batchSize = fixtureCount / workerCount;
-    const concurrentStarted = performance.now();
-    const concurrent = await Promise.all(
-      Array.from({ length: workerCount }, () => recovery.recoverExpired(batchSize)),
-    );
-    const concurrentMs = performance.now() - concurrentStarted;
-    const concurrentTotals = concurrent.reduce(
-      (total, result) => ({
-        examined: total.examined + result.examined,
-        recovered: total.recovered + result.recovered,
-        skipped: total.skipped + result.skipped,
-        inconsistent: total.inconsistent + result.inconsistent,
-      }),
-      { examined: 0, recovered: 0, skipped: 0, inconsistent: 0 },
-    );
+    assert.ok(baselineRate && baselineRate > 0);
+    for (const result of results) {
+      result.speedup = Number((result.matchesPerSecond / baselineRate).toFixed(2));
+    }
 
-    assert.deepEqual(concurrentTotals, {
-      examined: fixtureCount,
-      recovered: fixtureCount,
-      skipped: 0,
-      inconsistent: 0,
-    });
-
-    const finalStates = await pool.query<{ status: string; count: number }>(
-      "SELECT status, COUNT(*)::int AS count FROM matchmaking_matches " +
-      "WHERE match_id = ANY($1::uuid[]) GROUP BY status ORDER BY status",
-      [sequentialIds.concat(concurrentIds)],
-    );
-    assert.deepEqual(finalStates.rows, [{ status: "failed", count: fixtureCount * 2 }]);
-
-    const sequentialRate = fixtureCount / (sequentialMs / 1000);
-    const concurrentRate = fixtureCount / (concurrentMs / 1000);
     process.stdout.write(
-      "RECOVERY_WORKER_THROUGHPUT " + JSON.stringify({
+      "RECOVERY_WORKER_SCALING " + JSON.stringify({
         database: "disposable PostgreSQL integration schema",
-        matchesPerScenario: fixtureCount,
+        matchesPerScenario,
         playersPerMatch: 10,
-        sequential: {
-          workers: 1,
-          elapsedMs: Number(sequentialMs.toFixed(2)),
-          matchesPerSecond: Number(sequentialRate.toFixed(2)),
-        },
-        concurrent: {
-          workers: workerCount,
-          batchSizePerWorker: batchSize,
-          elapsedMs: Number(concurrentMs.toFixed(2)),
-          matchesPerSecond: Number(concurrentRate.toFixed(2)),
-        },
-        speedup: Number((concurrentRate / sequentialRate).toFixed(2)),
-        note: "Synthetic integration benchmark; not production capacity or 100k CCU evidence.",
+        scenarios: results,
+        note: "Synthetic CI measurements; each worker invocation processes one bounded batch. Not production capacity or 100k CCU evidence.",
       }) + "\n",
     );
   } finally {
