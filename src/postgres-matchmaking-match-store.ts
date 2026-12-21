@@ -139,12 +139,30 @@ export class PostgresMatchmakingMatchStore {
     try {
       await client.query("BEGIN");
       open = true;
-      const expired = await client.query<{ match_id: string }>(
-        "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
-        "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+      // Match failure must serialize with allocateMatch() using the same
+      // advisory lock. Read candidate IDs without row locks first to preserve
+      // the global lock order: match advisory lock, then match row.
+      const expiredCandidates = await client.query<{ match_id: string }>(
+        "SELECT match_id FROM matchmaking_matches " +
         "WHERE status = 'allocation_pending' AND allocation_expires_at <= clock_timestamp() " +
-        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) RETURNING match_id",
+        "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) ORDER BY match_id",
       );
+      for (const candidate of expiredCandidates.rows) {
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          ["match:" + candidate.match_id],
+        );
+      }
+      const expired = expiredCandidates.rows.length > 0
+        ? await client.query<{ match_id: string }>(
+          "UPDATE matchmaking_matches SET status = 'failed', last_error_code = 'allocation_window_expired', " +
+          "worker_id = NULL, lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp() " +
+          "WHERE match_id = ANY($1::uuid[]) AND status = 'allocation_pending' " +
+          "AND allocation_expires_at <= clock_timestamp() " +
+          "AND (locked_until IS NULL OR locked_until <= clock_timestamp()) RETURNING match_id",
+          [expiredCandidates.rows.map(row => row.match_id)],
+        )
+        : { rows: [] as { match_id: string }[] };
       if (expired.rows.length > 0) {
         await client.query(
           "UPDATE matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() " +
