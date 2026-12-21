@@ -260,18 +260,55 @@ export class PostgresProviderProvisioningStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_unavailable"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provisioning operation ID.");
-    const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
-      "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
-      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() "+
-      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-      [operationId],
-    );
-    if (result.rowCount === 1) return "requeued";
-    const existing = await this.pool.query("SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]);
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Read the immutable provider identity first, then lock the server before
+      // the provisioning row. This matches markTerminated's server-first order.
+      const operation = await client.query<{ provider_server_id: string | null }>(
+        "SELECT provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      if (operation.rowCount === 0) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      const providerServerId = operation.rows[0]?.provider_server_id;
+      if (providerServerId) {
+        const server = await client.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
+          [providerServerId],
+        );
+        if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+          await client.query("COMMIT");
+          return "server_unavailable";
+        }
+      }
+      const result = await client.query(
+        "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
+        "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
+        "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
+        [operationId],
+      );
+      if (result.rowCount === 1) {
+        await client.query("COMMIT");
+        return "requeued";
+      }
+      const existing = await client.query(
+        "SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      await client.query("COMMIT");
+      return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   static createWorkerId(): string { return randomUUID(); }
