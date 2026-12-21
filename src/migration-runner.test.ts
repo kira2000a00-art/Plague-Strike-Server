@@ -180,7 +180,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         SELECT
           (SELECT status FROM public.server_instances WHERE server_instance_id = $1::uuid) AS server_status,
           (SELECT count(*)::int FROM public.match_allocations WHERE match_id = $2 AND status = 'expired') AS expired_allocations,
-          (SELECT count(*)::int FROM public.matchmaking_tickets WHERE match_id = $2 AND status = 'expired') AS expired_tickets,
+          (SELECT count(*)::int FROM public.matchmaking_tickets WHERE account_id LIKE $3 AND status = 'expired') AS expired_tickets,
           (SELECT count(*)::int FROM public.matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE $3) AS detached_tickets,
           (SELECT status FROM public.admission_reservations WHERE match_id = $2) AS reservation_status,
           (SELECT protected_grant_token FROM public.admission_reservations WHERE match_id = $2) AS protected_grant_token
