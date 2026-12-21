@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
+import type { ShardedExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
 
 export interface ExpiredMatchRecoveryWorkerConfig {
   workerId: string;
@@ -33,7 +33,7 @@ export async function runExpiredMatchRecoveryWorker(input: {
   config: ExpiredMatchRecoveryWorkerConfig;
   signal: AbortSignal;
   recoverBatch: (options: { limit: number; leaseSeconds: number; maxShards: number }) =>
-    Promise<ExpiredMatchLeaseRecoveryResult>;
+    Promise<ShardedExpiredMatchLeaseRecoveryResult>;
   log?: (entry: Record<string, string | number>) => void;
 }): Promise<void> {
   validate(input.config);
