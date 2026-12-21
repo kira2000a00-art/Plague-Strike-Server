@@ -602,9 +602,12 @@ export class PostgresDedicatedServerRegistry {
         "EXISTS (SELECT 1 FROM provider_provisioning_operations AS provisioning " +
         "JOIN server_registration_outbox AS registration " +
         "ON registration.registration_request_id = provisioning.registration_request_id " +
-        "AND registration.server_instance_id = provisioning.server_instance_id " +
-        "WHERE provisioning.server_instance_id = $1::uuid AND provisioning.status = 'completed' " +
-        "AND registration.status = 'completed' " +
+        "AND registration.provider_server_id = provisioning.provider_server_id " +
+        "JOIN server_instances AS managed_server ON managed_server.server_instance_id = $1::uuid " +
+        "AND managed_server.provider_server_id = provisioning.provider_server_id " +
+        "WHERE provisioning.status IN ('registration_pending', 'completed') " +
+        "AND (provisioning.server_instance_id IS NULL OR provisioning.server_instance_id = managed_server.server_instance_id) " +
+        "AND (registration.server_instance_id IS NULL OR registration.server_instance_id = managed_server.server_instance_id) " +
         "AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS bootstrap " +
         "WHERE bootstrap.server_instance_id = $1::uuid AND bootstrap.status IN ('ready', 'dead_letter'))) " +
         "AS bootstrap_pending",
