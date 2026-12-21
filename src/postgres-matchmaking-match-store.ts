@@ -24,6 +24,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export class PostgresMatchmakingMatchStore {
   constructor(private readonly pool: Pool) {}
 
+  /**
+   * Expire stale waiting tickets in a bounded autocommit statement. Keep the
+   * historical rows for audit/FK references, but remove them from the partial
+   * waiting-queue indexes so expired tickets do not accumulate as queue work.
+   */
+  async expireWaitingTickets(limit = 1_000): Promise<number> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) {
+      throw new TypeError("limit is outside safe bounds.");
+    }
+    const result = await this.pool.query(
+      "WITH expired AS (" +
+      " SELECT ctid FROM matchmaking_tickets WHERE status = 'waiting' " +
+      " AND expires_at <= clock_timestamp() ORDER BY expires_at, ticket_id " +
+      " LIMIT $1 FOR UPDATE SKIP LOCKED" +
+      ") UPDATE matchmaking_tickets AS ticket SET status = 'expired', " +
+      " updated_at = clock_timestamp() FROM expired WHERE ticket.ctid = expired.ctid",
+      [limit],
+    );
+    return result.rowCount ?? 0;
+  }
+
   /** Form only complete Mutation Wars 5v5 matches; no other playlist is implicitly enabled. */
   async formReadyMatches(limit = 10): Promise<number> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError("limit is outside safe bounds.");

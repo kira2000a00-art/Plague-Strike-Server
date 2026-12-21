@@ -37,6 +37,28 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         assert.equal(result.status, "created");
       }
 
+      const expiredTicket = await tickets.enqueue({
+        accountId: "match-account-expired",
+        requestId: "request-expired",
+        region: "europe",
+        playlist: "mutation-wars",
+        buildId: "psz-0.1.0",
+      });
+      assert.equal(expiredTicket.status, "created");
+      if (expiredTicket.status !== "created") throw new Error("Expected expired-ticket fixture.");
+      await pool.query(
+        "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '20 minutes', " +
+        "expires_at = clock_timestamp() - interval '10 minutes' " +
+        "WHERE ticket_id = $1::uuid",
+        [expiredTicket.ticket.ticketId],
+      );
+      assert.equal(await matches.expireWaitingTickets(1), 1);
+      const expiredState = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_tickets WHERE ticket_id = $1::uuid",
+        [expiredTicket.ticket.ticketId],
+      );
+      assert.equal(expiredState.rows[0]?.status, "expired");
+
       for (let i = 0; i < 9; i += 1) await addTicket();
       for (let i = 0; i < 10; i += 1) await addTicket({ playlist: "biohazard" });
       for (let i = 0; i < 9; i += 1) await addTicket({ buildId: "psz-0.2.0", region: "asia" });
@@ -137,7 +159,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(failedMatch.rows[0]?.status, "failed");
       const releasedTickets = await pool.query<{ status: string; match_id: string | null }>(
-        "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE 'match-account-%' AND status = 'expired'",
+        "SELECT status, match_id FROM matchmaking_tickets WHERE match_id IS NULL " +
+        "AND account_id LIKE 'match-account-%' AND account_id <> 'match-account-expired' AND status = 'expired'",
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));

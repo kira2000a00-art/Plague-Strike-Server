@@ -9,7 +9,7 @@ function retryDelay(attempt: number): number {
 
 export async function processMatchmakingBatch(input: {
   store: Pick<PostgresMatchmakingMatchStore,
-    "formReadyMatches" | "claimPendingMatches" | "completeAllocation" | "failAllocation">;
+    "expireWaitingTickets" | "formReadyMatches" | "claimPendingMatches" | "completeAllocation" | "failAllocation">;
   allocator: Pick<PostgresMatchAllocationStore, "allocateMatch">;
   workerId: string;
   batchSize?: number;
@@ -26,6 +26,7 @@ export async function processMatchmakingBatch(input: {
     throw new TypeError("Matchmaking worker configuration is outside safe bounds.");
   }
 
+  await input.store.expireWaitingTickets();
   const formed = await input.store.formReadyMatches(batchSize);
   const matches = await input.store.claimPendingMatches({
     workerId: input.workerId, limit: batchSize, leaseSeconds,
