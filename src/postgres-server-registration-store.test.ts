@@ -333,28 +333,27 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       if (typeof terminationSecondResult === "string") throw new Error("Expected reverse-race termination to be queued.");
       assert.equal(terminationSecondResult.status, "termination_queued");
 
-      const queuedAfterTermination = await pool.query<{ status: string }>(
-        "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      const cancelledRegistration = await pool.query<{
+        status: string; last_error_code: string | null; worker_id: string | null;
+        locked_by: string | null; locked_until: Date | null;
+      }>(
+        "SELECT status, last_error_code, worker_id, locked_by, locked_until " +
+        "FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
         [reverseItem.registrationRequestId],
       );
-      assert.equal(queuedAfterTermination.rows[0]?.status, "pending");
+      assert.deepEqual(cancelledRegistration.rows[0], {
+        status: "dead_letter",
+        last_error_code: "server_terminated",
+        worker_id: null,
+        locked_by: null,
+        locked_until: null,
+      }, "termination must cancel a queued registration retry and clear any worker lease");
       const postTerminationClaim = await store.claim({
         workerId: randomUUID(), limit: 1, leaseSeconds: 30,
         registrationRequestId: reverseItem.registrationRequestId,
       });
-      assert.equal(postTerminationClaim.length, 1);
-      assert.equal(
-        await registry.provision({ ...postTerminationClaim[0]! }),
-        "registration_conflict",
-        "a queued retry must not recreate or replay a terminated server",
-      );
-      assert.equal(await store.fail({
-        registrationRequestId: postTerminationClaim[0]!.registrationRequestId,
-        leaseToken: postTerminationClaim[0]!.leaseToken,
-        errorCode: "registration_conflict",
-        retryable: false,
-        retryDelaySeconds: 1,
-      }), "dead_letter");
+      assert.equal(postTerminationClaim.length, 0,
+        "a terminated server's registration must no longer be claimable");
       const reverseState = await pool.query<{ server_status: string; registration_status: string }>(
         "SELECT server.status AS server_status, registration.status AS registration_status " +
         "FROM server_instances AS server JOIN server_registration_outbox AS registration " +

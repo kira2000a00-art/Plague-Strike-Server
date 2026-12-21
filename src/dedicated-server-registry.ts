@@ -70,6 +70,22 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
+async function cancelPendingServerRegistration(
+  client: PoolClient,
+  registrationRequestId: string | null,
+): Promise<void> {
+  if (!registrationRequestId) return;
+  // Keep the same server-first lock order as registration completion. A worker
+  // that has not committed completion must lose its lease once this server ends.
+  await client.query(
+    "UPDATE server_registration_outbox SET status = 'dead_letter', worker_id = NULL, " +
+    "locked_by = NULL, locked_until = NULL, last_error_code = 'server_terminated', " +
+    "updated_at = clock_timestamp() WHERE registration_request_id = $1::uuid " +
+    "AND status IN ('pending', 'processing')",
+    [registrationRequestId],
+  );
+}
+
 async function ensureProviderTerminationOperation(
   client: PoolClient,
   serverInstanceId: string,
@@ -553,8 +569,10 @@ export class PostgresDedicatedServerRegistry {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
-        "SELECT status, current_players, provider_server_id FROM server_instances " +
+      const selected = await client.query<{
+        status: string; current_players: number; provider_server_id: string; registration_request_id: string | null;
+      }>(
+        "SELECT status, current_players, provider_server_id, registration_request_id FROM server_instances " +
         "WHERE server_instance_id = $1::uuid FOR UPDATE",
         [serverInstanceId],
       );
@@ -564,6 +582,7 @@ export class PostgresDedicatedServerRegistry {
         return "not_found";
       }
       if (server.status === "terminated") {
+        await cancelPendingServerRegistration(client, server.registration_request_id);
         const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
         await client.query("COMMIT");
         return operation.status === "completed"
@@ -625,6 +644,7 @@ export class PostgresDedicatedServerRegistry {
         "admission_credential_hash = NULL, updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );
+      await cancelPendingServerRegistration(client, server.registration_request_id);
       const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
       await client.query("COMMIT");
       return operation.status === "completed"
