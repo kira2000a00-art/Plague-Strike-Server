@@ -227,6 +227,20 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       }
       assert.equal(terminationWaiting, true, "markTerminated must be waiting on the held server row lock");
       const retryPromise = store.retryDeadLetter(raceItem.registrationRequestId);
+      let retryWaiting = false;
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await pool.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1 " +
+          "AND wait_event_type = 'Lock' AND query LIKE '%SELECT status FROM server_instances WHERE provider_server_id%') AS waiting",
+          [applicationName],
+        );
+        if (waiting.rows[0]?.waiting) {
+          retryWaiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(retryWaiting, true, "retryDeadLetter must also be waiting on the held server row lock");
       await blocker.query("COMMIT");
       const terminationResult = await terminationPromise;
       assert.equal(typeof terminationResult, "object");
