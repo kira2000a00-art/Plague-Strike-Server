@@ -134,3 +134,5 @@ jobs:
               psql "$restore_url" --no-psqlrc --set ON_ERROR_STOP=1 --command="SELECT count(*) FROM public.accounts" >/dev/null
               echo "Backup archive restored and verified in disposable database."
             '
+
+# Re-trigger CI after expected-result rollback fix.
