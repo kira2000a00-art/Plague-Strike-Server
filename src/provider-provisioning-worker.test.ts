@@ -77,8 +77,11 @@ test("provider provisioning recovers a lost create response and completes regist
       signal: new AbortController().signal,
     });
     assert.equal(provider.resourceCount, 1, "replaying create with the same operation UUID must not duplicate the VM");
-    assert.equal((await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal))?.providerServerId,
-      idempotentReplay.providerServerId);
+    const recoveredLookup = await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal);
+    assert.equal(recoveredLookup.status, "found");
+    if (recoveredLookup.status === "found") {
+      assert.equal(recoveredLookup.resource.providerServerId, idempotentReplay.providerServerId);
+    }
     await pool.query(
       "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
@@ -386,7 +389,10 @@ test("provider operation deadline releases the lease when an adapter ignores Abo
   let markCreateStarted!: () => void;
   const createStarted = new Promise<void>(resolve => { markCreateStarted = resolve; });
   const provider: DedicatedServerProvisioningProvider = {
-    findServerByProvisioningOperationId: async () => null,
+    findServerByProvisioningOperationId: async () => ({
+      status: "authoritatively_absent" as const,
+      absenceConfirmationId: "test-authoritative-absence",
+    }),
     createServer: async () => {
       markCreateStarted();
       // Deliberately ignore AbortSignal to prove the worker enforces the deadline itself.
@@ -450,7 +456,10 @@ test("shutdown aborts every in-flight provider operation and releases all batch 
   let markAllCreatesStarted!: () => void;
   const allCreatesStarted = new Promise<void>(resolve => { markAllCreatesStarted = resolve; });
   const provider: DedicatedServerProvisioningProvider = {
-    findServerByProvisioningOperationId: async () => null,
+    findServerByProvisioningOperationId: async () => ({
+      status: "authoritatively_absent" as const,
+      absenceConfirmationId: "test-authoritative-absence",
+    }),
     createServer: async () => {
       startedCount += 1;
       if (startedCount === expectedConcurrentCreates) markAllCreatesStarted();
@@ -834,7 +843,10 @@ test("worker rejects provider identity changes between lookup and inspection", {
     );
 
     const substitutedProvider: DedicatedServerProvisioningProvider = {
-      findServerByProvisioningOperationId: async () => structuredClone(original),
+      findServerByProvisioningOperationId: async () => ({
+        status: "found" as const,
+        resource: structuredClone(original),
+      }),
       createServer: async input => {
         createCalls += 1;
         return provider.createServer(input);
@@ -895,9 +907,10 @@ test("provisioning does not enqueue registration until the provider resource is 
     });
     assert.equal(created.resourcesSaved, 1);
 
-    const resource = await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal);
-    assert.ok(resource);
-    provider.setResourceState(resource.providerServerId, "creating");
+    const lookup = await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal);
+    assert.equal(lookup.status, "found");
+    if (lookup.status !== "found") throw new Error("Expected the fake provider resource to exist.");
+    provider.setResourceState(lookup.resource.providerServerId, "creating");
     await pool.query(
       "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
       [operationId],
