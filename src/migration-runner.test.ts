@@ -10,8 +10,18 @@ import { runExpiredMatchLeaseShardRecovery } from "./postgres-maintenance.js";
 const databaseUrl = process.env.DATABASE_URL;
 
 test("migration runner applies ordered migrations once and rejects checksum drift", { skip: !databaseUrl }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl, max: 2 });
+  const databaseName = "psz_migration_runner_" + randomUUID().replaceAll("-", "");
+  const adminUrl = new URL(databaseUrl!);
+  adminUrl.pathname = "/postgres";
+  const adminPool = new Pool({ connectionString: adminUrl.toString(), max: 2 });
+  let databaseCreated = false;
+  let pool: Pool | undefined;
   try {
+    await adminPool.query(`CREATE DATABASE "${databaseName}"`);
+    databaseCreated = true;
+    const isolatedUrl = new URL(databaseUrl!);
+    isolatedUrl.pathname = "/" + databaseName;
+    pool = new Pool({ connectionString: isolatedUrl.toString(), max: 20 });
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
     const migrations = await Promise.all(names.map(async name => ({
@@ -20,13 +30,13 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       sql: await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"),
     })));
 
-    const first = await runMigrations(pool, migrations, "up");
+    const first = await runMigrations(pool!, migrations, "up");
     assert.equal(first.length, migrations.length);
     assert.ok(first.every(item => item.state === "applied"));
 
     // Exercise the worker startup preflight against the real disposable PostgreSQL schema,
     // including the migration ledger, generated match columns and all 16 seeded shards.
-    await assertExpiredMatchRecoverySchema(pool);
+    await assertExpiredMatchRecoverySchema(pool!);
 
     // Verify the documented grants with a real non-owner PostgreSQL login.
     const roleName = "psz_recovery_test_" + randomUUID().replaceAll("-", "");
@@ -34,12 +44,12 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     let roleCreated = false;
     let runtimePool: Pool | undefined;
     try {
-      await pool.query(
+      await pool!.query(
         `CREATE ROLE "${roleName}" LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`,
       );
       roleCreated = true;
 
-      const grantClient = await pool.connect();
+      const grantClient = await pool!.connect();
       try {
         await grantClient.query("SELECT set_config($1, $2, false)", [
           "psz.expired_match_recovery_role",
@@ -138,12 +148,12 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     } finally {
       await runtimePool?.end();
       if (roleCreated) {
-        await pool.query(`DROP OWNED BY "${roleName}"`);
-        await pool.query(`DROP ROLE "${roleName}"`);
+        await pool!.query(`DROP OWNED BY "${roleName}"`);
+        await pool!.query(`DROP ROLE "${roleName}"`);
       }
     }
 
-    const second = await runMigrations(pool, migrations, "up");
+    const second = await runMigrations(pool!, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
     const changed = [
@@ -153,12 +163,14 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       { version: "999", name: "999_pending_probe.sql", sql: "CREATE TABLE migration_pending_probe (id INTEGER);" },
     ];
     await assert.rejects(
-      runMigrations(pool, changed, "up"),
+      runMigrations(pool!, changed, "up"),
       /has changed; refusing to modify database history/,
     );
-    const pending = await pool.query("SELECT 1 FROM public.schema_migrations WHERE version = '999'");
+    const pending = await pool!.query("SELECT 1 FROM public.schema_migrations WHERE version = '999'");
     assert.equal(pending.rowCount, 0);
   } finally {
-    await pool.end();
+    await pool?.end();
+    if (databaseCreated) await adminPool.query(`DROP DATABASE "${databaseName}"`);
+    await adminPool.end();
   }
 });
