@@ -490,7 +490,7 @@ test("dedicated server registry discards a client when transaction rollback fail
 
   await assert.rejects(registry.provision({
     registrationRequestId: randomUUID(),
-    providerServerId: `rollback-failure-${randomUUID()}` ,
+    providerServerId: `rollback-failure-${randomUUID()}`,
     region: "europe",
     buildId: "psz-test",
     gamePort: 27015,
