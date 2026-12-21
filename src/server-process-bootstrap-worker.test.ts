@@ -102,6 +102,8 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
         JSON.stringify({ psz_managed_by: "plague-strike", psz_operation_id: provisioningOperationId }),
         requestId, serverInstanceId],
     );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must also wait in the gap before the bootstrap outbox row is enqueued");
 
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 1);
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 0, "enqueue must be idempotent");
