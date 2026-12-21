@@ -150,8 +150,8 @@ test("provider provisioning recovers a lost create response and completes regist
       [serverInstanceId],
     );
     await pool.query(
-      "UPDATE provider_provisioning_operations SET status = 'dead_letter', last_error_code = 'operator_hold' " +
-      "WHERE operation_id = $1::uuid",
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter', last_error_code = 'operator_hold', " +
+      "completed_at = NULL, server_instance_id = NULL WHERE operation_id = $1::uuid",
       [operationId],
     );
     assert.equal(await provisioning.retryDeadLetter(operationId), "server_unavailable");
