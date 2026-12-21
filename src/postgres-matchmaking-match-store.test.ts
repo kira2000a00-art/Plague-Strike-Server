@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
 
@@ -289,6 +290,74 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         [deadlineClaim[0]!.matchId],
       );
       assert.deepEqual(deadlineTickets.rows, [{ status: "expired", match_id: null, count: 10 }]);
+
+      // Recover a committed ten-player allocation after its original worker lease is lost.
+      for (let index = 0; index < 10; index += 1) {
+        await addTicket({ region: "oceania", buildId: "recovery-build" });
+      }
+      assert.equal(await matches.formReadyMatches(), 1);
+      const firstRecoveryClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(firstRecoveryClaim.length, 1);
+      const recoveryMatch = firstRecoveryClaim[0]!;
+      const recoveryServerId = randomUUID();
+      await pool.query(
+        "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
+        "VALUES ($1, $2, 'oceania', 'recovery-build', 7782, 10, 'ready', 1, clock_timestamp(), $3, 1)",
+        [recoveryServerId, "recovery-provider-" + recoveryServerId, "c".repeat(64)],
+      );
+      const allocator = new PostgresMatchAllocationStore(pool, 90);
+      const firstAllocation = await allocator.allocateMatch({
+        matchId: recoveryMatch.matchId,
+        region: recoveryMatch.region,
+        buildId: recoveryMatch.buildId,
+        accountIds: recoveryMatch.players.map(player => player.accountId),
+        allocationRequestIds: recoveryMatch.players.map(player => player.allocationRequestId),
+        expiresAtSeconds: recoveryMatch.allocationExpiresAtSeconds,
+      });
+      assert.deepEqual(firstAllocation, {
+        status: "allocated",
+        serverInstanceId: recoveryServerId,
+        allocations: recoveryMatch.players.map(player => ({
+          accountId: player.accountId,
+          allocationRequestId: player.allocationRequestId,
+        })),
+      });
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1::uuid",
+        [recoveryMatch.matchId],
+      );
+      assert.equal(await matches.completeAllocation(
+        recoveryMatch.matchId, recoveryMatch.leaseToken, recoveryServerId,
+      ), false);
+      const successorClaim = await matches.claimPendingMatches({
+        workerId: workerB, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(successorClaim.length, 1);
+      assert.equal(successorClaim[0]?.matchId, recoveryMatch.matchId);
+      assert.notEqual(successorClaim[0]?.leaseToken, recoveryMatch.leaseToken);
+      const recoveredAllocation = await allocator.allocateMatch({
+        matchId: successorClaim[0]!.matchId,
+        region: successorClaim[0]!.region,
+        buildId: successorClaim[0]!.buildId,
+        accountIds: successorClaim[0]!.players.map(player => player.accountId),
+        allocationRequestIds: successorClaim[0]!.players.map(player => player.allocationRequestId),
+        expiresAtSeconds: successorClaim[0]!.allocationExpiresAtSeconds,
+      });
+      assert.deepEqual(recoveredAllocation, firstAllocation);
+      assert.equal(await matches.completeAllocation(
+        successorClaim[0]!.matchId, successorClaim[0]!.leaseToken, recoveryServerId,
+      ), true);
+      const recoveredMatchState = await pool.query<{ status: string; server_instance_id: string }>(
+        "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [recoveryMatch.matchId],
+      );
+      assert.deepEqual(recoveredMatchState.rows[0], {
+        status: "allocated",
+        server_instance_id: recoveryServerId,
+      });
 
       // A concurrent enqueue must serialize with formation for the same account.
       for (let index = 0; index < 10; index += 1) {
