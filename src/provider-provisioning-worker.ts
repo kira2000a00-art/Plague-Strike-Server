@@ -47,15 +47,15 @@ async function processOne(input: {
         psz_operation_id: operation.operationId,
       };
       let resource = await awaitWithAbort(() => provider.findServerByProvisioningOperationId(operation.operationId, signal), signal);
+      if (!resource && signal.aborted) throw new ProviderProvisioningError("provider_timeout");
+      // A discovered resource consumes capacity even if its later inspection
+      // fails. Persist the conservative marker before inspecting or creating.
+      const marked = await provisioning.markResourceMayExist({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+      });
+      if (!marked) return "lease_lost";
       if (!resource) {
-        // Reserve fleet capacity before the external side effect. If the lease
-        // has expired, do not call the provider with stale ownership.
-        if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
-        const marked = await provisioning.markResourceMayExist({
-          operationId: operation.operationId,
-          leaseToken: operation.leaseToken,
-        });
-        if (!marked) return "lease_lost";
         resource = await awaitWithAbort(() => provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
