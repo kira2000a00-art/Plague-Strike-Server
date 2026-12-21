@@ -112,7 +112,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
-  provisioning: Pick<PostgresProviderProvisioningStore, "getDeadLetterSummary" | "listDeadLetters" | "retryDeadLetter">;
+  provisioning?: Pick<PostgresProviderProvisioningStore, "getDeadLetterSummary" | "listDeadLetters" | "retryDeadLetter">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
@@ -238,10 +238,12 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
       }
       if (action === "provisioning_summary") {
+        if (!dependencies.provisioning) return json({ error: "PROVISIONING_CONTROL_UNAVAILABLE" }, 503);
         if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         return json({ status: "ok", ...(await dependencies.provisioning.getDeadLetterSummary()) }, 200);
       }
       if (action === "provisioning_list") {
+        if (!dependencies.provisioning) return json({ error: "PROVISIONING_CONTROL_UNAVAILABLE" }, 503);
         const keys = Object.keys(parsed);
         if (keys.some(key => key !== "limit")) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         const limit = (parsed as Record<string, unknown>).limit ?? 50;
@@ -252,6 +254,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         return json({ status: "ok", items }, 200);
       }
       if (action === "retry_provisioning") {
+        if (!dependencies.provisioning) return json({ error: "PROVISIONING_CONTROL_UNAVAILABLE" }, 503);
         if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
         const retried = await dependencies.provisioning.retryDeadLetter(operationId!, auth.principal.id);
         if (retried === "not_found") return json({ error: "PROVISIONING_OPERATION_NOT_FOUND" }, 404);
