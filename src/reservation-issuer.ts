@@ -95,10 +95,6 @@ export function createReservationIssuer(dependencies: {
       }), "utf8").digest("hex");
       const protectionContext = allocation.allocationRequestId + ":" + fingerprint;
 
-      // A retry may sign a different candidate, but the store returns the
-      // previously persisted encrypted grant for the same request fingerprint.
-      const token = await dependencies.signer.sign(claims);
-      const protectedToken = await dependencies.tokenProtector.seal(token, protectionContext);
       const command: CreateReservationCommand = {
         reservationId,
         allocationRequestId: allocation.allocationRequestId,
@@ -108,6 +104,26 @@ export function createReservationIssuer(dependencies: {
         serverProcessGeneration: allocation.serverProcessGeneration,
         expiresAtSeconds,
       };
+
+      // Recover an active, already-persisted grant before depending on the signer.
+      // The store revalidates the authoritative server and allocation under row locks.
+      const recovered = await dependencies.store.recoverExistingReservation(command, fingerprint);
+      if (recovered.status === "allocation_request_conflict") return recovered;
+      if (recovered.status === "reused") {
+        const recoveredToken = await dependencies.tokenProtector.open(
+          recovered.protectedGrantToken,
+          protectionContext,
+        );
+        return {
+          status: "issued",
+          reservationId: recovered.reservationId,
+          token: recoveredToken,
+          expiresAtSeconds: recovered.expiresAtSeconds,
+        };
+      }
+
+      const token = await dependencies.signer.sign(claims);
+      const protectedToken = await dependencies.tokenProtector.seal(token, protectionContext);
       const persisted: CreateReservationResult = await dependencies.store.createOrGetReservation(
         command, fingerprint, protectedToken,
       );
