@@ -59,6 +59,85 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     return result;
   }
 
+
+  /** Process one leased shard using its own durable scan cursor. */
+  async recoverExpiredShard(
+    lease: import("./postgres-expired-match-recovery-shard-leases.js").ExpiredMatchRecoveryShardLease,
+    limit = 100,
+  ): Promise<ExpiredMatchLeaseRecoveryResult> {
+    validateLimit(limit);
+    if (!lease || !Number.isInteger(lease.shardId) || lease.shardId < 0 || lease.shardId >= 16 ||
+        typeof lease.ownerId !== "string" || typeof lease.ownershipEpoch !== "string") {
+      throw new TypeError("A valid recovery shard lease is required.");
+    }
+    const candidates = await this.claimExpiredShardCandidates(lease, limit);
+    const result: ExpiredMatchLeaseRecoveryResult = {
+      examined: candidates.length, recovered: 0, skipped: 0, inconsistent: 0,
+    };
+    for (const candidate of candidates) {
+      const outcome = await this.recoverOne(candidate.match_id, candidate.server_instance_id, lease);
+      if (outcome === "recovered") result.recovered += 1;
+      else if (outcome === "skipped") result.skipped += 1;
+      else result.inconsistent += 1;
+    }
+    return result;
+  }
+
+  private async claimExpiredShardCandidates(
+    lease: import("./postgres-expired-match-recovery-shard-leases.js").ExpiredMatchRecoveryShardLease,
+    limit: number,
+  ): Promise<Array<{ match_id: string; server_instance_id: string | null }>> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const owner = await client.query(
+        "SELECT shard_id FROM expired_match_recovery_shard_ownership WHERE shard_id = $1 " +
+        "AND owner_id = $2::uuid AND ownership_epoch = $3::bigint " +
+        "AND lease_expires_at > clock_timestamp() FOR SHARE",
+        [lease.shardId, lease.ownerId, lease.ownershipEpoch],
+      );
+      if (owner.rowCount !== 1) throw new Error("Recovery shard lease is stale.");
+      const cursor = await client.query<{last_scan_id:string;scan_ceiling_id:string}>(
+        "SELECT last_scan_id::text, scan_ceiling_id::text FROM expired_match_recovery_shard_cursor " +
+        "WHERE shard_id = $1 FOR UPDATE", [lease.shardId],
+      );
+      if (cursor.rowCount !== 1) throw new Error("Recovery shard cursor is missing; apply migrations.");
+      let last = BigInt(cursor.rows[0]!.last_scan_id);
+      let ceiling = BigInt(cursor.rows[0]!.scan_ceiling_id);
+      const select = () => client.query<{match_id:string;server_instance_id:string|null;recovery_scan_id:string}>(
+        "SELECT match_id, server_instance_id, recovery_scan_id::text FROM matchmaking_matches " +
+        "WHERE recovery_shard_id = $1 AND recovery_scan_id > $2::bigint AND recovery_scan_id <= $3::bigint " +
+        "AND ((status = 'in_progress' AND lease_expires_at <= clock_timestamp()) OR " +
+        "(status = 'allocated' AND allocation_expires_at <= clock_timestamp())) " +
+        "ORDER BY recovery_scan_id LIMIT $4",
+        [lease.shardId, last.toString(), ceiling.toString(), limit],
+      );
+      let rows = await select();
+      if (rows.rowCount === 0) {
+        last = 0n;
+        const max = await client.query<{max_id:string}>(
+          "SELECT COALESCE(MAX(recovery_scan_id), 0)::text AS max_id FROM matchmaking_matches WHERE recovery_shard_id = $1",
+          [lease.shardId],
+        );
+        ceiling = BigInt(max.rows[0]!.max_id);
+        rows = await select();
+      }
+      const next = rows.rows.length ? BigInt(rows.rows[rows.rows.length - 1]!.recovery_scan_id) : 0n;
+      await client.query(
+        "UPDATE expired_match_recovery_shard_cursor SET last_scan_id = $2, scan_ceiling_id = $3, " +
+        "updated_at = clock_timestamp() WHERE shard_id = $1",
+        [lease.shardId, next.toString(), ceiling.toString()],
+      );
+      await client.query("COMMIT");
+      return rows.rows.map(({match_id,server_instance_id}) => ({match_id,server_instance_id}));
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /**
    * Claims a bounded, monotonic scan window. The global transaction advisory
    * lock serializes cursor advancement across API/maintenance processes. The
@@ -148,6 +227,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
   private async recoverOne(
     matchId: string,
     candidateServerId: string | null,
+    lease?: import("./postgres-expired-match-recovery-shard-leases.js").ExpiredMatchRecoveryShardLease,
   ): Promise<"recovered" | "skipped" | "inconsistent"> {
     if (!UUID.test(matchId) || typeof candidateServerId !== "string" || !UUID.test(candidateServerId)) {
       return "inconsistent";
@@ -157,6 +237,19 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     try {
       await client.query("BEGIN");
       open = true;
+      if (lease) {
+        const ownership = await client.query(
+          "SELECT shard_id FROM expired_match_recovery_shard_ownership WHERE shard_id = $1 " +
+          "AND owner_id = $2::uuid AND ownership_epoch = $3::bigint " +
+          "AND lease_expires_at > clock_timestamp() FOR SHARE",
+          [lease.shardId, lease.ownerId, lease.ownershipEpoch],
+        );
+        if (ownership.rowCount !== 1) {
+          await client.query("ROLLBACK");
+          open = false;
+          return "skipped";
+        }
+      }
       // Match lifecycle writes use this advisory lock, then server row, then match row.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["match:" + matchId]);
 
