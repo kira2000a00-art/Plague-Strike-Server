@@ -227,3 +227,65 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     await admin.end();
   }
 });
+
+
+test("match lifecycle store discards a client when transaction rollback fails", async () => {
+  const operationError = new Error("server identity lookup failed");
+  const rollbackError = new Error("rollback failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined;
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT server_instance_id FROM server_instances")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresMatchLifecycleStore(pool, 30);
+
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), event: "started", processGeneration: 1, sequence: 0 },
+  ), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, operationError);
+    assert.deepEqual(error.errors, [operationError, rollbackError]);
+    return true;
+  });
+
+  assert.equal(queries[0], "BEGIN");
+  assert.ok(queries[1]?.startsWith("SELECT server_instance_id FROM server_instances"));
+  assert.equal(queries[2], "ROLLBACK");
+  assert.equal(releasedWith, rollbackError, "pg must discard the client after rollback failure");
+});
+
+test("match lifecycle store preserves the operation error when rollback succeeds", async () => {
+  const operationError = new Error("server identity lookup failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined = new Error("not released");
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT server_instance_id FROM server_instances")) throw operationError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresMatchLifecycleStore(pool, 30);
+
+  await assert.rejects(store.recordLifecycleEvent(
+    "pszsrv_" + "A".repeat(43),
+    "pszproc_" + "B".repeat(43),
+    { matchId: randomUUID(), event: "started", processGeneration: 1, sequence: 0 },
+  ), error => error === operationError);
+
+  assert.equal(queries[0], "BEGIN");
+  assert.ok(queries[1]?.startsWith("SELECT server_instance_id FROM server_instances"));
+  assert.equal(queries[2], "ROLLBACK");
+  assert.equal(releasedWith, undefined, "a successfully rolled-back client remains reusable");
+});

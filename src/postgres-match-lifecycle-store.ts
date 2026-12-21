@@ -20,6 +20,35 @@ const HEARTBEAT_TOKEN_PATTERN = /^pszsrv_[A-Za-z0-9_-]{43}$/;
 const PROCESS_CREDENTIAL_PATTERN = /^pszproc_[A-Za-z0-9_-]{43}$/;
 const MATCH_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+/**
+ * Preserve the operation failure while ensuring a client with an uncertain
+ * transaction state is discarded instead of returned to the pool.
+ */
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
 function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
@@ -57,6 +86,7 @@ export class PostgresMatchLifecycleStore {
     }
 
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
     try {
       await client.query("BEGIN");
@@ -347,10 +377,10 @@ export class PostgresMatchLifecycleStore {
         idempotent: false,
       };
     } catch (error) {
-      if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
+      if (transactionOpen) return await rollbackPreservingError(client, error, releaseState);
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
