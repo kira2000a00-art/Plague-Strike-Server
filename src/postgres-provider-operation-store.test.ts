@@ -62,6 +62,14 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       /Invalid provider termination confirmation/,
     );
     assert.equal(await operations.complete(firstOperationId, claimed[0]!.leaseToken, { status: "terminated", confirmationId: "provider-op-first" }), true);
+    await pool.query(
+      "UPDATE provider_operations SET provider_confirmation_status = NULL, provider_confirmation_id = NULL, provider_confirmed_at = NULL WHERE operation_id = $1",
+      [firstOperationId],
+    );
+    assert.deepEqual(await registry.markTerminated(serverIds[0]!), {
+      status: "termination_failed",
+      operationId: firstOperationId,
+    }, "legacy completed rows without provider evidence must not be reported as confirmed");
     assert.deepEqual(await operations.claim({ workerId: workerA, limit: 10 }), []);
 
     const recoverOperationId = await enqueueTermination("recovery");
