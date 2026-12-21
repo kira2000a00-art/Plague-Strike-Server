@@ -20,7 +20,7 @@ When a Dedicated Server passes the existing drain/usage checks, PostgresDedicate
 
 A unique constraint on (server_instance_id, operation_type) makes retries idempotent. If the registry is already terminated, a repeated request returns the same persisted operation state rather than creating a duplicate.
 
-The registry's terminated status means the game server is permanently removed from matchmaking and its heartbeat credential is revoked. It does not, by itself, prove that the external VM has been deleted.
+The registry's terminated status means the game server is permanently removed from matchmaking and its heartbeat credential is revoked. It does not, by itself, prove that the external VM has been deleted. The API reports final `terminated` only when the outbox row is completed and contains provider confirmation evidence; legacy completed rows without evidence are surfaced for operator review rather than treated as confirmed.
 
 ## Outbox schema
 
