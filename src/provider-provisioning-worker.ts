@@ -2,6 +2,7 @@ import type { PostgresProviderProvisioningStore, ClaimedProvisioningOperation } 
 import type { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import type { DedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
 import { ProviderProvisioningError, validateProviderResource } from "./dedicated-server-provisioning-provider.js";
+import type { ProviderServerResource } from "./dedicated-server-provisioning-provider.js";
 
 function retryDelay(attempt: number): number {
   return Math.min(3600, 5 * (2 ** Math.min(Math.max(attempt - 1, 0), 10)));
@@ -50,13 +51,13 @@ async function processOne(input: {
         () => provider.findServerByProvisioningOperationId(operation.operationId, signal),
         signal,
       );
-      let resource: Awaited<ReturnType<DedicatedServerProvisioningProvider["createServer"]>>;
+      let resource: ProviderServerResource;
       if (lookup.status === "found") {
         resource = lookup.resource;
       } else if (lookup.status === "authoritatively_absent" &&
           typeof lookup.absenceConfirmationId === "string" &&
           /^[A-Za-z0-9._:/-]{1,256}$/.test(lookup.absenceConfirmationId)) {
-        resource = undefined as never;
+        // Creation follows only after the capacity marker is committed.
       } else {
         throw new ProviderProvisioningError("provider_invalid_lookup_result", false);
       }
