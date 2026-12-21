@@ -398,12 +398,56 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       );
     }
 
+    const secondBatchServerId = randomUUID();
+    const secondBatchMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8207, 10, 0, 'offline', 1, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [secondBatchServerId, "provider-" + secondBatchServerId,
+        hash("pszsrv_" + "L".repeat(43)), hash("pszproc_" + "M".repeat(43))],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
+      [secondBatchMatchId, secondBatchServerId],
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const accountId = "second-batch-account-" + index;
+      const ticketId = randomUUID();
+      const allocationId = "second-batch-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "second-batch-request-" + index, secondBatchMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [secondBatchMatchId, ticketId, accountId, allocationId,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        [allocationId, accountId, secondBatchMatchId, secondBatchServerId],
+      );
+    }
+
     assert.deepEqual(await recovery.recoverExpired(100), {
       examined: 100, recovered: 0, skipped: 0, inconsistent: 100,
     });
     assert.deepEqual(await recovery.recoverExpired(100), {
-      examined: 6, recovered: 1, skipped: 0, inconsistent: 5,
-    });
+      examined: 7, recovered: 2, skipped: 0, inconsistent: 5,
+    }, "one recovery batch must reconcile multiple simultaneously expired matches on distinct servers");
     const starvationState = await pool.query<{ status: string; last_error_code: string }>(
       "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
       [starvationMatchId],
@@ -412,6 +456,27 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       status: "failed",
       last_error_code: "allocation_window_expired",
     });
+    const secondBatchState = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [secondBatchMatchId],
+    );
+    assert.deepEqual(secondBatchState.rows[0], {
+      status: "failed",
+      last_error_code: "allocation_window_expired",
+    });
+    const secondBatchAllocations = await pool.query<{ status: string; count: number }>(
+      "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
+      "WHERE match_id = $1::text GROUP BY status",
+      [secondBatchMatchId],
+    );
+    assert.deepEqual(secondBatchAllocations.rows, [{ status: "expired", count: 10 }]);
+    const secondBatchTickets = await pool.query<{ status: string; count: number }>(
+      "SELECT status, COUNT(*)::int AS count FROM matchmaking_tickets " +
+      "WHERE ticket_id IN (SELECT ticket_id FROM matchmaking_match_players WHERE match_id = $1::uuid) " +
+      "GROUP BY status",
+      [secondBatchMatchId],
+    );
+    assert.deepEqual(secondBatchTickets.rows, [{ status: "expired", count: 10 }]);
 
     // The low-ID row became expired behind the cursor. A newly inserted
     // expired row has an ID beyond the current sweep ceiling; it must not
