@@ -8,7 +8,23 @@ export interface DedicatedServerProviderAdapter {
     providerServerId: string;
     /** Adapter must enforce its own network timeout and honor this signal. */
     signal: AbortSignal;
-  }): Promise<void>;
+  }): Promise<ProviderTerminationConfirmation>;
+}
+
+export interface ProviderTerminationConfirmation {
+  /** State returned by an authoritative provider resource lookup/action. */
+  status: "terminated" | "already_absent";
+  /** Provider operation or resource-state reference, not a raw response body. */
+  confirmationId: string;
+}
+
+function isProviderTerminationConfirmation(value: unknown): value is ProviderTerminationConfirmation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (candidate.status === "terminated" || candidate.status === "already_absent") &&
+    typeof candidate.confirmationId === "string" &&
+    candidate.confirmationId.length >= 1 && candidate.confirmationId.length <= 256 &&
+    /^[A-Za-z0-9._:/-]+$/.test(candidate.confirmationId);
 }
 
 export class ProviderOperationError extends Error {
@@ -73,12 +89,21 @@ export async function processProviderOperationBatch(input: {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      await input.provider.terminateServer({
+      const confirmation = await input.provider.terminateServer({
         operationId: operation.operationId,
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
         signal: operationSignal,
       });
+      if (!isProviderTerminationConfirmation(confirmation)) {
+        throw new ProviderOperationError("provider_confirmation_invalid");
+      }
+      if (!await input.store.complete(operation.operationId, operation.leaseToken, confirmation)) {
+        result.leaseLost += 1;
+        return;
+      }
+      result.completed += 1;
+      return;
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
@@ -92,18 +117,7 @@ export async function processProviderOperationBatch(input: {
       else result.leaseLost += 1;
       return;
     }
-
-    try {
-      if (await input.store.complete(operation.operationId, operation.leaseToken)) {
-        result.completed += 1;
-      } else {
-        result.leaseLost += 1;
-      }
-    } catch {
-      // Provider may already have completed. Let the lease expire; the same
-      // operation ID will be retried and the adapter must reconcile idempotently.
-      result.leaseLost += 1;
-    }
+ 
   }));
   return result;
 }
