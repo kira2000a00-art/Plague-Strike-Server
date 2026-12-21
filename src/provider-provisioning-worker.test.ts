@@ -142,6 +142,24 @@ test("provider provisioning recovers a lost create response and completes regist
       [operationId],
     );
     assert.deepEqual(finalRow.rows[0], { status: "completed", server_instance_id: serverInstanceId });
+
+    // A dead-letter provisioning retry must not resurrect work after its
+    // already-registered server has entered the terminal lifecycle state.
+    await pool.query(
+      "UPDATE server_instances SET status = 'terminated' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter', last_error_code = 'operator_hold' " +
+      "WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.equal(await provisioning.retryDeadLetter(operationId), "server_unavailable");
+    const terminalRetry = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(terminalRetry.rows[0], { status: "dead_letter", last_error_code: "operator_hold" });
   } finally {
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
