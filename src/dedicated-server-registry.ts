@@ -240,7 +240,7 @@ export class PostgresDedicatedServerRegistry {
         registration: "replayed",
       };
     } catch (error) {
-      await rollbackPreservingError(client, error, releaseState);
+      return await rollbackPreservingError(client, error, releaseState);
     } finally {
       client.release(releaseState.discardError);
     }
@@ -367,7 +367,7 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
     } catch (error) {
-      await rollbackPreservingError(client, error, releaseState);
+      return await rollbackPreservingError(client, error, releaseState);
     } finally {
       client.release(releaseState.discardError);
     }
@@ -500,7 +500,7 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { status: "accepted", serverInstanceId: server.server_instance_id, serverStatus: nextStatus };
     } catch (error) {
-      await rollbackPreservingError(client, error, releaseState);
+      return await rollbackPreservingError(client, error, releaseState);
     } finally {
       client.release(releaseState.discardError);
     }
@@ -605,7 +605,7 @@ export class PostgresDedicatedServerRegistry {
           ? { status: "termination_failed", operationId: operation.operationId }
           : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
-      await rollbackPreservingError(client, error, releaseState);
+      return await rollbackPreservingError(client, error, releaseState);
     } finally {
       client.release(releaseState.discardError);
     }
