@@ -238,6 +238,23 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         ["enqueue-expiry-seed", "expired"],
         ["enqueue-expiry-retry", "waiting"],
       ]);
+
+      // Reusing an expired requestId returns its original result; a new requestId starts a new attempt.
+      const expiredRequestRetry = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race",
+      });
+      assert.equal(expiredRequestRetry.status, "existing");
+      if (expiredRequestRetry.status !== "existing") {
+        throw new Error("Expected the original expired request to remain idempotent.");
+      }
+      assert.equal(expiredRequestRetry.ticket.ticketId, expiryRaceTicket.ticket.ticketId);
+      assert.equal(expiredRequestRetry.ticket.status, "expired");
+
+      const freshRequestRetry = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race-new",
+      });
+      assert.equal(freshRequestRetry.status, "created",
+        "a new requestId must create a new ticket after the prior request expires");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
