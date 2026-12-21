@@ -94,6 +94,45 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(summary.completed, 1);
     assert.equal(summary.pending, 0);
 
+    // Simulate the remote registration succeeding while the original worker
+    // loses its lease before it can persist the returned server identity.
+    const crashInput = { ...input, providerServerId: providerServerId + "-lost-ack" };
+    const crashQueued = await store.enqueue(crashInput);
+    assert.equal(crashQueued.status, "queued");
+    const originalWorker = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 });
+    const originalItem = originalWorker.find(item => item.providerServerId === crashInput.providerServerId);
+    assert.ok(originalItem);
+    const firstProvision = await registry.provision({ ...originalItem });
+    if (typeof firstProvision === "string") throw new Error("Initial remote registration must succeed.");
+    assert.equal(firstProvision.registration, "created");
+    await pool.query(
+      "UPDATE server_registration_outbox SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE registration_request_id = $1::uuid",
+      [originalItem.registrationRequestId],
+    );
+    assert.equal(
+      await store.complete(originalItem.registrationRequestId, originalItem.leaseToken, firstProvision.serverInstanceId),
+      false,
+      "the expired worker must not acknowledge the registration",
+    );
+
+    const replacementWorker = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 });
+    const replacementItem = replacementWorker.find(item => item.providerServerId === crashInput.providerServerId);
+    assert.ok(replacementItem);
+    assert.equal(replacementItem.registrationRequestId, originalItem.registrationRequestId);
+    const replayedProvision = await registry.provision({ ...replacementItem });
+    if (typeof replayedProvision === "string") throw new Error("Retry must recover the original remote registration.");
+    assert.equal(replayedProvision.registration, "replayed");
+    assert.equal(replayedProvision.serverInstanceId, firstProvision.serverInstanceId);
+    assert.equal(
+      await store.complete(replacementItem.registrationRequestId, replacementItem.leaseToken, replayedProvision.serverInstanceId),
+      true,
+    );
+    const recoveredSummary = await store.getSummary();
+    assert.equal(recoveredSummary.completed, 2);
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [crashInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [crashInput.providerServerId]);
+
     const deadInput = { ...input, providerServerId: providerServerId + "-dead" };
     const dead = await store.enqueue(deadInput);
     assert.equal(dead.status, "queued");
