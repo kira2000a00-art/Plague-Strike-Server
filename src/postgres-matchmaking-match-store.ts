@@ -22,7 +22,15 @@ export type MatchAllocationFailureResult = "retry_scheduled" | "failed" | "lease
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class PostgresMatchmakingMatchStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly serverHeartbeatMaxAgeSeconds = 30,
+  ) {
+    if (!Number.isSafeInteger(serverHeartbeatMaxAgeSeconds) ||
+        serverHeartbeatMaxAgeSeconds < 5 || serverHeartbeatMaxAgeSeconds > 3600) {
+      throw new TypeError("serverHeartbeatMaxAgeSeconds must be from 5 to 3600.");
+    }
+  }
 
   /** Form only complete Containment 5v5 matches; no other playlist is implicitly enabled. */
   async formReadyMatches(limit = 10): Promise<number> {
@@ -200,36 +208,75 @@ export class PostgresMatchmakingMatchStore {
     if (!UUID.test(matchId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
       throw new TypeError("Invalid match allocation completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE matchmaking_matches AS match_record " +
-      "SET status = 'allocated', server_instance_id = $3::uuid, " +
-      "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE match_record.match_id = $1::uuid AND match_record.status = 'allocation_pending' " +
-      "AND match_record.lease_token = $2::uuid AND match_record.locked_until > clock_timestamp() " +
-      "AND match_record.allocation_expires_at > clock_timestamp() " +
-      "AND (SELECT COUNT(*) FROM matchmaking_match_players AS player " +
-      "WHERE player.match_id = match_record.match_id) = 10 " +
-      "AND EXISTS (SELECT 1 FROM server_instances AS server " +
-      "WHERE server.server_instance_id = $3::uuid " +
-      "AND server.region = match_record.region AND server.build_id = match_record.build_id " +
-      "AND server.max_players >= 10 AND server.status IN ('allocated', 'in_match', 'draining')) " +
-      "AND (SELECT COUNT(*) FROM match_allocations AS allocation " +
-      "WHERE allocation.match_id = match_record.match_id::text AND allocation.status = 'allocated') = 10 " +
-      "AND NOT EXISTS (SELECT 1 FROM matchmaking_match_players AS player " +
-      "LEFT JOIN match_allocations AS allocation " +
-      "ON allocation.match_id = player.match_id::text AND allocation.account_id = player.account_id " +
-      "AND allocation.allocation_request_id = player.allocation_request_id " +
-      "WHERE player.match_id = match_record.match_id AND (" +
-      "allocation.allocation_request_id IS NULL OR allocation.status <> 'allocated' " +
-      "OR allocation.server_instance_id <> $3::text " +
-      "OR allocation.server_process_generation <> (SELECT server.process_generation " +
-      "FROM server_instances AS server WHERE server.server_instance_id = $3::uuid) " +
-      "OR allocation.expires_at <> to_timestamp(FLOOR(EXTRACT(EPOCH FROM match_record.allocation_expires_at))) " +
-      "OR allocation.expires_at <= clock_timestamp()))",
-      [matchId, leaseToken, serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    let transactionOpen = false;
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
+      // Match lifecycle and completion use the same lock order:
+      // match advisory lock, server row, then match row.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + matchId],
+      );
+      const serverResult = await client.query<{
+        status: string;
+        process_generation: string;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT status, process_generation, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const server = serverResult.rows[0];
+      if (!server || server.heartbeat_fresh !== true ||
+          !["allocated", "in_match", "draining"].includes(server.status)) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return false;
+      }
+
+      const result = await client.query(
+        "UPDATE matchmaking_matches AS match_record " +
+        "SET status = 'allocated', server_instance_id = $3::uuid, " +
+        "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE match_record.match_id = $1::uuid AND match_record.status = 'allocation_pending' " +
+        "AND match_record.lease_token = $2::uuid AND match_record.locked_until > clock_timestamp() " +
+        "AND match_record.allocation_expires_at > clock_timestamp() " +
+        "AND (SELECT COUNT(*) FROM matchmaking_match_players AS player " +
+        "WHERE player.match_id = match_record.match_id) = 10 " +
+        "AND EXISTS (SELECT 1 FROM server_instances AS candidate " +
+        "WHERE candidate.server_instance_id = $3::uuid " +
+        "AND candidate.region = match_record.region AND candidate.build_id = match_record.build_id " +
+        "AND candidate.max_players >= 10 AND candidate.status IN ('allocated', 'in_match', 'draining') " +
+        "AND candidate.process_generation = $4) " +
+        "AND (SELECT COUNT(*) FROM match_allocations AS allocation " +
+        "WHERE allocation.match_id = match_record.match_id::text AND allocation.status = 'allocated') = 10 " +
+        "AND NOT EXISTS (SELECT 1 FROM matchmaking_match_players AS player " +
+        "LEFT JOIN match_allocations AS allocation " +
+        "ON allocation.match_id = player.match_id::text AND allocation.account_id = player.account_id " +
+        "AND allocation.allocation_request_id = player.allocation_request_id " +
+        "WHERE player.match_id = match_record.match_id AND (" +
+        "allocation.allocation_request_id IS NULL OR allocation.status <> 'allocated' " +
+        "OR allocation.server_instance_id <> $3::text " +
+        "OR allocation.server_process_generation <> $4 " +
+        "OR allocation.expires_at <> to_timestamp(FLOOR(EXTRACT(EPOCH FROM match_record.allocation_expires_at))) " +
+        "OR allocation.expires_at <= clock_timestamp()))",
+        [matchId, leaseToken, serverInstanceId, server.process_generation],
+      );
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return result.rowCount === 1;
+    } catch (error) {
+      if (transactionOpen) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async failAllocation(input: {
