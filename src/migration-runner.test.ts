@@ -87,6 +87,113 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         inconsistent: 0,
       });
 
+      // Exercise the complete reconciliation transaction as the restricted runtime role.
+      const matchId = randomUUID();
+      const serverId = randomUUID();
+      await pool!.query(
+        "INSERT INTO public.server_instances (" +
+        "server_instance_id, provider_server_id, region, build_id, game_port, max_players, " +
+        "current_players, status, heartbeat_token_hash, process_generation" +
+        ") VALUES ($1::uuid, $2, 'europe', 'recovery-test-build', 27015, 10, 10, 'in_match', $3, 1)",
+        [serverId, "psz-recovery-test-" + serverId, "a".repeat(64)],
+      );
+      await pool!.query(
+        "INSERT INTO public.matchmaking_matches (" +
+        "match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, " +
+        "allocated_at, started_at, lease_expires_at, last_lifecycle_event" +
+        ") VALUES ($1::uuid, 'containment', 'europe', 'recovery-test-build', 'in_progress', " +
+        "clock_timestamp() + INTERVAL '1 hour', $2::uuid, clock_timestamp() - INTERVAL '1 hour', " +
+        "clock_timestamp() - INTERVAL '30 minutes', clock_timestamp() - INTERVAL '1 second', 'started')",
+        [matchId, serverId],
+      );
+
+      for (let index = 0; index < 10; index += 1) {
+        const ticketId = randomUUID();
+        const accountId = "psz-recovery-runtime-account-" + matchId + "-" + index;
+        const requestId = "psz-recovery-runtime-request-" + matchId + "-" + index;
+        await pool!.query(
+          "INSERT INTO public.matchmaking_tickets (" +
+          "ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at" +
+          ") VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'recovery-test-build', 'matched', $4, " +
+          "clock_timestamp() + INTERVAL '1 hour')",
+          [ticketId, accountId, requestId, matchId],
+        );
+        await pool!.query(
+          "INSERT INTO public.match_allocations (" +
+          "allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at" +
+          ") VALUES ($1, $2, $3, $4, 1, 'allocated', clock_timestamp() - INTERVAL '1 second')",
+          [requestId, accountId, matchId, serverId],
+        );
+        await pool!.query(
+          "INSERT INTO public.matchmaking_match_players (" +
+          "match_id, ticket_id, account_id, allocation_request_id, team, team_slot" +
+          ") VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+          [matchId, ticketId, accountId, requestId, index < 5 ? 0 : 1, index % 5],
+        );
+      }
+
+      await pool!.query(
+        "INSERT INTO public.admission_reservations (" +
+        "reservation_id, account_id, match_id, server_instance_id, status, expires_at, protected_grant_token" +
+        ") VALUES ($1, $2, $3, $4, 'reserved', clock_timestamp() - INTERVAL '1 second', 'test-only-protected-grant')",
+        ["psz-recovery-reservation-" + matchId, "psz-recovery-runtime-account-" + matchId + "-0", matchId, serverId],
+      );
+
+      assert.deepEqual(await runExpiredMatchLeaseShardRecovery(runtimePool, {
+        limit: 1,
+        leaseSeconds: 60,
+        maxShards: 16,
+      }), {
+        examined: 1,
+        recovered: 1,
+        skipped: 0,
+        inconsistent: 0,
+      });
+
+      const reconciledMatch = await pool!.query<{
+        status: string;
+        server_instance_id: string | null;
+        started_at: Date | null;
+        lease_expires_at: Date | null;
+        last_error_code: string | null;
+      }>(
+        "SELECT status, server_instance_id, started_at, lease_expires_at, last_error_code " +
+        "FROM public.matchmaking_matches WHERE match_id = $1::uuid",
+        [matchId],
+      );
+      assert.deepEqual(reconciledMatch.rows[0], {
+        status: "failed",
+        server_instance_id: null,
+        started_at: null,
+        lease_expires_at: null,
+        last_error_code: "match_lease_expired",
+      });
+
+      const reconciled = await pool!.query<{
+        server_status: string;
+        expired_allocations: number;
+        expired_tickets: number;
+        detached_tickets: number;
+        reservation_status: string;
+        protected_grant_token: string | null;
+      }>(`
+        SELECT
+          (SELECT status FROM public.server_instances WHERE server_instance_id = $1::uuid) AS server_status,
+          (SELECT count(*)::int FROM public.match_allocations WHERE match_id = $2 AND status = 'expired') AS expired_allocations,
+          (SELECT count(*)::int FROM public.matchmaking_tickets WHERE match_id = $2 AND status = 'expired') AS expired_tickets,
+          (SELECT count(*)::int FROM public.matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE $3) AS detached_tickets,
+          (SELECT status FROM public.admission_reservations WHERE match_id = $2) AS reservation_status,
+          (SELECT protected_grant_token FROM public.admission_reservations WHERE match_id = $2) AS protected_grant_token
+      `, [serverId, matchId, "psz-recovery-runtime-account-" + matchId + "-%"]);
+      assert.deepEqual(reconciled.rows[0], {
+        server_status: "offline",
+        expired_allocations: 10,
+        expired_tickets: 10,
+        detached_tickets: 10,
+        reservation_status: "expired",
+        protected_grant_token: null,
+      });
+
       // Check read access to every relation/column used by recovery reconciliation.
       await runtimePool.query(
         "SELECT server_instance_id, process_generation, status FROM public.server_instances LIMIT 0",
