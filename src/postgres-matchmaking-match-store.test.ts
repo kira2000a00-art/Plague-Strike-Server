@@ -95,6 +95,11 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1",
         [claimed.matchId],
       );
+      const expiredLease = await pool.query<{ expired: boolean }>(
+        "SELECT locked_until <= clock_timestamp() AS expired FROM matchmaking_matches WHERE match_id = $1",
+        [claimed.matchId],
+      );
+      assert.equal(expiredLease.rows[0]?.expired, true);
       const retry = await matches.claimPendingMatches({ workerId: workerB, limit: 1, leaseSeconds: 30 });
       assert.equal(retry.length, 1);
       assert.equal(retry[0]?.attempt, 2);
