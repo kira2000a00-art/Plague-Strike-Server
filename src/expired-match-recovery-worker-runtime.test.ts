@@ -22,6 +22,7 @@ test("recovery worker validates bounded configuration before starting", async ()
 test("recovery worker runs a bounded batch and stops after graceful abort", async () => {
   const controller = new AbortController();
   const calls: unknown[] = [];
+  const successes: Record<string, string | number>[] = [];
   const events: string[] = [];
   await runExpiredMatchRecoveryWorker({
     config,
@@ -31,9 +32,13 @@ test("recovery worker runs a bounded batch and stops after graceful abort", asyn
       controller.abort();
       return { examined: 2, recovered: 1, skipped: 1, inconsistent: 0, shardsClaimed: 2 };
     },
-    log: entry => events.push(String(entry.event)),
+    log: entry => {
+      events.push(String(entry.event));
+      if (entry.event === "expired_match_recovery_worker_cycle_succeeded") successes.push(entry);
+    },
   });
   assert.deepEqual(calls, [{ limit: 6, leaseSeconds: 900, maxShards: 16 }]);
+  assert.equal(successes[0]?.shardsClaimed, 2);
   assert.deepEqual(events, [
     "expired_match_recovery_worker_started",
     "expired_match_recovery_worker_cycle_succeeded",
