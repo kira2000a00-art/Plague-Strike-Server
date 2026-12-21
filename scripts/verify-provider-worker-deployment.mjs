@@ -11,6 +11,7 @@ const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
 const provisioningUnitPath = new URL("../ops/systemd/psz-provider-provisioning-worker.service", import.meta.url);
 const provisioningEnvPath = new URL("../ops/systemd/provisioning-worker.env.example", import.meta.url);
 const provisioningSwitchPath = new URL("./switch-provider-provisioning-worker-release.sh", import.meta.url);
+const provisioningSwitchTestPath = new URL("./test-provider-provisioning-worker-release-switch.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
@@ -21,6 +22,7 @@ const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
 const provisioningUnit = await readFile(provisioningUnitPath, "utf8");
 const provisioningEnv = await readFile(provisioningEnvPath, "utf8");
 const provisioningReleaseSwitch = await readFile(provisioningSwitchPath, "utf8");
+const provisioningReleaseSwitchTest = await readFile(provisioningSwitchTestPath, "utf8");
 
 // Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
 execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
@@ -223,5 +225,17 @@ for (const [expression, message] of [
 ]) requireLine(apiReleaseSwitch, expression, message);
 forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
 forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
+
+// Keep the provisioning release-switch integration harness wired into the deployment test command.
+for (const [expression, message] of [
+  [/test:deployment.*test-api-release-switch\\.sh.*test-provider-provisioning-worker-release-switch\\.sh/s, "deployment test command must execute both API and provisioning release-switch integration suites"],
+  [/MOCK_RESTART_MODE.*fail-first/, "provisioning integration suite must exercise rollback after candidate activation failure"],
+  [/MOCK_RESTART_MODE.*fail-all/, "provisioning integration suite must exercise terminal activation and rollback failure"],
+  [/outside the managed releases directory/, "provisioning integration suite must reject an external current symlink"],
+  [/damaged previous release/, "provisioning integration suite must reject an incomplete rollback target"],
+  [/MOCK_FLOCK_FAIL/, "provisioning integration suite must cover deployment lock contention"],
+]) requireLine(provisioningReleaseSwitchTest + "\\n" + (await readFile(new URL("../package.json", import.meta.url), "utf8")), expression, message);
+
+execFileSync("bash", ["-n"], { input: provisioningReleaseSwitchTest, encoding: "utf8" });
 
 console.log("API, provider-operation and provider-provisioning worker deployment-template checks passed.");
