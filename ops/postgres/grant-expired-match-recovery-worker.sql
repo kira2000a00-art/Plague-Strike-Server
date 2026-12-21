@@ -29,6 +29,14 @@ BEGIN
     RAISE EXCEPTION 'Recovery worker role % must be LOGIN, NOINHERIT, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION and NOBYPASSRLS', runtime_role;
   END IF;
 
+  IF EXISTS (
+    SELECT 1
+    FROM pg_auth_members
+    WHERE pg_get_userbyid(member) = runtime_role::text
+  ) THEN
+    RAISE EXCEPTION 'Recovery worker role % must not be a member of any other role', runtime_role;
+  END IF;
+
   EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime_role);
 
   EXECUTE format('GRANT SELECT (version, name) ON TABLE public.schema_migrations TO %I', runtime_role);
