@@ -162,7 +162,7 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
   assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
-  const rotationCommand = { expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
+  const rotationCommand = { rotationId: randomUUID(), expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
   const rotated = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", rotationCommand));
   assert.equal(rotated.status, 200);
   assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: rotationCommand.admissionCredential });
