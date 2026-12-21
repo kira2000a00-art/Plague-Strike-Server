@@ -9,7 +9,7 @@ import { runMigrations } from "./migration-runner.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
-test("provider operation outbox claims once, recovers expired leases and dead-letters bounded retries", {
+test("provider operation outbox fences stale completion and failure after lease recovery", {
   skip: !databaseUrl,
 }, async () => {
   const pool = new Pool({ connectionString: databaseUrl, max: 4 });
