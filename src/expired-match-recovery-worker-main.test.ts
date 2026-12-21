@@ -3,50 +3,73 @@ import test from "node:test";
 import type { Pool } from "pg";
 import { assertExpiredMatchRecoverySchema } from "./expired-match-recovery-worker-main.js";
 
-function fakePool(ledgerPresent: boolean, schema?: Record<string, unknown>): Pick<Pool, "query"> {
+const validMigrations = [
+  { version: "032", name: "032_expired_match_recovery_scan_cursor.sql" },
+  { version: "033", name: "033_expired_match_recovery_shards.sql" },
+];
+const validRelations = {
+  ownership_table: true,
+  cursor_table: true,
+  shard_columns: true,
+};
+const validCounts = { ownership_rows: 16, cursor_rows: 16 };
+
+function fakePool(options: {
+  ledgerPresent?: boolean;
+  migrations?: typeof validMigrations;
+  relations?: typeof validRelations;
+  counts?: typeof validCounts;
+} = {}): Pick<Pool, "query"> {
   let calls = 0;
   return {
     query: (async () => {
       calls += 1;
-      if (calls === 1) return { rows: [{ present: ledgerPresent }] };
-      return { rows: [schema ?? {}] };
+      if (calls === 1) return { rows: [{ present: options.ledgerPresent ?? true }] };
+      if (calls === 2) return { rows: options.migrations ?? validMigrations };
+      if (calls === 3) return { rows: [options.relations ?? validRelations] };
+      if (calls === 4) return { rows: [options.counts ?? validCounts] };
+      throw new Error("Unexpected schema preflight query.");
     }) as unknown as Pool["query"],
   };
 }
 
-const validSchema = {
-  migration_032: "032_expired_match_recovery_scan_cursor.sql",
-  migration_033: "033_expired_match_recovery_shards.sql",
-  ownership_table: true,
-  cursor_table: true,
-  shard_columns: true,
-  ownership_rows: 16,
-  cursor_rows: 16,
-};
-
 test("recovery worker schema preflight accepts fully applied shard migrations", async () => {
-  await assertExpiredMatchRecoverySchema(fakePool(true, validSchema));
+  await assertExpiredMatchRecoverySchema(fakePool());
 });
 
 test("recovery worker schema preflight rejects a missing migration ledger", async () => {
   await assert.rejects(
-    () => assertExpiredMatchRecoverySchema(fakePool(false)),
+    () => assertExpiredMatchRecoverySchema(fakePool({ ledgerPresent: false })),
     /migration ledger is missing/,
   );
 });
 
-test("recovery worker schema preflight rejects incomplete shard migration state", async () => {
+test("recovery worker schema preflight rejects missing migrations before querying shard tables", async () => {
   await assert.rejects(
-    () => assertExpiredMatchRecoverySchema(fakePool(true, {
-      ...validSchema,
-      migration_033: null,
+    () => assertExpiredMatchRecoverySchema(fakePool({ migrations: [validMigrations[0]] })),
+    /migrations 032\/033 are not fully applied/,
+  );
+});
+
+test("recovery worker schema preflight rejects missing shard tables or columns", async () => {
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      relations: { ...validRelations, ownership_table: false },
     })),
     /migrations 032\/033 are not fully applied/,
   );
   await assert.rejects(
-    () => assertExpiredMatchRecoverySchema(fakePool(true, {
-      ...validSchema,
-      ownership_rows: 15,
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      relations: { ...validRelations, shard_columns: false },
+    })),
+    /migrations 032\/033 are not fully applied/,
+  );
+});
+
+test("recovery worker schema preflight rejects incomplete shard seed rows", async () => {
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      counts: { ownership_rows: 15, cursor_rows: 16 },
     })),
     /migrations 032\/033 are not fully applied/,
   );
