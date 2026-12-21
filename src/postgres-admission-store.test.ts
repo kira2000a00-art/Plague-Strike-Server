@@ -422,3 +422,128 @@ test(
     }
   },
 );
+
+
+test("admission reservation store discards a client when rollback fails", async () => {
+  const operationError = new Error("server lookup failed");
+  const rollbackError = new Error("rollback failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined;
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT status, process_generation")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.createOrGetReservation({
+    reservationId: randomUUID(),
+    allocationRequestId: randomUUID(),
+    accountId: randomUUID(),
+    matchId: randomUUID(),
+    serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1,
+    expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  }, "a".repeat(64), "protected-token"), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, operationError);
+    assert.deepEqual(error.errors, [operationError, rollbackError]);
+    return true;
+  });
+  assert.deepEqual(queries.map(q => q === "ROLLBACK" ? q : q.split(" ")[0]), ["BEGIN", "SELECT", "ROLLBACK"]);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("admission reservation store preserves the operation error when rollback succeeds", async () => {
+  const operationError = new Error("server lookup failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined = new Error("not released");
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT status, process_generation")) throw operationError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.createOrGetReservation({
+    reservationId: randomUUID(),
+    allocationRequestId: randomUUID(),
+    accountId: randomUUID(),
+    matchId: randomUUID(),
+    serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1,
+    expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+  }, "a".repeat(64), "protected-token"), error => error === operationError);
+  assert.equal(queries[0], "BEGIN");
+  assert.ok(queries[1]?.startsWith("SELECT status, process_generation"));
+  assert.equal(queries[2], "ROLLBACK");
+  assert.equal(releasedWith, undefined);
+});
+
+test("admission grant consumption discards a client when rollback fails", async () => {
+  const operationError = new Error("server lookup failed");
+  const rollbackError = new Error("rollback failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined;
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT process_generation, status")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: randomUUID(),
+    accountId: randomUUID(),
+    matchId: randomUUID(),
+    serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1,
+    reservationId: randomUUID(),
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+    nowSeconds: Math.floor(Date.now() / 1000),
+  }), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, operationError);
+    assert.deepEqual(error.errors, [operationError, rollbackError]);
+    return true;
+  });
+  assert.deepEqual(queries.map(q => q === "ROLLBACK" ? q : q.split(" ")[0]), ["BEGIN", "SELECT", "ROLLBACK"]);
+  assert.equal(releasedWith, rollbackError);
+});
+
+test("admission grant consumption preserves the operation error when rollback succeeds", async () => {
+  const operationError = new Error("server lookup failed");
+  const queries: string[] = [];
+  let releasedWith: Error | boolean | undefined = new Error("not released");
+  const client = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT process_generation, status")) throw operationError;
+      return { rows: [], rowCount: 0 };
+    },
+    release: (error?: Error | boolean) => { releasedWith = error; },
+  };
+  const store = new PostgresAdmissionStore({ connect: async () => client } as unknown as Pool);
+  await assert.rejects(store.consumeGrant({
+    grantId: randomUUID(),
+    accountId: randomUUID(),
+    matchId: randomUUID(),
+    serverInstanceId: randomUUID(),
+    serverProcessGeneration: 1,
+    reservationId: randomUUID(),
+    grantExpiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+    nowSeconds: Math.floor(Date.now() / 1000),
+  }), error => error === operationError);
+  assert.equal(queries[0], "BEGIN");
+  assert.ok(queries[1]?.startsWith("SELECT process_generation, status"));
+  assert.equal(queries[2], "ROLLBACK");
+  assert.equal(releasedWith, undefined);
+});
