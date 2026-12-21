@@ -290,6 +290,104 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       );
       assert.deepEqual(lateAllocationState.rows[0], { count: 0, status: "ready" });
 
+      // Deadline expiry must wait for an allocator that already owns the match fence.
+      for (let index = 0; index < 10; index += 1) {
+        await addTicket({ region: "asia", buildId: "deadline-race-build" });
+      }
+      assert.equal(await matches.formReadyMatches(), 1);
+      const deadlineRaceClaim = await matches.claimPendingMatches({
+        workerId: workerB, limit: 1, leaseSeconds: 60,
+      });
+      assert.equal(deadlineRaceClaim.length, 1);
+      const deadlineRaceMatch = deadlineRaceClaim[0]!;
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second', " +
+        "locked_until = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+        [deadlineRaceMatch.matchId],
+      );
+
+      let resumeDeadlineRaceAllocator!: () => void;
+      const deadlineRaceAllocatorResume = new Promise<void>(resolve => {
+        resumeDeadlineRaceAllocator = resolve;
+      });
+      let notifyDeadlineRaceAllocatorLocked!: () => void;
+      const deadlineRaceAllocatorLocked = new Promise<void>(resolve => {
+        notifyDeadlineRaceAllocatorLocked = resolve;
+      });
+      const gatedDeadlineRaceAllocatorPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              const result = await client.query(sql, values as never);
+              if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
+                  values?.[0] === "match:" + deadlineRaceMatch.matchId) {
+                notifyDeadlineRaceAllocatorLocked();
+                await deadlineRaceAllocatorResume;
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const deadlineRaceAllocator = new PostgresMatchAllocationStore(
+        gatedDeadlineRaceAllocatorPool, 90,
+      ).allocateMatch({
+        matchId: deadlineRaceMatch.matchId,
+        region: deadlineRaceMatch.region,
+        buildId: deadlineRaceMatch.buildId,
+        accountIds: deadlineRaceMatch.players.map(player => player.accountId),
+        allocationRequestIds: deadlineRaceMatch.players.map(player => player.allocationRequestId),
+        expiresAtSeconds: deadlineRaceMatch.allocationExpiresAtSeconds,
+      });
+      await deadlineRaceAllocatorLocked;
+
+      let notifyDeadlineRaceClaimLockAttempt!: () => void;
+      const deadlineRaceClaimLockAttempt = new Promise<void>(resolve => {
+        notifyDeadlineRaceClaimLockAttempt = resolve;
+      });
+      const gatedDeadlineRaceClaimPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
+                  values?.[0] === "match:" + deadlineRaceMatch.matchId) {
+                notifyDeadlineRaceClaimLockAttempt();
+              }
+              return client.query(sql, values as never);
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const deadlineRaceClaim = new PostgresMatchmakingMatchStore(
+        gatedDeadlineRaceClaimPool,
+      ).claimPendingMatches({ workerId: workerA, limit: 1, leaseSeconds: 30 });
+      await deadlineRaceClaimLockAttempt;
+      resumeDeadlineRaceAllocator();
+
+      assert.deepEqual(await deadlineRaceAllocator, { status: "allocation_conflict" });
+      assert.deepEqual(await deadlineRaceClaim, []);
+      const deadlineRaceFinal = await pool.query<{
+        status: string; last_error_code: string; allocation_count: number; expired_ticket_count: number;
+      }>(
+        "SELECT match_record.status, match_record.last_error_code, " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match_record.match_id) AS allocation_count, " +
+        "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE ticket_id IN " +
+        "(SELECT ticket_id FROM matchmaking_match_players WHERE match_id = match_record.match_id) " +
+        "AND status = 'expired' AND match_id IS NULL) AS expired_ticket_count " +
+        "FROM matchmaking_matches AS match_record WHERE match_record.match_id = $1::uuid",
+        [deadlineRaceMatch.matchId],
+      );
+      assert.deepEqual(deadlineRaceFinal.rows[0], {
+        status: "failed",
+        last_error_code: "allocation_window_expired",
+        allocation_count: 0,
+        expired_ticket_count: 10,
+      });
+
       // An active worker lease must not permit completion beyond the match admission deadline.
       for (let index = 0; index < 10; index += 1) {
         await addTicket({ region: "asia", buildId: "deadline-build" });
