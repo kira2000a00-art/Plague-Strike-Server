@@ -613,7 +613,7 @@ test(
         assert.equal(state.rows[0]?.status, "draining");
 
         const persisted = await pool.query<{ count: number }>(
-          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1::uuid",
+          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1",
           [matchId],
         );
         assert.equal(persisted.rows[0]?.count, allocation.status === "allocated" ? 10 : 0);
