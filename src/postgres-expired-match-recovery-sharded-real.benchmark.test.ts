@@ -43,6 +43,7 @@ interface RecoveryInternals {
   recoverOne(matchId: string, serverId: string | null): Promise<RecoveryOutcome>;
 }
 
+let nextGamePort = 7900;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
 async function seedMatch(pool: Pool, label: string): Promise<string> {
@@ -54,7 +55,7 @@ async function seedMatch(pool: Pool, label: string): Promise<string> {
     "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
     "VALUES ($1::uuid, $2, 'europe', 'shard-benchmark-build', $3, 10, 10, 'in_match', 1, " +
     "clock_timestamp() - interval '1 hour', $4, 1, $5)",
-    [serverId, "provider-" + label, 7900 + Math.floor(Math.random() * 1000),
+    [serverId, "provider-" + label, nextGamePort++,
       hash("heartbeat-" + label), hash("credential-" + label)],
   );
   await pool.query(
@@ -164,7 +165,7 @@ async function assertRecovered(pool: Pool, matchIds: string[]): Promise<void> {
   assert.deepEqual(matches.rows, [{ status: "failed", count: matchIds.length }]);
   const allocations = await pool.query<{ status: string; count: number }>(
     "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
-    "WHERE match_id = ANY($1::uuid[]::text[]) GROUP BY status ORDER BY status",
+    "WHERE match_id = ANY($1::text[]) GROUP BY status ORDER BY status",
     [matchIds],
   );
   assert.deepEqual(allocations.rows, [{ status: "expired", count: matchIds.length * 10 }]);
