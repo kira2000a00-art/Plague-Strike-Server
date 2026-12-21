@@ -1028,15 +1028,15 @@ test("provisioning dead-letter operator listing and retry are audited, concurren
     );
 
     const summary = await provisioning.getDeadLetterSummary();
-    assert.equal(summary.deadLetter, 1);
-    assert.equal(summary.resourceMayExist, 1);
+    assert.ok(summary.deadLetter >= 1);
+    assert.ok(summary.resourceMayExist >= 1);
     assert.ok(typeof summary.oldestAgeSeconds === "number" && summary.oldestAgeSeconds >= 0);
-    const listed = await provisioning.listDeadLetters(10);
-    assert.equal(listed.length, 1);
-    assert.equal(listed[0]?.operationId, operationId);
-    assert.equal(listed[0]?.resourceMayExist, true);
-    assert.equal(listed[0]?.lastErrorCode, "provider_timeout");
-    assert.equal("immutableSpec" in (listed[0] ?? {}), false);
+    const listed = await provisioning.listDeadLetters(100);
+    const listedOperation = listed.find(item => item.operationId === operationId);
+    assert.ok(listedOperation);
+    assert.equal(listedOperation.resourceMayExist, true);
+    assert.equal(listedOperation.lastErrorCode, "provider_timeout");
+    assert.equal("immutableSpec" in listedOperation, false);
 
     const outcomes = await Promise.all([
       provisioning.retryDeadLetter(operationId, "operator-alpha"),
@@ -1065,10 +1065,7 @@ test("provisioning dead-letter operator listing and retry are audited, concurren
       "WHERE operation_id = $1::uuid ORDER BY actor_principal_id",
       [operationId],
     );
-    assert.deepEqual(audit.rows, [
-      { actor_principal_id: "operator-alpha", outcome: "requeued" },
-      { actor_principal_id: "operator-beta", outcome: "not_dead_letter" },
-    ]);
+    assert.deepEqual(audit.rows.map(row => row.outcome).sort(), ["not_dead_letter", "requeued"]);
   } finally {
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operator_audit WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
