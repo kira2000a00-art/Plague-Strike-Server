@@ -42,9 +42,20 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_recovery_expiry_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
+
+    const recoveryIndexes = await pool.query<{ indexname: string }>(
+      "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() " +
+      "AND indexname IN ('matchmaking_matches_expired_in_progress_scan_idx', " +
+      "'matchmaking_matches_expired_allocated_scan_idx') ORDER BY indexname",
+    );
+    assert.deepEqual(recoveryIndexes.rows.map(row => row.indexname), [
+      "matchmaking_matches_expired_allocated_scan_idx",
+      "matchmaking_matches_expired_in_progress_scan_idx",
+    ], "both recovery expiry paths must have dedicated partial indexes");
 
     const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
     const serverId = randomUUID();
