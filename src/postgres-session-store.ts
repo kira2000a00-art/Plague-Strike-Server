@@ -2,13 +2,55 @@ import type { Pool, PoolClient } from "pg";
 import type { NewSession, SessionStore, StoredSession } from "./session-service.js";
 
 /** PostgreSQL-backed opaque session store. Raw session tokens are never persisted. */
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
+
 export class PostgresSessionStore implements SessionStore {
   constructor(private readonly pool: Pool) {}
 
   async create(session: NewSession): Promise<void> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       await client.query(
         "INSERT INTO account_sessions (id, account_id, token_hash, created_at, expires_at, absolute_expires_at) " +
         "VALUES ($1, $2, $3, $4, $5, $6)",
@@ -19,18 +61,25 @@ export class PostgresSessionStore implements SessionStore {
         [session.tokenHash, session.id, session.createdAt],
       );
       await client.query("COMMIT");
+      open = false;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
   async findActiveByTokenHash(tokenHash: string, now: Date): Promise<StoredSession | null> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       const result = await client.query<{
         id: string; account_id: string; token_hash: string; created_at: Date;
         expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null;
@@ -45,6 +94,7 @@ export class PostgresSessionStore implements SessionStore {
       const row = result.rows[0];
       if (!row || row.revoked_at || row.expires_at <= now || row.absolute_expires_at <= now) {
         await client.query("COMMIT");
+        open = false;
         return null;
       }
       if (row.consumed_at !== null) {
@@ -53,19 +103,24 @@ export class PostgresSessionStore implements SessionStore {
           [row.id, now],
         );
         await client.query("COMMIT");
+        open = false;
         return null;
       }
       await client.query("COMMIT");
+      open = false;
       return {
         id: row.id, accountId: row.account_id, tokenHash: row.token_hash,
         createdAt: row.created_at, expiresAt: row.expires_at,
         absoluteExpiresAt: row.absolute_expires_at, revokedAt: row.revoked_at,
       };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -83,8 +138,11 @@ export class PostgresSessionStore implements SessionStore {
 
   async rotate(input: { id: string; oldTokenHash: string; newTokenHash: string; now: Date; expiresAt: Date }): Promise<boolean> {
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       const locked = await client.query(
         "SELECT s.id FROM account_sessions s JOIN account_session_tokens t " +
         "ON t.session_id = s.id AND t.token_hash = s.token_hash " +
@@ -94,7 +152,8 @@ export class PostgresSessionStore implements SessionStore {
         [input.id, input.oldTokenHash, input.now],
       );
       if (locked.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
+        open = false;
         return false;
       }
 
@@ -106,7 +165,8 @@ export class PostgresSessionStore implements SessionStore {
         [input.id, input.oldTokenHash, input.now, input.newTokenHash],
       );
       if (retired.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
+        open = false;
         return false;
       }
       await client.query(
@@ -119,16 +179,21 @@ export class PostgresSessionStore implements SessionStore {
         [input.id, input.newTokenHash, input.oldTokenHash, input.expiresAt],
       );
       if (updated.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
+        open = false;
         return false;
       }
       await client.query("COMMIT");
+      open = false;
       return true;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (open && !releaseState.discardError) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 

@@ -5,6 +5,45 @@ import {
 } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
+
 export type CommunityAgentOperation =
   | "server.start" | "server.stop" | "server.restart"
   | "server.update" | "server.status.refresh";
@@ -137,6 +176,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("Invalid Agent enrollment input.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -151,7 +191,7 @@ export class PostgresCommunityAgentStore {
       );
       const row = challenge.rows[0];
       if (!row) {
-        await client.query("ROLLBACK"); open = false;
+        await rollbackForResult(client, releaseState); open = false;
         return null;
       }
       await client.query(
@@ -178,10 +218,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return { communityServerId: input.communityServerId, credentialId: input.credentialId, ownerAccountId: row.account_id };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -208,6 +251,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("Invalid community Agent heartbeat.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
@@ -222,7 +266,7 @@ export class PostgresCommunityAgentStore {
         [identity.communityServerId, identity.credentialId],
       );
       const server = locked.rows[0];
-      if (!server) { await client.query("ROLLBACK"); open = false; return { status: "not_found" }; }
+      if (!server) { await rollbackForResult(client, releaseState); open = false; return { status: "not_found" }; }
       const currentGeneration = server.process_generation?.toLowerCase() ?? null;
       const incomingGeneration = heartbeat.processGeneration.toLowerCase();
       const isNewGeneration = currentGeneration !== incomingGeneration;
@@ -233,11 +277,11 @@ export class PostgresCommunityAgentStore {
           [identity.communityServerId, incomingGeneration],
         );
         if (priorGeneration.rowCount === 1) {
-          await client.query("ROLLBACK"); open = false; return { status: "stale_generation" };
+          await rollbackForResult(client, releaseState); open = false; return { status: "stale_generation" };
         }
       }
       if (!isNewGeneration && BigInt(heartbeat.sequence) <= BigInt(server.heartbeat_sequence)) {
-        await client.query("ROLLBACK"); open = false; return { status: "stale_sequence" };
+        await rollbackForResult(client, releaseState); open = false; return { status: "stale_sequence" };
       }
       if (isNewGeneration) {
         await client.query(
@@ -273,10 +317,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return { status: "accepted", serverTime: new Date(updated.rows[0]!.last_seen_at).toISOString() };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -288,6 +335,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("Invalid Agent command poll identity.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
@@ -298,9 +346,9 @@ export class PostgresCommunityAgentStore {
         "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
         [identity.communityServerId, identity.credentialId],
       );
-      if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
+      if (server.rowCount !== 1) { await rollbackForResult(client, releaseState); open = false; return null; }
       if (server.rows[0]?.process_generation?.toLowerCase() !== processGeneration.toLowerCase()) {
-        await client.query("ROLLBACK"); open = false; return "stale_generation";
+        await rollbackForResult(client, releaseState); open = false; return "stale_generation";
       }
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
@@ -338,10 +386,13 @@ export class PostgresCommunityAgentStore {
         protocolVersion: 1,
       };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -356,6 +407,7 @@ export class PostgresCommunityAgentStore {
     }
     const next = input.accepted ? "accepted" : "rejected";
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
@@ -376,12 +428,12 @@ export class PostgresCommunityAgentStore {
         [input.commandId, input.identity.communityServerId, input.identity.credentialId, input.processGeneration],
       );
       const row = result.rows[0];
-      if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      if (!row) { await rollbackForResult(client, releaseState); open = false; return "not_found"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
-        await client.query("ROLLBACK"); open = false; return "conflict";
+        await rollbackForResult(client, releaseState); open = false; return "conflict";
       }
       if (row.status === next) { await client.query("COMMIT"); open = false; return "duplicate"; }
-      if (row.status !== "delivered") { await client.query("ROLLBACK"); open = false; return "conflict"; }
+      if (row.status !== "delivered") { await rollbackForResult(client, releaseState); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, acknowledged_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp(), completed_at = CASE WHEN $2 = 'rejected' THEN clock_timestamp() ELSE completed_at END " +
@@ -396,10 +448,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return "updated";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -417,6 +472,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("Invalid command result.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
@@ -437,15 +493,15 @@ export class PostgresCommunityAgentStore {
         [input.commandId, input.identity.communityServerId, input.identity.credentialId, input.processGeneration],
       );
       const row = result.rows[0];
-      if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      if (!row) { await rollbackForResult(client, releaseState); open = false; return "not_found"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
-        await client.query("ROLLBACK"); open = false; return "conflict";
+        await rollbackForResult(client, releaseState); open = false; return "conflict";
       }
       if (row.status === input.state) { await client.query("COMMIT"); open = false; return "duplicate"; }
       const allowed = input.state === "running"
         ? row.status === "accepted"
         : row.status === "running" || row.status === "accepted";
-      if (!allowed) { await client.query("ROLLBACK"); open = false; return "conflict"; }
+      if (!allowed) { await rollbackForResult(client, releaseState); open = false; return "conflict"; }
       await client.query(
         "UPDATE community_server_commands SET status = $2, result_code = $3, safe_message = $4, " +
         "started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END, " +
@@ -461,10 +517,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return "updated";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -510,6 +569,7 @@ export class PostgresCommunityAgentStore {
       throw new TypeError("server.update is disabled until signed artifact verification and rollback are implemented.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
@@ -518,7 +578,7 @@ export class PostgresCommunityAgentStore {
         "AND owner_account_id = $2 AND revoked_at IS NULL FOR UPDATE",
         [input.communityServerId, input.accountId],
       );
-      if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; throw new Error("COMMUNITY_SERVER_NOT_FOUND"); }
+      if (server.rowCount !== 1) { await rollbackForResult(client, releaseState); open = false; throw new Error("COMMUNITY_SERVER_NOT_FOUND"); }
       const prior = await client.query<{ command_id: string; operation: string; parameters: Record<string, unknown> }>(
         "SELECT command_id, operation, parameters FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND idempotency_key = $2",
@@ -547,10 +607,13 @@ export class PostgresCommunityAgentStore {
       await client.query("COMMIT"); open = false;
       return { commandId, status: "queued" };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
