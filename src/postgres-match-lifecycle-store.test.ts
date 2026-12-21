@@ -189,13 +189,13 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       serverProcessGeneration: 1,
       expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
     };
-    const [completionRace, allocationRace] = await Promise.all([
+    const [completed, allocationRace] = await Promise.all([
       store.recordLifecycleEvent(heartbeatToken, processCredential, {
         matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
       }),
       allocationStore.createAllocation(nextAllocation),
     ]);
-    assert.equal(completionRace.status, "accepted");
+    assert.equal(completed.status, "accepted");
     assert.ok(
       allocationRace.status === "created" || allocationRace.status === "allocation_conflict",
       "concurrent allocation must either wait for completion or reject while the prior allocation is active",
@@ -214,9 +214,6 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "the account must never retain two active allocations after completion/reallocation race");
     assert.equal(accountAllocations.rows[0]?.active_match, nextMatchId);
 
-    const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
-    });
     assert.deepEqual(completed, {
       status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false,
     });
