@@ -100,7 +100,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration, command.expiresAtSeconds],
       );
       if (allocation.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_request_conflict" };
       }
@@ -190,12 +190,12 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
       );
       const serverRow = server.rows[0];
       if (!serverRow || serverRow.status === "terminated") {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "reservation_mismatch" };
       }
       if (Number(serverRow.process_generation) !== command.serverProcessGeneration) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "stale_process" };
       }
@@ -223,7 +223,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
           [command.reservationId],
         );
 
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
 
         const row = existing.rows[0];
@@ -246,7 +246,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         );
       } catch (error) {
         if (isUniqueViolation(error)) {
-          await client.query("ROLLBACK");
+          await rollbackForResult(client, releaseState);
           transactionOpen = false;
           return { status: "already_consumed" };
         }
