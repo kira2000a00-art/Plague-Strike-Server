@@ -94,6 +94,7 @@ jobs:
         run: |
           npm run verify:deployment
           npm run test:deployment
+          bash -n scripts/test-provider-provisioning-worker-release-switch.sh
           bash -n scripts/switch-provider-worker-release.sh
           bash -n scripts/switch-provider-provisioning-worker-release.sh
 
