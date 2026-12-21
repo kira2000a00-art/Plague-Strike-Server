@@ -264,7 +264,7 @@ export async function runExpiredMatchLeaseShardRecovery(
     }
 
     const settled = await Promise.allSettled(
-      owned.map(lease => recovery.recoverExpiredShard(lease, limit)),
+      owned.map(lease => recovery.recoverExpiredShard(lease, limit, leaseSeconds)),
     );
     const total: ExpiredMatchLeaseRecoveryResult = {
       examined: 0, recovered: 0, skipped: 0, inconsistent: 0,
