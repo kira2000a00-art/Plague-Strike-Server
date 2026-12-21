@@ -272,7 +272,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         "VALUES ($1, $2, 'europe', 'psz-0.1.0', 7780, 10, 'ready', 1, clock_timestamp(), $3, 1)",
         [lateAllocationServerId, "late-allocation-provider-" + lateAllocationServerId, "d".repeat(64)],
       );
-      const lateAllocation = await new PostgresMatchAllocationStore(pool).allocateMatch({
+      const lateAllocation = await new PostgresMatchAllocationStore(pool, 90).allocateMatch({
         matchId: secondClaim[0]!.matchId,
         region: secondClaim[0]!.region,
         buildId: secondClaim[0]!.buildId,
