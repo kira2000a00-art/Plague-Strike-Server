@@ -613,3 +613,39 @@ test("expired match recovery bounds its batch size", async () => {
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
 });
+
+
+
+test("expired match recovery does not retry a failed expected-result rollback", async () => {
+  const matchId = randomUUID();
+  const serverId = randomUUID();
+  const rollbackError = new Error("rollback failed");
+  let rollbackCalls = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "BEGIN" || sql === "COMMIT") return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") {
+        rollbackCalls += 1;
+        throw rollbackError;
+      }
+      if (sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 1 };
+      if (sql.includes("SELECT last_scan_id, scan_ceiling_id")) {
+        return { rows: [{ last_scan_id: "0", scan_ceiling_id: "1" }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT match_id, server_instance_id, recovery_scan_id")) {
+        return { rows: [{ match_id: matchId, server_instance_id: serverId, recovery_scan_id: "1" }], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE expired_match_recovery_cursor")) return { rows: [], rowCount: 1 };
+      if (sql.includes("FROM server_instances")) return { rows: [], rowCount: 0 };
+      throw new Error("Unexpected SQL in rollback regression test: " + sql);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+
+  await assert.rejects(recovery.recoverExpired(1), error => error === rollbackError);
+  assert.equal(rollbackCalls, 1, "a failed rollback must not be attempted a second time");
+  assert.equal(releasedWith, rollbackError, "the connection with a failed rollback must be discarded");
+});
