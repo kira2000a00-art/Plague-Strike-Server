@@ -169,6 +169,30 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         "WHERE player.match_id = $1::uuid",
         [claimed.matchId, serverId],
       );
+      await pool.query(
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - interval '2 minutes' " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(await matches.completeAllocation(
+        claimed.matchId, retry[0]!.leaseToken, serverId,
+      ), false);
+      await pool.query(
+        "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      await pool.query(
+        "UPDATE server_instances SET process_generation = 2 WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(await matches.completeAllocation(
+        claimed.matchId, retry[0]!.leaseToken, serverId,
+      ), false);
+      await pool.query(
+        "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1::uuid",
+        [serverId],
+      );
       const mismatchedServerId = randomUUID();
       await pool.query(
         "UPDATE match_allocations SET server_instance_id = $2 " +
