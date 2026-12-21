@@ -71,7 +71,7 @@ test(
       }
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 14 }, () => randomUUID());
+      const serverIds = Array.from({ length: 15 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(
         serverInstanceId: string,
@@ -96,6 +96,7 @@ test(
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 16);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 16);
       await seedServer(serverIds[13]!, "ready", 0, "drain-race-build", 16);
+      await seedServer(serverIds[14]!, "ready", 0, "batch-build", 16);
       const matchIds = {
         "batch-match-1": randomUUID(),
         "batch-match-duplicate": randomUUID(),
@@ -509,7 +510,7 @@ test(
       await t.test("formed-match allocation preserves expired reservations owned by an unrecovered active match", async () => {
         const oldMatchId = randomUUID();
         const newMatchId = randomUUID();
-        const oldServerId = serverIds[9]!;
+        const oldServerId = serverIds[14]!;
         const oldAccounts = Array.from({ length: 10 }, (_, index) => "batch-expired-owner-" + index);
         const oldRequests = Array.from({ length: 10 }, (_, index) => "batch-expired-owner-request-" + index);
         const newAccounts = [oldAccounts[0]!, ...Array.from({ length: 9 }, (_, index) => "batch-expired-retry-" + index)];
