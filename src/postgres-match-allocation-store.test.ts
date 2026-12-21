@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -61,7 +62,7 @@ test(
       }
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 13 }, () => randomUUID());
+      const serverIds = Array.from({ length: 14 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(
         serverInstanceId: string,
@@ -85,6 +86,7 @@ test(
       await seedServer(serverIds[10]!, "ready", 0, "batch-build", 16);
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 16);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 16);
+      await seedServer(serverIds[13]!, "ready", 0, "drain-race-build", 16);
       const matchIds = {
         "batch-match-1": randomUUID(),
         "batch-match-duplicate": randomUUID(),
@@ -567,6 +569,45 @@ test(
           allocationRequestIds: failedRequests,
           expiresAtSeconds: now + 120,
         }), { status: "allocation_conflict" });
+      });
+
+      await t.test("match allocation cannot cross a concurrent server drain transition", async () => {
+        const serverInstanceId = serverIds[13]!;
+        const matchId = randomUUID();
+        const accountIds = Array.from({ length: 10 }, (_, index) => "drain-race-account-" + index);
+        const allocationRequestIds = Array.from({ length: 10 }, (_, index) => "drain-race-request-" + index);
+        await seedCanonicalMatch(matchId, "drain-race-build", accountIds, allocationRequestIds);
+
+        const registry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(7));
+        const [allocation, drain] = await Promise.all([
+          store.allocateMatch({
+            matchId,
+            region: "europe",
+            buildId: "drain-race-build",
+            accountIds,
+            allocationRequestIds,
+            expiresAtSeconds: now + 120,
+          }),
+          registry.markDraining(serverInstanceId),
+        ]);
+
+        assert.equal(drain, "draining");
+        assert.ok(
+          allocation.status === "no_server_capacity" ||
+          (allocation.status === "allocated" && allocation.serverInstanceId === serverInstanceId),
+          "allocation either wins the server row lock before drain or observes the draining transition",
+        );
+        const state = await pool.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+          [serverInstanceId],
+        );
+        assert.equal(state.rows[0]?.status, "draining");
+
+        const persisted = await pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1::uuid",
+          [matchId],
+        );
+        assert.equal(persisted.rows[0]?.count, allocation.status === "allocated" ? 10 : 0);
       });
 
       await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {
