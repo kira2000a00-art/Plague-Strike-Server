@@ -25,7 +25,7 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
         secret,
         principalId: "server-orchestrator",
         permissions: options.permissions ?? [
-          "server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate",
+          "server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate", "server:provisioning:read", "server:provisioning:retry",
         ],
       },
     },
@@ -81,10 +81,36 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
       return "requeued" as const;
     },
   };
+  const provisioning = {
+    async getDeadLetterSummary() {
+      calls.push({ method: "getDeadLetterSummary", args: [] });
+      return { deadLetter: 2, resourceMayExist: 1, oldestAgeSeconds: 3600 };
+    },
+    async listDeadLetters(limit: number) {
+      calls.push({ method: "listDeadLetters", args: [limit] });
+      return [{
+        operationId: "20000000-0000-4000-8000-000000000002",
+        region: "europe",
+        buildId: "psz-test-build",
+        providerServerId: null,
+        resourceMayExist: true,
+        attempts: 12,
+        failureAttempts: 12,
+        lastErrorCode: "provider_timeout",
+        createdAt: "2026-12-21T10:00:00.000Z",
+        updatedAt: "2026-12-21T11:00:00.000Z",
+      }];
+    },
+    async retryDeadLetter(id: string, actor: string) {
+      calls.push({ method: "retryProvisioningDeadLetter", args: [id, actor] });
+      return "requeued" as const;
+    },
+  };
   const handler = createDedicatedServerControlHttpHandler({
     authenticator,
     registry,
     operations,
+    provisioning,
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
@@ -333,4 +359,48 @@ test("orchestrator reports safe conflicts and unavailable registry operations", 
   const register = await conflictHandler(base.request("/internal/servers/register", registration));
   assert.equal(register.status, 503);
   assert.deepEqual(await register.json(), { error: "SERVER_CONTROL_UNAVAILABLE" });
+});
+
+test("provisioning dead-letter summary and list are authenticated and expose only bounded safe metadata", async () => {
+  const { handler, request, calls } = setup();
+  const summary = await handler(request("/internal/provider-provisioning/dead-letters/summary", {}));
+  assert.equal(summary.status, 200);
+  assert.deepEqual(await summary.json(), {
+    status: "ok", deadLetter: 2, resourceMayExist: 1, oldestAgeSeconds: 3600,
+  });
+  const listed = await handler(request("/internal/provider-provisioning/dead-letters", { limit: 25 }));
+  assert.equal(listed.status, 200);
+  const payload = await listed.json() as { items: Array<Record<string, unknown>> };
+  assert.equal(payload.items.length, 1);
+  assert.equal(payload.items[0]?.resourceMayExist, true);
+  assert.equal(payload.items[0]?.lastErrorCode, "provider_timeout");
+  assert.deepEqual(calls, [
+    { method: "getDeadLetterSummary", args: [] },
+    { method: "listDeadLetters", args: [25] },
+  ]);
+  assert.equal((await handler(request("/internal/provider-provisioning/dead-letters", { limit: 101 }))).status, 400);
+  assert.equal((await handler(request("/internal/provider-provisioning/dead-letters", { includeSecrets: true }))).status, 400);
+});
+
+test("provisioning dead-letter retry passes authenticated principal identity to the audited store", async () => {
+  const { handler, request, calls } = setup();
+  const operationId = "20000000-0000-4000-8000-000000000002";
+  const response = await handler(request("/internal/provider-provisioning/" + operationId + "/retry", {}));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { status: "requeued", operationId });
+  assert.deepEqual(calls, [{
+    method: "retryProvisioningDeadLetter",
+    args: [operationId, "server-orchestrator"],
+  }]);
+});
+
+test("provisioning dead-letter routes require dedicated read and retry permissions", async () => {
+  const readOnly = setup({ permissions: ["server:provisioning:read"] });
+  assert.equal((await readOnly.handler(readOnly.request(
+    "/internal/provider-provisioning/20000000-0000-4000-8000-000000000002/retry", {},
+  ))).status, 403);
+  const noRead = setup({ permissions: ["server:provisioning:retry"] });
+  assert.equal((await noRead.handler(noRead.request(
+    "/internal/provider-provisioning/dead-letters", {},
+  ))).status, 403);
 });
