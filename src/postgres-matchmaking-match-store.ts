@@ -218,7 +218,7 @@ export class PostgresMatchmakingMatchStore {
       "WHERE allocation.match_id = match_record.match_id AND allocation.status = 'allocated') = 10 " +
       "AND NOT EXISTS (SELECT 1 FROM matchmaking_match_players AS player " +
       "LEFT JOIN match_allocations AS allocation " +
-      "ON allocation.match_id = player.match_id AND allocation.account_id = player.account_id " +
+      "ON allocation.match_id = player.match_id::text AND allocation.account_id = player.account_id " +
       "AND allocation.allocation_request_id = player.allocation_request_id " +
       "WHERE player.match_id = match_record.match_id AND (" +
       "allocation.allocation_request_id IS NULL OR allocation.status <> 'allocated' " +
