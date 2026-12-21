@@ -78,11 +78,15 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     ), true);
 
     // A delayed bootstrap worker may miss the provisioning startup window;
-    // the stale sweep marks the instance offline, but initial bootstrap must recover it.
+    // the real stale sweep marks the instance offline, but initial bootstrap must recover it.
     await pool.query(
-      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      "UPDATE server_instances SET status = 'provisioning', created_at = clock_timestamp() - interval '31 seconds' " +
+      "WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
+    assert.equal(await registry.markStale({
+      staleAfterSeconds: 30, provisioningTimeoutSeconds: 30, limit: 10,
+    }), 1, "the stale sweep must move an expired provisioning server offline");
 
     const spec = {
       region: "europe",
