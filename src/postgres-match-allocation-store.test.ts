@@ -358,7 +358,7 @@ test(
         );
         for (const accountId of accountIds) {
           const active = await store.findActiveAllocation(accountId);
-          assert.equal(active?.matchId, "batch-match-1");
+          assert.equal(active?.matchId, matchIds["batch-match-1"]);
           assert.equal(active?.serverInstanceId, result.serverInstanceId);
         }
         assert.deepEqual(await store.allocateMatch({
