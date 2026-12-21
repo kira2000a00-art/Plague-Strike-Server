@@ -236,3 +236,74 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     await pool.end();
   }
 });
+
+test("a provider create that finishes after lease loss is reconciled with the new worker without duplicate resources", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let releaseFirstCreate!: () => void;
+  let markFirstCreateStarted!: () => void;
+  const firstCreateGate = new Promise<void>(resolve => { releaseFirstCreate = resolve; });
+  const firstCreateStarted = new Promise<void>(resolve => { markFirstCreateStarted = resolve; });
+  let createCalls = 0;
+  const delayedProvider = {
+    findServerByProvisioningOperationId: (id: string, signal: AbortSignal) =>
+      provider.findServerByProvisioningOperationId(id, signal),
+    createServer: async (input: Parameters<typeof provider.createServer>[0]) => {
+      createCalls += 1;
+      if (createCalls === 1) {
+        markFirstCreateStarted();
+        await firstCreateGate;
+      }
+      return provider.createServer(input);
+    },
+    inspectServer: (id: string, signal: AbortSignal) => provider.inspectServer(id, signal),
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    const staleWorker = processProviderProvisioningBatch({
+      provisioning, registrations, provider: delayedProvider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 80, operationTimeoutMs: 60_000,
+    });
+    await firstCreateStarted;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const recovered = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: delayedProvider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 80, operationTimeoutMs: 60_000,
+    });
+    assert.equal(recovered.resourcesSaved, 1);
+    assert.equal(provider.resourceCount, 1, "the replacement worker must create exactly one provider resource");
+
+    releaseFirstCreate();
+    const staleResult = await staleWorker;
+    assert.equal(staleResult.leaseLost, 1, "the worker holding the expired lease must not persist its late result");
+    assert.equal(createCalls, 2, "both workers may reach the provider, but must reuse the same operation key");
+    assert.equal(provider.resourceCount, 1, "provider idempotency must collapse the late duplicate request");
+
+    const saved = await pool.query<{ provider_server_id: string; status: string }>(
+      "SELECT provider_server_id, status FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.equal(saved.rows[0]?.status, "resource_created");
+    assert.equal(saved.rows[0]?.provider_server_id, "fake-provider-1");
+  } finally {
+    releaseFirstCreate();
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
