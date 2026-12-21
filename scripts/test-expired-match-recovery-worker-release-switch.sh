@@ -37,9 +37,9 @@ case "$1" in
   show)
     [[ -f "$MOCK_STATE/active" ]] || exit 1
     case "$3" in
-      --property=ActiveState) printf 'active\\n' ;;
-      --property=SubState) printf 'running\\n' ;;
-      --property=MainPID) printf '4242\\n' ;;
+      --property=ActiveState) printf 'active\n' ;;
+      --property=SubState) printf 'running\n' ;;
+      --property=MainPID) printf '4242\n' ;;
       *) exit 91 ;;
     esac
     ;;
