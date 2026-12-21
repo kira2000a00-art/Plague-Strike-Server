@@ -172,6 +172,9 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
       query: pool.query.bind(pool),
       connect: async () => {
         const client = await connectionLossOriginalConnect();
+        // A deliberately terminated checked-out pg client emits an error event.
+        // Consume that expected test fault; the query promise still rejects.
+        client.on("error", () => undefined);
         const backend = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
         const backendPid = backend.rows[0]!.pid;
         let terminated = false;
