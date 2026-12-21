@@ -373,6 +373,36 @@ test(
         }), { status: "consumed" });
       });
 
+      await t.test("grant redemption fails closed when an admission-capable server heartbeat is stale", async () => {
+        const reservationId = "reservation-stale-heartbeat";
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 0, to_timestamp($5))",
+          [reservationId, "psz-account-stale-heartbeat", "match-stale-heartbeat", staleServerId, now + 120],
+        );
+        assert.deepEqual(await store.consumeGrant({
+          grantId: "jti-stale-heartbeat",
+          accountId: "psz-account-stale-heartbeat",
+          matchId: "match-stale-heartbeat",
+          serverInstanceId: staleServerId,
+          serverProcessGeneration: 0,
+          reservationId,
+          grantExpiresAtSeconds: now + 90,
+          nowSeconds: now,
+        }), { status: "reservation_mismatch" });
+        const row = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [reservationId],
+        );
+        assert.equal(row.rows[0]?.status, "reserved");
+        const grant = await pool.query(
+          "SELECT count(*)::int AS count FROM consumed_admission_grants WHERE jti = $1",
+          ["jti-stale-heartbeat"],
+        );
+        assert.equal(grant.rows[0]?.count, 0);
+      });
+
       await t.test("process generation is rechecked atomically during grant consumption", async () => {
         const reservationId = "reservation-stale-process-generation";
         await pool.query(
