@@ -156,8 +156,28 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverId],
     );
-    assert.deepEqual(server.rows[0], { status: "offline", current_players: 0 },
-      "stale player telemetry must be cleared before a recovered server can rotate its process credential");
+    assert.deepEqual(server.rows[0], { status: "offline", current_players: 4 },
+      "match lease recovery must not invent a zero-player report when the process heartbeat is stale");
+    assert.equal(await registry.rotateAdmissionCredential(serverId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Z".repeat(43),
+    }), "busy", "process restart remains blocked until fresh authenticated telemetry confirms zero players");
+    const zeroPlayerHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
+      processGeneration: 1,
+      sequence: 5,
+      status: "ready",
+      currentPlayers: 0,
+    });
+    assert.deepEqual(zeroPlayerHeartbeat, {
+      status: "accepted",
+      serverInstanceId: serverId,
+      serverStatus: "offline",
+    }, "a fresh process report updates player telemetry without making the offline instance allocatable");
+    const zeroPlayerServer = await pool.query<{ status: string; current_players: number }>(
+      "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    assert.deepEqual(zeroPlayerServer.rows[0], { status: "offline", current_players: 0 });
     const rotated = await registry.rotateAdmissionCredential(serverId, {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Z".repeat(43),
