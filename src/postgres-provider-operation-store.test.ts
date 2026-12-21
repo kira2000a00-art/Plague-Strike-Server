@@ -57,7 +57,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     const claimed = [...batchA, ...batchB];
     assert.equal(claimed.length, 1);
     assert.equal(claimed[0]?.operationId, firstOperationId);
-    assert.equal(await operations.complete(firstOperationId, claimed[0]!.leaseToken), true);
+    assert.equal(await operations.complete(firstOperationId, claimed[0]!.leaseToken, { status: "terminated", confirmationId: "provider-op-first" }), true);
     assert.deepEqual(await operations.claim({ workerId: workerA, limit: 10 }), []);
 
     const recoverOperationId = await enqueueTermination("recovery");
@@ -74,8 +74,8 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     })).find(item => item.operationId === recoverOperationId);
     assert.ok(recoveredLease);
     assert.notEqual(recoveredLease.leaseToken, originalLease.leaseToken);
-    assert.equal(await operations.complete(recoverOperationId, originalLease.leaseToken), false);
-    assert.equal(await operations.complete(recoverOperationId, recoveredLease.leaseToken), true);
+    assert.equal(await operations.complete(recoverOperationId, originalLease.leaseToken, { status: "terminated", confirmationId: "provider-op-stale" }), false);
+    assert.equal(await operations.complete(recoverOperationId, recoveredLease.leaseToken, { status: "already_absent", confirmationId: "provider-resource-absent" }), true);
 
     const deadLetterOperationId = await enqueueTermination("dead-letter");
     const deadLetterLease = (await operations.claim({
@@ -112,8 +112,16 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       .find(item => item.operationId === deadLetterOperationId);
     assert.ok(operatorRetry);
     assert.equal(operatorRetry.attempt, 1);
-    assert.equal(await operations.complete(deadLetterOperationId, operatorRetry.leaseToken), true);
+    assert.equal(await operations.complete(deadLetterOperationId, operatorRetry.leaseToken, { status: "terminated", confirmationId: "provider-op-retried" }), true);
     assert.equal(await operations.retryDeadLetter(deadLetterOperationId), "not_dead_letter");
+    const confirmation = await pool.query<{ provider_confirmation_status: string; provider_confirmation_id: string; provider_confirmed_at: Date }>(
+      "SELECT provider_confirmation_status, provider_confirmation_id, provider_confirmed_at FROM provider_operations WHERE operation_id = $1",
+      [recoverOperationId],
+    );
+    assert.equal(confirmation.rows[0]?.provider_confirmation_status, "already_absent");
+    assert.equal(confirmation.rows[0]?.provider_confirmation_id, "provider-resource-absent");
+    assert.ok(confirmation.rows[0]?.provider_confirmed_at instanceof Date);
+
     assert.deepEqual(await operations.getSummary(), {
       pending: 0,
       processing: 0,
