@@ -754,12 +754,23 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       );
     }
 
+    const allocationServerId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7782, 10, 0, 'ready', 0, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [allocationServerId, "provider-" + allocationServerId, hash("pszsrv_" + "N".repeat(43)),
+        hash("pszproc_" + "P".repeat(43))],
+    );
+
     const allocationStore = new PostgresMatchAllocationStore(pool, 30);
     const blockedReallocation = await allocationStore.createAllocation({
       accountId: retryAccountId,
       allocationRequestId: "recovery-retry-new-allocation",
       matchId: randomUUID(),
-      serverInstanceId: retryServerId,
+      serverInstanceId: allocationServerId,
       serverProcessGeneration: 1,
       expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
     });
@@ -786,7 +797,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       accountId: retryAccountId,
       allocationRequestId: "recovery-retry-new-allocation",
       matchId: randomUUID(),
-      serverInstanceId: retryServerId,
+      serverInstanceId: allocationServerId,
       serverProcessGeneration: 1,
       expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
     });
