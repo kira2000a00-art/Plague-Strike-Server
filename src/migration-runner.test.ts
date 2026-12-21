@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { assertExpiredMatchRecoverySchema } from "./expired-match-recovery-worker-main.js";
+import { runExpiredMatchLeaseShardRecovery } from "./postgres-maintenance.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -11,7 +13,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
   const pool = new Pool({ connectionString: databaseUrl, max: 2 });
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
-      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
+      .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
     const migrations = await Promise.all(names.map(async name => ({
       version: name.slice(0, name.indexOf("_")),
       name,
@@ -26,12 +28,127 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     // including the migration ledger, generated match columns and all 16 seeded shards.
     await assertExpiredMatchRecoverySchema(pool);
 
+    // Verify the documented grants with a real non-owner PostgreSQL login.
+    const roleName = "psz_recovery_test_" + randomUUID().replaceAll("-", "");
+    const password = randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "");
+    let roleCreated = false;
+    let runtimePool: Pool | undefined;
+    try {
+      await pool.query(
+        `CREATE ROLE "${roleName}" LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`,
+      );
+      roleCreated = true;
+
+      const grantClient = await pool.connect();
+      try {
+        await grantClient.query("SELECT set_config($1, $2, false)", [
+          "psz.expired_match_recovery_role",
+          roleName,
+        ]);
+        await grantClient.query(await readFile(
+          new URL("../ops/postgres/grant-expired-match-recovery-worker.sql", import.meta.url),
+          "utf8",
+        ));
+      } finally {
+        grantClient.release();
+      }
+
+      const runtimeUrl = new URL(databaseUrl!);
+      runtimeUrl.username = roleName;
+      runtimeUrl.password = password;
+      runtimePool = new Pool({ connectionString: runtimeUrl.toString(), max: 20 });
+
+      await assertExpiredMatchRecoverySchema(runtimePool);
+      assert.deepEqual(await runExpiredMatchLeaseShardRecovery(runtimePool, {
+        limit: 1,
+        leaseSeconds: 60,
+        maxShards: 16,
+      }), {
+        examined: 0,
+        recovered: 0,
+        skipped: 0,
+        inconsistent: 0,
+      });
+
+      // Check read access to every relation/column used by recovery reconciliation.
+      await runtimePool.query(
+        "SELECT server_instance_id, process_generation, status FROM public.server_instances LIMIT 0",
+      );
+      await runtimePool.query(
+        "SELECT match_id, account_id, allocation_request_id, server_instance_id, server_process_generation, status, expires_at FROM public.match_allocations LIMIT 0",
+      );
+      await runtimePool.query(
+        "SELECT match_id, server_instance_id, status, expires_at FROM public.admission_reservations LIMIT 0",
+      );
+      await runtimePool.query(
+        "SELECT ticket_id, account_id, match_id, status FROM public.matchmaking_tickets LIMIT 0",
+      );
+      await runtimePool.query(
+        "SELECT match_id, ticket_id, account_id, allocation_request_id FROM public.matchmaking_match_players LIMIT 0",
+      );
+
+      // WHERE FALSE still performs PostgreSQL privilege checks without mutating rows.
+      for (const statement of [
+        "UPDATE public.expired_match_recovery_shard_ownership SET owner_id = NULL, ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp(), updated_at = clock_timestamp() WHERE FALSE",
+        "UPDATE public.expired_match_recovery_shard_cursor SET last_scan_id = 0, scan_ceiling_id = 0, updated_at = clock_timestamp() WHERE FALSE",
+        "UPDATE public.matchmaking_matches SET status = 'failed', server_instance_id = NULL, allocated_at = NULL, started_at = NULL, lease_expires_at = NULL, last_error_code = 'match_lease_expired', updated_at = clock_timestamp() WHERE FALSE",
+        "UPDATE public.server_instances SET status = 'offline', updated_at = clock_timestamp() WHERE FALSE",
+        "UPDATE public.match_allocations SET status = 'expired' WHERE FALSE",
+        "UPDATE public.admission_reservations SET status = CASE WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE 'cancelled' END, protected_grant_token = NULL WHERE FALSE",
+        "UPDATE public.matchmaking_tickets SET status = 'expired', match_id = NULL, updated_at = clock_timestamp() WHERE FALSE",
+      ]) {
+        await runtimePool.query(statement);
+      }
+
+      await runtimePool.query("BEGIN");
+      try {
+        await runtimePool.query(
+          "SELECT shard_id FROM public.expired_match_recovery_shard_ownership LIMIT 1 FOR SHARE",
+        );
+        await runtimePool.query(
+          "SELECT server_instance_id FROM public.server_instances LIMIT 1 FOR UPDATE",
+        );
+        await runtimePool.query(
+          "SELECT match_id FROM public.matchmaking_matches LIMIT 1 FOR UPDATE",
+        );
+        await runtimePool.query("ROLLBACK");
+      } catch (error) {
+        await runtimePool.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+
+      const privilegeCheck = await runtimePool.query<{
+        can_insert: boolean;
+        can_delete: boolean;
+        can_read_grant_token: boolean;
+        can_update_match_identity: boolean;
+      }>(`
+        SELECT
+          has_table_privilege(current_user, 'public.matchmaking_matches', 'INSERT') AS can_insert,
+          has_table_privilege(current_user, 'public.matchmaking_matches', 'DELETE') AS can_delete,
+          has_column_privilege(current_user, 'public.admission_reservations', 'protected_grant_token', 'SELECT') AS can_read_grant_token,
+          has_column_privilege(current_user, 'public.matchmaking_matches', 'match_id', 'UPDATE') AS can_update_match_identity
+      `);
+      assert.deepEqual(privilegeCheck.rows[0], {
+        can_insert: false,
+        can_delete: false,
+        can_read_grant_token: false,
+        can_update_match_identity: false,
+      });
+    } finally {
+      await runtimePool?.end();
+      if (roleCreated) {
+        await pool.query(`DROP OWNED BY "${roleName}"`);
+        await pool.query(`DROP ROLE "${roleName}"`);
+      }
+    }
+
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
     const changed = [
       ...migrations.map((migration, index) => index === 0
-        ? { ...migration, sql: migration.sql + "\n-- intentional checksum test\n" }
+        ? { ...migration, sql: migration.sql + "\\n-- intentional checksum test\\n" }
         : migration),
       { version: "999", name: "999_pending_probe.sql", sql: "CREATE TABLE migration_pending_probe (id INTEGER);" },
     ];
