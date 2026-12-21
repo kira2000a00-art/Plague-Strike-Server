@@ -208,8 +208,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [candidateServerId],
       );
       if (server.rowCount !== 1) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
@@ -259,8 +259,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
           allocationSet.rows[0]?.generations !== 1 ||
           allocationSet.rows[0]?.current_generation !== 10 ||
           allocationSet.rows[0]?.expired !== 10) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
@@ -271,8 +271,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [candidateServerId, matchId],
       );
       if (otherActiveMatches.rows[0]?.count !== 0) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
@@ -293,8 +293,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [matchId],
       );
       if (roster.rows[0]?.count !== 10 || matchedTickets.rows[0]?.count !== 10) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
