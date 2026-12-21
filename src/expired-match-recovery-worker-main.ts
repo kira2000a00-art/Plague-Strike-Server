@@ -62,8 +62,8 @@ export async function assertExpiredMatchRecoverySchema(pool: Pick<Pool, "query">
 
   const counts = await pool.query<{ ownership_rows: number; cursor_rows: number }>(`
     SELECT
-      (SELECT count(*)::int FROM public.expired_match_recovery_shard_ownership) AS ownership_rows,
-      (SELECT count(*)::int FROM public.expired_match_recovery_shard_cursor) AS cursor_rows
+      (SELECT count(shard_id)::int FROM public.expired_match_recovery_shard_ownership) AS ownership_rows,
+      (SELECT count(shard_id)::int FROM public.expired_match_recovery_shard_cursor) AS cursor_rows
   `);
   if (counts.rows[0]?.ownership_rows !== 16 || counts.rows[0]?.cursor_rows !== 16) {
     throw new Error("Required expired-match recovery migrations 032/033 are not fully applied.");
