@@ -515,3 +515,94 @@ test("shutdown aborts every in-flight provider operation and releases all batch 
     await pool.end();
   }
 });
+
+
+test("worker restart discovers a server created before the process crashed and does not create a duplicate", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 8 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let createCalls = 0;
+  let lookupCalls = 0;
+  const adapter: DedicatedServerProvisioningProvider = {
+    findServerByProvisioningOperationId: async (id, signal) => {
+      lookupCalls += 1;
+      return provider.findServerByProvisioningOperationId(id, signal);
+    },
+    createServer: async input => {
+      createCalls += 1;
+      return provider.createServer(input);
+    },
+    inspectServer: async (id, signal) => provider.inspectServer(id, signal),
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    // First process creates the external resource, then loses its response before persisting the provider ID.
+    provider.failAfterCreateOnce = true;
+    const crashedProcessResult = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: adapter, workerId: randomUUID(),
+      operationId, limit: 1,
+    });
+    assert.equal(crashedProcessResult.failed, 1);
+    assert.equal(provider.resourceCount, 1);
+    assert.equal(createCalls, 1);
+
+    const interrupted = await pool.query<{
+      status: string; provider_server_id: string | null;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, provider_server_id, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(interrupted.rows[0], {
+      status: "pending",
+      provider_server_id: null,
+      resource_may_exist: true,
+      locked_by: null,
+    }, "after the lost response the DB must retain the uncertain-create marker and release the lease");
+
+    // A fresh worker process retries the durable operation after its retry delay is made due.
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    const restartedProcessResult = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: adapter, workerId: randomUUID(),
+      operationId, limit: 1,
+    });
+
+    assert.equal(restartedProcessResult.resourcesSaved, 1);
+    assert.equal(restartedProcessResult.failed, 0);
+    assert.equal(lookupCalls, 2, "the restarted worker must look up the external resource before attempting create");
+    assert.equal(createCalls, 1, "recovery must not issue a second create request");
+    assert.equal(provider.resourceCount, 1, "recovery must not create a duplicate provider resource");
+
+    const recovered = await pool.query<{
+      status: string; provider_server_id: string | null;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, provider_server_id, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.equal(recovered.rows[0]?.status, "resource_created");
+    assert.equal(recovered.rows[0]?.provider_server_id, "fake-provider-1");
+    assert.equal(recovered.rows[0]?.resource_may_exist, true);
+    assert.equal(recovered.rows[0]?.locked_by, null);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
