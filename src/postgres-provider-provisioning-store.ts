@@ -204,7 +204,8 @@ export class PostgresProviderProvisioningStore {
         "AND provider_server_id = $4 AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
         "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
         "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
-        "AND registration.provider_server_id = $4 AND registration.server_instance_id = $3::uuid)",
+        "AND registration.provider_server_id = $4 AND registration.server_instance_id = $3::uuid " +
+        "AND registration.status = 'completed')",
         [input.operationId, input.leaseToken, input.serverInstanceId, current.provider_server_id],
       );
       await client.query("COMMIT");
