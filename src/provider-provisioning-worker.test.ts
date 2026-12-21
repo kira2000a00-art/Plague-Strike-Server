@@ -322,3 +322,52 @@ test("a provider create that finishes after lease loss is reconciled with the ne
     await pool.end();
   }
 });
+
+test("migration 062 conservatively reserves capacity for legacy pending and dead-letter operations", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 1 });
+  const client = await pool.connect();
+  try {
+    await client.query(
+      "CREATE TEMP TABLE provider_provisioning_operations (" +
+      "operation_id TEXT PRIMARY KEY, status TEXT NOT NULL, provider_server_id TEXT, " +
+      "resource_may_exist BOOLEAN NOT NULL DEFAULT FALSE)",
+    );
+    await client.query(
+      "INSERT INTO provider_provisioning_operations (operation_id, status, provider_server_id) VALUES " +
+      "('legacy-pending', 'pending', NULL), " +
+      "('legacy-dead-letter', 'dead_letter', NULL), " +
+      "('known-resource', 'resource_created', 'provider-123'), " +
+      "('cancelled', 'cancelled', NULL)",
+    );
+
+    const migration = await readFile(
+      new URL("../migrations/062_provider_resource_may_exist_capacity_marker.sql", import.meta.url),
+      "utf8",
+    );
+    await client.query(migration);
+
+    const migrated = await client.query<{ operation_id: string; resource_may_exist: boolean }>(
+      "SELECT operation_id, resource_may_exist FROM provider_provisioning_operations ORDER BY operation_id",
+    );
+    assert.deepEqual(migrated.rows, [
+      { operation_id: "cancelled", resource_may_exist: false },
+      { operation_id: "known-resource", resource_may_exist: true },
+      { operation_id: "legacy-dead-letter", resource_may_exist: true },
+      { operation_id: "legacy-pending", resource_may_exist: true },
+    ]);
+
+    await client.query(
+      "INSERT INTO provider_provisioning_operations (operation_id, status) VALUES ('new-pending', 'pending')",
+    );
+    const fresh = await client.query<{ resource_may_exist: boolean }>(
+      "SELECT resource_may_exist FROM provider_provisioning_operations WHERE operation_id = 'new-pending'",
+    );
+    assert.equal(fresh.rows[0]?.resource_may_exist, false,
+      "the migration backfill must not mark newly created operations as possibly provisioned");
+  } finally {
+    client.release();
+    await pool.end();
+  }
+});
