@@ -742,3 +742,74 @@ test("worker dead-letters a discovered resource whose immutable provisioning met
     await pool.end();
   }
 });
+
+
+test("worker rejects provider identity changes between lookup and inspection", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let createCalls = 0;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    const original = await provider.createServer({
+      idempotencyKey: operationId,
+      operationId,
+      spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
+    provider.duplicateOperationResource(operationId);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET resource_may_exist = TRUE WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const substitutedProvider: DedicatedServerProvisioningProvider = {
+      findServerByProvisioningOperationId: async () => structuredClone(original),
+      createServer: async input => {
+        createCalls += 1;
+        return provider.createServer(input);
+      },
+      inspectServer: (id, signal) => provider.inspectServer(
+        id === original.providerServerId ? "fake-provider-2" : id, signal,
+      ),
+    };
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: substitutedProvider,
+      workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(result.failed, 1);
+    assert.equal(createCalls, 0, "identity substitution must not fall through to another create");
+    assert.equal(provider.resourceCount, 2);
+
+    const row = await pool.query<{
+      status: string; last_error_code: string; provider_server_id: string | null;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, last_error_code, provider_server_id, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "dead_letter",
+      last_error_code: "provider_resource_identity_mismatch",
+      provider_server_id: null,
+      resource_may_exist: true,
+      locked_by: null,
+    });
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
