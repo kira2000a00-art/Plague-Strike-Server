@@ -144,7 +144,8 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
           if (typeof args[0] === "string" &&
               args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
             await pool.query(
-              "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() - interval '1 second' " +
+              "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '2 seconds', " +
+              "expires_at = clock_timestamp() - interval '1 second' " +
               "WHERE account_id = $1 AND status = 'waiting'",
               [expiryRaceAccount],
             );
