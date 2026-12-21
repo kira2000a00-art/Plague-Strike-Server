@@ -149,6 +149,34 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "requeued");
     assert.equal(await store.retryDeadLetter(deadItem.registrationRequestId), "not_dead_letter");
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [deadInput.providerServerId]);
+
+    const terminatedInput = { ...input, providerServerId: providerServerId + "-terminated" };
+    const terminatedQueued = await store.enqueue(terminatedInput);
+    assert.equal(terminatedQueued.status, "queued");
+    const terminatedClaim = await store.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30 });
+    const terminatedItem = terminatedClaim.find(item => item.providerServerId === terminatedInput.providerServerId);
+    assert.ok(terminatedItem);
+    assert.equal(await store.fail({
+      registrationRequestId: terminatedItem.registrationRequestId,
+      leaseToken: terminatedItem.leaseToken,
+      errorCode: "registration_conflict",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    const terminatedServer = await registry.provision({ ...terminatedItem });
+    if (typeof terminatedServer === "string") throw new Error("Expected a server for terminal retry coverage.");
+    await pool.query(
+      "UPDATE server_instances SET status = 'terminated' WHERE server_instance_id = $1::uuid",
+      [terminatedServer.serverInstanceId],
+    );
+    assert.equal(await store.retryDeadLetter(terminatedItem.registrationRequestId), "server_unavailable");
+    const retainedRegistration = await pool.query<{ status: string }>(
+      "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [terminatedItem.registrationRequestId],
+    );
+    assert.equal(retainedRegistration.rows[0]?.status, "dead_letter");
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [terminatedInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [terminatedInput.providerServerId]);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
