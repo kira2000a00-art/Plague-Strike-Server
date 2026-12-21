@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
-import { PostgresExpiredMatchLeaseRecoveryStore, type ExpiredMatchLeaseRecoveryResult, type ShardedExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
+import { PostgresExpiredMatchLeaseRecoveryStore, type ShardedExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
 import { PostgresExpiredMatchRecoveryShardLeases, type ExpiredMatchRecoveryShardLease } from "./postgres-expired-match-recovery-shard-leases.js";
 
 export interface MaintenancePlanItem {
@@ -220,14 +220,6 @@ export async function inspectExpiredMatchLeaseRecovery(
   limit = 1000,
 ): Promise<number> {
   return new PostgresExpiredMatchLeaseRecoveryStore(pool).inspectExpired(limit);
-}
-
-/** Fail expired matches closed and atomically invalidate their allocations and pending grants. */
-export async function runExpiredMatchLeaseRecovery(
-  pool: Pool,
-  limit = 100,
-): Promise<ExpiredMatchLeaseRecoveryResult> {
-  return new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpired(limit);
 }
 
 /**
