@@ -525,7 +525,7 @@ test("dedicated server registry preserves the operation error when rollback succ
 
   await assert.rejects(registry.provision({
     registrationRequestId: randomUUID(),
-    providerServerId: `rollback-success-${randomUUID()}` ,
+    providerServerId: `rollback-success-${randomUUID()}`,
     region: "europe",
     buildId: "psz-test",
     gamePort: 27015,
