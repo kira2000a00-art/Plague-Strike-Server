@@ -105,6 +105,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         recovered: 0,
         skipped: 0,
         inconsistent: 0,
+        shardsClaimed: 16,
       });
 
       // Exercise the complete reconciliation transaction as the restricted runtime role.
@@ -258,6 +259,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         recovered: 0,
         skipped: 0,
         inconsistent: 0,
+        shardsClaimed: 16,
       });
 
       // Check read access to every relation/column used by recovery reconciliation.
