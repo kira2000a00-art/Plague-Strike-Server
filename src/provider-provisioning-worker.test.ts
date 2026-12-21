@@ -873,3 +873,75 @@ test("worker rejects provider identity changes between lookup and inspection", {
     await pool.end();
   }
 });
+
+
+test("provisioning does not enqueue registration until the provider resource is running", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    const created = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(created.resourcesSaved, 1);
+
+    const resource = await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal);
+    assert.ok(resource);
+    provider.setResourceState(resource.providerServerId, "creating");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const notReady = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(notReady.failed, 1);
+    const pending = await pool.query<{
+      status: string; registration_request_id: string | null; last_error_code: string;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, registration_request_id, last_error_code, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(pending.rows[0], {
+      status: "resource_created",
+      registration_request_id: null,
+      last_error_code: "provider_resource_not_ready",
+      resource_may_exist: true,
+      locked_by: null,
+    });
+
+    provider.setResourceState(resource.providerServerId, "running");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    const ready = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId, limit: 1,
+    });
+    assert.equal(ready.registrationsQueued, 1);
+    const queued = await pool.query<{ status: string; registration_request_id: string | null }>(
+      "SELECT status, registration_request_id FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.equal(queued.rows[0]?.status, "registration_pending");
+    assert.ok(queued.rows[0]?.registration_request_id);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
