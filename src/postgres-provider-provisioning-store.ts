@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 export type ProvisioningPhase = "pending" | "resource_created" | "registration_pending" | "completed" | "dead_letter" | "cancelled";
 
@@ -391,7 +391,7 @@ export class PostgresProviderProvisioningStore {
   }
 
   private async requeueDeadLetter(
-    client: { query: (sql: string, params?: unknown[]) => Promise<{ rowCount: number | null; rows: unknown[] }> },
+    client: PoolClient,
     operationId: string,
   ): Promise<"requeued" | "not_dead_letter"> {
     const result = await client.query(
