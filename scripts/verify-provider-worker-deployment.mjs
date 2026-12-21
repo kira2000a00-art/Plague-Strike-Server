@@ -136,7 +136,7 @@ for (const [expression, message] of [
   [/^\s*mv -Tf /m, "provisioning switch must atomically replace the active symlink"],
   [/attempting rollback/i, "provisioning switch must attempt rollback on activation failure"],
   [/realpath -e/, "provisioning rollback target must be resolved before reuse"],
-  [/resolves outside the managed releases directory/, "provisioning switch must reject rollback targets outside its release root"],
+  [/resolves escapes the managed releases directory/, "provisioning switch must reject rollback targets outside its release root"],
   [/Previous release tree contains symlinks/, "provisioning switch must reject symlinks in the rollback release"],
   [/^RELEASE_ID="\$1"$/m, "provisioning switch must validate a release identifier"],
 ]) requireLine(provisioningReleaseSwitch, expression, message);
@@ -231,7 +231,7 @@ for (const [expression, message] of [
   [/test:deployment.*test-api-release-switch\\.sh.*test-provider-provisioning-worker-release-switch\\.sh/s, "deployment test command must execute both API and provisioning release-switch integration suites"],
   [/MOCK_RESTART_MODE.*fail-first/, "provisioning integration suite must exercise rollback after candidate activation failure"],
   [/MOCK_RESTART_MODE.*fail-all/, "provisioning integration suite must exercise terminal activation and rollback failure"],
-  [/outside the managed releases directory/, "provisioning integration suite must reject an external current symlink"],
+  [/escapes the managed releases directory/, "provisioning integration suite must reject an external current symlink"],
   [/damaged previous release/, "provisioning integration suite must reject an incomplete rollback target"],
   [/MOCK_FLOCK_FAIL/, "provisioning integration suite must cover deployment lock contention"],
 ]) requireLine(provisioningReleaseSwitchTest + "\\n" + (await readFile(new URL("../package.json", import.meta.url), "utf8")), expression, message);
