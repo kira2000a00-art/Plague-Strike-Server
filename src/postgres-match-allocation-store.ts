@@ -25,6 +25,45 @@ export type AllocateMatchResult =
   | { status: "no_server_capacity" }
   | { status: "allocation_conflict" };
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     "code" in error && (error as { code?: unknown }).code === "23505";
@@ -71,6 +110,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     }
 
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
     try {
       await client.query("BEGIN");
@@ -137,7 +177,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         [expiresAtSeconds],
       );
       if (expiry.rows[0]?.expiry_future !== true) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -173,7 +213,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const serverInstanceId = candidate.rows[0]?.server_instance_id;
       const serverProcessGeneration = Number(candidate.rows[0]?.process_generation);
       if (!serverInstanceId || !Number.isSafeInteger(serverProcessGeneration) || serverProcessGeneration < 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "no_server_capacity" };
       }
@@ -184,7 +224,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         [serverInstanceId],
       );
       if (transitioned.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "no_server_capacity" };
       }
@@ -209,13 +249,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         })),
       };
     } catch (error) {
-      if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      if (transactionOpen && !releaseState.discardError) {
+        if (isUniqueViolation(error)) {
+          await rollbackForResult(client, releaseState);
+          transactionOpen = false;
+          return { status: "allocation_conflict" };
+        }
+        return await rollbackPreservingError(client, error, releaseState);
       }
-      if (isUniqueViolation(error)) return { status: "allocation_conflict" };
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -230,6 +274,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
     }
 
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
     try {
       await client.query("BEGIN");
@@ -248,7 +293,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       if (existingMatch.rows[0] &&
           (existingMatch.rows[0].server_instance_id !== command.serverInstanceId ||
            Number(existingMatch.rows[0].server_process_generation) !== command.serverProcessGeneration)) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -273,7 +318,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const server = serverResult.rows[0];
       if (!server || server.heartbeat_fresh !== true ||
           Number(server.process_generation) !== command.serverProcessGeneration) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -284,7 +329,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         [command.serverInstanceId],
       );
       if (unresolvedMatch.rows[0]?.active_match === true) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -320,7 +365,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const currentServer = currentServerResult.rows[0];
       if (!currentServer ||
           (currentServer.status !== "ready" && currentServer.status !== "allocated")) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -341,7 +386,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       if (!active || !active.expiry_future || active.conflicting_match ||
           (currentServer.current_players > 0 && active.active_count === 0) ||
           currentServer.current_players + active.active_count >= currentServer.max_players) {
-        await client.query("ROLLBACK");
+        await rollbackForResult(client, releaseState);
         transactionOpen = false;
         return { status: "allocation_conflict" };
       }
@@ -353,7 +398,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           [command.serverInstanceId],
         );
         if (transitioned.rowCount !== 1) {
-          await client.query("ROLLBACK");
+          await rollbackForResult(client, releaseState);
           transactionOpen = false;
           return { status: "allocation_conflict" };
         }
@@ -370,13 +415,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       transactionOpen = false;
       return { status: "created" };
     } catch (error) {
-      if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+      if (transactionOpen && !releaseState.discardError) {
+        if (isUniqueViolation(error)) {
+          await rollbackForResult(client, releaseState);
+          transactionOpen = false;
+          return { status: "allocation_conflict" };
+        }
+        return await rollbackPreservingError(client, error, releaseState);
       }
-      if (isUniqueViolation(error)) return { status: "allocation_conflict" };
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
