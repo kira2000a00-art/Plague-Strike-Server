@@ -166,6 +166,35 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         "WHERE player.match_id = $1::uuid",
         [claimed.matchId, serverId],
       );
+      const mismatchedServerId = randomUUID();
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 " +
+        "WHERE match_id = $1 AND account_id = (" +
+        "SELECT account_id FROM match_allocations WHERE match_id = $1 LIMIT 1)",
+        [claimed.matchId, mismatchedServerId],
+      );
+      assert.equal(await matches.completeAllocation(
+        claimed.matchId, retry[0]!.leaseToken, serverId,
+      ), false);
+      await pool.query(
+        "UPDATE match_allocations SET server_instance_id = $2 WHERE match_id = $1",
+        [claimed.matchId, serverId],
+      );
+      await pool.query(
+        "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1 AND account_id = (" +
+        "SELECT account_id FROM match_allocations WHERE match_id = $1 LIMIT 1)",
+        [claimed.matchId],
+      );
+      assert.equal(await matches.completeAllocation(
+        claimed.matchId, retry[0]!.leaseToken, serverId,
+      ), false);
+      await pool.query(
+        "UPDATE match_allocations SET expires_at = (" +
+        "SELECT allocation_expires_at FROM matchmaking_matches WHERE match_id = $1::uuid) " +
+        "WHERE match_id = $1",
+        [claimed.matchId],
+      );
       assert.equal(
         await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, randomUUID()),
         false,
