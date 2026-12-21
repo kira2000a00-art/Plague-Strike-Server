@@ -15,7 +15,7 @@ test("recovery worker validates bounded configuration before starting", async ()
   await assert.rejects(() => runExpiredMatchRecoveryWorker({
     config: { ...config, maxShards: 17 },
     signal: controller.signal,
-    recoverBatch: async () => ({ examined: 0, recovered: 0, skipped: 0, inconsistent: 0 }),
+    recoverBatch: async () => ({ examined: 0, recovered: 0, skipped: 0, inconsistent: 0, shardsClaimed: 0 }),
   }), /outside safe bounds/);
 });
 
