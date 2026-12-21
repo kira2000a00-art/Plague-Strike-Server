@@ -184,15 +184,17 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     }, "an allocator-owned server becomes ready only after a fresh zero-player heartbeat and no active allocations");
 
     await pool.query(
-      "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
+      "UPDATE server_instances SET current_players = 4, " +
+      "last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 1);
-    const offline = await pool.query<{ status: string }>(
-      "SELECT status FROM server_instances WHERE server_instance_id = $1",
+    const offline = await pool.query<{ status: string; current_players: number }>(
+      "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    assert.equal(offline.rows[0]?.status, "offline");
+    assert.deepEqual(offline.rows[0], { status: "offline", current_players: 0 },
+      "offline player count is stale telemetry and must not block a fenced process restart");
 
     const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 2, sequence: 4, status: "ready", currentPlayers: 1,
