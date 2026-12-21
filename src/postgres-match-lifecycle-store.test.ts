@@ -29,9 +29,14 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "014_dedicated_server_registry.sql",
       "015_idempotent_reservation_issuance.sql",
       "022_server_process_credentials.sql",
+      "024_idempotent_server_registration.sql",
+      "025_server_registration_outbox.sql",
+      "026_provider_provisioning_operations.sql",
+      "027_server_process_bootstrap.sql",
       "023_bind_admission_to_server_process_generation.sql",
       "028_matchmaking_tickets.sql",
       "029_matchmaking_match_formation.sql",
+      "061_rename_matchmaking_playlist_to_containment.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
     ]) {
@@ -56,7 +61,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'test-build', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
       "clock_timestamp() + interval '15 minutes', $2::uuid, clock_timestamp())",
       [matchId, serverId],
     );
@@ -67,7 +72,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, 'europe', 'mutation-wars', 'test-build', 'matched', $4, " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
         "clock_timestamp() + interval '20 minutes')",
         [ticketId, accounts[index], "request-" + index, matchId],
       );
@@ -221,6 +226,70 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       matchId, event: "completed", outcome: "team_1_win", processGeneration: 1, sequence: 2,
     });
     assert.deepEqual(conflictingCompletion, { status: "match_conflict" });
+
+    // A draining instance may finish its already allocated match, but completion
+    // must not make it reusable; it remains eligible for controlled termination.
+    const drainingMatchId = randomUUID();
+    await pool.query(
+      "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() + interval '15 minutes', $2::uuid, clock_timestamp())",
+      [drainingMatchId, serverId],
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const ticketId = randomUUID();
+      const accountId = "draining-account-" + index;
+      const requestId = "draining-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "draining-request-" + index, drainingMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [drainingMatchId, ticketId, accountId, requestId,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4, 1, 'allocated', clock_timestamp() + interval '60 seconds')",
+        [requestId, accountId, drainingMatchId, serverId],
+      );
+    }
+    const drainingStart = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId: drainingMatchId, event: "started", processGeneration: 1, sequence: 0,
+    });
+    assert.equal(drainingStart.status, "accepted");
+    assert.equal(await registry.markDraining(serverId), "draining");
+    const drainingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId: drainingMatchId, event: "completed", outcome: "team_1_win",
+      processGeneration: 1, sequence: 1,
+    });
+    assert.deepEqual(drainingCompletion, {
+      status: "accepted", event: "completed", outcome: "team_1_win", idempotent: false,
+    });
+    const drainingServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    assert.equal(drainingServer.rows[0]?.status, "draining",
+      "match completion must not return a draining server to the ready pool");
+    const drainingAllocations = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'released'",
+      [drainingMatchId],
+    );
+    assert.equal(drainingAllocations.rows[0]?.count, 10);
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

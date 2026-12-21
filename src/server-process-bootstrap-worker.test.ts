@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import { FakeDedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -36,6 +37,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   const pool = new Pool({ connectionString: databaseUrl, max: 8 });
   const encryptionKey = new Uint8Array(randomBytes(32));
   const registrations = new PostgresServerRegistrationStore(pool, encryptionKey);
+  const provisioning = new PostgresProviderProvisioningStore(pool);
   const registry = new PostgresDedicatedServerRegistry(pool);
   const bootstrap = new PostgresServerProcessBootstrapStore(pool);
   const provider = new FakeDedicatedServerProcessBootstrapProvider();
@@ -78,11 +80,21 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     ), true);
 
     // A delayed bootstrap worker may miss the provisioning startup window;
-    // the stale sweep marks the instance offline, but initial bootstrap must recover it.
+    // the real stale sweep marks the instance offline, but initial bootstrap must recover it.
     await pool.query(
-      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      "UPDATE server_instances SET status = 'provisioning', created_at = clock_timestamp() - interval '31 seconds' " +
+      "WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
+    assert.ok(await registry.markStale({
+      staleAfterSeconds: 30, provisioningTimeoutSeconds: 30, limit: 10,
+    }) >= 1, "the stale sweep must process expired provisioning servers");
+    const staleServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(staleServer.rows[0]?.status, "offline",
+      "the stale sweep must move this expired provisioning server offline");
 
     const spec = {
       region: "europe",
@@ -102,6 +114,58 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
         JSON.stringify({ psz_managed_by: "plague-strike", psz_operation_id: provisioningOperationId }),
         requestId, serverInstanceId],
     );
+    const completionWorkerId = randomUUID();
+    const completionLeaseId = randomUUID();
+    const registrationCompletionLeaseId = randomUUID();
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'registration_pending', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId, completionWorkerId, completionLeaseId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'processing', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, completionWorkerId, registrationCompletionLeaseId],
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while provider registration is still pending");
+    assert.equal(await registrations.complete(requestId, registrationCompletionLeaseId, serverInstanceId), false,
+      "registration completion must reject a draining server");
+    assert.equal(await provisioning.complete({
+      operationId: provisioningOperationId, leaseToken: completionLeaseId, serverInstanceId,
+    }), false, "provisioning completion must reject a draining server");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL WHERE operation_id = $1::uuid",
+      [provisioningOperationId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL WHERE registration_request_id = $1::uuid",
+      [requestId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must also wait in the gap before the bootstrap outbox row is enqueued");
+    await pool.query(
+      "UPDATE server_instances SET status = 'starting' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
+      "drain must be fenced while provider registration is still pending, before bootstrap enqueue");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
 
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 1);
     assert.equal(await bootstrap.enqueueCompletedProvisioning(), 0, "enqueue must be idempotent");
@@ -111,6 +175,43 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     );
     bootstrapOperationId = row.rows[0]?.operation_id;
     assert.ok(bootstrapOperationId);
+
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "a completed managed provisioning must not be terminated before bootstrap starts");
+    await pool.query(
+      "UPDATE server_instances SET status = 'starting' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    const registrationWorkerId = randomUUID();
+    const registrationLeaseId = randomUUID();
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'registration_pending', server_instance_id = NULL, completed_at = NULL " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'processing', server_instance_id = NULL, completed_at = NULL, " +
+      "worker_id = $2::uuid, locked_by = $3::uuid, locked_until = clock_timestamp() + interval '60 seconds' " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, registrationWorkerId, registrationLeaseId],
+    );
+    assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
+      "drain must remain fenced after server creation but before registration completion");
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid",
+      [provisioningOperationId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $2::uuid, completed_at = clock_timestamp(), " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL " +
+      "WHERE registration_request_id = $1::uuid",
+      [requestId, serverInstanceId],
+    );
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
 
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
@@ -124,11 +225,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     });
     assert.equal(wrongGeneration, null, "credentials must not be released for a different process generation");
 
-    provider.loseDeliveryResponseOnce = true;
-    const lostDelivery = await processServerProcessBootstrapBatch({
-      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
+    const leaseLostDuringDelivery = {
+      deliverProcessCredentials: async (input: Parameters<typeof provider.deliverProcessCredentials>[0]) => {
+        const receipt = await provider.deliverProcessCredentials(input);
+        await pool.query(
+          "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+          "WHERE operation_id = $1::uuid",
+          [bootstrapOperationId],
+        );
+        return receipt;
+      },
+      startDedicatedServer: provider.startDedicatedServer.bind(provider),
+      inspectDedicatedServer: provider.inspectDedicatedServer.bind(provider),
+    };
+    const lostDeliveryLease = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider: leaseLostDuringDelivery, workerId: randomUUID(),
+      operationId: bootstrapOperationId, limit: 1,
     });
-    assert.equal(lostDelivery.failed, 1);
+    assert.equal(lostDeliveryLease.leaseLost, 1, "provider delivery can succeed after the worker lease expires");
     await makeAvailable(pool, bootstrapOperationId);
 
     const delivered = await processServerProcessBootstrapBatch({
@@ -140,6 +254,12 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       admissionCredential: registrationLease.admissionCredential,
     };
     assert.deepEqual(provider.getDeliveredCredentials(serverInstanceId, 1), expectedCredentials);
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while the provider has accepted credential delivery");
 
     // The process first reports starting. An authenticated "ready" heartbeat
     // still cannot expose it to matchmaking before the provider start receipt.
@@ -161,17 +281,36 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     );
     assert.equal(earlyStatus.rows[0]?.status, "starting");
 
-    provider.loseStartResponseOnce = true;
-    const lostStart = await processServerProcessBootstrapBatch({
-      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
+    const leaseLostDuringStart = {
+      deliverProcessCredentials: provider.deliverProcessCredentials.bind(provider),
+      startDedicatedServer: async (input: Parameters<typeof provider.startDedicatedServer>[0]) => {
+        const receipt = await provider.startDedicatedServer(input);
+        await pool.query(
+          "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+          "WHERE operation_id = $1::uuid",
+          [bootstrapOperationId],
+        );
+        return receipt;
+      },
+      inspectDedicatedServer: provider.inspectDedicatedServer.bind(provider),
+    };
+    const lostStartLease = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider: leaseLostDuringStart, workerId: randomUUID(),
+      operationId: bootstrapOperationId, limit: 1,
     });
-    assert.equal(lostStart.failed, 1);
+    assert.equal(lostStartLease.leaseLost, 1, "provider start can succeed after the worker lease expires");
     await makeAvailable(pool, bootstrapOperationId);
 
     const started = await processServerProcessBootstrapBatch({
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
     });
     assert.equal(started.startsRequested, 1);
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while provider start has been accepted but readiness is unconfirmed");
 
     provider.setProcessState(serverInstanceId, 1, "ready");
     const providerReadyWithoutHeartbeat = await processServerProcessBootstrapBatch({
@@ -222,6 +361,22 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       processGeneration: 2,
     }), null, "the generation-1 encrypted bootstrap payload must never be delivered as generation 2");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, expectedCredentials.admissionCredential), null);
+
+    // A dead-letter bootstrap row may be operator-terminated. Retrying that
+    // retained row afterwards must not resurrect provider delivery/start work.
+    await pool.query(
+      "UPDATE server_process_bootstrap_operations SET status = 'dead_letter', ready_at = NULL, locked_by = NULL, locked_until = NULL " +
+      "WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.notEqual(await registry.markTerminated(serverInstanceId), "still_in_use");
+    assert.equal(await bootstrap.retryDeadLetter(bootstrapOperationId), "server_not_active");
+    const terminalBootstrap = await pool.query<{ status: string }>(
+      "SELECT status FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.equal(terminalBootstrap.rows[0]?.status, "dead_letter",
+      "a terminated server's bootstrap operation must remain terminal");
 
     const bootstrapJson = await pool.query<{ row_json: string }>(
       "SELECT to_jsonb(operation)::text AS row_json FROM server_process_bootstrap_operations AS operation WHERE operation_id = $1::uuid",

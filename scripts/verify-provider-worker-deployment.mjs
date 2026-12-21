@@ -8,16 +8,26 @@ const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.ur
 const apiUnitPath = new URL("../ops/systemd/psz-api.service", import.meta.url);
 const apiEnvPath = new URL("../ops/systemd/api.env.example", import.meta.url);
 const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
+const provisioningUnitPath = new URL("../ops/systemd/psz-provider-provisioning-worker.service", import.meta.url);
+const provisioningEnvPath = new URL("../ops/systemd/provisioning-worker.env.example", import.meta.url);
+const provisioningSwitchPath = new URL("./switch-provider-provisioning-worker-release.sh", import.meta.url);
+const provisioningSwitchTestPath = new URL("./test-provider-provisioning-worker-release-switch.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
+const deploymentDoc = await readFile(new URL("../docs/architecture/035-provider-worker-linux-systemd-deployment.md", import.meta.url), "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
+const provisioningUnit = await readFile(provisioningUnitPath, "utf8");
+const provisioningEnv = await readFile(provisioningEnvPath, "utf8");
+const provisioningReleaseSwitch = await readFile(provisioningSwitchPath, "utf8");
+const provisioningReleaseSwitchTest = await readFile(provisioningSwitchTestPath, "utf8");
 
 // Parse both deployment scripts with Bash during CI; static text assertions alone do not catch syntax errors.
 execFileSync("bash", ["-n"], { input: releaseSwitch, encoding: "utf8" });
 execFileSync("bash", ["-n"], { input: apiReleaseSwitch, encoding: "utf8" });
+execFileSync("bash", ["-n"], { input: provisioningReleaseSwitch, encoding: "utf8" });
 
 function requireLine(source, expression, message) {
   assert.match(source, expression, message);
@@ -74,6 +84,63 @@ for (const [expression, message] of [
 ]) requireLine(releaseSwitch, expression, message);
 
 forbidLine(releaseSwitch, /npm (?:install|ci|update)/, "release switch must not mutate dependencies on the production host");
+
+// The existing provider-operation unit must never be mistaken for the provisioning worker.
+for (const [expression, message] of [
+  [/Provisioning worker rollout ordering \(required\)/, "deployment guide must define provisioning-worker migration safety"],
+  [/provider-operation-worker-main\.js/, "guide must identify the existing operation-worker entry point"],
+  [/provider-provisioning-worker-main\.js/, "guide must identify the distinct provisioning-worker entry point"],
+  [/does not stop or deploy the provisioning worker/, "guide must forbid treating the operation worker unit as provisioning-worker control"],
+  [/no provisioning-worker process is deployed or running/, "migration procedure must require provisioning worker quiescence"],
+  [/npm run migrate -- status/, "rollout must verify migration state"],
+  [/Keep old and new provisioning-worker versions from running concurrently/, "mixed-version provisioning workers must be forbidden"],
+]) requireLine(deploymentDoc, expression, message);
+
+// Provisioning has its own service identity, release root, environment and compiled entry point.
+for (const [expression, message] of [
+  [/^Type=simple$/m, "provisioning worker must use Type=simple"],
+  [/^User=psz-provisioning$/m, "provisioning worker must run as a dedicated account"],
+  [/^Group=psz-provisioning$/m, "provisioning worker must use its dedicated group"],
+  [/^WorkingDirectory=\/opt\/plague-strike-provisioning\/current$/m, "unexpected provisioning release root"],
+  [/^EnvironmentFile=\/etc\/plague-strike\/provisioning-worker\.env$/m, "unexpected provisioning environment path"],
+  [/^ExecStart=\/usr\/bin\/node \/opt\/plague-strike-provisioning\/current\/dist\/provider-provisioning-worker-main\.js$/m, "unit must start the provisioning worker entry point"],
+  [/^TimeoutStopSec=360s$/m, "provisioning worker shutdown timeout must be explicit"],
+  [/^KillSignal=SIGTERM$/m, "provisioning worker must receive SIGTERM"],
+  [/^Restart=on-failure$/m, "provisioning worker must restart on failure"],
+  [/^UMask=0077$/m, "provisioning worker umask must restrict new files"],
+  [/^NoNewPrivileges=true$/m, "provisioning worker privilege escalation must be disabled"],
+  [/^ProtectSystem=strict$/m, "provisioning worker host filesystem must be read-only"],
+  [/^ProtectHome=true$/m, "provisioning worker home directories must be protected"],
+  [/^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6$/m, "unexpected provisioning worker address-family policy"],
+  [/^SyslogIdentifier=psz-provider-provisioning-worker$/m, "provisioning worker journal identity must be distinct"],
+]) requireLine(provisioningUnit, expression, message);
+
+for (const [expression, message] of [
+  [/^DATABASE_URL=postgresql:\/\//m, "provisioning environment must declare PostgreSQL"],
+  [/^DATABASE_SSL=true$/m, "provisioning environment must enable PostgreSQL TLS"],
+  [/^SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64=REPLACE_WITH_CANONICAL_BASE64_32_BYTE_KEY$/m, "registration encryption key must remain a placeholder"],
+  [/^PROVIDER_WORKER_ADAPTER_MODULE=\/opt\/plague-strike-provisioning\/providers\/provider-adapter\.mjs$/m, "provisioning adapter path must match its deployment root"],
+]) requireLine(provisioningEnv, expression, message);
+forbidLine(provisioningEnv, /^DATABASE_SSL=false$/m, "provisioning example must not disable PostgreSQL TLS");
+forbidLine(provisioningEnv, /^\s*(?:export\s+)?(?:DATABASE_PASSWORD|PROVIDER_API_SECRET)=\s*[^#\s].+$/m,
+  "provisioning example must not contain populated credentials");
+
+for (const [expression, message] of [
+  [/^ROOT="\/opt\/plague-strike-provisioning"$/m, "provisioning switch must use its own release root"],
+  [/^SERVICE="psz-provider-provisioning-worker\.service"$/m, "provisioning switch must target its own service"],
+  [/^LOCK="\/run\/lock\/psz-provider-provisioning-worker-deploy\.lock"$/m, "provisioning switch must use a separate deployment lock"],
+  [/dist\/provider-provisioning-worker-main\.js/, "provisioning switch must validate its compiled entry point"],
+  [/migrations\/062_provider_resource_may_exist_capacity_marker\.sql/, "provisioning release must contain migration 062"],
+  [/find "\$RELEASE_DIR" -type l -print -quit/, "provisioning switch must reject symlinks in release trees"],
+  [/^flock -n 9/m, "provisioning switch must serialize concurrent releases"],
+  [/^\s*mv -Tf /m, "provisioning switch must atomically replace the active symlink"],
+  [/attempting rollback/i, "provisioning switch must attempt rollback on activation failure"],
+  [/realpath -e/, "provisioning rollback target must be resolved before reuse"],
+  [/resolves outside the managed releases directory/, "provisioning switch must reject rollback targets outside its release root"],
+  [/Previous release tree contains symlinks/, "provisioning switch must reject symlinks in the rollback release"],
+  [/^RELEASE_ID="\$1"$/m, "provisioning switch must validate a release identifier"],
+]) requireLine(provisioningReleaseSwitch, expression, message);
+forbidLine(provisioningReleaseSwitch, /npm (?:install|ci|update)/, "provisioning switch must not mutate production dependencies");
 
 // The public API has a separate release root and service identity from the provider worker.
 for (const [expression, message] of [
@@ -159,4 +226,16 @@ for (const [expression, message] of [
 forbidLine(apiReleaseSwitch, /switch-provider-worker|psz-provider-worker/, "API release switch must not operate on the provider worker");
 forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch must not mutate dependencies on the production host");
 
-console.log("API and provider worker deployment-template checks passed.");
+// Keep the provisioning release-switch integration harness wired into the deployment test command.
+for (const [expression, message] of [
+  [/test:deployment.*test-api-release-switch\.sh.*test-provider-provisioning-worker-release-switch\.sh/s, "deployment test command must execute both API and provisioning release-switch integration suites"],
+  [/MOCK_RESTART_MODE.*fail-first/, "provisioning integration suite must exercise rollback after candidate activation failure"],
+  [/MOCK_RESTART_MODE.*fail-all/, "provisioning integration suite must exercise terminal activation and rollback failure"],
+  [/escapes the managed releases directory/, "provisioning integration suite must reject an external current symlink"],
+  [/damaged previous release/, "provisioning integration suite must reject an incomplete rollback target"],
+  [/MOCK_FLOCK_FAIL/, "provisioning integration suite must cover deployment lock contention"],
+]) requireLine(provisioningReleaseSwitchTest + "\n" + (await readFile(new URL("../package.json", import.meta.url), "utf8")), expression, message);
+
+execFileSync("bash", ["-n"], { input: provisioningReleaseSwitchTest, encoding: "utf8" });
+
+console.log("API, provider-operation and provider-provisioning worker deployment-template checks passed.");

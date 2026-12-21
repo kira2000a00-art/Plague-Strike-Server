@@ -59,7 +59,7 @@ function createRequest(body: unknown, headers: Record<string, string> = {}) {
 test("creates a ticket from authenticated session identity, not a client account ID", async () => {
   const { handler, calls } = harness();
   const response = await handler(createRequest({
-    requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+    requestId: "request-1", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
   }));
   assert.equal(response.status, 201);
   const body = await response.json();
@@ -73,10 +73,20 @@ test("creates a ticket from authenticated session identity, not a client account
 test("rejects extra fields and invalid queue identifiers", async () => {
   const { handler, calls } = harness();
   const response = await handler(createRequest({
-    requestId: "request-1", region: "europe", playlist: "mutation-wars",
+    requestId: "request-1", region: "europe", playlist: "containment",
     buildId: "psz-0.1.0", accountId: "attacker-account",
   }));
   assert.equal(response.status, 400);
+  assert.ok(!calls.some(call => call.startsWith("enqueue:")));
+});
+
+test("rejects the retired mutation-wars ID", async () => {
+  const { handler, calls } = harness();
+  const response = await handler(createRequest({
+    requestId: "request-legacy", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+  }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "UNSUPPORTED_PLAYLIST" });
   assert.ok(!calls.some(call => call.startsWith("enqueue:")));
 });
 
@@ -93,7 +103,7 @@ test("rejects playlists that do not have an implemented matcher", async () => {
 test("cookie requests require allowed Origin and CSRF before queue writes", async () => {
   const { handler, calls } = harness({ csrfValid: false });
   const response = await handler(createRequest({
-    requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+    requestId: "request-1", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
   }));
   assert.equal(response.status, 403);
   assert.ok(!calls.some(call => call.startsWith("enqueue:")));
@@ -104,7 +114,7 @@ test("native bearer requests do not require browser Origin or CSRF", async () =>
   const request = new Request("https://api.example/v1/matchmaking/tickets", {
     method: "POST", headers: { authorization: "Bearer pszs_" + "a".repeat(43), "content-type": "application/json" },
     body: JSON.stringify({
-      requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+      requestId: "request-1", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
     }),
   });
   assert.equal((await handler(request)).status, 201);
@@ -143,7 +153,7 @@ test("rejects a new queue ticket while the authenticated account has an active m
     },
   });
   const response = await handler(createRequest({
-    requestId: "request-new", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+    requestId: "request-new", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
   }));
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), {
@@ -166,11 +176,11 @@ test("returns method-not-allowed for a known route with the wrong method", async
 test("fails closed on authentication and rate-limit failures", async () => {
   const unauthenticated = harness({ session: null });
   assert.equal((await unauthenticated.handler(createRequest({
-    requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+    requestId: "request-1", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
   }))).status, 401);
   const limited = harness({ rateAllowed: false });
   assert.equal((await limited.handler(createRequest({
-    requestId: "request-1", region: "europe", playlist: "mutation-wars", buildId: "psz-0.1.0",
+    requestId: "request-1", region: "europe", playlist: "containment", buildId: "psz-0.1.0",
   }))).status, 429);
   assert.ok(!limited.calls.some(call => call.startsWith("enqueue:")));
 });

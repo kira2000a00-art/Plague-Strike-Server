@@ -132,6 +132,19 @@ export class PostgresProviderProvisioningStore {
     }));
   }
 
+  async markResourceMayExist(input: { operationId: string; leaseToken: string }): Promise<boolean> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken)) {
+      throw new TypeError("Invalid provider create reservation.");
+    }
+    const result = await this.pool.query(
+      "UPDATE provider_provisioning_operations SET resource_may_exist = TRUE, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+      "AND status = 'pending'",
+      [input.operationId, input.leaseToken],
+    );
+    return result.rowCount === 1;
+  }
+
   async recordResource(input: {
     operationId: string; leaseToken: string; providerServerId: string; providerMetadata: Record<string, string>;
   }): Promise<boolean> {
@@ -146,7 +159,7 @@ export class PostgresProviderProvisioningStore {
       throw new TypeError("Invalid provider resource result.");
     }
     const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = 'resource_created', provider_server_id = $3, " +
+      "UPDATE provider_provisioning_operations SET status = 'resource_created', resource_may_exist = TRUE, provider_server_id = $3, " +
       "provider_metadata = $4::jsonb, worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
       "last_error_code = NULL, available_at = clock_timestamp(), updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
@@ -183,19 +196,39 @@ export class PostgresProviderProvisioningStore {
     if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken) || !UUID.test(input.serverInstanceId)) {
       throw new TypeError("Invalid provisioning completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $3::uuid, " +
-      "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
-      "AND status = 'registration_pending' AND registration_request_id IS NOT NULL AND provider_server_id IS NOT NULL " +
-      "AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
-      "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
-      "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
-      "AND registration.server_instance_id = $3::uuid)",
-      [input.operationId, input.leaseToken, input.serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const server = await client.query<{ status: string; provider_server_id: string }>(
+        "SELECT status, provider_server_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [input.serverInstanceId],
+      );
+      const current = server.rows[0];
+      if (!current || current.status === "draining" || current.status === "terminated") {
+        await client.query("COMMIT");
+        return false;
+      }
+      const result = await client.query(
+        "UPDATE provider_provisioning_operations SET status = 'completed', server_instance_id = $3::uuid, " +
+        "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+        "AND status = 'registration_pending' AND registration_request_id IS NOT NULL " +
+        "AND provider_server_id = $4 AND (server_instance_id IS NULL OR server_instance_id = $3::uuid) " +
+        "AND EXISTS (SELECT 1 FROM server_registration_outbox AS registration " +
+        "WHERE registration.registration_request_id = provider_provisioning_operations.registration_request_id " +
+        "AND registration.provider_server_id = $4 AND registration.server_instance_id = $3::uuid " +
+        "AND registration.status = 'completed')",
+        [input.operationId, input.leaseToken, input.serverInstanceId, current.provider_server_id],
+      );
+      await client.query("COMMIT");
+      return result.rowCount === 1;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async defer(input: { operationId: string; leaseToken: string; delaySeconds: number }): Promise<boolean> {
@@ -240,18 +273,55 @@ export class PostgresProviderProvisioningStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_unavailable"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid provisioning operation ID.");
-    const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
-      "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
-      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() "+
-      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-      [operationId],
-    );
-    if (result.rowCount === 1) return "requeued";
-    const existing = await this.pool.query("SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]);
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Read the immutable provider identity first, then lock the server before
+      // the provisioning row. This matches markTerminated's server-first order.
+      const operation = await client.query<{ provider_server_id: string | null }>(
+        "SELECT provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      if (operation.rowCount === 0) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      const providerServerId = operation.rows[0]?.provider_server_id;
+      if (providerServerId) {
+        const server = await client.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
+          [providerServerId],
+        );
+        if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+          await client.query("COMMIT");
+          return "server_unavailable";
+        }
+      }
+      const result = await client.query(
+        "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
+        "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
+        "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
+        [operationId],
+      );
+      if (result.rowCount === 1) {
+        await client.query("COMMIT");
+        return "requeued";
+      }
+      const existing = await client.query(
+        "SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      await client.query("COMMIT");
+      return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   static createWorkerId(): string { return randomUUID(); }

@@ -26,6 +26,10 @@ test("maintenance previews and removes only records past documented retention", 
   const freshUnlinkChallengeId = randomUUID();
   const staleMobileChallengeId = randomUUID();
   const freshMobileChallengeId = randomUUID();
+  const staleAgentPairingChallengeId = randomUUID();
+  const freshAgentPairingChallengeId = randomUUID();
+  const staleAgentPairingDigest = randomBytes(32);
+  const freshAgentPairingDigest = randomBytes(32);
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const staleSessionCreated = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
   const staleSessionExpires = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
@@ -87,6 +91,10 @@ test("maintenance previews and removes only records past documented retention", 
       "INSERT INTO account_link_rate_limit_buckets (scope_type, scope_hash, action, window_started_at, request_count) VALUES ('client', $1, 'start', $2, 1), ('client', $3, 'start', $4, 1)",
       [staleHash, old, freshHash, recent],
     );
+    await pool.query(
+      "INSERT INTO community_agent_rate_limit_buckets (scope_type, scope_hash, action, window_started_at, request_count) VALUES ('client', $1, 'poll', $2, 1), ('client', $3, 'poll', $4, 1)",
+      [staleHash, old, freshHash, recent],
+    );
 
     await pool.query(
       "INSERT INTO account_identity_link_challenges (challenge_id, token_hash, account_id, session_binding_hash, provider, created_at, expires_at) " +
@@ -101,6 +109,15 @@ test("maintenance previews and removes only records past documented retention", 
       [staleUnlinkChallengeId, randomBytes(32), accountId, "b".repeat(64), old,
         new Date(Date.now() - 80 * 24 * 60 * 60 * 1000),
         freshUnlinkChallengeId, randomBytes(32), recent, new Date(Date.now() + 60 * 60 * 1000)],
+    );
+
+    await pool.query(
+      "INSERT INTO community_agent_pairing_challenges (challenge_id, code_digest, account_id, server_label, created_at, expires_at) " +
+      "VALUES ($1, $2, $3, 'stale-test', $4, $5), ($6, $7, $3, 'fresh-test', $8, $9)",
+      [staleAgentPairingChallengeId, staleAgentPairingDigest, accountId, old,
+        new Date(Date.now() - 80 * 24 * 60 * 60 * 1000),
+        freshAgentPairingChallengeId, freshAgentPairingDigest, recent,
+        new Date(Date.now() + 60 * 60 * 1000)],
     );
 
     await pool.query(
@@ -131,7 +148,9 @@ test("maintenance previews and removes only records past documented retention", 
 
     const plan = await inspectMaintenance(pool);
     assert.ok(plan.find(item => item.key === "service_request_nonces")?.eligibleRows);
+    assert.equal(plan.find(item => item.key === "community_agent_rate_limit_buckets")?.eligibleRows, "1");
     assert.equal(plan.find(item => item.key === "mobile_auth_challenges")?.eligibleRows, "1");
+    assert.equal(plan.find(item => item.key === "community_agent_pairing_challenges")?.eligibleRows, "1");
     const serverPlan = await inspectDedicatedServerMaintenance(pool, 30, 300);
     assert.equal(serverPlan.eligibleServers, "2");
     assert.equal((await pool.query("SELECT 1 FROM service_request_nonces WHERE principal_id = $1 AND nonce = $2", [accountId, staleNonce])).rowCount, 1);
@@ -156,10 +175,14 @@ test("maintenance previews and removes only records past documented retention", 
     assert.equal((await pool.query("SELECT 1 FROM steam_auth_rate_limit_buckets WHERE client_hash = $1", [freshHash])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM session_rate_limit_buckets WHERE scope_hash = $1", [staleHash])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_link_rate_limit_buckets WHERE scope_hash = $1", [staleHash])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_rate_limit_buckets WHERE scope_hash = $1", [staleHash])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_rate_limit_buckets WHERE scope_hash = $1", [freshHash])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_link_challenges WHERE challenge_id = $1", [staleChallengeId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_link_challenges WHERE challenge_id = $1", [freshChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_unlink_challenges WHERE challenge_id = $1", [staleUnlinkChallengeId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_identity_unlink_challenges WHERE challenge_id = $1", [freshUnlinkChallengeId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_pairing_challenges WHERE challenge_id = $1", [staleAgentPairingChallengeId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM community_agent_pairing_challenges WHERE challenge_id = $1", [freshAgentPairingChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [staleMobileChallengeId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [freshMobileChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [staleSessionId])).rowCount, 0);
@@ -170,8 +193,10 @@ test("maintenance previews and removes only records past documented retention", 
     await pool.query("DELETE FROM steam_auth_rate_limit_buckets WHERE client_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM session_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM account_link_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
+    await pool.query("DELETE FROM community_agent_rate_limit_buckets WHERE scope_hash IN ($1, $2)", [staleHash, freshHash]).catch(() => undefined);
     await pool.query("DELETE FROM account_identity_link_challenges WHERE challenge_id IN ($1, $2)", [staleChallengeId, freshChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM account_identity_unlink_challenges WHERE challenge_id IN ($1, $2)", [staleUnlinkChallengeId, freshUnlinkChallengeId]).catch(() => undefined);
+    await pool.query("DELETE FROM community_agent_pairing_challenges WHERE challenge_id IN ($1, $2)", [staleAgentPairingChallengeId, freshAgentPairingChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM mobile_auth_challenges WHERE challenge_id IN ($1, $2)", [staleMobileChallengeId, freshMobileChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM account_sessions WHERE id IN ($1, $2)", [staleSessionId, freshSessionId]).catch(() => undefined);
     await pool.query("DELETE FROM accounts WHERE account_id = $1", [accountId]).catch(() => undefined);

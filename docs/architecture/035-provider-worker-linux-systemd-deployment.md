@@ -42,6 +42,27 @@ Deploy the complete release, including `dist/`, `migrations/`, `package.json`, `
 
 Apply database migrations as a separate controlled release step, using the migration-owner credentials and the project's documented migration procedure. Confirm migration status is clean before starting the API or worker. Do not give schema-owner credentials to the worker.
 
+### Provisioning worker rollout ordering (required)
+
+Migration 062 changes the database contract used by the provisioning worker. Any deployment that applies this migration or changes that worker must ensure that no older provisioning-worker process can claim or process provisioning operations during the migration.
+
+**Important service distinction:** the existing `psz-provider-worker.service` unit and `switch-provider-worker-release.sh` deploy `provider-operation-worker-main.js`. That is the provider-operation/outbox worker, not `provider-provisioning-worker-main.js`. Stopping or restarting that unit does not stop or deploy the provisioning worker. Do not use it as a substitute.
+
+A dedicated provisioning-worker unit and release-switch script are now provided separately from the provider-operation worker. Use `psz-provider-provisioning-worker.service` and `switch-provider-provisioning-worker-release.sh` for this process only.
+
+The safe migration procedure is:
+
+1. Stop the provisioning worker specifically:
+   `sudo systemctl stop psz-provider-provisioning-worker.service`
+2. Confirm it has fully exited:
+   `sudo systemctl is-active psz-provider-provisioning-worker.service`
+   The expected result is `inactive`. Also verify that no provisioning-worker process is deployed or running under another supervisor; if one exists, stop it there and confirm that it has exited. Do not infer its state from `psz-provider-worker.service`.
+3. Apply the reviewed migrations using the migration-owner credentials.
+4. Run `npm run migrate -- status` and confirm migration 062 is applied with no checksum mismatch or pending migrations.
+5. Activate a provisioning-worker release compatible with the applied schema using `sudo bash scripts/switch-provider-provisioning-worker-release.sh <release-id>`.
+6. Verify the provisioning service journal and DB-backed queue state. Keep old and new provisioning-worker versions from running concurrently.
+
+The API may remain available while provisioning is paused: it can persist durable provisioning intents, but those intents must not be processed until the compatible worker starts. If migration or activation fails, keep provisioning paused until database/code compatibility is reviewed. Application rollback must not roll back schema migrations; use only a worker release compatible with the already-applied schema.
 ## Install the service
 
 Create a dedicated system account and directories (adapt ownership to the release process):
@@ -90,6 +111,53 @@ The worker must not require local writable state. Provider adapter code and conf
 
 `TimeoutStopSec=360s` is an operational ceiling, not a guarantee that an arbitrary adapter will stop. The adapter must honor AbortSignal and finish provider requests within the configured operation timeout. Align the systemd stop timeout with the maximum batch/shutdown duration after measuring the actual adapter behavior.
 
+
+## Provisioning worker service and release
+
+The provisioning worker is a separate process and has its own systemd unit, service account, environment file, release root and switch script. Its layout is:
+
+- immutable releases: `/opt/plague-strike-provisioning/releases/<release-id>`
+- active release symlink: `/opt/plague-strike-provisioning/current`
+- trusted provider adapter: `/opt/plague-strike-provisioning/providers/provider-adapter.mjs`
+- environment file: `/etc/plague-strike/provisioning-worker.env`
+- service identity: `psz-provisioning:psz-provisioning`
+
+Create the service account and directories:
+
+```sh
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin psz-provisioning
+sudo install -d -o root -g root -m 0755 /opt/plague-strike-provisioning/releases
+sudo install -d -o root -g root -m 0755 /opt/plague-strike-provisioning/providers
+sudo install -d -o root -g psz-provisioning -m 0750 /etc/plague-strike
+```
+
+Install the environment file and service unit:
+
+```sh
+sudo install -o root -g psz-provisioning -m 0640 ops/systemd/provisioning-worker.env.example /etc/plague-strike/provisioning-worker.env
+sudo install -o root -g root -m 0644 ops/systemd/psz-provider-provisioning-worker.service /etc/systemd/system/psz-provider-provisioning-worker.service
+sudo systemctl daemon-reload
+```
+
+Before enabling, replace all placeholders in the environment file using the deployment secret process. The registration encryption key must be canonical Base64 encoding of exactly 32 bytes. Use a dedicated PostgreSQL runtime identity; do not use a schema owner or superuser. The adapter module must be trusted, root-owned and not writable by the service account. Do not enable the service until the adapter and database privileges have been reviewed.
+
+Prepare a complete immutable release with compiled output, `package.json`, `package-lock.json`, production dependencies, and migrations. Then activate it:
+
+```sh
+sudo bash scripts/switch-provider-provisioning-worker-release.sh <release-id>
+sudo systemctl enable psz-provider-provisioning-worker.service
+```
+
+The provisioning release switch validates the compiled provisioning entry point, runtime dependency, migration 062 file and release-tree symlink policy; serializes deployments; atomically changes the active symlink; restarts the dedicated service; and attempts application rollback if activation fails. It does not apply migrations. Apply migrations separately while the provisioning worker is stopped, following the rollout ordering above.
+
+The unit sends SIGTERM and allows up to 360 seconds for shutdown. The runtime stops claiming new batches after the signal and waits for the current batch to settle. A batch processes claimed operations concurrently; each provider operation has a bounded timeout (maximum 300 seconds), and the adapter must honor AbortSignal. The 360-second systemd limit is a configured ceiling, not proof that a real adapter will stop correctly. Validate this behavior against the selected adapter before production use.
+
+Inspect the dedicated service:
+
+```sh
+sudo systemctl status psz-provider-provisioning-worker.service
+sudo journalctl -u psz-provider-provisioning-worker.service --since "1 hour ago"
+```
 
 ## Versioned release and rollback
 
@@ -156,7 +224,7 @@ Run the repository's static deployment-template checks before packaging a releas
 npm run verify:deployment
 ```
 
-The check verifies the expected systemd identity, paths, compiled worker entry point, restart/shutdown behavior, required hardening directives, PostgreSQL TLS setting, and placeholder-only environment example. The GitHub Actions workflow runs this check on pushes and pull requests and validates the release-switch script's Bash syntax with `bash -n`.
+The check verifies the API, provider-operation worker and provisioning-worker systemd identities, paths, compiled entry points, restart/shutdown behavior, required hardening directives, PostgreSQL TLS settings, release-switch syntax and placeholder-only environment examples. The GitHub Actions workflow runs this check on pushes and pull requests and validates the release-switch script's Bash syntax with `bash -n`.
 
 This is a static consistency check. It does not parse the unit with systemd, prove that the target host supports every directive, validate file ownership or permissions on a deployed host, or exercise service startup. On the target Linux distribution, run `systemd-analyze verify /etc/systemd/system/psz-provider-worker.service` after installing the unit and before enabling it.
 

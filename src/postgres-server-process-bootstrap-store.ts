@@ -218,18 +218,55 @@ export class PostgresServerProcessBootstrapStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_not_active"> {
     if (!UUID.test(operationId)) throw new TypeError("Invalid process bootstrap operation ID.");
-    const updated = await this.pool.query(
-      "UPDATE server_process_bootstrap_operations SET status = CASE " +
-      "WHEN start_receipt IS NOT NULL THEN 'start_requested' " +
-      "WHEN secret_delivery_receipt IS NOT NULL THEN 'secrets_delivered' ELSE 'pending' END, " +
-      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-      [operationId],
-    );
-    if (updated.rowCount === 1) return "requeued";
-    const existing = await this.pool.query("SELECT 1 FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid", [operationId]);
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Use the same server-first lock order as markTerminated. This makes
+      // retry and termination mutually exclusive across the state transition.
+      const identity = await client.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      const serverInstanceId = identity.rows[0]?.server_instance_id;
+      if (!serverInstanceId) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      const server = await client.query<{ status: string; process_generation: string }>(
+        "SELECT status, process_generation FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const current = server.rows[0];
+      if (!current || current.status === "terminated" || current.status === "draining") {
+        await client.query("COMMIT");
+        return "server_not_active";
+      }
+      const updated = await client.query(
+        "UPDATE server_process_bootstrap_operations SET status = CASE " +
+        "WHEN start_receipt IS NOT NULL THEN 'start_requested' " +
+        "WHEN secret_delivery_receipt IS NOT NULL THEN 'secrets_delivered' ELSE 'pending' END, " +
+        "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND server_instance_id = $2::uuid " +
+        "AND process_generation = $3 AND status = 'dead_letter'",
+        [operationId, serverInstanceId, current.process_generation],
+      );
+      if (updated.rowCount === 1) {
+        await client.query("COMMIT");
+        return "requeued";
+      }
+      const existing = await client.query(
+        "SELECT 1 FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      await client.query("COMMIT");
+      return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

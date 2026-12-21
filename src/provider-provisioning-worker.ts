@@ -11,6 +11,25 @@ function safeError(error: unknown): { code: string; retryable: boolean } {
   if (error instanceof ProviderProvisioningError) return { code: error.code, retryable: error.retryable };
   return { code: "provider_error", retryable: true };
 }
+/** Enforce the operation deadline even when an adapter ignores AbortSignal. */
+function awaitWithAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ProviderProvisioningError("provider_timeout"));
+  let pending: Promise<T>;
+  try { pending = operation(); } catch (error) { return Promise.reject(error); }
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(new ProviderProvisioningError("provider_timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+    if (signal.aborted) onAbort();
+  });
+}
 
 async function processOne(input: {
   operation: ClaimedProvisioningOperation;
@@ -27,17 +46,25 @@ async function processOne(input: {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
-      let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
+      let resource = await awaitWithAbort(() => provider.findServerByProvisioningOperationId(operation.operationId, signal), signal);
+      if (!resource && signal.aborted) throw new ProviderProvisioningError("provider_timeout");
+      // A discovered resource consumes capacity even if its later inspection
+      // fails. Persist the conservative marker before inspecting or creating.
+      const marked = await provisioning.markResourceMayExist({
+        operationId: operation.operationId,
+        leaseToken: operation.leaseToken,
+      });
+      if (!marked) return "lease_lost";
       if (!resource) {
-        resource = await provider.createServer({
+        resource = await awaitWithAbort(() => provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
           spec: operation.spec,
           metadata,
           signal,
-        });
+        }), signal);
       }
-      const inspected = await provider.inspectServer(resource.providerServerId, signal);
+      const inspected = await awaitWithAbort(() => provider.inspectServer(resource.providerServerId, signal), signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
         throw new ProviderProvisioningError("provider_resource_identity_mismatch", false);
@@ -52,8 +79,9 @@ async function processOne(input: {
     }
 
     if (operation.phase === "resource_created") {
-      if (!operation.providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
-      const resource = await provider.inspectServer(operation.providerServerId, signal);
+      const providerServerId = operation.providerServerId;
+      if (!providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
+      const resource = await awaitWithAbort(() => provider.inspectServer(providerServerId, signal), signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       const registration = await registrations.enqueue({
         providerServerId: resource.providerServerId,

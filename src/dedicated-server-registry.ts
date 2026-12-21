@@ -70,6 +70,22 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
+async function cancelPendingServerRegistration(
+  client: PoolClient,
+  registrationRequestId: string | null,
+): Promise<void> {
+  if (!registrationRequestId) return;
+  // Keep the same server-first lock order as registration completion. A worker
+  // that has not committed completion must lose its lease once this server ends.
+  await client.query(
+    "UPDATE server_registration_outbox SET status = 'dead_letter', worker_id = NULL, " +
+    "locked_by = NULL, locked_until = NULL, last_error_code = 'server_terminated', " +
+    "updated_at = clock_timestamp() WHERE registration_request_id = $1::uuid " +
+    "AND status IN ('pending', 'processing')",
+    [registrationRequestId],
+  );
+}
+
 async function ensureProviderTerminationOperation(
   client: PoolClient,
   serverInstanceId: string,
@@ -478,25 +494,65 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /** Marks a live instance as draining; it can finish existing matches but receives no new allocation. */
-  async markDraining(serverInstanceId: string): Promise<"draining" | "not_found" | "invalid_state"> {
+  async markDraining(serverInstanceId: string): Promise<"draining" | "bootstrap_pending" | "not_found" | "invalid_state"> {
     if (typeof serverInstanceId !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serverInstanceId)) {
       throw new TypeError("Invalid server instance ID.");
     }
-    const result = await this.pool.query<{ status: string }>(
-      "UPDATE server_instances SET status = 'draining', updated_at = clock_timestamp() " +
-      "WHERE server_instance_id = $1::uuid AND status IN " +
-      "('provisioning', 'starting', 'ready', 'allocated', 'in_match', 'unhealthy') " +
-      "RETURNING status",
-      [serverInstanceId],
-    );
-    if (result.rowCount === 1) return "draining";
-    const existing = await this.pool.query<{ status: string }>(
-      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
-      [serverInstanceId],
-    );
-    if (existing.rowCount === 0) return "not_found";
-    return existing.rows[0]?.status === "draining" ? "draining" : "invalid_state";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{ status: string }>(
+        "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = selected.rows[0];
+      if (!server) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      if (server.status === "draining") {
+        await client.query("COMMIT");
+        return "draining";
+      }
+      if (!["provisioning", "starting", "ready", "allocated", "in_match", "unhealthy"].includes(server.status)) {
+        await client.query("COMMIT");
+        return "invalid_state";
+      }
+      const bootstrap = await client.query<{ pending: boolean }>(
+        "SELECT EXISTS (" +
+        " SELECT 1 FROM provider_provisioning_operations AS provisioning " +
+        " JOIN server_registration_outbox AS registration " +
+        " ON registration.registration_request_id = provisioning.registration_request_id " +
+        " AND registration.provider_server_id = provisioning.provider_server_id " +
+        " JOIN server_instances AS managed_server " +
+        " ON managed_server.server_instance_id = $1::uuid " +
+        " AND managed_server.provider_server_id = provisioning.provider_server_id " +
+        " WHERE provisioning.status IN ('registration_pending', 'completed') " +
+        " AND (provisioning.server_instance_id IS NULL OR provisioning.server_instance_id = managed_server.server_instance_id) " +
+        " AND (registration.server_instance_id IS NULL OR registration.server_instance_id = managed_server.server_instance_id) " +
+        " AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS operation " +
+        " WHERE operation.server_instance_id = $1::uuid AND operation.status IN ('ready', 'dead_letter'))" +
+        ") AS pending",
+        [serverInstanceId],
+      );
+      if (bootstrap.rows[0]?.pending) {
+        await client.query("COMMIT");
+        return "bootstrap_pending";
+      }
+      await client.query(
+        "UPDATE server_instances SET status = 'draining', updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverInstanceId],
+      );
+      await client.query("COMMIT");
+      return "draining";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /** Termination is allowed only after drain/offline and after all players and live reservations are gone. */
@@ -513,8 +569,10 @@ export class PostgresDedicatedServerRegistry {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
-        "SELECT status, current_players, provider_server_id FROM server_instances " +
+      const selected = await client.query<{
+        status: string; current_players: number; provider_server_id: string; registration_request_id: string | null;
+      }>(
+        "SELECT status, current_players, provider_server_id, registration_request_id FROM server_instances " +
         "WHERE server_instance_id = $1::uuid FOR UPDATE",
         [serverInstanceId],
       );
@@ -524,6 +582,7 @@ export class PostgresDedicatedServerRegistry {
         return "not_found";
       }
       if (server.status === "terminated") {
+        await cancelPendingServerRegistration(client, server.registration_request_id);
         const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
         await client.query("COMMIT");
         return operation.status === "completed"
@@ -546,19 +605,37 @@ export class PostgresDedicatedServerRegistry {
         "WHERE server_instance_id = $1 AND status = 'reserved' AND expires_at <= clock_timestamp()",
         [serverInstanceId],
       );
-      const usage = await client.query<{ active_allocations: number; active_reservations: number; unresolved_matches: number }>(
+      const usage = await client.query<{
+        active_allocations: number;
+        active_reservations: number;
+        unresolved_matches: number;
+        bootstrap_pending: boolean;
+      }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
         "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
         "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
         "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
-        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
+        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches, " +
+        "EXISTS (SELECT 1 FROM provider_provisioning_operations AS provisioning " +
+        "JOIN server_registration_outbox AS registration " +
+        "ON registration.registration_request_id = provisioning.registration_request_id " +
+        "AND registration.provider_server_id = provisioning.provider_server_id " +
+        "JOIN server_instances AS managed_server ON managed_server.server_instance_id = $1::uuid " +
+        "AND managed_server.provider_server_id = provisioning.provider_server_id " +
+        "WHERE provisioning.status IN ('registration_pending', 'completed') " +
+        "AND (provisioning.server_instance_id IS NULL OR provisioning.server_instance_id = managed_server.server_instance_id) " +
+        "AND (registration.server_instance_id IS NULL OR registration.server_instance_id = managed_server.server_instance_id) " +
+        "AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS bootstrap " +
+        "WHERE bootstrap.server_instance_id = $1::uuid AND bootstrap.status IN ('ready', 'dead_letter'))) " +
+        "AS bootstrap_pending",
         [serverInstanceId],
       );
       const counts = usage.rows[0];
       if (server.current_players !== 0 || !counts ||
-          counts.active_allocations !== 0 || counts.active_reservations !== 0 || counts.unresolved_matches !== 0) {
+          counts.active_allocations !== 0 || counts.active_reservations !== 0 ||
+          counts.unresolved_matches !== 0 || counts.bootstrap_pending) {
         await client.query("COMMIT");
         return "still_in_use";
       }
@@ -567,6 +644,7 @@ export class PostgresDedicatedServerRegistry {
         "admission_credential_hash = NULL, updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );
+      await cancelPendingServerRegistration(client, server.registration_request_id);
       const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
       await client.query("COMMIT");
       return operation.status === "completed"
@@ -605,7 +683,7 @@ export class PostgresDedicatedServerRegistry {
       " OR (status = 'provisioning' AND created_at < clock_timestamp() - ($2 * INTERVAL '1 second')) " +
       " ORDER BY CASE WHEN status = 'provisioning' THEN created_at ELSE COALESCE(last_heartbeat_at, created_at) END " +
       " LIMIT $3 FOR UPDATE SKIP LOCKED" +
-      ") UPDATE server_instances AS server SET status = 'offline', updated_at = clock_timestamp() " +
+      ") UPDATE server_instances AS server SET status = 'offline', current_players = 0, updated_at = clock_timestamp() " +
       "FROM stale WHERE server.server_instance_id = stale.server_instance_id",
       [options.staleAfterSeconds, provisioningTimeoutSeconds, limit],
     );

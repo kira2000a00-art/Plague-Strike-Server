@@ -65,7 +65,7 @@ export class PostgresCapacityPlanner {
       }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE status = 'waiting' " +
-        "AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
+        "AND playlist = 'containment' AND region = $1 AND build_id = $2 " +
         "AND expires_at > clock_timestamp()) AS waiting_tickets, " +
         "(SELECT COUNT(*)::int FROM matchmaking_matches AS pending_match WHERE pending_match.status = 'allocation_pending' " +
         "AND pending_match.region = $1 AND pending_match.build_id = $2 AND pending_match.allocation_expires_at > clock_timestamp() " +
@@ -104,16 +104,19 @@ export class PostgresCapacityPlanner {
         "(SELECT COUNT(*)::int FROM server_instances WHERE status <> 'terminated') AS fleet_servers, " +
         "(SELECT COUNT(*)::int FROM server_instances WHERE region = $1 AND status <> 'terminated') AS region_servers, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') " +
+        "OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS global_intents, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') " +
+        "OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND operation.region = $1 AND operation.build_id = $2 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS in_flight_intents, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
-        "WHERE operation.status IN ('pending', 'resource_created', 'registration_pending', 'dead_letter') " +
+        "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') " +
+        "OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +
         "AND operation.region = $1 " +
         "AND NOT EXISTS (SELECT 1 FROM server_instances AS registered_server " +
         "WHERE registered_server.provider_server_id = operation.provider_server_id)) AS region_intents",

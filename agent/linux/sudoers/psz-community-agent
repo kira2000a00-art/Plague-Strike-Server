@@ -1,0 +1,7 @@
+# Install as /etc/sudoers.d/psz-community-agent, root:root mode 0440.
+# The Agent can control only this fixed Dedicated Server unit.
+psz-agent ALL=(root) NOPASSWD: /usr/bin/systemctl start psz-dedicated-server.service
+psz-agent ALL=(root) NOPASSWD: /usr/bin/systemctl stop psz-dedicated-server.service
+psz-agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart psz-dedicated-server.service
+psz-agent ALL=(root) NOPASSWD: /usr/bin/systemctl show -p ActiveState --value psz-dedicated-server.service
+psz-agent ALL=(root) NOPASSWD: /usr/bin/systemctl show -p InvocationID --value psz-dedicated-server.service

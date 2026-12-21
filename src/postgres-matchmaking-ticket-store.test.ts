@@ -18,7 +18,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
     try {
       for (const migrationName of [
         "004_match_allocations.sql", "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
-        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "030_trusted_match_lifecycle_start_and_lease.sql", "031_trusted_match_completion_and_allocation_release.sql",
+        "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql", "061_rename_matchmaking_playlist_to_containment.sql", "030_trusted_match_lifecycle_start_and_lease.sql", "031_trusted_match_completion_and_allocation_release.sql",
       ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
@@ -28,7 +28,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         accountId: "psz-account-1",
         requestId: "request-1",
         region: "europe" as const,
-        playlist: "mutation-wars",
+        playlist: "containment",
         buildId: "psz-0.1.0",
       };
 
@@ -43,7 +43,15 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       const retry = await store.enqueue(command);
       assert.deepEqual(retry, { status: "existing", ticket: created.ticket });
 
-      assert.deepEqual(await store.enqueue({ ...command, playlist: "biohazard" }), {
+      await assert.rejects(
+        store.enqueue({ ...command, playlist: "biohazard" }),
+        { name: "TypeError", message: "Invalid matchmaking ticket command." },
+      );
+      await assert.rejects(
+        store.enqueue({ ...command, playlist: "mutation-wars" }),
+        { name: "TypeError", message: "Invalid matchmaking ticket command." },
+      );
+      assert.deepEqual(await store.enqueue({ ...command, buildId: "psz-0.2.0" }), {
         status: "request_conflict",
       });
 
@@ -70,6 +78,43 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       if (afterCancel.status !== "created") throw new Error("Expected a new ticket after cancellation.");
       assert.equal(await store.cancel("psz-account-never-queued"), "not_found");
 
+      // The ticket expires after cancel's cleanup UPDATE but before its cancellation UPDATE.
+      const cancelExpiryAccount = "psz-account-cancel-expiry-race";
+      const cancelExpiryTicket = await store.enqueue({
+        ...command, accountId: cancelExpiryAccount, requestId: "cancel-expiry-race",
+      });
+      assert.equal(cancelExpiryTicket.status, "created");
+      await pool.query(
+        "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() + interval '150 milliseconds' " +
+        "WHERE ticket_id = $1::uuid",
+        [cancelExpiryTicket.ticket.ticketId],
+      );
+      const cancelExpiryPool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let delayed = false;
+          return {
+            query: async (...args: Parameters<typeof client.query>) => {
+              const result = await client.query(...args);
+              if (!delayed && typeof args[0] === "string" &&
+                  args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+                delayed = true;
+                await pool.query("SELECT pg_sleep(0.3)");
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      assert.equal(await new PostgresMatchmakingTicketStore(cancelExpiryPool).cancel(cancelExpiryAccount), "not_found");
+      const cancelExpiryState = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_tickets WHERE ticket_id = $1::uuid",
+        [cancelExpiryTicket.ticket.ticketId],
+      );
+      assert.equal(cancelExpiryState.rows[0]?.status, "expired",
+        "cancel must persist expiry when the ticket crosses its deadline after cleanup");
+
       const matchId = randomUUID();
       const serverInstanceId = randomUUID();
       await pool.query(
@@ -80,7 +125,7 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       );
       await pool.query(
         "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
-        "VALUES ($1, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
+        "VALUES ($1, 'containment', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
         [matchId],
       );
       await pool.query(
@@ -123,6 +168,93 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(currentAfterCompletion?.status, "waiting",
         "a completed historical match must not be returned as the current active ticket");
       assert.equal(currentAfterCompletion?.matchId, null);
+
+      // A ticket can expire after the cleanup UPDATE but before the lookup SELECT.
+      const expiryRaceAccount = "psz-account-expiry-race";
+      const expiryRaceTicket = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race",
+      });
+      assert.equal(expiryRaceTicket.status, "created");
+      const expiryRacePool = {
+        query: async (...args: Parameters<Pool["query"]>) => {
+          const result = await pool.query(...args);
+          if (typeof args[0] === "string" &&
+              args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+            await pool.query(
+              "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '2 seconds', " +
+              "expires_at = clock_timestamp() - interval '1 second' " +
+              "WHERE account_id = $1 AND status = 'waiting'",
+              [expiryRaceAccount],
+            );
+          }
+          return result;
+        },
+      } as unknown as Pool;
+      assert.equal(
+        await new PostgresMatchmakingTicketStore(expiryRacePool).findCurrent(expiryRaceAccount),
+        null,
+        "findCurrent must recheck expiry in its SELECT after the cleanup statement",
+      );
+
+      // Enqueue can race with expiry after its first cleanup and active-ticket lookup.
+      const enqueueRaceAccount = "psz-account-enqueue-expiry-race";
+      const enqueueRaceSeed = await store.enqueue({
+        ...command, accountId: enqueueRaceAccount, requestId: "enqueue-expiry-seed",
+      });
+      assert.equal(enqueueRaceSeed.status, "created");
+      const enqueueRacePool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let injected = false;
+          return {
+            query: async (...args: Parameters<typeof client.query>) => {
+              const result = await client.query(...args);
+              if (!injected && typeof args[0] === "string" &&
+                  args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+                injected = true;
+                await pool.query(
+                  "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '2 seconds', " +
+                  "expires_at = clock_timestamp() - interval '1 second' " +
+                  "WHERE account_id = $1 AND status = 'waiting'",
+                  [enqueueRaceAccount],
+                );
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const afterExpiryRace = await new PostgresMatchmakingTicketStore(enqueueRacePool).enqueue({
+        ...command, accountId: enqueueRaceAccount, requestId: "enqueue-expiry-retry",
+      });
+      assert.equal(afterExpiryRace.status, "created",
+        "enqueue must retry after an expired waiting ticket conflicts with the partial unique index");
+      const expiryRaceRows = await pool.query<{ status: string; request_id: string }>(
+        "SELECT status, request_id FROM matchmaking_tickets WHERE account_id = $1 ORDER BY created_at",
+        [enqueueRaceAccount],
+      );
+      assert.deepEqual(expiryRaceRows.rows.map(row => [row.request_id, row.status]), [
+        ["enqueue-expiry-seed", "expired"],
+        ["enqueue-expiry-retry", "waiting"],
+      ]);
+
+      // Reusing an expired requestId returns its original result; a new requestId starts a new attempt.
+      const expiredRequestRetry = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race",
+      });
+      assert.equal(expiredRequestRetry.status, "existing");
+      if (expiredRequestRetry.status !== "existing") {
+        throw new Error("Expected the original expired request to remain idempotent.");
+      }
+      assert.equal(expiredRequestRetry.ticket.ticketId, expiryRaceTicket.ticket.ticketId);
+      assert.equal(expiredRequestRetry.ticket.status, "expired");
+
+      const freshRequestRetry = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race-new",
+      });
+      assert.equal(freshRequestRetry.status, "created",
+        "a new requestId must create a new ticket after the prior request expires");
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');

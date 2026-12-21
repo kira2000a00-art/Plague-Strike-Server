@@ -9,7 +9,7 @@ import { runMigrations } from "./migration-runner.js";
 const databaseUrl = process.env.DATABASE_URL;
 
 test("dedicated server registry provisions, authenticates heartbeats and marks stale instances offline", { skip: !databaseUrl }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl, max: 2 });
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
   const providerServerId = `registry-test-${randomUUID()}`;
   const registry = new PostgresDedicatedServerRegistry(pool);
   let serverInstanceId: string | undefined;
@@ -69,7 +69,36 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [concurrentFirst.registration, concurrentSecond.registration].sort(),
       ["created", "replayed"],
     );
+
     concurrentServerInstanceId = concurrentFirst.serverInstanceId;
+
+    const concurrentRotationCommand = {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "W".repeat(43),
+    };
+    const concurrentRotations = await Promise.all([
+      registry.rotateAdmissionCredential(concurrentServerInstanceId, concurrentRotationCommand),
+      registry.rotateAdmissionCredential(concurrentServerInstanceId, concurrentRotationCommand),
+    ]);
+    for (const result of concurrentRotations) {
+      assert.deepEqual(result, {
+        serverInstanceId: concurrentServerInstanceId,
+        admissionCredential: concurrentRotationCommand.admissionCredential,
+        processGeneration: 2,
+      }, "concurrent retries with the same candidate must converge on one generation");
+    }
+    assert.equal(await registry.rotateAdmissionCredential(concurrentServerInstanceId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "X".repeat(43),
+    }), "generation_conflict", "a competing candidate must not replace the winner");
+    const concurrentRotationState = await pool.query<{ process_generation: string; heartbeat_sequence: string }>(
+      "SELECT process_generation, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1::uuid",
+      [concurrentServerInstanceId],
+    );
+    assert.deepEqual(concurrentRotationState.rows[0], {
+      process_generation: "2",
+      heartbeat_sequence: "0",
+    });
 
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
@@ -183,33 +212,92 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       status: "accepted", serverInstanceId, serverStatus: "ready",
     }, "an allocator-owned server becomes ready only after a fresh zero-player heartbeat and no active allocations");
 
+    // Hold the server row while a heartbeat is in flight. The stale sweep
+    // must skip the locked row rather than offline a process that is refreshing
+    // its lease; after the lock is released the heartbeat must commit normally.
     await pool.query(
-      "UPDATE server_instances SET last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
+      "UPDATE server_instances SET current_players = 4, " +
+      "last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    const heartbeatBarrier = await pool.connect();
+    let barrierOpen = false;
+    let racingHeartbeat: ReturnType<typeof registry.heartbeat> | undefined;
+    let racingHeartbeatResult: Awaited<ReturnType<typeof registry.heartbeat>> | undefined;
+    try {
+      await heartbeatBarrier.query("BEGIN");
+      barrierOpen = true;
+      await heartbeatBarrier.query(
+        "SELECT server_instance_id FROM server_instances WHERE server_instance_id = $1 FOR UPDATE",
+        [serverInstanceId],
+      );
+      racingHeartbeat = registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+        processGeneration: 2, sequence: 4, status: "ready", currentPlayers: 0,
+      });
+      let heartbeatWaiting = false;
+      const waitDeadline = Date.now() + 10000;
+      while (Date.now() < waitDeadline) {
+        const waiting = await pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM pg_stat_activity " +
+          "WHERE wait_event_type = 'Lock' AND query LIKE '%heartbeat_token_hash = $1%'",
+        );
+        if ((waiting.rows[0]?.count ?? 0) > 0) {
+          heartbeatWaiting = true;
+          break;
+        }
+        await pool.query("SELECT pg_sleep(0.01)");
+      }
+      assert.equal(heartbeatWaiting, true, "heartbeat must be waiting on the held server row lock");
+      assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 0,
+        "SKIP LOCKED must leave a server alone while its heartbeat transaction owns the row");
+      await heartbeatBarrier.query("COMMIT");
+      barrierOpen = false;
+      racingHeartbeatResult = await racingHeartbeat;
+    } finally {
+      if (barrierOpen) await heartbeatBarrier.query("ROLLBACK").catch(() => undefined);
+      if (racingHeartbeat) await Promise.resolve(racingHeartbeat).catch(() => undefined);
+      heartbeatBarrier.release();
+    }
+    assert.deepEqual(racingHeartbeatResult, {
+      status: "accepted", serverInstanceId, serverStatus: "ready",
+    });
+    const refreshed = await pool.query<{ status: string; current_players: number; fresh: boolean }>(
+      "SELECT status, current_players, " +
+      "(last_heartbeat_at > clock_timestamp() - interval '30 seconds') AS fresh " +
+      "FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.deepEqual(refreshed.rows[0], { status: "ready", current_players: 0, fresh: true });
+
+    await pool.query(
+      "UPDATE server_instances SET current_players = 4, " +
+      "last_heartbeat_at = clock_timestamp() - INTERVAL '1 hour' WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 1);
-    const offline = await pool.query<{ status: string }>(
-      "SELECT status FROM server_instances WHERE server_instance_id = $1",
+    const offline = await pool.query<{ status: string; current_players: number }>(
+      "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    assert.equal(offline.rows[0]?.status, "offline");
+    assert.deepEqual(offline.rows[0], { status: "offline", current_players: 0 },
+      "offline player count is stale telemetry and must not block a fenced process restart");
 
     const offlineReady = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-      processGeneration: 2, sequence: 4, status: "ready", currentPlayers: 1,
+      processGeneration: 2, sequence: 5, status: "ready", currentPlayers: 1,
     });
     assert.deepEqual(offlineReady, {
       status: "accepted", serverInstanceId, serverStatus: "offline",
     });
 
     const restarting = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-      processGeneration: 2, sequence: 5, status: "starting", currentPlayers: 0,
+      processGeneration: 2, sequence: 6, status: "starting", currentPlayers: 0,
     });
     assert.deepEqual(restarting, {
       status: "accepted", serverInstanceId, serverStatus: "starting",
     });
 
     const recovered = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-      processGeneration: 2, sequence: 6, status: "ready", currentPlayers: 0,
+      processGeneration: 2, sequence: 7, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(recovered, {
       status: "accepted", serverInstanceId, serverStatus: "ready",
@@ -241,7 +329,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     assert.equal(await registry.markDraining(serverInstanceId), "draining");
     const drainPreserved = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-      processGeneration: 2, sequence: 7, status: "ready", currentPlayers: 0,
+      processGeneration: 2, sequence: 8, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(drainPreserved, {
       status: "accepted", serverInstanceId, serverStatus: "draining",
@@ -292,7 +380,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.deepEqual(lifecycleRows.rows[0], { allocation_status: "expired", reservation_status: "expired" });
     assert.deepEqual(
       await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
-        processGeneration: 2, sequence: 8, status: "ready", currentPlayers: 0,
+        processGeneration: 2, sequence: 9, status: "ready", currentPlayers: 0,
       }),
       { status: "not_found" },
     );
@@ -363,7 +451,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, " +
       "allocated_at, started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [matchId, serverInstanceId],
@@ -417,7 +505,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
       [allocatedMatchId, serverInstanceId],
     );

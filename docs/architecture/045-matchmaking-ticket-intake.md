@@ -29,7 +29,7 @@ JSON body has exactly these fields:
 {
   "requestId": "client-generated-idempotency-key",
   "region": "europe",
-  "playlist": "mutation-wars",
+  "playlist": "containment",
   "buildId": "psz-0.1.0"
 }
 ```
@@ -38,7 +38,7 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
-Only `mutation-wars` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+Only `containment` is currently enabled for queue intake. The HTTP handler returns `400 UNSUPPORTED_PLAYLIST` for other playlist IDs, and the durable ticket store independently rejects them as invalid commands. This prevents both external clients and internal callers from creating tickets that have no implemented matcher. The underlying ticket table retains a generic playlist column for migration compatibility; trusted direct SQL writes are not an application intake path.
 
 Responses:
 - `201 created`: a new ticket was persisted.
@@ -69,14 +69,16 @@ Responses are `Cache-Control: no-store`.
 
 ## Persistence and concurrency
 
-Migration 028 creates `matchmaking_tickets` with:
+Migration 028 creates `matchmaking_tickets` with the generic playlist identifier. Migration 061 migrates the former competitive playlist identifier to `containment`; the public HTTP boundary now rejects the retired identifier. The matcher and match table are constrained to `containment`.
+
+The table has:
 - Per-account idempotency uniqueness on `(account_id, request_id)`.
 - A partial unique index allowing at most one `waiting` ticket per account.
 - A queue index ordered by region, playlist, build and creation time.
 - An expiry index for waiting tickets.
 - States `waiting`, `matched`, `cancelled`, and `expired`.
 
-The store uses a PostgreSQL transaction and account-scoped advisory lock before expiring an old ticket, checking the idempotency key, and inserting a new ticket. Cancellation takes the same account lock and row lock so it cannot race a new enqueue for that account.
+The store uses a PostgreSQL transaction and account-scoped advisory lock before expiring an old ticket, checking the idempotency key, and inserting a new ticket. Cancellation takes the same account lock and row lock. Match formation acquires the same account locks for its selected tickets before taking ticket row locks, so enqueue/cancel cannot race a ticket from waiting into a match.
 
 The default ticket lifetime is 180 seconds. The store constructor accepts only 30–900 seconds. The server, not the client, determines expiry using the PostgreSQL clock.
 
@@ -90,7 +92,7 @@ The shared session rate limiter adds a separate `matchmaking` action with defaul
 
 A future matcher must:
 - Claim tickets transactionally with `FOR UPDATE SKIP LOCKED`.
-- Use the same account-scoped advisory-lock namespace as enqueue/cancel when changing a ticket's state.
+- Use the same account-scoped advisory-lock namespace as enqueue/cancel before changing a ticket's state or forming a match from it; acquire account locks before ticket row locks.
 - Revalidate that tickets are still waiting and unexpired at commit.
 - Persist the match ID and mark all tickets matched atomically with the corresponding match/roster record.
 - Be idempotent across worker crash/retry.

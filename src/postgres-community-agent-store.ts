@@ -69,6 +69,7 @@ function validHeartbeat(value: CommunityAgentHeartbeat): boolean {
 export interface CommunityAgentStoreConfig {
   pairingLifetimeSeconds?: number;
   commandLifetimeSeconds?: number;
+  deliveryLeaseSeconds?: number;
   rateLimitWindowSeconds?: number;
   rateLimitPepper: string;
 }
@@ -77,17 +78,22 @@ export interface CommunityAgentStoreConfig {
 export class PostgresCommunityAgentStore {
   private readonly pairingLifetimeSeconds: number;
   private readonly commandLifetimeSeconds: number;
+  private readonly deliveryLeaseSeconds: number;
   private readonly rateLimitWindowSeconds: number;
 
   constructor(private readonly pool: Pool, private readonly config: CommunityAgentStoreConfig) {
     this.pairingLifetimeSeconds = config.pairingLifetimeSeconds ?? 600;
     this.commandLifetimeSeconds = config.commandLifetimeSeconds ?? 120;
+    this.deliveryLeaseSeconds = config.deliveryLeaseSeconds ?? 30;
     this.rateLimitWindowSeconds = config.rateLimitWindowSeconds ?? 60;
     if (!Number.isSafeInteger(this.pairingLifetimeSeconds) || this.pairingLifetimeSeconds < 60 || this.pairingLifetimeSeconds > 1800) {
       throw new TypeError("Pairing lifetime must be from 60 to 1800 seconds.");
     }
     if (!Number.isSafeInteger(this.commandLifetimeSeconds) || this.commandLifetimeSeconds < 15 || this.commandLifetimeSeconds > 900) {
       throw new TypeError("Command lifetime must be from 15 to 900 seconds.");
+    }
+    if (!Number.isSafeInteger(this.deliveryLeaseSeconds) || this.deliveryLeaseSeconds < 10 || this.deliveryLeaseSeconds > 300) {
+      throw new TypeError("Command delivery lease must be from 10 to 300 seconds.");
     }
     if (!Number.isSafeInteger(this.rateLimitWindowSeconds) || this.rateLimitWindowSeconds < 10 || this.rateLimitWindowSeconds > 3600) {
       throw new TypeError("Rate-limit window must be from 10 to 3600 seconds.");
@@ -218,7 +224,7 @@ export class PostgresCommunityAgentStore {
         "FROM community_servers AS server JOIN community_agent_credentials AS credential " +
         "ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [identity.communityServerId, identity.credentialId],
       );
       const server = locked.rows[0];
@@ -295,7 +301,7 @@ export class PostgresCommunityAgentStore {
         "SELECT server.process_generation FROM community_servers AS server JOIN community_agent_credentials AS credential " +
         "ON credential.community_server_id = server.community_server_id " +
         "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
-        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server",
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
         [identity.communityServerId, identity.credentialId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; return null; }
@@ -305,8 +311,21 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status = 'queued' AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
+      );
+      // Only unacknowledged deliveries are reclaimable. An accepted/running
+      // command is never redelivered because the Agent may already be executing it.
+      // A new server process generation may reclaim immediately; otherwise wait
+      // for the delivery lease to expire before making the same command ID visible.
+      await client.query(
+        "UPDATE community_server_commands SET status = 'queued', delivered_at = NULL, " +
+        "delivered_process_generation = NULL, last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status = 'delivered' " +
+        "AND expires_at > clock_timestamp() AND " +
+        "(delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
+        "last_transition_at <= clock_timestamp() - ($3 * INTERVAL '1 second'))",
+        [identity.communityServerId, processGeneration, this.deliveryLeaseSeconds],
       );
       const queued = await client.query<{
         command_id: string; community_server_id: string; idempotency_key: string;
@@ -359,12 +378,30 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
-      await client.query(
+      // Lock the server before touching command rows. Poll, acknowledgement,
+      // result reporting and credential changes must use the same lock order.
+      const activeServer = await client.query<{ process_generation: string | null }>(
+        "SELECT server.process_generation FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeServer.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
+      const expired = await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING command_id",
         [input.commandId, input.identity.communityServerId],
       );
+      if (expired.rowCount === 1) {
+        // Persist expiry before returning conflict; rolling back here would
+        // restore the expired command to an active state.
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -377,6 +414,9 @@ export class PostgresCommunityAgentStore {
       );
       const row = result.rows[0];
       if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      // Persist the expiry transition before returning the expected conflict.
+      // Rolling back here would restore the command to delivered.
+      if (row.status === "expired") { await client.query("COMMIT"); open = false; return "conflict"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
@@ -420,12 +460,30 @@ export class PostgresCommunityAgentStore {
     let open = false;
     try {
       await client.query("BEGIN"); open = true;
-      await client.query(
+      // Lock the server before touching command rows. Poll, acknowledgement,
+      // result reporting and credential changes must use the same lock order.
+      const activeServer = await client.query<{ process_generation: string | null }>(
+        "SELECT server.process_generation FROM community_servers AS server " +
+        "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
+        "WHERE server.community_server_id = $1::uuid AND credential.credential_id = $2::uuid " +
+        "AND credential.revoked_at IS NULL AND server.revoked_at IS NULL FOR UPDATE OF server, credential",
+        [input.identity.communityServerId, input.identity.credentialId],
+      );
+      if (activeServer.rowCount !== 1) {
+        await client.query("ROLLBACK"); open = false; return "not_found";
+      }
+      const expired = await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE command_id = $1::uuid AND community_server_id = $2::uuid " +
-        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp()",
+        "AND status IN ('delivered','accepted','running') AND expires_at <= clock_timestamp() " +
+        "RETURNING command_id",
         [input.commandId, input.identity.communityServerId],
       );
+      if (expired.rowCount === 1) {
+        // Persist expiry before returning conflict; rolling back here would
+        // restore the expired command to an active state.
+        await client.query("COMMIT"); open = false; return "conflict";
+      }
       const result = await client.query<{ status: string; delivered_process_generation: string }>(
         "SELECT command.status, command.delivered_process_generation " +
         "FROM community_server_commands AS command JOIN community_servers AS server " +
@@ -433,11 +491,14 @@ export class PostgresCommunityAgentStore {
         "JOIN community_agent_credentials AS credential ON credential.community_server_id = server.community_server_id " +
         "WHERE command.command_id = $1::uuid AND server.community_server_id = $2::uuid " +
         "AND credential.credential_id = $3::uuid AND credential.revoked_at IS NULL AND server.revoked_at IS NULL " +
-        "AND server.process_generation = $4::uuid FOR UPDATE OF command, server",
+        "AND command.delivered_process_generation = $4::uuid FOR UPDATE OF command, server",
         [input.commandId, input.identity.communityServerId, input.identity.credentialId, input.processGeneration],
       );
       const row = result.rows[0];
       if (!row) { await client.query("ROLLBACK"); open = false; return "not_found"; }
+      // Persist the expiry transition before returning the expected conflict.
+      // Rolling back here would restore the command to delivered.
+      if (row.status === "expired") { await client.query("COMMIT"); open = false; return "conflict"; }
       if (row.delivered_process_generation?.toLowerCase() !== input.processGeneration.toLowerCase()) {
         await client.query("ROLLBACK"); open = false; return "conflict";
       }
@@ -519,15 +580,14 @@ export class PostgresCommunityAgentStore {
         [input.communityServerId, input.accountId],
       );
       if (server.rowCount !== 1) { await client.query("ROLLBACK"); open = false; throw new Error("COMMUNITY_SERVER_NOT_FOUND"); }
-      const prior = await client.query<{ command_id: string; operation: string; parameters: Record<string, unknown> }>(
-        "SELECT command_id, operation, parameters FROM community_server_commands " +
+      const prior = await client.query<{ command_id: string; operation: string; parameters_match: boolean }>(
+        "SELECT command_id, operation, parameters = $3::jsonb AS parameters_match FROM community_server_commands " +
         "WHERE community_server_id = $1::uuid AND idempotency_key = $2",
-        [input.communityServerId, input.idempotencyKey],
+        [input.communityServerId, input.idempotencyKey, JSON.stringify(input.parameters ?? {})],
       );
       const existing = prior.rows[0];
       if (existing) {
-        const same = existing.operation === input.operation &&
-          JSON.stringify(existing.parameters) === JSON.stringify(input.parameters ?? {});
+        const same = existing.operation === input.operation && existing.parameters_match === true;
         await client.query("COMMIT"); open = false;
         return { commandId: existing.command_id, status: same ? "existing" : "conflict" };
       }
