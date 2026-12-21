@@ -11,6 +11,7 @@ const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
 const unit = await readFile(unitPath, "utf8");
 const env = await readFile(envPath, "utf8");
 const releaseSwitch = await readFile(switchPath, "utf8");
+const deploymentDoc = await readFile(new URL("../docs/architecture/035-provider-worker-linux-systemd-deployment.md", import.meta.url), "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
@@ -74,6 +75,15 @@ for (const [expression, message] of [
 ]) requireLine(releaseSwitch, expression, message);
 
 forbidLine(releaseSwitch, /npm (?:install|ci|update)/, "release switch must not mutate dependencies on the production host");
+
+// Migration 062 must not run while an old worker can create unmarked operations.
+for (const [expression, message] of [
+  [/Provisioning worker rollout ordering \(required\)/, "deployment guide must define the provisioning-worker rollout order"],
+  [/systemctl stop psz-provider-worker\.service/, "old provisioning worker must be stopped before migrations"],
+  [/systemctl is-active psz-provider-worker\.service/, "rollout must confirm the old worker is inactive"],
+  [/npm run migrate -- status/, "rollout must verify migration state before worker activation"],
+  [/Do not run the old worker concurrently with migration 062/, "mixed-version worker execution during migration must be forbidden"],
+]) requireLine(deploymentDoc, expression, message);
 
 // The public API has a separate release root and service identity from the provider worker.
 for (const [expression, message] of [
