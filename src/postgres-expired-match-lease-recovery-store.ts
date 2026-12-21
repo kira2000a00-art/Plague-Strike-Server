@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { PostgresExpiredMatchRecoveryShardLeases } from "./postgres-expired-match-recovery-shard-leases.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -64,8 +65,12 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
   async recoverExpiredShard(
     lease: import("./postgres-expired-match-recovery-shard-leases.js").ExpiredMatchRecoveryShardLease,
     limit = 100,
+    leaseSeconds = 900,
   ): Promise<ExpiredMatchLeaseRecoveryResult> {
     validateLimit(limit);
+    if (!Number.isSafeInteger(leaseSeconds) || leaseSeconds < 10 || leaseSeconds > 900) {
+      throw new TypeError("Recovery shard lease duration must be from 10 to 900 seconds.");
+    }
     if (!lease || !Number.isInteger(lease.shardId) || lease.shardId < 0 || lease.shardId >= 16 ||
         typeof lease.ownerId !== "string" || !UUID.test(lease.ownerId) ||
         typeof lease.ownershipEpoch !== "string" || !/^(0|[1-9][0-9]*)$/.test(lease.ownershipEpoch)) {
@@ -75,7 +80,14 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     const result: ExpiredMatchLeaseRecoveryResult = {
       examined: candidates.length, recovered: 0, skipped: 0, inconsistent: 0,
     };
+    const leases = new PostgresExpiredMatchRecoveryShardLeases(this.pool);
     for (const candidate of candidates) {
+      // Refresh ownership before each match transaction. If the lease expired or
+      // another worker took over, fail closed and let the next sweep rediscover
+      // the unprocessed candidates from the durable cursor.
+      if (!(await leases.renew(lease, leaseSeconds))) {
+        throw new Error("Recovery shard lease expired before candidate reconciliation.");
+      }
       const outcome = await this.recoverOne(candidate.match_id, candidate.server_instance_id, lease);
       if (outcome === "recovered") result.recovered += 1;
       else if (outcome === "skipped") result.skipped += 1;
