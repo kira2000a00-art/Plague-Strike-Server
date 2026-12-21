@@ -42,6 +42,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -894,6 +895,7 @@ test("batch allocation racing expired match recovery is serialized without parti
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1037,6 +1039,7 @@ test("concurrent recovery workers reconcile one expired match exactly once", {
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1149,6 +1152,7 @@ test("expired lease recovery racing a late completion never records an untrusted
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1300,6 +1304,7 @@ test("expired match recovery revisits a claimed batch after a per-match transact
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
