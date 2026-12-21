@@ -185,15 +185,34 @@ export class PostgresServerRegistrationStore {
     if (!UUID.test(registrationRequestId) || !UUID.test(leaseToken) || !UUID.test(serverInstanceId)) {
       throw new TypeError("Invalid server registration completion.");
     }
-    const result = await this.pool.query(
-      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $3::uuid, " +
-      "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE registration_request_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
-      [registrationRequestId, leaseToken, serverInstanceId],
-    );
-    return result.rowCount === 1;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const server = await client.query<{ status: string; provider_server_id: string }>(
+        "SELECT status, provider_server_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const current = server.rows[0];
+      if (!current || current.status === "draining" || current.status === "terminated") {
+        await client.query("COMMIT");
+        return false;
+      }
+      const result = await client.query(
+        "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $3::uuid, " +
+        "completed_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE registration_request_id = $1::uuid AND provider_server_id = $4 " +
+        "AND status = 'processing' AND locked_by = $2::uuid AND locked_until > clock_timestamp()",
+        [registrationRequestId, leaseToken, serverInstanceId, current.provider_server_id],
+      );
+      await client.query("COMMIT");
+      return result.rowCount === 1;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async fail(input: {
