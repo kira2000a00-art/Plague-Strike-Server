@@ -97,6 +97,13 @@ if [[ -L "$CURRENT" ]]; then
     echo "Previous release tree contains symlinks; refusing to use it for rollback." >&2
     exit 1
   fi
+  [[ -f "$PREVIOUS_REAL/dist/provider-provisioning-worker-main.js" \
+    && -f "$PREVIOUS_REAL/package.json" \
+    && -d "$PREVIOUS_REAL/node_modules/pg" \
+    && -f "$PREVIOUS_REAL/migrations/062_provider_resource_may_exist_capacity_marker.sql" ]] || {
+    echo "Previous release is incomplete; refusing to use it for rollback." >&2
+    exit 1
+  }
   PREVIOUS_TARGET="$PREVIOUS_REAL"
 elif [[ -e "$CURRENT" ]]; then
   echo "$CURRENT exists but is not a symlink; refusing to replace it." >&2
