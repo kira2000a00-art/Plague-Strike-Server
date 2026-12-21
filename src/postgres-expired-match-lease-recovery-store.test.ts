@@ -1249,3 +1249,138 @@ test("expired match recovery bounds its batch size", async () => {
   await assert.rejects(recovery.inspectExpired(0), /limit/);
   await assert.rejects(recovery.recoverExpired(1001), /limit/);
 });
+
+
+test("expired match recovery revisits a claimed batch after a per-match transaction fails", {
+  skip: !databaseUrl,
+}, async () => {
+  const schema = "psz_expired_recovery_retry_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  await admin.query('CREATE SCHEMA "' + schema + '"');
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 4,
+    options: "-c search_path=" + schema,
+  });
+  try {
+    for (const name of [
+      "001_admission_store.sql",
+      "002_reservation_allocation_request.sql",
+      "004_match_allocations.sql",
+      "013_session_rate_limits.sql",
+      "014_dedicated_server_registry.sql",
+      "015_idempotent_reservation_issuance.sql",
+      "022_server_process_credentials.sql",
+      "023_bind_admission_to_server_process_generation.sql",
+      "025_server_registration_outbox.sql",
+      "026_provider_provisioning_operations.sql",
+      "027_server_process_bootstrap.sql",
+      "028_matchmaking_tickets.sql",
+      "029_matchmaking_match_formation.sql",
+      "061_rename_matchmaking_playlist_to_containment.sql",
+      "030_trusted_match_lifecycle_start_and_lease.sql",
+      "031_trusted_match_completion_and_allocation_release.sql",
+      "032_expired_match_recovery_scan_cursor.sql",
+      "065_server_process_credential_rotations.sql",
+    ]) {
+      await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+
+    const serverId = randomUUID();
+    const matchId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 8300, 10, 0, 'offline', 1, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [serverId, "provider-retry-" + serverId, hash("pszsrv_" + "R".repeat(43)), hash("pszproc_" + "S".repeat(43))],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
+      [matchId, serverId],
+    );
+
+    for (let index = 0; index < 10; index += 1) {
+      const accountId = "recovery-retry-account-" + index;
+      const ticketId = randomUUID();
+      const allocationId = "recovery-retry-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "recovery-retry-request-" + index, matchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [matchId, ticketId, accountId, allocationId, index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        [allocationId, accountId, matchId, serverId],
+      );
+    }
+
+    await pool.query(
+      "CREATE FUNCTION reject_recovery_allocation_update() RETURNS trigger LANGUAGE plpgsql AS $$ " +
+      "BEGIN RAISE EXCEPTION 'injected transient recovery write failure'; END $$",
+    );
+    await pool.query(
+      "CREATE TRIGGER reject_recovery_allocation_update BEFORE UPDATE ON match_allocations " +
+      "FOR EACH ROW WHEN (NEW.status = 'expired') EXECUTE FUNCTION reject_recovery_allocation_update()",
+    );
+
+    const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+    await assert.rejects(
+      recovery.recoverExpired(1),
+      /injected transient recovery write failure/,
+      "the first claimed page should surface the injected database failure",
+    );
+
+    const unchanged = await pool.query<{
+      match_status: string; allocated: number; matched_tickets: number; expired_tickets: number;
+    }>(
+      "SELECT match.status AS match_status, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = $1::text AND status = 'allocated') AS allocated, " +
+      "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE match_id = $1::text AND status = 'matched') AS matched_tickets, " +
+      "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE match_id IS NULL AND account_id LIKE 'recovery-retry-account-%' " +
+      "AND status = 'expired') AS expired_tickets " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.deepEqual(unchanged.rows[0], {
+      match_status: "allocated",
+      allocated: 10,
+      matched_tickets: 10,
+      expired_tickets: 0,
+    }, "the failed per-match transaction must not leave partial state changes");
+
+    await pool.query("DROP TRIGGER reject_recovery_allocation_update ON match_allocations");
+    await pool.query("DROP FUNCTION reject_recovery_allocation_update()");
+
+    const retried = await recovery.recoverExpired(1);
+    assert.deepEqual(retried, {
+      examined: 1, recovered: 1, skipped: 0, inconsistent: 0,
+    }, "a later cursor sweep must revisit the previously claimed candidate");
+    const finalState = await pool.query<{ status: string; last_error_code: string | null }>(
+      "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.deepEqual(finalState.rows[0], {
+      status: "failed",
+      last_error_code: "allocation_window_expired",
+    });
+  } finally {
+    await pool.end();
+    await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin.end();
+  }
+});
