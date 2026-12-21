@@ -9,7 +9,7 @@
 - Steam account linking is implemented and composed; EOS linking is not enabled in the runtime.
 - Player admission issuance is composed at `POST /v1/admission/grant`; Dedicated Server grant redemption is composed at its private route; match allocation is available through the private HMAC-authenticated `POST /internal/matches/allocate` endpoint.
 - Durable provider registration, provisioning reconciliation and Dedicated Server process bootstrap workers are implemented with provider-neutral contracts and fake-adapter tests; no real provider is integrated.
-- The proposed PR stack contains migrations 029–031 for formed-match/roster persistence, trusted start/rolling lease, terminal outcome persistence and atomic allocation release; these changes are not yet merged to `main`.
+- Migrations 029–031 are merged to `main`: they persist formed matches and rosters, add trusted match start and rolling lease renewal, and persist terminal outcomes with atomic allocation release. Backend behavior is CI-verified; real UE Dedicated Server integration and live-process validation remain outstanding.
 - CI checks TypeScript, builds, runs tests against PostgreSQL 19, and verifies database backup/restore.
 - Trusted Dedicated Server match start and 120-second rolling allocation lease renewal are now represented by a private credential-authenticated backend route; this is CI/backend coverage only.
 - There is no production deployment, hosting-provider integration, live Dedicated Server, UE build, or end-to-end match test established by this repository.
