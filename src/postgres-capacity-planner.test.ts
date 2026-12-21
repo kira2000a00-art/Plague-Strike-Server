@@ -40,6 +40,18 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
       );
     }
 
+    // A dead-lettered operation with no provider resource must not consume
+    // fleet capacity; only a resource that actually exists can count.
+    await pool.query(
+      "INSERT INTO provider_provisioning_operations " +
+      "(operation_id, idempotency_key, immutable_spec, region, build_id, game_port, max_players, status) " +
+      "VALUES ($1::uuid, $2::uuid, $3::jsonb, $4, $5, 27015, 10, 'dead_letter')",
+      [randomUUID(), randomUUID(), JSON.stringify({
+        region, buildId, gamePort: 27015, maxPlayers: 10,
+        machineType: "trusted-small", imageId: "trusted-psz-image",
+      }), region, buildId],
+    );
+
     const config = {
       region,
       buildId,
@@ -62,7 +74,8 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
     assert.equal(concurrent.filter(result => result.status === "fleet_limit_reached").length, 1);
 
     const operations = await pool.query<{ count: number }>(
-      "SELECT COUNT(*)::int AS count FROM provider_provisioning_operations WHERE region = $1 AND build_id = $2",
+      "SELECT COUNT(*)::int AS count FROM provider_provisioning_operations " +
+      "WHERE region = $1 AND build_id = $2 AND status IN ('pending', 'resource_created', 'registration_pending')",
       [region, buildId],
     );
     assert.equal(operations.rows[0]?.count, 1, "concurrent planner instances must not exceed the configured regional fleet cap");
