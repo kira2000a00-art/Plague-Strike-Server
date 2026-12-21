@@ -199,7 +199,12 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, randomUUID()),
         false,
       );
-      assert.equal(await matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId), true);
+      const concurrentCompletions = await Promise.all([
+        matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+        matches.completeAllocation(claimed.matchId, retry[0]!.leaseToken, serverId),
+      ]);
+      assert.equal(concurrentCompletions.filter(Boolean).length, 1);
+      assert.equal(concurrentCompletions.filter(value => !value).length, 1);
       const final = await pool.query<{ status: string; server_instance_id: string }>(
         "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
         [claimed.matchId],
