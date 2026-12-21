@@ -374,7 +374,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         status: string; last_error_code: string; allocation_count: number; expired_ticket_count: number;
       }>(
         "SELECT match_record.status, match_record.last_error_code, " +
-        "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match_record.match_id) AS allocation_count, " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match_record.match_id::text) AS allocation_count, " +
         "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE ticket_id IN " +
         "(SELECT ticket_id FROM matchmaking_match_players WHERE match_id = match_record.match_id) " +
         "AND status = 'expired' AND match_id IS NULL) AS expired_ticket_count " +
