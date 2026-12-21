@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { createServiceRequestAuthenticator, createServiceRequestSigner } from "./service-request-auth.js";
