@@ -139,16 +139,47 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         ["psz-recovery-reservation-" + matchId, "psz-recovery-runtime-account-" + matchId + "-0", matchId, serverId],
       );
 
-      assert.deepEqual(await runExpiredMatchLeaseShardRecovery(runtimePool, {
-        limit: 1,
-        leaseSeconds: 60,
-        maxShards: 16,
-      }), {
-        examined: 1,
-        recovered: 1,
-        skipped: 0,
-        inconsistent: 0,
-      });
+      // Simulate a process dying after PostgreSQL commits reconciliation but
+      // before the worker receives the COMMIT response. The next attempt must
+      // not apply terminal transitions a second time.
+      const originalRuntimeConnect = runtimePool.connect.bind(runtimePool);
+      let reconciliationWriteSeen = false;
+      const crashAfterCommitPool = {
+        connect: async () => {
+          const client = await originalRuntimeConnect();
+          return new Proxy(client, {
+            get(target, property) {
+              if (property === "query") {
+                return async (...args: any[]) => {
+                  const result = await Reflect.apply(target.query, target, args);
+                  const sql = args[0];
+                  if (typeof sql === "string" &&
+                      sql.startsWith("UPDATE matchmaking_matches SET status = 'failed'")) {
+                    reconciliationWriteSeen = true;
+                  }
+                  if (sql === "COMMIT" && reconciliationWriteSeen) {
+                    throw new Error("simulated worker crash after reconciliation commit");
+                  }
+                  return result;
+                };
+              }
+              if (property === "release") return target.release.bind(target);
+              return Reflect.get(target, property, target);
+            },
+          });
+        },
+      } as unknown as Pool;
+
+      await assert.rejects(
+        runExpiredMatchLeaseShardRecovery(crashAfterCommitPool, {
+          limit: 1,
+          leaseSeconds: 60,
+          maxShards: 16,
+        }),
+        /simulated worker crash after reconciliation commit/,
+      );
+      assert.equal(reconciliationWriteSeen, true,
+        "the simulated failure must happen only after the match reconciliation write");
 
       const reconciledMatch = await pool!.query<{
         status: string;
