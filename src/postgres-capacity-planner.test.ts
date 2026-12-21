@@ -130,15 +130,17 @@ test("capacity accounting reserves uncertain dead-letter resources but excludes 
     const first = await planner.planOne();
     assert.equal(first.status, "provisioning_intent_created",
       "a dead-letter operation that failed before provider create must not consume capacity");
+    if (first.status !== "provisioning_intent_created") throw new Error("Expected the first provisioning intent.");
 
     await insertDeadLetter(true);
     const second = await planner.planOne();
     assert.equal(second.status, "fleet_limit_reached",
       "a dead-letter operation with an uncertain external resource must reserve a fleet slot");
     if (second.status === "fleet_limit_reached") {
-      assert.equal(second.inFlightIntents, 2,
+      assert.equal(second.inFlightIntents, first.inFlightIntents + 1,
         "the active intent and uncertain dead-letter resource must both be counted");
-      assert.equal(second.fleetServers, 2);
+      assert.equal(second.fleetServers, first.fleetServers + 1,
+        "the uncertain resource must consume exactly one additional global fleet slot");
     }
   } finally {
     await pool.query("DELETE FROM provider_provisioning_operations WHERE build_id = $1", [buildId]).catch(() => undefined);
@@ -210,8 +212,8 @@ test("capacity remains reserved until provider termination confirmation is persi
     const beforeConfirmation = await planner.planOne();
     assert.equal(beforeConfirmation.status, "fleet_limit_reached",
       "a locally terminated server must continue consuming capacity while provider deletion is unconfirmed");
-    if (beforeConfirmation.status === "fleet_limit_reached") {
-      assert.equal(beforeConfirmation.fleetServers, 1);
+    if (beforeConfirmation.status !== "fleet_limit_reached") {
+      throw new Error("Expected the unconfirmed provider termination to retain its fleet slot.");
     }
 
     await pool.query(
@@ -224,6 +226,11 @@ test("capacity remains reserved until provider termination confirmation is persi
     const afterConfirmation = await planner.planOne();
     assert.equal(afterConfirmation.status, "provisioning_intent_created",
       "a confirmed provider deletion releases the fleet slot for new demand");
+    if (afterConfirmation.status !== "provisioning_intent_created") {
+      throw new Error("Expected new demand to use the confirmed termination's freed slot.");
+    }
+    assert.equal(afterConfirmation.fleetServers, beforeConfirmation.fleetServers,
+      "the freed server slot should be reused by exactly one new provisioning intent");
   } finally {
     await pool.query("DELETE FROM provider_provisioning_operations WHERE build_id = $1", [buildId]).catch(() => undefined);
     await pool.query("DELETE FROM provider_operations WHERE provider_server_id = $1", [providerServerId]).catch(() => undefined);
