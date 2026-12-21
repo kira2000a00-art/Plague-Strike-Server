@@ -175,6 +175,7 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
   async consumeGrant(command: ConsumeGrantCommand): Promise<ConsumeGrantResult> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let transactionOpen = false;
 
     try {
