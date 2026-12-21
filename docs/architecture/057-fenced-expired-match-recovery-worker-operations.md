@@ -50,7 +50,7 @@ Replace the database URL placeholder and set `DATABASE_SSL=true` for production 
 | `EXPIRED_MATCH_RECOVERY_LEASE_SECONDS` | 900 | 10–900 seconds |
 | `EXPIRED_MATCH_RECOVERY_MAX_SHARDS` | 16 | 1–16 shard leases per cycle |
 
-At the default batch size and maximum shard count, a cycle can process at most 96 candidate matches (6 × 16), subject to available leases and actual candidates. This is a per-cycle work bound, not a throughput or latency guarantee. The worker retries failed cycles with capped exponential backoff; the runtime caps the delay at 60 seconds.
+At the default batch size and maximum shard count, a cycle can process at most 96 candidate matches (6 × 16), subject to available leases and actual candidates. This is a per-cycle work bound, not a throughput or latency guarantee. Before each candidate reconciliation, the worker renews the shard lease using the configured lease duration. If renewal fails because the lease expired or ownership changed, the batch stops fail-closed; the durable shard cursor allows unprocessed expired matches to be rediscovered on a later sweep. Each active match reconciliation also holds a shared lock on the ownership row through its transaction, preventing takeover during that protected transaction. The worker retries failed cycles with capped exponential backoff; the runtime caps the delay at 60 seconds.
 
 The configured PostgreSQL pool maximum is per worker process. Account for every replica and other application pools when setting database connection limits. Increasing worker replicas or batch sizes is not evidence of higher safe throughput; measure lock waits, transaction duration, database CPU/IO, and recovery lag under representative load first.
 
