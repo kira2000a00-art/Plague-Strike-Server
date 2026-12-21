@@ -870,6 +870,149 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
   }
 });
 
+test("batch allocation racing expired match recovery is serialized without partial roster ownership", {
+  skip: !databaseUrl,
+}, async () => {
+  const schema = "psz_recovery_batch_race_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  await admin.query('CREATE SCHEMA "' + schema + '"');
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 4,
+    options: "-c search_path=" + schema,
+  });
+  try {
+    for (const name of [
+      "001_admission_store.sql", "002_reservation_allocation_request.sql",
+      "004_match_allocations.sql", "013_session_rate_limits.sql",
+      "014_dedicated_server_registry.sql", "015_idempotent_reservation_issuance.sql",
+      "022_server_process_credentials.sql", "023_bind_admission_to_server_process_generation.sql",
+      "025_server_registration_outbox.sql", "026_provider_provisioning_operations.sql",
+      "027_server_process_bootstrap.sql", "028_matchmaking_tickets.sql",
+      "029_matchmaking_match_formation.sql", "061_rename_matchmaking_playlist_to_containment.sql",
+      "030_trusted_match_lifecycle_start_and_lease.sql",
+      "031_trusted_match_completion_and_allocation_release.sql",
+      "032_expired_match_recovery_scan_cursor.sql",
+      "065_server_process_credential_rotations.sql",
+    ]) {
+      await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+
+    const oldMatchId = randomUUID();
+    const oldServerId = randomUUID();
+    const newMatchId = randomUUID();
+    const newServerId = randomUUID();
+    const accountIds = Array.from({ length: 10 }, (_, index) => "recovery-batch-race-account-" + index);
+    const oldHeartbeat = "pszsrv_" + "R".repeat(43);
+    const oldCredential = "pszproc_" + "S".repeat(43);
+    const newHeartbeat = "pszsrv_" + "T".repeat(43);
+    const newCredential = "pszproc_" + "U".repeat(43);
+
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7791, 10, 0, 'in_match', 1, " +
+      "clock_timestamp() - interval '1 hour', $3, 1, $4), " +
+      "($5::uuid, $6, 'europe', 'test-build', 7792, 10, 0, 'ready', 0, clock_timestamp(), $7, 1, $8)",
+      [oldServerId, "provider-" + oldServerId, hash(oldHeartbeat), hash(oldCredential),
+        newServerId, "provider-" + newServerId, hash(newHeartbeat), hash(newCredential)],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
+      "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'in_progress', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
+      "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew'), " +
+      "($3::uuid, 'containment', 'europe', 'test-build', 'allocation_pending', " +
+      "clock_timestamp() + interval '15 minutes', NULL, NULL, NULL, NULL, 0, NULL)",
+      [oldMatchId, oldServerId, newMatchId],
+    );
+
+    const requestIds = accountIds.map((_, index) => "recovery-batch-race-new-" + index);
+    for (let index = 0; index < 10; index += 1) {
+      const oldTicket = randomUUID();
+      const newTicket = randomUUID();
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes'), " +
+        "($5::uuid, $2, $6, 'europe', 'containment', 'test-build', 'matched', $7, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [oldTicket, accountIds[index], "recovery-batch-race-old-ticket-" + index, oldMatchId,
+          newTicket, "recovery-batch-race-new-ticket-" + index, newMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6), ($7::uuid, $8::uuid, $3, $9, $5, $6)",
+        [oldMatchId, oldTicket, accountIds[index], "recovery-batch-race-old-" + index,
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5,
+          newMatchId, newTicket, requestIds[index]],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        ["recovery-batch-race-old-" + index, accountIds[index], oldMatchId, oldServerId],
+      );
+    }
+
+    const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+    const allocator = new PostgresMatchAllocationStore(pool, 30);
+    const [recoveryResult, allocationResult] = await Promise.all([
+      recovery.recoverExpired(10),
+      allocator.allocateMatch({
+        matchId: newMatchId, region: "europe", buildId: "test-build",
+        accountIds, allocationRequestIds: requestIds,
+        expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+      }),
+    ]);
+
+    assert.ok(recoveryResult.recovered >= 1, "the expired owner match must be recovered");
+    const oldState = await pool.query<{ status: string }>(
+      "SELECT status FROM matchmaking_matches WHERE match_id = $1::uuid", [oldMatchId],
+    );
+    assert.equal(oldState.rows[0]?.status, "failed");
+    const oldAllocations = await pool.query<{ allocated: number; expired: number }>(
+      "SELECT COUNT(*) FILTER (WHERE status = 'allocated')::int AS allocated, " +
+      "COUNT(*) FILTER (WHERE status = 'expired')::int AS expired " +
+      "FROM match_allocations WHERE match_id = $1::text", [oldMatchId],
+    );
+    assert.deepEqual(oldAllocations.rows[0], { allocated: 0, expired: 10 });
+
+    const newState = await pool.query<{ status: string; server_instance_id: string | null }>(
+      "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid", [newMatchId],
+    );
+    const newAllocations = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1::text AND status = 'allocated'",
+      [newMatchId],
+    );
+    if (allocationResult.status === "allocated") {
+      assert.equal(newState.rows[0]?.status, "allocated");
+      assert.equal(newState.rows[0]?.server_instance_id, newServerId);
+      assert.equal(newAllocations.rows[0]?.count, 10);
+    } else {
+      assert.equal(allocationResult.status, "allocation_conflict");
+      assert.equal(newState.rows[0]?.status, "allocation_pending");
+      assert.equal(newState.rows[0]?.server_instance_id, null);
+      assert.equal(newAllocations.rows[0]?.count, 0);
+    }
+    const accountOwnership = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations " +
+      "WHERE account_id = ANY($1::text[]) AND status = 'allocated'", [accountIds],
+    );
+    assert.equal(accountOwnership.rows[0]?.count, allocationResult.status === "allocated" ? 10 : 0,
+      "each account must have either one complete new allocation or no active allocation");
+  } finally {
+    await pool.end();
+    await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin.end();
+  }
+});
+
 test("expired match recovery bounds its batch size", async () => {
   const pool = { query: async () => ({ rows: [{ count: "0" }] }) } as unknown as Pool;
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
