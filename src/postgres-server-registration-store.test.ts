@@ -370,6 +370,83 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [reverseInput.providerServerId]);
     await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [reverseInput.providerServerId]);
 
+    // A worker may already hold a live registration lease when termination
+    // wins the server lock. Termination must revoke that lease atomically.
+    const leasedInput = { ...input, providerServerId: providerServerId + "-termination-revokes-live-lease" };
+    const leasedQueued = await store.enqueue(leasedInput);
+    assert.equal(leasedQueued.status, "queued");
+    const initialLease = await store.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+      registrationRequestId: leasedQueued.command.registrationRequestId,
+    });
+    assert.equal(initialLease.length, 1);
+    const initialItem = initialLease[0]!;
+    assert.equal(await store.fail({
+      registrationRequestId: initialItem.registrationRequestId,
+      leaseToken: initialItem.leaseToken,
+      errorCode: "registration_conflict",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    const leasedServer = await registry.provision({ ...initialItem });
+    if (typeof leasedServer === "string") throw new Error("Expected a server for live-lease termination coverage.");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [leasedServer.serverInstanceId],
+    );
+    assert.equal(await store.retryDeadLetter(initialItem.registrationRequestId), "requeued");
+    const activeLease = await store.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+      registrationRequestId: initialItem.registrationRequestId,
+    });
+    assert.equal(activeLease.length, 1);
+    const activeItem = activeLease[0]!;
+    const leaseStateBeforeTermination = await pool.query<{ status: string; locked_by: string | null }>(
+      "SELECT status, locked_by FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [activeItem.registrationRequestId],
+    );
+    assert.equal(leaseStateBeforeTermination.rows[0]?.status, "processing");
+    assert.equal(leaseStateBeforeTermination.rows[0]?.locked_by, activeItem.leaseToken);
+
+    const leasedTermination = await registry.markTerminated(leasedServer.serverInstanceId);
+    assert.equal(typeof leasedTermination, "object");
+    if (typeof leasedTermination === "string") throw new Error("Expected live-lease termination to be queued.");
+    assert.equal(leasedTermination.status, "termination_queued");
+    const revokedLeaseState = await pool.query<{
+      status: string; last_error_code: string | null; worker_id: string | null;
+      locked_by: string | null; locked_until: Date | null;
+    }>(
+      "SELECT status, last_error_code, worker_id, locked_by, locked_until " +
+      "FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [activeItem.registrationRequestId],
+    );
+    assert.deepEqual(revokedLeaseState.rows[0], {
+      status: "dead_letter",
+      last_error_code: "server_terminated",
+      worker_id: null,
+      locked_by: null,
+      locked_until: null,
+    });
+    assert.equal(
+      await store.complete(activeItem.registrationRequestId, activeItem.leaseToken, leasedServer.serverInstanceId),
+      false,
+      "a worker holding a lease before termination must not complete afterward",
+    );
+    assert.equal(await store.fail({
+      registrationRequestId: activeItem.registrationRequestId,
+      leaseToken: activeItem.leaseToken,
+      errorCode: "temporary_network_error",
+      retryable: true,
+      retryDelaySeconds: 1,
+    }), "lease_lost", "the revoked worker lease must not be allowed to reschedule registration");
+    assert.equal((await store.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+      registrationRequestId: activeItem.registrationRequestId,
+    })).length, 0);
+    await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1::uuid", [leasedServer.serverInstanceId]);
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [leasedInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [leasedInput.providerServerId]);
+
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
