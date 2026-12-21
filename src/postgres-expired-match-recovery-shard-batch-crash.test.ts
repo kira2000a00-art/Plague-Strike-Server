@@ -164,6 +164,64 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
       fixtures[2]!.scanId,
       "the first claim must have advanced the cursor across the complete bounded batch");
 
+    // Terminate the PostgreSQL backend after its first reconciliation write.
+    // PostgreSQL must roll back every write in that transaction; the next sweep
+    // must rediscover the still-expired match from the durable shard cursor.
+    const originalConnect = pool.connect.bind(pool);
+    const connectionLossPool = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const client = await originalConnect();
+        const backend = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        const backendPid = backend.rows[0]!.pid;
+        let terminated = false;
+        return new Proxy(client, {
+          get(target, property) {
+            if (property === "query") {
+              return async (...args: any[]) => {
+                const result = await Reflect.apply(target.query, target, args);
+                const sql = args[0];
+                if (!terminated && typeof sql === "string" &&
+                    sql.startsWith("UPDATE match_allocations SET status = 'expired'")) {
+                  terminated = true;
+                  const killed = await pool.query<{ terminated: boolean }>(
+                    "SELECT pg_terminate_backend($1) AS terminated",
+                    [backendPid],
+                  );
+                  assert.equal(killed.rows[0]?.terminated, true,
+                    "the test must terminate the active recovery backend");
+                }
+                return result;
+              };
+            }
+            if (property === "release") return target.release.bind(target);
+            return Reflect.get(target, property, target);
+          },
+        });
+      },
+    } as unknown as Pool;
+
+    await assert.rejects(
+      new PostgresExpiredMatchLeaseRecoveryStore(connectionLossPool).recoverExpiredShard(lease, 3),
+      "a terminated PostgreSQL connection must fail the interrupted recovery cycle",
+    );
+    const statusesAfterConnectionLoss = await pool.query<{ match_id: string; status: string }>(
+      "SELECT match_id::text, status FROM matchmaking_matches WHERE match_id = ANY($1::uuid[]) ORDER BY recovery_scan_id",
+      [fixtures.map(item => item.matchId)],
+    );
+    assert.deepEqual(
+      statusesAfterConnectionLoss.rows.map(row => row.status),
+      ["failed", "in_progress", "in_progress"],
+      "connection loss must roll back every partial write for the interrupted match",
+    );
+    const allocationsAfterConnectionLoss = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations " +
+      "WHERE match_id = $1::text AND status = 'allocated'",
+      [fixtures[1]!.matchId],
+    );
+    assert.equal(allocationsAfterConnectionLoss.rows[0]?.count, 10,
+      "all allocations for the interrupted match must remain allocated after rollback");
+
     const retry = await new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpiredShard(lease, 3);
     assert.deepEqual(retry, {
       examined: 2,
