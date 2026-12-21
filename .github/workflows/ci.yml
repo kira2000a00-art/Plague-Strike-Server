@@ -106,6 +106,8 @@ jobs:
           bash -n scripts/test-provider-provisioning-worker-release-switch.sh
           bash -n scripts/switch-provider-worker-release.sh
           bash -n scripts/switch-provider-provisioning-worker-release.sh
+          bash -n scripts/switch-expired-match-recovery-worker-release.sh
+          bash -n scripts/test-expired-match-recovery-worker-release-switch.sh
 
       - name: Install locked dependencies
         run: npm ci
