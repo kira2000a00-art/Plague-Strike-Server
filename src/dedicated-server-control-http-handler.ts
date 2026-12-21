@@ -233,7 +233,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
           admissionCredential: result.admissionCredential,
         }, 200);
       }
-      if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+      if (action !== "provisioning_list" && Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       if (action === "operation_summary") {
         return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
       }
