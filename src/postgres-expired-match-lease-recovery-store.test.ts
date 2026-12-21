@@ -42,6 +42,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -894,6 +895,7 @@ test("batch allocation racing expired match recovery is serialized without parti
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1037,6 +1039,7 @@ test("concurrent recovery workers reconcile one expired match exactly once", {
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1149,6 +1152,7 @@ test("expired lease recovery racing a late completion never records an untrusted
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -1243,6 +1247,24 @@ test("expired lease recovery racing a late completion never records an untrusted
   }
 });
 
+test("expired match inspection uses separate bounded expiry scans", async () => {
+  let inspectedSql = "";
+  const pool = {
+    query: async (sql: string) => {
+      inspectedSql = sql;
+      return { rows: [{ count: "2" }] };
+    },
+  } as unknown as Pool;
+  const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+
+  assert.equal(await recovery.inspectExpired(5), 2);
+  assert.match(inspectedSql, /status = 'in_progress' AND lease_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /ORDER BY lease_expires_at, match_id LIMIT \$1/);
+  assert.match(inspectedSql, /status = 'allocated' AND allocation_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /ORDER BY allocation_expires_at, match_id LIMIT \$1/);
+  assert.match(inspectedSql, /ORDER BY expires_at, match_id LIMIT \$1/);
+});
+
 test("expired match recovery bounds its batch size", async () => {
   const pool = { query: async () => ({ rows: [{ count: "0" }] }) } as unknown as Pool;
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
@@ -1282,6 +1304,7 @@ test("expired match recovery revisits a claimed batch after a per-match transact
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
       "065_server_process_credential_rotations.sql",
+      "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
