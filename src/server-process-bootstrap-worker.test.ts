@@ -124,11 +124,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     });
     assert.equal(wrongGeneration, null, "credentials must not be released for a different process generation");
 
-    provider.loseDeliveryResponseOnce = true;
-    const lostDelivery = await processServerProcessBootstrapBatch({
-      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
+    const leaseLostDuringDelivery = {
+      deliverProcessCredentials: async (input: Parameters<typeof provider.deliverProcessCredentials>[0]) => {
+        const receipt = await provider.deliverProcessCredentials(input);
+        await pool.query(
+          "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+          "WHERE operation_id = $1::uuid",
+          [bootstrapOperationId],
+        );
+        return receipt;
+      },
+      startDedicatedServer: provider.startDedicatedServer.bind(provider),
+      inspectDedicatedServer: provider.inspectDedicatedServer.bind(provider),
+    };
+    const lostDeliveryLease = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider: leaseLostDuringDelivery, workerId: randomUUID(),
+      operationId: bootstrapOperationId, limit: 1,
     });
-    assert.equal(lostDelivery.failed, 1);
+    assert.equal(lostDeliveryLease.leaseLost, 1, "provider delivery can succeed after the worker lease expires");
     await makeAvailable(pool, bootstrapOperationId);
 
     const delivered = await processServerProcessBootstrapBatch({
@@ -161,11 +174,24 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     );
     assert.equal(earlyStatus.rows[0]?.status, "starting");
 
-    provider.loseStartResponseOnce = true;
-    const lostStart = await processServerProcessBootstrapBatch({
-      bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
+    const leaseLostDuringStart = {
+      deliverProcessCredentials: provider.deliverProcessCredentials.bind(provider),
+      startDedicatedServer: async (input: Parameters<typeof provider.startDedicatedServer>[0]) => {
+        const receipt = await provider.startDedicatedServer(input);
+        await pool.query(
+          "UPDATE server_process_bootstrap_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' " +
+          "WHERE operation_id = $1::uuid",
+          [bootstrapOperationId],
+        );
+        return receipt;
+      },
+      inspectDedicatedServer: provider.inspectDedicatedServer.bind(provider),
+    };
+    const lostStartLease = await processServerProcessBootstrapBatch({
+      bootstrap, registrations, provider: leaseLostDuringStart, workerId: randomUUID(),
+      operationId: bootstrapOperationId, limit: 1,
     });
-    assert.equal(lostStart.failed, 1);
+    assert.equal(lostStartLease.leaseLost, 1, "provider start can succeed after the worker lease expires");
     await makeAvailable(pool, bootstrapOperationId);
 
     const started = await processServerProcessBootstrapBatch({
