@@ -224,7 +224,22 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
     assert.equal(allocationsAfterConnectionLoss.rows[0]?.count, 10,
       "all allocations for the interrupted match must remain allocated after rollback");
 
-    const retry = await new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpiredShard(lease, 3);
+    let leaseRenewals = 0;
+    const renewalTrackingPool = {
+      query: async (...args: Parameters<Pool["query"]>) => {
+        const sql = args[0];
+        if (typeof sql === "string" &&
+            sql.startsWith("UPDATE expired_match_recovery_shard_ownership SET lease_expires_at")) {
+          leaseRenewals += 1;
+        }
+        return pool.query(...args);
+      },
+      connect: pool.connect.bind(pool),
+    } as unknown as Pool;
+    const retry = await new PostgresExpiredMatchLeaseRecoveryStore(renewalTrackingPool)
+      .recoverExpiredShard(lease, 3);
+    assert.equal(leaseRenewals, 2,
+      "the current lease must be renewed before each remaining candidate is reconciled");
     assert.deepEqual(retry, {
       examined: 2,
       recovered: 2,
