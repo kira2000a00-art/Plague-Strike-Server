@@ -515,9 +515,10 @@ test(
         const newAccounts = [oldAccounts[0]!, ...Array.from({ length: 9 }, (_, index) => "batch-expired-retry-" + index)];
         const newRequests = Array.from({ length: 10 }, (_, index) => "batch-expired-retry-request-" + index);
 
-        await seedCanonicalMatch(oldMatchId, "batch-build", oldAccounts, oldRequests, { status: "allocated" });
+        await seedCanonicalMatch(oldMatchId, "batch-build", oldAccounts, oldRequests);
         await pool.query(
-          "UPDATE matchmaking_matches SET server_instance_id = $2::uuid, allocated_at = clock_timestamp() " +
+          "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
+          "allocated_at = clock_timestamp() " +
           "WHERE match_id = $1::uuid",
           [oldMatchId, oldServerId],
         );
