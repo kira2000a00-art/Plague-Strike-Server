@@ -102,6 +102,56 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       heartbeat_sequence: "0",
     });
 
+    const lifecycleRotationCommand = {
+      rotationId: randomUUID(),
+      expectedProcessGeneration: 2,
+      admissionCredential: "pszproc_" + "L".repeat(43),
+    };
+    const [lifecycleRotation, lifecycleDrain] = await Promise.all([
+      registry.rotateAdmissionCredential(concurrentServerInstanceId, lifecycleRotationCommand),
+      registry.markDraining(concurrentServerInstanceId),
+    ]);
+    assert.equal(lifecycleDrain, "draining");
+    assert.ok(
+      lifecycleRotation === "busy" ||
+      (typeof lifecycleRotation === "object" && lifecycleRotation.processGeneration === 3),
+      "rotation may commit before drain or be rejected after drain, but must not cross the lifecycle transition",
+    );
+    const afterDrain = await pool.query<{ status: string; process_generation: string }>(
+      "SELECT status, process_generation FROM server_instances WHERE server_instance_id = $1::uuid",
+      [concurrentServerInstanceId],
+    );
+    assert.equal(afterDrain.rows[0]?.status, "draining");
+    assert.equal(
+      afterDrain.rows[0]?.process_generation,
+      typeof lifecycleRotation === "object" ? "3" : "2",
+    );
+    assert.equal(await registry.rotateAdmissionCredential(concurrentServerInstanceId, {
+      rotationId: randomUUID(),
+      expectedProcessGeneration: Number(afterDrain.rows[0]?.process_generation),
+      admissionCredential: "pszproc_" + "M".repeat(43),
+    }), "busy", "a draining server must reject new process credential rotations");
+
+    const lifecycleTermination = await registry.markTerminated(concurrentServerInstanceId);
+    assert.equal(typeof lifecycleTermination, "object");
+    if (typeof lifecycleTermination === "string") {
+      throw new Error("Expected provider termination to be queued after draining.");
+    }
+    assert.equal(lifecycleTermination.status, "termination_queued");
+    assert.equal(await registry.rotateAdmissionCredential(concurrentServerInstanceId, {
+      rotationId: randomUUID(),
+      expectedProcessGeneration: Number(afterDrain.rows[0]?.process_generation),
+      admissionCredential: "pszproc_" + "N".repeat(43),
+    }), "terminated", "a terminated server must reject process credential rotation");
+    const terminatedState = await pool.query<{ status: string; admission_credential_hash: string | null }>(
+      "SELECT status, admission_credential_hash FROM server_instances WHERE server_instance_id = $1::uuid",
+      [concurrentServerInstanceId],
+    );
+    assert.deepEqual(terminatedState.rows[0], {
+      status: "terminated",
+      admission_credential_hash: null,
+    });
+
     serverInstanceId = provisioned.serverInstanceId;
     assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
     assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
@@ -423,6 +473,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [serverInstanceId]).catch(() => undefined);
     }
     if (concurrentServerInstanceId) {
+      await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1", [concurrentServerInstanceId]).catch(() => undefined);
+      await pool.query("DELETE FROM server_process_credential_rotations WHERE server_instance_id = $1", [concurrentServerInstanceId]).catch(() => undefined);
       await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1", [concurrentServerInstanceId]).catch(() => undefined);
     }
     await pool.end();
