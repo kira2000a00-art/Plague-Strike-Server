@@ -215,7 +215,7 @@ export class PostgresMatchmakingMatchStore {
       "AND server.region = match_record.region AND server.build_id = match_record.build_id " +
       "AND server.max_players >= 10 AND server.status IN ('allocated', 'in_match', 'draining')) " +
       "AND (SELECT COUNT(*) FROM match_allocations AS allocation " +
-      "WHERE allocation.match_id = match_record.match_id AND allocation.status = 'allocated') = 10 " +
+      "WHERE allocation.match_id = match_record.match_id::text AND allocation.status = 'allocated') = 10 " +
       "AND NOT EXISTS (SELECT 1 FROM matchmaking_match_players AS player " +
       "LEFT JOIN match_allocations AS allocation " +
       "ON allocation.match_id = player.match_id::text AND allocation.account_id = player.account_id " +
