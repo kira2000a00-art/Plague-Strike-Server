@@ -44,24 +44,21 @@ Apply database migrations as a separate controlled release step, using the migra
 
 ### Provisioning worker rollout ordering (required)
 
-For any release that applies migration 062 or changes the provisioning worker's database contract, use this exact order. Do not apply the migration while an older provisioning worker process may still claim or create provider resources:
+Migration 062 changes the database contract used by the provisioning worker. Any deployment that applies this migration or changes that worker must ensure that no older provisioning-worker process can claim or process provisioning operations during the migration.
 
-1. Prepare and validate the new immutable release on the deployment host, but do not activate it yet.
-2. Stop the existing worker and wait until systemd confirms it is inactive:
-   `sudo systemctl stop psz-provider-worker.service`
-   `sudo systemctl is-active psz-provider-worker.service`
-   The second command must report `inactive`. The worker handles SIGTERM by stopping new claims and waiting for its active batch to settle. If it does not stop within the unit's configured grace period, do not continue automatically; investigate whether a provider call is still running and reconcile the operation before proceeding.
-3. With the old worker confirmed stopped, apply the reviewed migrations using the migration-owner credentials. For migration 062, this performs the conservative legacy backfill while no old worker can create unmarked post-backfill operations.
-4. Verify migration status:
-   `npm run migrate -- status`
-   Confirm migration 062 is applied and no checksum mismatch or pending migration remains.
-5. Activate the prepared new worker release:
-   `sudo bash scripts/switch-provider-worker-release.sh <release-id>`
-   The switch script restarts the stopped service on the new immutable release and checks systemd activation.
-6. Verify the service and inspect its journal and DB-backed worker/queue summaries before declaring the rollout complete.
+**Important service distinction:** the existing `psz-provider-worker.service` unit and `switch-provider-worker-release.sh` deploy `provider-operation-worker-main.js`. That is the provider-operation/outbox worker, not `provider-provisioning-worker-main.js`. Stopping or restarting that unit does not stop or deploy the provisioning worker. Do not use it as a substitute.
 
-The API may remain available while the worker is stopped: it can persist durable provisioning intents, but those intents must not be processed until the new worker starts. Do not run the old worker concurrently with migration 062 or with the new worker. If migration or activation fails, keep the worker stopped until the database and code compatibility state has been reviewed. Application rollback must not roll back schema migrations; use a worker release that is compatible with the already-applied schema.
+The provisioning worker currently has a separate process entry point, but this repository does not define a dedicated systemd unit or release-switch script for it. Therefore, do not treat the existing provider-worker deployment script as a complete provisioning-worker rollout mechanism. Before deploying a real provisioning worker, add and verify its own service identity, environment/credential policy, graceful-stop timeout, release switch, and deployment checks.
 
+Until that dedicated deployment mechanism exists, the safe migration procedure is:
+
+1. Confirm that no provisioning-worker process is deployed or running. If one is running under an external supervisor, stop it through that actual supervisor and verify that it has exited. Do not infer its state from `psz-provider-worker.service`.
+2. Apply the reviewed migrations using the migration-owner credentials.
+3. Run `npm run migrate -- status` and confirm migration 062 is applied with no checksum mismatch or pending migrations.
+4. Only start a provisioning worker built from code compatible with the applied schema. Keep old and new provisioning-worker versions from running concurrently.
+5. Verify the actual provisioning-worker process, its journal, and DB-backed queue state before declaring rollout complete.
+
+The API may remain available while provisioning is paused: it can persist durable provisioning intents, but those intents must not be processed until the compatible worker starts. If migration or activation fails, keep provisioning paused until database/code compatibility is reviewed. Application rollback must not roll back schema migrations; use only a worker release compatible with the already-applied schema.
 ## Install the service
 
 Create a dedicated system account and directories (adapt ownership to the release process):
