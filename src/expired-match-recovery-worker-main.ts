@@ -68,6 +68,40 @@ export async function assertExpiredMatchRecoverySchema(pool: Pick<Pool, "query">
   if (counts.rows[0]?.ownership_rows !== 16 || counts.rows[0]?.cursor_rows !== 16) {
     throw new Error("Required expired-match recovery migrations 032/033 are not fully applied.");
   }
+
+  const role = await pool.query<{
+    can_login: boolean;
+    is_superuser: boolean;
+    can_create_db: boolean;
+    can_create_role: boolean;
+    can_replicate: boolean;
+    bypasses_rls: boolean;
+    inherits_roles: boolean;
+    has_no_role_memberships: boolean;
+  }>(`
+    SELECT
+      role.rolcanlogin AS can_login,
+      role.rolsuper AS is_superuser,
+      role.rolcreatedb AS can_create_db,
+      role.rolcreaterole AS can_create_role,
+      role.rolreplication AS can_replicate,
+      role.rolbypassrls AS bypasses_rls,
+      role.rolinherit AS inherits_roles,
+      NOT EXISTS (
+        SELECT 1 FROM pg_auth_members AS membership
+        WHERE membership.member = role.oid
+      ) AS has_no_role_memberships
+    FROM pg_roles AS role
+    WHERE role.rolname = current_user
+  `);
+  const attributes = role.rows[0];
+  if (!attributes?.can_login || attributes.is_superuser || attributes.can_create_db ||
+      attributes.can_create_role || attributes.can_replicate || attributes.bypasses_rls ||
+      attributes.inherits_roles || !attributes.has_no_role_memberships) {
+    throw new Error(
+      "Expired-match recovery worker requires a dedicated non-privileged LOGIN role with NOINHERIT and no role memberships.",
+    );
+  }
 }
 
 async function main(): Promise<void> {
