@@ -90,6 +90,13 @@ test("leased shard recovery accepts only the current lease and safely handles an
     // the candidate rather than permanently losing it behind the cursor.
     const matchId = randomUUID();
     const missingServerId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_token_hash, process_generation) " +
+      "VALUES ($1::uuid, $2, 'europe', 'crash-recovery-test', 27015, 10, 0, 'in_match', $3, 1)",
+      [missingServerId, "psz-crash-recovery-" + missingServerId, "a".repeat(64)],
+    );
     const inserted = await pool.query<{ shard_id: number; scan_id: string }>(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
