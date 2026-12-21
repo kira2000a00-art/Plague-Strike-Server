@@ -147,7 +147,10 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         [command.serverInstanceId],
       );
       const serverRow = server.rows[0];
-      if (!serverRow || serverRow.status === "terminated") {
+      // Only an allocated/in-match server, or a draining server finishing
+      // an already-issued grant, may redeem admission. Offline, unhealthy,
+      // starting, ready and terminated processes must not admit new players.
+      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status)) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "reservation_mismatch" };
