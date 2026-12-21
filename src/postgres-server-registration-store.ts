@@ -241,20 +241,66 @@ export class PostgresServerRegistrationStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(registrationRequestId: string): Promise<"requeued" | "not_found" | "not_dead_letter"> {
+  async retryDeadLetter(registrationRequestId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_unavailable"> {
     if (!UUID.test(registrationRequestId)) throw new TypeError("Invalid registration request ID.");
-    const updated = await this.pool.query(
-      "UPDATE server_registration_outbox SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
-      "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE registration_request_id = $1::uuid AND status = 'dead_letter'",
-      [registrationRequestId],
-    );
-    if (updated.rowCount === 1) return "requeued";
-    const existing = await this.pool.query(
-      "SELECT 1 FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
-      [registrationRequestId],
-    );
-    return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The provider identity is immutable. Lock its server before touching
+      // registration/provisioning rows to preserve the server-first lock order.
+      const registration = await client.query<{ provider_server_id: string }>(
+        "SELECT provider_server_id FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+        [registrationRequestId],
+      );
+      if (registration.rowCount === 0) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      const providerServerId = registration.rows[0]!.provider_server_id;
+      const server = await client.query<{ status: string }>(
+        "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
+        [providerServerId],
+      );
+      if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+        await client.query("COMMIT");
+        return "server_unavailable";
+      }
+      const linkedProvisioning = await client.query<{ status: string }>(
+        "SELECT provisioning.status FROM provider_provisioning_operations AS provisioning " +
+        "JOIN server_registration_outbox AS registration " +
+        "ON registration.registration_request_id = provisioning.registration_request_id " +
+        "AND registration.provider_server_id = provisioning.provider_server_id " +
+        "WHERE registration.registration_request_id = $1::uuid",
+        [registrationRequestId],
+      );
+      if (linkedProvisioning.rows[0] &&
+          linkedProvisioning.rows[0].status !== "registration_pending" &&
+          linkedProvisioning.rows[0].status !== "completed") {
+        await client.query("COMMIT");
+        return "server_unavailable";
+      }
+      const updated = await client.query(
+        "UPDATE server_registration_outbox SET status = 'pending', attempts = 0, available_at = clock_timestamp(), " +
+        "last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE registration_request_id = $1::uuid AND status = 'dead_letter'",
+        [registrationRequestId],
+      );
+      if (updated.rowCount === 1) {
+        await client.query("COMMIT");
+        return "requeued";
+      }
+      const existing = await client.query(
+        "SELECT 1 FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+        [registrationRequestId],
+      );
+      await client.query("COMMIT");
+      return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /**
