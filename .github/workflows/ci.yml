@@ -3,7 +3,7 @@ name: Server Directory CI
 on:
   workflow_dispatch:
   push:
-    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, fix/postgres-community-agent-store-rollback]
+    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, fix/postgres-community-agent-store-rollback, fix/reservation-replay-before-signing]
   pull_request:
     branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, fix/server-registration-store-rollback, fix/match-lifecycle-rollback, fix/admission-store-rollback, fix/match-allocation-store-rollback, fix/matchmaking-match-store-rollback, fix/matchmaking-ticket-store-rollback, fix/postgres-session-store-rollback, fix/postgres-community-agent-store-rollback]
 
