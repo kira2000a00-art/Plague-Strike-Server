@@ -133,6 +133,8 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while provider registration is still pending");
     assert.equal(await registrations.complete(requestId, registrationCompletionLeaseId, serverInstanceId), false,
       "registration completion must reject a draining server");
     assert.equal(await provisioning.complete({
