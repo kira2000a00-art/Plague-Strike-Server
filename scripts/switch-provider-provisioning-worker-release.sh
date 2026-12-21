@@ -73,7 +73,31 @@ find "$RELEASE_DIR" -type f -exec chmod a-w {} +
 
 PREVIOUS_TARGET=""
 if [[ -L "$CURRENT" ]]; then
-  PREVIOUS_TARGET="$(readlink "$CURRENT")"
+  PREVIOUS_REAL="$(realpath -e "$CURRENT")" || {
+    echo "Current release symlink is dangling or cannot be resolved; refusing to switch." >&2
+    exit 1
+  }
+  case "$PREVIOUS_REAL" in
+    "$RELEASES"/*) ;;
+    *)
+      echo "Current release symlink resolves outside the managed releases directory; refusing to switch." >&2
+      exit 1
+      ;;
+  esac
+  PREVIOUS_ID="${PREVIOUS_REAL##*/}"
+  [[ "$PREVIOUS_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ && -d "$PREVIOUS_REAL" && ! -L "$PREVIOUS_REAL" ]] || {
+    echo "Current release symlink does not resolve to a valid managed release; refusing to switch." >&2
+    exit 1
+  }
+  [[ "$(realpath -e "$RELEASES")/$PREVIOUS_ID" == "$PREVIOUS_REAL" ]] || {
+    echo "Current release is not a direct child of the managed releases directory; refusing to switch." >&2
+    exit 1
+  }
+  if [[ -n "$(find "$PREVIOUS_REAL" -type l -print -quit)" ]]; then
+    echo "Previous release tree contains symlinks; refusing to use it for rollback." >&2
+    exit 1
+  fi
+  PREVIOUS_TARGET="$PREVIOUS_REAL"
 elif [[ -e "$CURRENT" ]]; then
   echo "$CURRENT exists but is not a symlink; refusing to replace it." >&2
   exit 1
