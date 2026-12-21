@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
+import { assertExpiredMatchRecoverySchema } from "./expired-match-recovery-worker-main.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -20,6 +21,10 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     const first = await runMigrations(pool, migrations, "up");
     assert.equal(first.length, migrations.length);
     assert.ok(first.every(item => item.state === "applied"));
+
+    // Exercise the worker startup preflight against the real disposable PostgreSQL schema,
+    // including the migration ledger, generated match columns and all 16 seeded shards.
+    await assertExpiredMatchRecoverySchema(pool);
 
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
