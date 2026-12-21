@@ -366,7 +366,7 @@ export class PostgresProviderProvisioningStore {
             "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
             [providerServerId],
           );
-          if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+          if (!server.rows[0] || server.rows[0].status === "draining" || server.rows[0].status === "terminated") {
             outcome = "server_unavailable";
           } else {
             outcome = await this.requeueDeadLetter(client, operationId);
