@@ -17,7 +17,8 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
     const pool = new Pool({ connectionString: databaseUrl, max: 8, options: "-c search_path=" + schema });
     try {
       for (const name of [
-        "004_match_allocations.sql", "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
+        "001_admission_store.sql", "004_match_allocations.sql",
+        "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "023_bind_admission_to_server_process_generation.sql",
         "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
       ]) {
