@@ -1,5 +1,6 @@
 import type { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import type { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
+import type { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import type {
   DedicatedServerRegion,
   PostgresDedicatedServerRegistry,
@@ -111,6 +112,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   authenticator: ReturnType<typeof createServiceRequestAuthenticator>;
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
+  provisioning: Pick<PostgresProviderProvisioningStore, "getDeadLetterSummary" | "listDeadLetters" | "retryDeadLetter">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
@@ -148,7 +150,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary" | "provisioning_summary" | "provisioning_list" | "retry_provisioning";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -163,7 +165,19 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     } else if (route === "/internal/provider-workers/summary" && dependencies.workers) {
       permission = "server:maintenance";
       action = "worker_summary";
+    } else if (route === "/internal/provider-provisioning/dead-letters/summary") {
+      permission = "server:provisioning:read";
+      action = "provisioning_summary";
+    } else if (route === "/internal/provider-provisioning/dead-letters") {
+      permission = "server:provisioning:read";
+      action = "provisioning_list";
     } else {
+      const provisioningRetryMatch = /^\/internal\/provider-provisioning\/([0-9a-f-]{36})\/retry$/.exec(route);
+      if (provisioningRetryMatch && SERVER_ID.test(provisioningRetryMatch[1]!)) {
+        operationId = provisioningRetryMatch[1]!;
+        permission = "server:provisioning:retry";
+        action = "retry_provisioning";
+      } else {
       const retryMatch = /^\/internal\/provider-operations\/([0-9a-f-]{36})\/retry$/.exec(route);
       if (retryMatch && SERVER_ID.test(retryMatch[1]!)) {
         operationId = retryMatch[1]!;
@@ -178,6 +192,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
           : serverMatch[2] as "drain" | "terminate";
         permission = action === "drain" ? "server:drain"
           : action === "terminate" ? "server:terminate" : "server:credential:rotate";
+      }
       }
     }
 
@@ -221,6 +236,28 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
       if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       if (action === "operation_summary") {
         return json({ status: "ok", ...(await dependencies.operations.getSummary()) }, 200);
+      }
+      if (action === "provisioning_summary") {
+        if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        return json({ status: "ok", ...(await dependencies.provisioning.getDeadLetterSummary()) }, 200);
+      }
+      if (action === "provisioning_list") {
+        const keys = Object.keys(parsed);
+        if (keys.some(key => key !== "limit")) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        const limit = (parsed as Record<string, unknown>).limit ?? 50;
+        if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 100) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        const items = await dependencies.provisioning.listDeadLetters(limit as number);
+        return json({ status: "ok", items }, 200);
+      }
+      if (action === "retry_provisioning") {
+        if (Object.keys(parsed).length !== 0) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        const retried = await dependencies.provisioning.retryDeadLetter(operationId!, auth.principal.id);
+        if (retried === "not_found") return json({ error: "PROVISIONING_OPERATION_NOT_FOUND" }, 404);
+        if (retried === "not_dead_letter") return json({ error: "PROVISIONING_OPERATION_NOT_DEAD_LETTER" }, 409);
+        if (retried === "server_unavailable") return json({ error: "PROVISIONING_SERVER_UNAVAILABLE" }, 409);
+        return json({ status: "requeued", operationId }, 202);
       }
       if (action === "worker_summary") {
         return json({ status: "ok", ...(await dependencies.workers!.getSummary()) }, 200);
