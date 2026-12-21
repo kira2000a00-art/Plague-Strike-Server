@@ -158,6 +158,49 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
         null,
         "findCurrent must recheck expiry in its SELECT after the cleanup statement",
       );
+
+      // Enqueue can race with expiry after its first cleanup and active-ticket lookup.
+      const enqueueRaceAccount = "psz-account-enqueue-expiry-race";
+      const enqueueRaceSeed = await store.enqueue({
+        ...command, accountId: enqueueRaceAccount, requestId: "enqueue-expiry-seed",
+      });
+      assert.equal(enqueueRaceSeed.status, "created");
+      const enqueueRacePool = {
+        connect: async () => {
+          const client = await pool.connect();
+          let injected = false;
+          return {
+            query: async (...args: Parameters<typeof client.query>) => {
+              const result = await client.query(...args);
+              if (!injected && typeof args[0] === "string" &&
+                  args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+                injected = true;
+                await pool.query(
+                  "UPDATE matchmaking_tickets SET created_at = clock_timestamp() - interval '2 seconds', " +
+                  "expires_at = clock_timestamp() - interval '1 second' " +
+                  "WHERE account_id = $1 AND status = 'waiting'",
+                  [enqueueRaceAccount],
+                );
+              }
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const afterExpiryRace = await new PostgresMatchmakingTicketStore(enqueueRacePool).enqueue({
+        ...command, accountId: enqueueRaceAccount, requestId: "enqueue-expiry-retry",
+      });
+      assert.equal(afterExpiryRace.status, "created",
+        "enqueue must retry after an expired waiting ticket conflicts with the partial unique index");
+      const expiryRaceRows = await pool.query<{ status: string; request_id: string }>(
+        "SELECT status, request_id FROM matchmaking_tickets WHERE account_id = $1 ORDER BY created_at",
+        [enqueueRaceAccount],
+      );
+      assert.deepEqual(expiryRaceRows.rows.map(row => [row.request_id, row.status]), [
+        ["enqueue-expiry-seed", "expired"],
+        ["enqueue-expiry-retry", "waiting"],
+      ]);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
