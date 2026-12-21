@@ -124,12 +124,15 @@ test("leased shard recovery accepts only the current lease and safely handles an
     const originalConnect = pool.connect.bind(pool);
     let connectionAttempts = 0;
     const crashPool = {
+      // Renewal uses the pool-level query path; delegate it to the real
+      // disposable database while retaining the injected connection crash.
+      query: pool.query.bind(pool),
       connect: async () => {
         connectionAttempts += 1;
         if (connectionAttempts === 2) throw new Error("simulated worker crash after cursor commit");
         return originalConnect();
       },
-    } as Pool;
+    } as unknown as Pool;
     await assert.rejects(
       new PostgresExpiredMatchLeaseRecoveryStore(crashPool).recoverExpiredShard(crashLease, 1),
       /simulated worker crash/,
