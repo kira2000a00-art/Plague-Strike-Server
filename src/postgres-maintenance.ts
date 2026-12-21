@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresExpiredMatchLeaseRecoveryStore, type ExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
-import { PostgresExpiredMatchRecoveryShardLeases } from "./postgres-expired-match-recovery-shard-leases.js";
+import { PostgresExpiredMatchRecoveryShardLeases, type ExpiredMatchRecoveryShardLease } from "./postgres-expired-match-recovery-shard-leases.js";
 
 export interface MaintenancePlanItem {
   key: string;
@@ -255,23 +255,26 @@ export async function runExpiredMatchLeaseShardRecovery(
   const ownerId = randomUUID();
   const leases = new PostgresExpiredMatchRecoveryShardLeases(pool);
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
-  const owned = [];
-  for (let index = 0; index < maxShards; index += 1) {
-    const lease = await leases.claimNext(ownerId, leaseSeconds);
-    if (!lease) break;
-    owned.push(lease);
-  }
-
-  const total: ExpiredMatchLeaseRecoveryResult = {
-    examined: 0, recovered: 0, skipped: 0, inconsistent: 0,
-  };
+  const owned: ExpiredMatchRecoveryShardLease[] = [];
   try {
-    const results = await Promise.all(owned.map(lease => recovery.recoverExpiredShard(lease, limit)));
-    for (const result of results) {
-      total.examined += result.examined;
-      total.recovered += result.recovered;
-      total.skipped += result.skipped;
-      total.inconsistent += result.inconsistent;
+    for (let index = 0; index < maxShards; index += 1) {
+      const lease = await leases.claimNext(ownerId, leaseSeconds);
+      if (!lease) break;
+      owned.push(lease);
+    }
+
+    const settled = await Promise.allSettled(
+      owned.map(lease => recovery.recoverExpiredShard(lease, limit)),
+    );
+    const total: ExpiredMatchLeaseRecoveryResult = {
+      examined: 0, recovered: 0, skipped: 0, inconsistent: 0,
+    };
+    for (const entry of settled) {
+      if (entry.status === "rejected") throw entry.reason;
+      total.examined += entry.value.examined;
+      total.recovered += entry.value.recovered;
+      total.skipped += entry.value.skipped;
+      total.inconsistent += entry.value.inconsistent;
     }
     return total;
   } finally {
