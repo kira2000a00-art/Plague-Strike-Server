@@ -84,14 +84,17 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     }), "lease_lost");
     const afterStaleFailure = await pool.query<{
       status: string; worker_id: string; locked_by: string; locked_until: Date;
+      attempts: number; last_error_code: string | null;
     }>(
-      "SELECT status, worker_id, locked_by, locked_until FROM provider_operations WHERE operation_id = $1",
+      "SELECT status, worker_id, locked_by, locked_until, attempts, last_error_code FROM provider_operations WHERE operation_id = $1",
       [recoverOperationId],
     );
     assert.equal(afterStaleFailure.rows[0]?.status, "processing");
     assert.equal(afterStaleFailure.rows[0]?.worker_id, workerB);
     assert.equal(afterStaleFailure.rows[0]?.locked_by, recoveredLease.leaseToken);
     assert.ok(afterStaleFailure.rows[0]!.locked_until > new Date());
+    assert.equal(afterStaleFailure.rows[0]?.attempts, 2);
+    assert.equal(afterStaleFailure.rows[0]?.last_error_code, null);
     assert.equal(await operations.complete(recoverOperationId, recoveredLease.leaseToken), true);
 
     const deadLetterOperationId = await enqueueTermination("dead-letter");
