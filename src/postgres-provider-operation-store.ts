@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 
 export type ProviderOperationType = "terminate_server";
@@ -117,10 +117,9 @@ export class PostgresProviderOperationStore {
       // The provider's authoritative receipt is the proof that the process resource
       // has stopped. Only now may the registry expose the terminal lifecycle state.
       await client.query(
-        "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
-        "admission_credential_hash = NULL, updated_at = clock_timestamp() " +
-        "WHERE server_instance_id = $1::uuid",
-        [serverInstanceId, `pszsrv_${randomBytes(32).toString("base64url")}`],
+        "UPDATE server_instances SET status = 'terminated', admission_credential_hash = NULL, " +
+        "updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
+        [serverInstanceId],
       );
       await client.query("COMMIT");
       return true;
