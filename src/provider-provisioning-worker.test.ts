@@ -936,7 +936,7 @@ test("provisioning does not enqueue registration until the provider resource is 
       locked_by: null,
     });
 
-    provider.setResourceState(resource.providerServerId, "running");
+    provider.setResourceState(lookup.resource.providerServerId, "running");
     await pool.query(
       "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1::uuid",
       [operationId],
