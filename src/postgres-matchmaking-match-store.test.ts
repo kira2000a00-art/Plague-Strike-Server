@@ -102,6 +102,17 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(retry[0]?.attempt, 2);
       assert.notEqual(retry[0]?.leaseToken, claimed.leaseToken);
       assert.equal(await matches.completeAllocation(claimed.matchId, claimed.leaseToken, randomUUID()), false);
+      assert.equal(await matches.failAllocation({
+        matchId: claimed.matchId, leaseToken: claimed.leaseToken,
+        retryable: false, maxAttempts: 12, retryDelaySeconds: 5, errorCode: "stale_worker_failure",
+      }), "lease_lost");
+      const currentLease = await pool.query<{ status: string; worker_id: string; lease_token: string }>(
+        "SELECT status, worker_id, lease_token FROM matchmaking_matches WHERE match_id = $1",
+        [claimed.matchId],
+      );
+      assert.deepEqual(currentLease.rows[0], {
+        status: "allocation_pending", worker_id: workerB, lease_token: retry[0]!.leaseToken,
+      });
 
       const serverId = randomUUID();
       await pool.query(
