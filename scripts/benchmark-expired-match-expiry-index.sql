@@ -50,6 +50,10 @@ CREATE UNIQUE INDEX benchmark_recovery_index_scan_id_uidx
 CREATE INDEX benchmark_recovery_index_current_idx
   ON benchmark_recovery_index_matches (recovery_scan_id)
   WHERE status IN ('allocated', 'in_progress');
+-- Match migration 030: this lease index already exists in the production schema.
+CREATE INDEX benchmark_recovery_index_active_lease_idx
+  ON benchmark_recovery_index_matches (lease_expires_at)
+  WHERE status = 'in_progress';
 ANALYZE benchmark_recovery_index_matches;
 
 \echo 'BASELINE: current index, sparse expiry, first page'
@@ -103,6 +107,9 @@ SET allocation_expires_at = CASE
 END
 WHERE status = 'allocated';
 
+-- Model replacing migration 030's single-column lease index with the
+-- expiry-leading composite index, rather than silently retaining both.
+DROP INDEX benchmark_recovery_index_active_lease_idx;
 CREATE INDEX benchmark_recovery_index_in_progress_expiry_idx
   ON benchmark_recovery_index_matches (lease_expires_at, recovery_scan_id)
   WHERE status = 'in_progress';
