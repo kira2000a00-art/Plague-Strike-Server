@@ -146,8 +146,6 @@ reset_case
 run_expect 2 bash "$TEST_SCRIPT" "../escape"
 [[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "invalid release ID changed current"
 
-echo "Provisioning release-switch behavioral tests passed (activation, rollback, external symlink, damaged rollback release, candidate symlink, lock contention, invalid release ID, first-deploy failure and rollback failure)."
-restart\\nstop' ]] || fail "failed first deployment did not stop the service"
 
 # If both candidate activation and rollback fail, retain the previous pointer but report failure.
 reset_case
@@ -159,41 +157,4 @@ run_expect 1 env MOCK_RESTART_MODE=fail-all bash "$TEST_SCRIPT" candidate-unavai
 [[ "$(cat "$MOCK_STATE/restart-count")" == "2" ]] || fail "failed rollback did not attempt both restarts"
 [[ ! -f "$MOCK_STATE/active" ]] || fail "failed rollback incorrectly reported active service"
 
-# Reject a current symlink that escapes the managed releases directory.
-reset_case
-make_release candidate
-mkdir -p "$TEST_ROOT/outside-release"
-ln -s "$TEST_ROOT/outside-release" "$DEPLOY_ROOT/current"
-run_expect 1 bash "$TEST_SCRIPT" candidate
-[[ "$(readlink "$DEPLOY_ROOT/current")" == "$TEST_ROOT/outside-release" ]] || fail "external current symlink was changed"
-[[ ! -f "$MOCK_STATE/restart-count" ]] || fail "external symlink rejection restarted the service"
-
-# Reject a damaged previous release before replacing the current pointer.
-reset_case
-make_release damaged-previous
-make_release candidate
-rm "$DEPLOY_ROOT/releases/damaged-previous/migrations/062_provider_resource_may_exist_capacity_marker.sql"
-ln -s "$DEPLOY_ROOT/releases/damaged-previous" "$DEPLOY_ROOT/current"
-run_expect 1 bash "$TEST_SCRIPT" candidate
-[[ "$(readlink "$DEPLOY_ROOT/current")" == "$DEPLOY_ROOT/releases/damaged-previous" ]] || fail "damaged previous release pointer was changed"
-[[ ! -f "$MOCK_STATE/restart-count" ]] || fail "damaged rollback release reached service restart"
-
-# Reject symlinks inside the candidate release.
-reset_case
-make_release symlinked
-ln -s "$TEST_ROOT/outside-release" "$DEPLOY_ROOT/releases/symlinked/escape"
-run_expect 1 bash "$TEST_SCRIPT" symlinked
-[[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "symlinked candidate changed current"
-
-# Deployment lock contention must not alter the active release.
-reset_case
-make_release locked
-run_expect 1 env MOCK_FLOCK_FAIL=1 bash "$TEST_SCRIPT" locked
-[[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "lock contention changed current"
-
-# Reject an invalid release identifier.
-reset_case
-run_expect 2 bash "$TEST_SCRIPT" "../escape"
-[[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "invalid release ID changed current"
-
-echo "Provisioning release-switch behavioral tests passed (activation, rollback, external symlink, damaged rollback release, candidate symlink, lock contention, invalid release ID)."
+echo "Provisioning release-switch behavioral tests passed (activation, rollback, external symlink, damaged rollback release, candidate symlink, lock contention, invalid release ID, first-deploy failure and rollback failure)."
