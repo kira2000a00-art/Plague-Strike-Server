@@ -51,7 +51,7 @@ async function processOne(input: {
         () => provider.findServerByProvisioningOperationId(operation.operationId, signal),
         signal,
       );
-      let resource: ProviderServerResource;
+      let resource: ProviderServerResource | undefined;
       if (lookup.status === "found") {
         resource = lookup.resource;
       } else if (lookup.status === "authoritatively_absent" &&
@@ -77,6 +77,7 @@ async function processOne(input: {
           signal,
         }), signal);
       }
+      if (!resource) throw new ProviderProvisioningError("provider_invalid_lookup_result", false);
       const inspected = await awaitWithAbort(() => provider.inspectServer(resource.providerServerId, signal), signal);
       validateProviderResource({ resource: inspected, operationId: operation.operationId, spec: operation.spec });
       if (inspected.providerServerId !== resource.providerServerId) {
