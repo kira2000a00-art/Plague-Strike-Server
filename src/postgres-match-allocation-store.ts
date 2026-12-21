@@ -93,8 +93,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         status: string;
         server_instance_id: string | null;
         allocation_window_open: boolean;
+        allocation_expires_at_seconds: string;
       }>(
         "SELECT playlist, region, build_id, status, server_instance_id, " +
+        "EXTRACT(EPOCH FROM allocation_expires_at)::bigint::text AS allocation_expires_at_seconds, " +
         "(allocation_expires_at > clock_timestamp()) AS allocation_window_open " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid FOR UPDATE",
         [matchId],
@@ -102,6 +104,7 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
       const canonical = canonicalMatch.rows[0];
       if (!canonical || canonical.playlist !== "containment" ||
           canonical.region !== region || canonical.build_id !== buildId ||
+          canonical.allocation_expires_at_seconds !== String(expiresAtSeconds) ||
           (canonical.status !== "allocation_pending" && canonical.status !== "allocated") ||
           canonical.allocation_window_open !== true ||
           (canonical.status === "allocated" && !canonical.server_instance_id)) {
