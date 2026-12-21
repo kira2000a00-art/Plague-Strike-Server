@@ -3,9 +3,9 @@ name: Server Directory CI
 on:
   workflow_dispatch:
   push:
-    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, 'fix/**', feat/provider-termination-confirmation, feat/authoritative-provisioning-lookup, feat/provisioning-dead-letter-ops, feat/durable-process-credential-rotation, test/dedicated-server-lifecycle-rotation-races, test/match-allocation-drain-race, test/concurrent-match-roster-allocation, test/match-completion-allocation-release-race, fix/preserve-expired-match-roster-during-reallocation, test/batch-allocation-preserves-expired-match-roster, test/batch-allocation-recovery-race, test/match-recovery-batch-allocation-race, test/concurrent-expired-match-recovery-workers, test/match-completion-expired-recovery-race, test/expired-recovery-claimed-batch-retry, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection]
+    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, 'fix/**', feat/provider-termination-confirmation, feat/authoritative-provisioning-lookup, feat/provisioning-dead-letter-ops, feat/durable-process-credential-rotation, test/dedicated-server-lifecycle-rotation-races, test/match-allocation-drain-race, test/concurrent-match-roster-allocation, test/match-completion-allocation-release-race, fix/preserve-expired-match-roster-during-reallocation, test/batch-allocation-preserves-expired-match-roster, test/batch-allocation-recovery-race, test/match-recovery-batch-allocation-race, test/concurrent-expired-match-recovery-workers, test/match-completion-expired-recovery-race, test/expired-recovery-claimed-batch-retry, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection, perf/benchmark-expired-match-recovery-scan]
   pull_request:
-    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, perf/index-expired-match-inspection]
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection]
 
 permissions:
   contents: read
@@ -113,6 +113,9 @@ jobs:
 
       - name: Benchmark expired-match inspection query plans on disposable data
         run: psql "$DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 --file=scripts/benchmark-expired-match-inspection.sql
+
+      - name: Benchmark expired-match recovery candidate scans on disposable data
+        run: psql "$DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 --file=scripts/benchmark-expired-match-recovery-scan.sql
 
       - name: Back up and restore the disposable PostgreSQL 19 CI database
         env:
