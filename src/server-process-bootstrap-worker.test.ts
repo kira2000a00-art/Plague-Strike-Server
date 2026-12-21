@@ -269,7 +269,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     // A dead-letter bootstrap row may be operator-terminated. Retrying that
     // retained row afterwards must not resurrect provider delivery/start work.
     await pool.query(
-      "UPDATE server_process_bootstrap_operations SET status = 'dead_letter', locked_by = NULL, locked_until = NULL " +
+      "UPDATE server_process_bootstrap_operations SET status = 'dead_letter', ready_at = NULL, locked_by = NULL, locked_until = NULL " +
       "WHERE operation_id = $1::uuid",
       [bootstrapOperationId],
     );
