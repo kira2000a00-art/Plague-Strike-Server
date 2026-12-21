@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 
 export type ProviderOperationType = "terminate_server";
@@ -81,15 +81,55 @@ export class PostgresProviderOperationStore {
         !/^[A-Za-z0-9._:/-]+$/.test(confirmation.confirmationId)) {
       throw new TypeError("Invalid provider termination confirmation.");
     }
-    const result = await this.pool.query(
-      "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp(), " +
-      "provider_confirmation_status = $3, provider_confirmation_id = $4, provider_confirmed_at = clock_timestamp(), " +
-      "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
-      "AND locked_until > clock_timestamp()",
-      [operationId, leaseToken, confirmation.status, confirmation.confirmationId],
-    );
-    return result.rowCount === 1;
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Read identity without locking the operation. Lock order is server row, then
+      // operation row, matching registry termination requests and avoiding inversion.
+      const identity = await client.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM provider_operations WHERE operation_id = $1::uuid",
+        [operationId],
+      );
+      const serverInstanceId = identity.rows[0]?.server_instance_id;
+      if (!serverInstanceId) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      await client.query(
+        "SELECT server_instance_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const result = await client.query(
+        "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp(), " +
+        "provider_confirmation_status = $3, provider_confirmation_id = $4, provider_confirmed_at = clock_timestamp(), " +
+        "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = NULL, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
+        "AND locked_until > clock_timestamp() AND operation_type = 'terminate_server'",
+        [operationId, leaseToken, confirmation.status, confirmation.confirmationId],
+      );
+      if (result.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      // The provider's authoritative receipt is the proof that the process resource
+      // has stopped. Only now may the registry expose the terminal lifecycle state.
+      await client.query(
+        "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
+        "admission_credential_hash = NULL, updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid",
+        [serverInstanceId, `pszsrv_${randomBytes(32).toString("base64url")}`],
+      );
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async fail(input: {
