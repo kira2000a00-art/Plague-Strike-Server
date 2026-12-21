@@ -717,8 +717,8 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
       "VALUES ($1::uuid, $2, 'europe', 'test-build', 7781, 10, 0, 'ready', 0, " +
       "clock_timestamp(), $3, 1, $4)",
-      [retryServerId, "provider-" + retryServerId, hash("pszsrv_" + "L".repeat(43)),
-        hash("pszproc_" + "M".repeat(43))],
+      [retryServerId, "provider-" + retryServerId, hash("pszsrv_" + randomUUID()),
+        hash("pszproc_" + randomUUID())],
     );
     await pool.query(
       "INSERT INTO matchmaking_matches " +
