@@ -36,6 +36,13 @@ test("migration runner applies ordered migrations once and rejects checksum drif
 
     // Exercise the worker startup preflight against the real disposable PostgreSQL schema,
     // including the migration ledger, generated match columns and all 16 seeded shards.
+    const recoveryLedger = await pool!.query<{ version: string; name: string }>(
+      "SELECT version, name FROM public.schema_migrations WHERE version IN ('032', '033') ORDER BY version",
+    );
+    assert.deepEqual(recoveryLedger.rows, [
+      { version: "032", name: "032_expired_match_recovery_scan_cursor.sql" },
+      { version: "033", name: "033_expired_match_recovery_shards.sql" },
+    ]);
     await assertExpiredMatchRecoverySchema(pool!);
 
     // Verify the documented grants with a real non-owner PostgreSQL login.
