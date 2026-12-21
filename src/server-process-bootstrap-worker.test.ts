@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
@@ -38,7 +39,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
   const encryptionKey = new Uint8Array(randomBytes(32));
   const registrations = new PostgresServerRegistrationStore(pool, encryptionKey);
   const provisioning = new PostgresProviderProvisioningStore(pool);
-  const registry = new PostgresDedicatedServerRegistry(pool);
+  const registry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
   const bootstrap = new PostgresServerProcessBootstrapStore(pool);
   const provider = new FakeDedicatedServerProcessBootstrapProvider();
   const providerServerId = "bootstrap-test-" + randomUUID();
@@ -214,6 +215,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     );
 
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Q".repeat(43),
     }), "busy", "initial process credentials cannot rotate before bootstrap is ready");
@@ -349,6 +351,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       [serverInstanceId],
     );
     const rotated = await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Z".repeat(43),
     });
