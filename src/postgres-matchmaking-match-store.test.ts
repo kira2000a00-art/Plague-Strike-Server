@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
+import type { MatchmakingRegion } from "./postgres-matchmaking-ticket-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -25,7 +26,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
-      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string } = {}) {
+      async function addTicket(group: { playlist?: string; region?: MatchmakingRegion; buildId?: string } = {}) {
         serial += 1;
         const result = await tickets.enqueue({
           accountId: "match-account-" + serial,
@@ -44,7 +45,27 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(await matches.formReadyMatches(), 0);
 
       for (let i = 0; i < 10; i += 1) await addTicket();
-      const formed = await matches.formReadyMatches();
+
+      // Match formation must take the same account lock as queue intake before
+      // it locks/changes the ticket row. Holding that lock must therefore block
+      // formation instead of allowing an enqueue/formation race.
+      const accountLock = await pool.connect();
+      await accountLock.query("BEGIN");
+      await accountLock.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["matchmaking-account:match-account-1"],
+      );
+      let formationSettled = false;
+      const formationPromise = matches.formReadyMatches().then(value => {
+        formationSettled = true;
+        return value;
+      });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(formationSettled, false,
+        "formation must wait for the account-scoped queue lock");
+      await accountLock.query("COMMIT");
+      accountLock.release();
+      const formed = await formationPromise;
       assert.equal(formed, 1);
 
       const stored = await pool.query<{
@@ -141,6 +162,75 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A held region/build lock must not block an independent queue.
+      for (let i = 0; i < 10; i += 1) {
+        await addTicket({ region: "europe", buildId: "psz-lock-a" });
+        await addTicket({ region: "asia", buildId: "psz-lock-b" });
+      }
+      const heldGroupLock = await pool.connect();
+      await heldGroupLock.query("BEGIN");
+      await heldGroupLock.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["psz:mutation-wars:match-formation:europe:psz-lock-a"],
+      );
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const independentMatch = await pool.query<{ region: string; build_id: string }>(
+        "SELECT region, build_id FROM matchmaking_matches WHERE build_id IN ('psz-lock-a', 'psz-lock-b')",
+      );
+      assert.deepEqual(independentMatch.rows, [{ region: "asia", build_id: "psz-lock-b" }]);
+      await heldGroupLock.query("COMMIT");
+      heldGroupLock.release();
+      assert.equal(await matches.formReadyMatches(10), 1);
+      const releasedGroupMatch = await pool.query<{ region: string; build_id: string }>(
+        "SELECT region, build_id FROM matchmaking_matches WHERE build_id = 'psz-lock-a'",
+      );
+      assert.deepEqual(releasedGroupMatch.rows, [{ region: "europe", build_id: "psz-lock-a" }]);
+
+      // Two workers racing for one queue may form the same ten tickets only once.
+      for (let i = 0; i < 10; i += 1) {
+        await addTicket({ region: "north_america", buildId: "psz-lock-c" });
+      }
+      const sameGroupRace = await Promise.all([
+        matches.formReadyMatches(10),
+        matches.formReadyMatches(10),
+      ]);
+      assert.equal(sameGroupRace[0]! + sameGroupRace[1]!, 1);
+      const sameGroupMatches = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM matchmaking_matches WHERE region = 'north_america' AND build_id = 'psz-lock-c'",
+      );
+      assert.equal(sameGroupMatches.rows[0]?.count, "1");
+
+      // Divide a multi-match batch fairly between two busy region/build
+      // queues instead of allowing the oldest queue to monopolize the batch.
+      for (let i = 0; i < 20; i += 1) {
+        await addTicket({ region: "south_america", buildId: "psz-lock-d" });
+        await addTicket({ region: "africa", buildId: "psz-lock-e" });
+      }
+      assert.equal(await matches.formReadyMatches(2), 2);
+      const afterFirstCycle = await pool.query<{ region: string; build_id: string; count: string }>(
+        "SELECT region, build_id, COUNT(*)::text AS count FROM matchmaking_matches " +
+        "WHERE build_id IN ('psz-lock-d', 'psz-lock-e') GROUP BY region, build_id ORDER BY build_id",
+      );
+      assert.deepEqual(afterFirstCycle.rows, [
+        { region: "south_america", build_id: "psz-lock-d", count: "1" },
+        { region: "africa", build_id: "psz-lock-e", count: "1" },
+      ]);
+      assert.equal(await matches.formReadyMatches(2), 2);
+      const afterSecondCycle = await pool.query<{ build_id: string; count: string }>(
+        "SELECT build_id, COUNT(*)::text AS count FROM matchmaking_matches " +
+        "WHERE build_id IN ('psz-lock-d', 'psz-lock-e') GROUP BY build_id ORDER BY build_id",
+      );
+      assert.deepEqual(afterSecondCycle.rows, [
+        { build_id: "psz-lock-d", count: "2" },
+        { build_id: "psz-lock-e", count: "2" },
+      ]);
+
+      // A single hot queue can use the full configured batch budget.
+      for (let i = 0; i < 30; i += 1) {
+        await addTicket({ region: "oceania", buildId: "psz-lock-f" });
+      }
+      assert.equal(await matches.formReadyMatches(10), 3);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
