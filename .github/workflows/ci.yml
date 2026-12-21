@@ -75,6 +75,14 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+          if ! getent passwd psz-provisioning >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-provisioning
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-provisioning/current
+          sudo install -d -o root -g psz-provisioning -m 0750 /etc/plague-strike
+          sudo install -o root -g psz-provisioning -m 0640 ops/systemd/provisioning-worker.env.example /etc/plague-strike/provisioning-worker.env
+          sudo install -o root -g root -m 0644 ops/systemd/psz-provider-provisioning-worker.service /etc/systemd/system/psz-provider-provisioning-worker.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-provider-provisioning-worker.service
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
@@ -87,6 +95,7 @@ jobs:
           npm run verify:deployment
           npm run test:deployment
           bash -n scripts/switch-provider-worker-release.sh
+          bash -n scripts/switch-provider-provisioning-worker-release.sh
 
       - name: Install locked dependencies
         run: npm ci
