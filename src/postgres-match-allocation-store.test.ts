@@ -515,10 +515,12 @@ test(
       await t.test("refuses allocation on a server still referenced by an allocated match", async () => {
         await pool.query(
           "INSERT INTO matchmaking_matches " +
-          "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-          "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
-          "clock_timestamp() + interval '5 minutes', $2::uuid, clock_timestamp())",
-          [randomUUID(), serverIds[9]],
+          "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) VALUES " +
+          "($1::uuid, 'containment', 'europe', 'test-build', 'allocated', " +
+          "clock_timestamp() + interval '5 minutes', $2::uuid, clock_timestamp()), " +
+          "($3::uuid, 'containment', 'europe', 'guard-build', 'allocated', " +
+          "clock_timestamp() + interval '5 minutes', $4::uuid, clock_timestamp())",
+          [randomUUID(), serverIds[9], randomUUID(), serverIds[12]],
         );
         assert.deepEqual(await store.createAllocation({
           allocationRequestId: "allocation-unresolved-match",
