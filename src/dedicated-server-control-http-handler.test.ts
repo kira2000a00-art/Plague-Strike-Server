@@ -203,6 +203,7 @@ test("orchestrator reports safe conflicts for active-server credential rotation"
     provisioningTimeoutSeconds: 300,
   });
   const response = await handler(base.request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    rotationId: randomUUID(),
     expectedProcessGeneration: 2,
     admissionCredential: "pszproc_" + "D".repeat(43),
   }));
@@ -283,6 +284,7 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
   const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    rotationId: randomUUID(),
     expectedProcessGeneration: 1,
     admissionCredential: "pszproc_" + "C".repeat(43),
   }));
