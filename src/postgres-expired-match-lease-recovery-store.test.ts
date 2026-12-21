@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresExpiredMatchLeaseRecoveryStore } from "./postgres-expired-match-lease-recovery-store.js";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -703,6 +704,94 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       [concurrentMatchId],
     );
     assert.equal(concurrentResults.rowCount, 0, "expired match recovery must not persist a fabricated outcome");
+
+    // A new allocation attempt must not independently expire one row from an
+    // expired-but-unreconciled active match roster. Recovery owns the atomic
+    // ten-player transition; reallocation may proceed only after it commits.
+    const retryServerId = randomUUID();
+    const retryMatchId = randomUUID();
+    const retryAccountId = "recovery-retry-account-0";
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7781, 10, 0, 'ready', 0, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [retryServerId, "provider-" + retryServerId, hash("pszsrv_" + "L".repeat(43)),
+        hash("pszproc_" + "M".repeat(43))],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at, " +
+      "started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'in_progress', " +
+      "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
+      "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
+      [retryMatchId, retryServerId],
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const accountId = "recovery-retry-account-" + index;
+      const ticketId = randomUUID();
+      const allocationId = "recovery-retry-allocation-" + index;
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, accountId, "recovery-retry-request-" + index, retryMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [retryMatchId, ticketId, accountId, allocationId, index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+      await pool.query(
+        "INSERT INTO match_allocations " +
+        "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+        "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+        [allocationId, accountId, retryMatchId, retryServerId],
+      );
+    }
+
+    const allocationStore = new PostgresMatchAllocationStore(pool, 30);
+    const blockedReallocation = await allocationStore.createAllocation({
+      accountId: retryAccountId,
+      allocationRequestId: "recovery-retry-new-allocation",
+      matchId: randomUUID(),
+      serverInstanceId: retryServerId,
+      serverProcessGeneration: 1,
+      expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+    });
+    assert.deepEqual(blockedReallocation, { status: "allocation_conflict" },
+      "reallocation must wait while the expired match still owns the account allocation");
+    const preservedRoster = await pool.query<{ allocated: number; expired: number }>(
+      "SELECT COUNT(*) FILTER (WHERE status = 'allocated')::int AS allocated, " +
+      "COUNT(*) FILTER (WHERE status = 'expired')::int AS expired " +
+      "FROM match_allocations WHERE match_id = $1::text",
+      [retryMatchId],
+    );
+    assert.deepEqual(preservedRoster.rows[0], { allocated: 10, expired: 0 },
+      "one player's retry must not partially mutate the ten-player match roster");
+
+    const retryRecovery = await recovery.recoverExpired(10);
+    assert.ok(retryRecovery.recovered >= 1,
+      "the expired match recovery worker must still be able to reconcile the complete roster");
+    const retryMatchState = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [retryMatchId],
+    );
+    assert.deepEqual(retryMatchState.rows[0], { status: "failed", last_error_code: "match_lease_expired" });
+    const allowedReallocation = await allocationStore.createAllocation({
+      accountId: retryAccountId,
+      allocationRequestId: "recovery-retry-new-allocation",
+      matchId: randomUUID(),
+      serverInstanceId: retryServerId,
+      serverProcessGeneration: 1,
+      expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+    });
+    assert.deepEqual(allowedReallocation, { status: "created" },
+      "account reallocation must succeed after atomic match recovery");
 
   } finally {
     await pool.end();
