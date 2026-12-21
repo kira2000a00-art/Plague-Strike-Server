@@ -51,6 +51,8 @@ test(
         "013_session_rate_limits.sql",
         "016_provider_operation_outbox.sql",
         "021_session_admission_rate_limit.sql",
+        "024_idempotent_server_registration.sql",
+        "025_server_registration_outbox.sql",
         "026_provider_provisioning_operations.sql",
         "027_server_process_bootstrap.sql",
         "062_provider_resource_may_exist_capacity_marker.sql",
