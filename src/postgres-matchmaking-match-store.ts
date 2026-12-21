@@ -201,11 +201,32 @@ export class PostgresMatchmakingMatchStore {
       throw new TypeError("Invalid match allocation completion.");
     }
     const result = await this.pool.query(
-      "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $3::uuid, " +
+      "UPDATE matchmaking_matches AS match_record " +
+      "SET status = 'allocated', server_instance_id = $3::uuid, " +
       "allocated_at = clock_timestamp(), worker_id = NULL, lease_token = NULL, locked_until = NULL, " +
       "last_error_code = NULL, updated_at = clock_timestamp() " +
-      "WHERE match_id = $1::uuid AND status = 'allocation_pending' AND lease_token = $2::uuid " +
-      "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp()",
+      "WHERE match_record.match_id = $1::uuid AND match_record.status = 'allocation_pending' " +
+      "AND match_record.lease_token = $2::uuid AND match_record.locked_until > clock_timestamp() " +
+      "AND match_record.allocation_expires_at > clock_timestamp() " +
+      "AND (SELECT COUNT(*) FROM matchmaking_match_players AS player " +
+      "WHERE player.match_id = match_record.match_id) = 10 " +
+      "AND EXISTS (SELECT 1 FROM server_instances AS server " +
+      "WHERE server.server_instance_id = $3::uuid " +
+      "AND server.region = match_record.region AND server.build_id = match_record.build_id " +
+      "AND server.max_players >= 10 AND server.status IN ('allocated', 'in_match', 'draining')) " +
+      "AND (SELECT COUNT(*) FROM match_allocations AS allocation " +
+      "WHERE allocation.match_id = match_record.match_id AND allocation.status = 'allocated') = 10 " +
+      "AND NOT EXISTS (SELECT 1 FROM matchmaking_match_players AS player " +
+      "LEFT JOIN match_allocations AS allocation " +
+      "ON allocation.match_id = player.match_id AND allocation.account_id = player.account_id " +
+      "AND allocation.allocation_request_id = player.allocation_request_id " +
+      "WHERE player.match_id = match_record.match_id AND (" +
+      "allocation.allocation_request_id IS NULL OR allocation.status <> 'allocated' " +
+      "OR allocation.server_instance_id <> $3::text " +
+      "OR allocation.server_process_generation <> (SELECT server.process_generation " +
+      "FROM server_instances AS server WHERE server.server_instance_id = $3::uuid) " +
+      "OR allocation.expires_at <> match_record.allocation_expires_at " +
+      "OR allocation.expires_at <= clock_timestamp()))",
       [matchId, leaseToken, serverInstanceId],
     );
     return result.rowCount === 1;
