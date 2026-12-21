@@ -275,7 +275,7 @@ test(
       await t.test("rejects incomplete or oversized rosters before opening a database transaction", async () => {
         await assert.rejects(
           store.allocateMatch({
-            matchId: matchIds["invalid-short-roster"],
+            matchId: randomUUID(),
             region: "europe",
             buildId: "batch-build",
             accountIds: Array.from({ length: 9 }, (_, index) => "short-account-" + index),
@@ -286,7 +286,7 @@ test(
         );
         await assert.rejects(
           store.allocateMatch({
-            matchId: matchIds["invalid-oversized-roster"],
+            matchId: randomUUID(),
             region: "europe",
             buildId: "batch-build",
             accountIds: Array.from({ length: 11 }, (_, index) => "large-account-" + index),
@@ -411,7 +411,7 @@ test(
           expiresAtSeconds: expiry,
         });
         const pending = gatedStore.allocateMatch({
-          matchId: "deadline-match",
+          matchId: matchIds["deadline-match"],
           region: "europe",
           buildId: "deadline-build",
           accountIds: deadlineAccounts,
