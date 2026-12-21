@@ -96,6 +96,7 @@ export async function processProviderOperationBatch(input: {
         providerServerId: operation.providerServerId,
         signal: operationSignal,
       });
+      if (operationSignal.aborted) throw new ProviderOperationError("provider_timeout");
       if (!isProviderTerminationConfirmation(providerResult)) {
         throw new ProviderOperationError("provider_confirmation_invalid");
       }
