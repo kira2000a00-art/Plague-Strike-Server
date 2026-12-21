@@ -194,6 +194,20 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         protected_grant_token: null,
       });
 
+      // Simulate a retry after the database commit succeeded but the worker
+      // did not receive/record the successful response. A completed match
+      // must no longer be selected or have its terminal state applied twice.
+      assert.deepEqual(await runExpiredMatchLeaseShardRecovery(runtimePool, {
+        limit: 1,
+        leaseSeconds: 60,
+        maxShards: 16,
+      }), {
+        examined: 0,
+        recovered: 0,
+        skipped: 0,
+        inconsistent: 0,
+      });
+
       // Check read access to every relation/column used by recovery reconciliation.
       await runtimePool.query(
         "SELECT server_instance_id, process_generation, status FROM public.server_instances LIMIT 0",
