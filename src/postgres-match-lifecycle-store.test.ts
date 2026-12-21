@@ -30,6 +30,10 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "015_idempotent_reservation_issuance.sql",
       "022_server_process_credentials.sql",
       "023_bind_admission_to_server_process_generation.sql",
+      "024_idempotent_server_registration.sql",
+      "025_server_registration_outbox.sql",
+      "026_provider_provisioning_operations.sql",
+      "027_server_process_bootstrap.sql",
       "028_matchmaking_tickets.sql",
       "029_matchmaking_match_formation.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
@@ -155,6 +159,14 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
+    const registry = new PostgresDedicatedServerRegistry(pool);
+    const unhealthyHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
+      processGeneration: 1, sequence: 1, status: "unhealthy", currentPlayers: 10,
+    });
+    assert.deepEqual(unhealthyHeartbeat, {
+      status: "accepted", serverInstanceId: serverId, serverStatus: "unhealthy",
+    }, "an unhealthy process must be removed from new-match eligibility");
+
     const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
     });
@@ -190,16 +202,15 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       status: "cancelled", protected_grant_token: null,
     }, "completion must invalidate every unredeemed grant before the server can be reused");
 
-    const allocatedServer = await pool.query<{ status: string }>(
+    const unhealthyServer = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverId],
     );
-    assert.equal(allocatedServer.rows[0]?.status, "allocated",
-      "completion must wait for a post-completion heartbeat before making the server reusable");
+    assert.equal(unhealthyServer.rows[0]?.status, "unhealthy",
+      "completing an existing match must not silently restore an unhealthy server to allocator eligibility");
 
-    const registry = new PostgresDedicatedServerRegistry(pool);
     const idleHeartbeat = await registry.heartbeat(heartbeatToken, processCredential, {
-      processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 0,
+      processGeneration: 1, sequence: 2, status: "ready", currentPlayers: 0,
     });
     assert.deepEqual(idleHeartbeat, {
       status: "accepted", serverInstanceId: serverId, serverStatus: "ready",
