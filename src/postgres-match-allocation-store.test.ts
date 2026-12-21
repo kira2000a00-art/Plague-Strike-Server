@@ -617,6 +617,14 @@ test(
           [matchId],
         );
         assert.equal(persisted.rows[0]?.count, allocation.status === "allocated" ? 10 : 0);
+
+        if (allocation.status === "allocated") {
+          assert.equal(
+            await registry.markTerminated(serverInstanceId),
+            "still_in_use",
+            "termination must not overtake the ten reservations committed before the drain transition",
+          );
+        }
       });
 
       await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {
