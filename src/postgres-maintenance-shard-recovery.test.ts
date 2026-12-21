@@ -54,7 +54,25 @@ test("maintenance recovery claims and releases all available shards through fenc
       recovered: 0,
       skipped: 0,
       inconsistent: 0,
-    });
+      shardsClaimed: 16,
+    }, "an empty queue with available leases must report the leases actually acquired");
+
+    await pool.query(
+      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $1::uuid, " +
+      "ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp() + interval '2 minutes'",
+      [randomUUID()],
+    );
+    assert.deepEqual(await runExpiredMatchLeaseShardRecovery(pool, {
+      limit: 10,
+      leaseSeconds: 60,
+      maxShards: 16,
+    }), {
+      examined: 0,
+      recovered: 0,
+      skipped: 0,
+      inconsistent: 0,
+      shardsClaimed: 0,
+    }, "a worker that cannot acquire any shard must not look like an empty owned scan");
 
     const ownership = await pool.query<{
       total: number;
