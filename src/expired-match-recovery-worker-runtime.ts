@@ -49,13 +49,11 @@ export async function runExpiredMatchRecoveryWorker(input: {
           maxShards: input.config.maxShards,
         });
         consecutiveFailures = 0;
-        if (result.examined > 0 || result.inconsistent > 0) {
-          log({
-            event: "expired_match_recovery_worker_batch",
-            workerId: input.config.workerId,
-            ...result,
-          });
-        }
+        log({
+          event: "expired_match_recovery_worker_cycle_succeeded",
+          workerId: input.config.workerId,
+          ...result,
+        });
         await wait(input.config.pollIntervalMs, input.signal);
       } catch {
         consecutiveFailures += 1;
