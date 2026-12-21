@@ -231,6 +231,7 @@ export class PostgresMatchmakingMatchStore {
         !Number.isSafeInteger(input.retryDelaySeconds) || input.retryDelaySeconds < 1 || input.retryDelaySeconds > 3600 ||
         !/^[a-z0-9_]{1,64}$/.test(input.errorCode)) throw new TypeError("Invalid match allocation failure.");
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -267,8 +268,8 @@ export class PostgresMatchmakingMatchStore {
       );
       await client.query("COMMIT"); open = false; return "failed";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) await rollbackPreservingError(client, error, releaseState);
       throw error;
-    } finally { client.release(); }
+    } finally { client.release(releaseState.discardError); }
   }
 }
