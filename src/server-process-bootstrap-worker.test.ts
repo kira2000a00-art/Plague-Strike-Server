@@ -116,8 +116,16 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
 
     assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
       "a completed managed provisioning must not be terminated before bootstrap starts");
+    await pool.query(
+      "UPDATE server_instances SET status = 'starting' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
     assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
       "a server must not enter drain while its initial process bootstrap is pending");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
 
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
