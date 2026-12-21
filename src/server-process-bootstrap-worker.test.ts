@@ -116,6 +116,8 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
 
     assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
       "a completed managed provisioning must not be terminated before bootstrap starts");
+    assert.equal(await registry.markDraining(serverInstanceId), "bootstrap_pending",
+      "a server must not enter drain while its initial process bootstrap is pending");
 
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
@@ -273,6 +275,8 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       "WHERE operation_id = $1::uuid",
       [bootstrapOperationId],
     );
+    assert.equal(await registry.markDraining(serverInstanceId), "draining",
+      "operator drain is allowed after bootstrap reaches dead-letter");
     assert.notEqual(await registry.markTerminated(serverInstanceId), "still_in_use");
     assert.equal(await bootstrap.retryDeadLetter(bootstrapOperationId), "server_not_active");
     const terminalBootstrap = await pool.query<{ status: string }>(
