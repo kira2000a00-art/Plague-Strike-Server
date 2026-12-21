@@ -7,8 +7,21 @@ export interface ProviderServerResource {
   state: "creating" | "running" | "stopped" | "terminated" | "unknown";
 }
 
+export type ProviderProvisioningLookupResult =
+  | { status: "found"; resource: ProviderServerResource }
+  | { status: "authoritatively_absent"; absenceConfirmationId: string };
+
 export interface DedicatedServerProvisioningProvider {
-  findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderServerResource | null>;
+  /**
+   * "authoritatively_absent" is permitted only when the provider guarantees
+   * that no resource with this operation ID exists. Unknown, timed-out,
+   * eventually-consistent, rate-limited, and generic not-found responses
+   * must reject with ProviderProvisioningError instead.
+   */
+  findServerByProvisioningOperationId(
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderProvisioningLookupResult>;
   createServer(input: {
     idempotencyKey: string;
     operationId: string;
@@ -45,14 +58,22 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
   failAfterCreateOnce = false;
   duplicateLookupResults = false;
 
-  async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderServerResource | null> {
+  async findServerByProvisioningOperationId(
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderProvisioningLookupResult> {
     if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
     const id = this.operationIndex.get(operationId);
-    if (!id) return null;
+    if (!id) {
+      return {
+        status: "authoritatively_absent",
+        absenceConfirmationId: "fake-absence-" + operationId,
+      };
+    }
     const resource = this.resources.get(id);
-    if (!resource) return null;
+    if (!resource) throw new ProviderProvisioningError("provider_lookup_inconsistent");
     if (this.duplicateLookupResults) throw new ProviderProvisioningError("provider_ambiguous_resource", false);
-    return structuredClone(resource);
+    return { status: "found", resource: structuredClone(resource) };
   }
 
   async createServer(input: {
