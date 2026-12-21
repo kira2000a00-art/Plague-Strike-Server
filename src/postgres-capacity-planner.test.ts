@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -141,6 +142,94 @@ test("capacity accounting reserves uncertain dead-letter resources but excludes 
     }
   } finally {
     await pool.query("DELETE FROM provider_provisioning_operations WHERE build_id = $1", [buildId]).catch(() => undefined);
+    if (ticketIds.length) {
+      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
+
+test("capacity remains reserved until provider termination confirmation is persisted", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const suffix = randomUUID().replace(/-/g, "").slice(0, 16);
+  const buildId = "psz-termination-capacity-" + suffix;
+  const region = "asia" as const;
+  const providerServerId = "capacity-provider-" + suffix;
+  const registry = new PostgresDedicatedServerRegistry(pool);
+  let serverInstanceId: string | undefined;
+  const ticketIds: string[] = [];
+  try {
+    await migrate(pool);
+    const registered = await registry.provision({
+      registrationRequestId: randomUUID(),
+      providerServerId,
+      region,
+      buildId,
+      gamePort: 27017,
+      maxPlayers: 10,
+      heartbeatToken: "pszsrv_" + "C".repeat(43),
+      admissionCredential: "pszproc_" + "D".repeat(43),
+    });
+    if (typeof registered === "string") throw new Error("Expected capacity fixture server registration.");
+    serverInstanceId = registered.serverInstanceId;
+    await pool.query(
+      "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = repeat('a', 64), " +
+      "admission_credential_hash = NULL WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    const operationId = randomUUID();
+    await pool.query(
+      "INSERT INTO provider_operations (operation_id, server_instance_id, provider_server_id, operation_type) " +
+      "VALUES ($1::uuid, $2::uuid, $3, 'terminate_server')",
+      [operationId, serverInstanceId, providerServerId],
+    );
+
+    for (let index = 0; index < 10; index += 1) {
+      const ticketId = randomUUID();
+      ticketIds.push(ticketId);
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3::uuid, $4, 'containment', $5, clock_timestamp() + INTERVAL '1 hour')",
+        [ticketId, "termination-capacity-" + suffix + "-" + index, randomUUID(), region, buildId],
+      );
+    }
+
+    const planner = new PostgresCapacityPlanner(pool, {
+      region,
+      buildId,
+      spec: { region, buildId, gamePort: 27017, maxPlayers: 10, machineType: "trusted-small", imageId: "trusted-psz-image" },
+      maxServersGlobal: 1000,
+      maxServersPerRegion: 1,
+      heartbeatMaxAgeSeconds: 30,
+    });
+
+    const beforeConfirmation = await planner.planOne();
+    assert.equal(beforeConfirmation.status, "fleet_limit_reached",
+      "a locally terminated server must continue consuming capacity while provider deletion is unconfirmed");
+    if (beforeConfirmation.status === "fleet_limit_reached") {
+      assert.equal(beforeConfirmation.fleetServers, 1);
+    }
+
+    await pool.query(
+      "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp(), " +
+      "provider_confirmation_status = 'terminated', provider_confirmation_id = 'provider-confirmed-" + suffix + "', " +
+      "provider_confirmed_at = clock_timestamp() WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const afterConfirmation = await planner.planOne();
+    assert.equal(afterConfirmation.status, "provisioning_intent_created",
+      "a confirmed provider deletion releases the fleet slot for new demand");
+  } finally {
+    await pool.query("DELETE FROM provider_provisioning_operations WHERE build_id = $1", [buildId]).catch(() => undefined);
+    await pool.query("DELETE FROM provider_operations WHERE provider_server_id = $1", [providerServerId]).catch(() => undefined);
+    if (serverInstanceId) {
+      await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1::uuid", [serverInstanceId]).catch(() => undefined);
+    }
     if (ticketIds.length) {
       await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]).catch(() => undefined);
     }
