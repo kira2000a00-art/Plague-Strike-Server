@@ -46,16 +46,28 @@ async function processOne(input: {
         psz_managed_by: "plague-strike",
         psz_operation_id: operation.operationId,
       };
-      let resource = await awaitWithAbort(() => provider.findServerByProvisioningOperationId(operation.operationId, signal), signal);
-      if (!resource && signal.aborted) throw new ProviderProvisioningError("provider_timeout");
-      // A discovered resource consumes capacity even if its later inspection
-      // fails. Persist the conservative marker before inspecting or creating.
+      const lookup = await awaitWithAbort(
+        () => provider.findServerByProvisioningOperationId(operation.operationId, signal),
+        signal,
+      );
+      let resource: Awaited<ReturnType<DedicatedServerProvisioningProvider["createServer"]>>;
+      if (lookup.status === "found") {
+        resource = lookup.resource;
+      } else if (lookup.status === "authoritatively_absent" &&
+          typeof lookup.absenceConfirmationId === "string" &&
+          /^[A-Za-z0-9._:/-]{1,256}$/.test(lookup.absenceConfirmationId)) {
+        resource = undefined as never;
+      } else {
+        throw new ProviderProvisioningError("provider_invalid_lookup_result", false);
+      }
+      // Reserve capacity before inspecting a discovered resource or issuing
+      // create after an explicit, provider-authoritative absence confirmation.
       const marked = await provisioning.markResourceMayExist({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
       });
       if (!marked) return "lease_lost";
-      if (!resource) {
+      if (lookup.status === "authoritatively_absent") {
         resource = await awaitWithAbort(() => provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
