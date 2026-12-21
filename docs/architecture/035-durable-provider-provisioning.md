@@ -48,9 +48,11 @@ The fleet caps count non-terminated registered servers and outstanding provision
 ## Provider adapter contract
 
 The provider-neutral adapter must expose:
-- findServerByProvisioningOperationId(operationId, signal): returns the unique matching resource or null;
+- findServerByProvisioningOperationId(operationId, signal): returns a discriminated result, either `{ status: "found", resource }` or `{ status: "authoritatively_absent", absenceConfirmationId }`;
 - createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal }): creates or returns the same resource for repeated use of that key;
 - inspectServer(providerServerId, signal): returns authoritative resource identity, metadata and state.
+
+The adapter must never encode an unknown lookup result as absence. Timeouts, rate limits, eventual-consistency gaps, ambiguous duplicate matches, generic 404/5xx responses and provider lookup failures must reject with a bounded provider error. The worker accepts an absence result only when its confirmation reference is a non-empty bounded identifier, and only then proceeds to mark capacity as possibly occupied and issue create. An invalid or missing absence reference fails closed and cannot trigger create.
 
 Both mechanisms are mandatory for an unattended production adapter:
 - provider-native idempotent create keyed by the stable operation UUID. This is required to protect against overlapping requests when a worker lease expires while an earlier provider request is still in flight;
