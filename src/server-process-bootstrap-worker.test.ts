@@ -84,9 +84,15 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       "WHERE server_instance_id = $1::uuid",
       [serverInstanceId],
     );
-    assert.equal(await registry.markStale({
+    assert.ok(await registry.markStale({
       staleAfterSeconds: 30, provisioningTimeoutSeconds: 30, limit: 10,
-    }), 1, "the stale sweep must move an expired provisioning server offline");
+    }) >= 1, "the stale sweep must process expired provisioning servers");
+    const staleServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(staleServer.rows[0]?.status, "offline",
+      "the stale sweep must move this expired provisioning server offline");
 
     const spec = {
       region: "europe",
