@@ -4,7 +4,7 @@
 
 The provider-operation outbox bridges PostgreSQL lifecycle state and an external hosting-provider API. It is provider-neutral by design. It does not select a vendor, create VMs, authenticate to a cloud API, or claim exactly-once external side effects.
 
-Migration: migrations/016_provider_operation_outbox.sql.
+Migrations: migrations/016_provider_operation_outbox.sql and migrations/063_provider_termination_confirmation.sql.
 
 ## Transactional enqueue
 
