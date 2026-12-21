@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -105,7 +106,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       [matchId, serverId, "a".repeat(64), "b".repeat(64)],
     );
 
-    const registry = new PostgresDedicatedServerRegistry(pool);
+    const registry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
     assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 1,
       "stale server sweep must offline the unresponsive process before match recovery");
     const recovered = await recovery.recoverExpired(10);
@@ -159,6 +160,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     assert.deepEqual(server.rows[0], { status: "offline", current_players: 4 },
       "match lease recovery must not invent a zero-player report when the process heartbeat is stale");
     assert.equal(await registry.rotateAdmissionCredential(serverId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Z".repeat(43),
     }), "busy", "process restart remains blocked until fresh authenticated telemetry confirms zero players");
@@ -179,6 +181,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     );
     assert.deepEqual(zeroPlayerServer.rows[0], { status: "offline", current_players: 0 });
     const rotated = await registry.rotateAdmissionCredential(serverId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Z".repeat(43),
     });
