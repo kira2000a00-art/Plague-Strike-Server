@@ -124,7 +124,7 @@ test("provider worker records dead letters and lost leases without claiming comp
   const lost = storeMock({ complete: async () => false });
   const lostResult = await processProviderOperationBatch({
     store: lost.store,
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { status: "terminated", confirmationId: "fake-op-lost-lease" }; } },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(lostResult.leaseLost, 1);
