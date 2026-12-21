@@ -13,7 +13,8 @@ const canRun = Boolean(databaseUrl);
 test("server registration outbox encrypts secrets, deduplicates provider events and safely reclaims leases", {
   skip: !canRun,
 }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const applicationName = "psz-registration-" + randomUUID();
+  const pool = new Pool({ connectionString: databaseUrl, max: 6, application_name: applicationName });
   const key = new Uint8Array(randomBytes(32));
   const store = new PostgresServerRegistrationStore(pool, key);
   const providerServerId = "registration-outbox-" + randomUUID();
@@ -177,6 +178,76 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.equal(retainedRegistration.rows[0]?.status, "dead_letter");
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [terminatedInput.providerServerId]);
     await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [terminatedInput.providerServerId]);
+
+    // Race: termination obtains the server row lock before an operator retries
+    // a dead-letter registration. The retry must wait, then observe terminated.
+    const raceInput = { ...input, providerServerId: providerServerId + "-termination-race" };
+    const raceQueued = await store.enqueue(raceInput);
+    assert.equal(raceQueued.status, "queued");
+    const raceClaim = await store.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+      registrationRequestId: raceQueued.command.registrationRequestId,
+    });
+    assert.equal(raceClaim.length, 1);
+    const raceItem = raceClaim[0]!;
+    assert.equal(await store.fail({
+      registrationRequestId: raceItem.registrationRequestId,
+      leaseToken: raceItem.leaseToken,
+      errorCode: "registration_conflict",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    const raceServer = await registry.provision({ ...raceItem });
+    if (typeof raceServer === "string") throw new Error("Expected a server for termination race coverage.");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [raceServer.serverInstanceId],
+    );
+
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT server_instance_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [raceServer.serverInstanceId],
+      );
+      const terminationPromise = registry.markTerminated(raceServer.serverInstanceId);
+      let terminationWaiting = false;
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await pool.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1 " +
+          "AND wait_event_type = 'Lock' AND query LIKE '%SELECT status, current_players, provider_server_id%') AS waiting",
+          [applicationName],
+        );
+        if (waiting.rows[0]?.waiting) {
+          terminationWaiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(terminationWaiting, true, "markTerminated must be waiting on the held server row lock");
+      const retryPromise = store.retryDeadLetter(raceItem.registrationRequestId);
+      await blocker.query("COMMIT");
+      const terminationResult = await terminationPromise;
+      assert.equal(typeof terminationResult, "object");
+      if (typeof terminationResult === "string") throw new Error("Expected termination to be queued.");
+      assert.equal(terminationResult.status, "termination_queued");
+      assert.equal(await retryPromise, "server_unavailable");
+      const raceState = await pool.query<{ server_status: string; registration_status: string }>(
+        "SELECT server.status AS server_status, registration.status AS registration_status " +
+        "FROM server_instances AS server JOIN server_registration_outbox AS registration " +
+        "ON registration.provider_server_id = server.provider_server_id " +
+        "WHERE server.server_instance_id = $1::uuid",
+        [raceServer.serverInstanceId],
+      );
+      assert.deepEqual(raceState.rows[0], { server_status: "terminated", registration_status: "dead_letter" });
+    } finally {
+      await blocker.query("ROLLBACK").catch(() => undefined);
+      blocker.release();
+    }
+    await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1::uuid", [raceServer.serverInstanceId]);
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [raceInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [raceInput.providerServerId]);
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
