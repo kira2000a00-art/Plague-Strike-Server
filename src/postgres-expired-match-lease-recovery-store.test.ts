@@ -785,6 +785,65 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     assert.deepEqual(preservedRoster.rows[0], { allocated: 10, expired: 0 },
       "one player's retry must not partially mutate the ten-player match roster");
 
+    // The formed-match batch allocator must also preserve the complete old roster.
+    // It must not expire the stale account row independently while recovery owns
+    // the still-active match, and must roll back without allocating any player.
+    const batchMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocation_pending', " +
+      "clock_timestamp() + interval '15 minutes')",
+      [batchMatchId],
+    );
+    const batchAccountIds = Array.from({ length: 10 }, (_, index) => "recovery-retry-account-" + index);
+    const batchRequestIds = batchAccountIds.map((_, index) => "recovery-batch-allocation-" + index);
+    for (let index = 0; index < 10; index += 1) {
+      const ticketId = randomUUID();
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, status, match_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3, 'europe', 'containment', 'test-build', 'matched', $4, " +
+        "clock_timestamp() + interval '20 minutes')",
+        [ticketId, batchAccountIds[index], "recovery-batch-ticket-" + index, batchMatchId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_match_players " +
+        "(match_id, ticket_id, account_id, allocation_request_id, team, team_slot) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)",
+        [batchMatchId, ticketId, batchAccountIds[index], batchRequestIds[index],
+          index < 5 ? 0 : 1, index < 5 ? index : index - 5],
+      );
+    }
+    const blockedBatch = await allocationStore.allocateMatch({
+      matchId: batchMatchId,
+      region: "europe",
+      buildId: "test-build",
+      accountIds: batchAccountIds,
+      allocationRequestIds: batchRequestIds,
+      expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+    });
+    assert.deepEqual(blockedBatch, { status: "allocation_conflict" },
+      "batch allocation must not take accounts from an expired-but-unrecovered active match");
+    const batchState = await pool.query<{ status: string; server_instance_id: string | null }>(
+      "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [batchMatchId],
+    );
+    assert.deepEqual(batchState.rows[0], { status: "allocation_pending", server_instance_id: null },
+      "a rejected batch must not transition its canonical match");
+    const batchReservations = await pool.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1::text",
+      [batchMatchId],
+    );
+    assert.equal(batchReservations.rows[0]?.count, 0,
+      "a rejected batch must not leave partial player reservations");
+    const batchServer = await pool.query<{ status: string }>(
+      "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
+      [allocationServerId],
+    );
+    assert.equal(batchServer.rows[0]?.status, "ready",
+      "a rejected batch must not consume the candidate server");
+
     const retryRecovery = await recovery.recoverExpired(10);
     assert.ok(retryRecovery.recovered >= 1,
       "the expired match recovery worker must still be able to reconcile the complete roster");
