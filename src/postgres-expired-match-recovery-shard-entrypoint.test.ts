@@ -47,7 +47,7 @@ test("leased shard recovery accepts only the current lease and safely handles an
 
     const ownerId = randomUUID();
     await pool.query(
-      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $2::uuid, " +
+      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $1::uuid, " +
       "ownership_epoch = 1, lease_expires_at = clock_timestamp() + interval '2 minutes' " +
       "WHERE shard_id = 5",
       [ownerId],
