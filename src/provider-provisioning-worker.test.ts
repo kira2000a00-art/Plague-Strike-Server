@@ -1027,11 +1027,10 @@ test("provisioning dead-letter operator listing and retry are audited, concurren
       [operationId],
     );
 
-    assert.deepEqual(await provisioning.getDeadLetterSummary(), {
-      deadLetter: 1,
-      resourceMayExist: 1,
-      oldestAgeSeconds: assert.anything,
-    });
+    const summary = await provisioning.getDeadLetterSummary();
+    assert.equal(summary.deadLetter, 1);
+    assert.equal(summary.resourceMayExist, 1);
+    assert.ok(typeof summary.oldestAgeSeconds === "number" && summary.oldestAgeSeconds >= 0);
     const listed = await provisioning.listDeadLetters(10);
     assert.equal(listed.length, 1);
     assert.equal(listed[0]?.operationId, operationId);
