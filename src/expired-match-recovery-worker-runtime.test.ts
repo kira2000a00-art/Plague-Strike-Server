@@ -36,7 +36,7 @@ test("recovery worker runs a bounded batch and stops after graceful abort", asyn
   assert.deepEqual(calls, [{ limit: 6, leaseSeconds: 900, maxShards: 16 }]);
   assert.deepEqual(events, [
     "expired_match_recovery_worker_started",
-    "expired_match_recovery_worker_batch",
+    "expired_match_recovery_worker_cycle_succeeded",
     "expired_match_recovery_worker_stopped",
   ]);
 });
@@ -84,4 +84,30 @@ test("recovery worker retries a failed cycle with bounded backoff then shuts dow
     "expired_match_recovery_worker_cycle_failed",
     "expired_match_recovery_worker_stopped",
   ]);
+});
+
+
+test("recovery worker logs successful empty cycles so idle and stalled workers can be distinguished", async () => {
+  const controller = new AbortController();
+  const successes: Record<string, string | number>[] = [];
+  await runExpiredMatchRecoveryWorker({
+    config,
+    signal: controller.signal,
+    recoverBatch: async () => {
+      controller.abort();
+      return { examined: 0, recovered: 0, skipped: 0, inconsistent: 0 };
+    },
+    log: entry => {
+      if (entry.event === "expired_match_recovery_worker_cycle_succeeded") successes.push(entry);
+    },
+  });
+  assert.equal(successes.length, 1);
+  assert.deepEqual(successes[0], {
+    event: "expired_match_recovery_worker_cycle_succeeded",
+    workerId: config.workerId,
+    examined: 0,
+    recovered: 0,
+    skipped: 0,
+    inconsistent: 0,
+  });
 });
