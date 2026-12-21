@@ -29,7 +29,7 @@ test("recovery worker runs a bounded batch and stops after graceful abort", asyn
     recoverBatch: async options => {
       calls.push(options);
       controller.abort();
-      return { examined: 2, recovered: 1, skipped: 1, inconsistent: 0 };
+      return { examined: 2, recovered: 1, skipped: 1, inconsistent: 0, shardsClaimed: 2 };
     },
     log: entry => events.push(String(entry.event)),
   });
@@ -95,7 +95,7 @@ test("recovery worker logs successful empty cycles so idle and stalled workers c
     signal: controller.signal,
     recoverBatch: async () => {
       controller.abort();
-      return { examined: 0, recovered: 0, skipped: 0, inconsistent: 0 };
+      return { examined: 0, recovered: 0, skipped: 0, inconsistent: 0, shardsClaimed: 0 };
     },
     log: entry => {
       if (entry.event === "expired_match_recovery_worker_cycle_succeeded") successes.push(entry);
@@ -109,5 +109,6 @@ test("recovery worker logs successful empty cycles so idle and stalled workers c
     recovered: 0,
     skipped: 0,
     inconsistent: 0,
+    shardsClaimed: 0,
   });
 });
