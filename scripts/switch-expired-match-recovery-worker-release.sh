@@ -67,6 +67,15 @@ systemctl cat "$SERVICE" >/dev/null 2>&1 || {
   exit 1
 }
 
+service_is_running() {
+  local active_state sub_state main_pid
+  active_state="$(systemctl show "$SERVICE" --property=ActiveState --value)" || return 1
+  sub_state="$(systemctl show "$SERVICE" --property=SubState --value)" || return 1
+  main_pid="$(systemctl show "$SERVICE" --property=MainPID --value)" || return 1
+  [[ "$active_state" == "active" && "$sub_state" == "running" &&
+     "$main_pid" =~ ^[1-9][0-9]*$ ]]
+}
+
 chown -R root:root "$RELEASE_DIR"
 find "$RELEASE_DIR" -type d -exec chmod 0555 {} +
 find "$RELEASE_DIR" -type f -exec chmod a-w {} +
@@ -127,7 +136,7 @@ switch_to() {
 
 switch_to "$RELEASE_DIR" "$TEMP_LINK"
 
-if systemctl restart "$SERVICE" && sleep 3 && systemctl is-active --quiet "$SERVICE"; then
+if systemctl restart "$SERVICE" && sleep 3 && service_is_running; then
   echo "Expired-match recovery worker release activated: $RELEASE_ID"
   exit 0
 fi
@@ -135,7 +144,7 @@ fi
 echo "New recovery worker release failed to become active; attempting rollback." >&2
 if [[ -n "$PREVIOUS_TARGET" ]]; then
   switch_to "$PREVIOUS_TARGET" "$ROLLBACK_LINK"
-  if systemctl restart "$SERVICE" && sleep 3 && systemctl is-active --quiet "$SERVICE"; then
+  if systemctl restart "$SERVICE" && sleep 3 && service_is_running; then
     echo "Rollback restored previous recovery worker release: $PREVIOUS_TARGET" >&2
   else
     echo "CRITICAL: previous recovery worker release could not be confirmed active." >&2
