@@ -128,7 +128,7 @@ function validateLease(lease: ExpiredMatchRecoveryShardLease): void {
     throw new TypeError("Recovery shard lease has an invalid shard ID.");
   }
   validateOwner(lease.ownerId);
-  if (!/^[1-9][0-9]*$/.test(lease.ownershipEpoch)) {
+  if (!/^(0|[1-9][0-9]*)$/.test(lease.ownershipEpoch)) {
     throw new TypeError("Recovery shard lease has an invalid ownership epoch.");
   }
 }
