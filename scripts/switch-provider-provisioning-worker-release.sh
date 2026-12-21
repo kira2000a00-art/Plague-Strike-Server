@@ -40,7 +40,7 @@ RELEASE_DIR="$RELEASES/$RELEASE_ID"
   echo "Release is missing the migration set required for provisioning worker compatibility checks." >&2
   exit 1
 }
-if find "$RELEASE_DIR" -type l -print -quit | grep -q .; then
+if [[ -n "$(find "$RELEASE_DIR" -type l -print -quit)" ]]; then
   echo "Release tree must not contain symlinks." >&2
   exit 1
 fi
