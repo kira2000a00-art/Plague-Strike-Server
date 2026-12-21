@@ -273,55 +273,135 @@ export class PostgresProviderProvisioningStore {
     return status === "dead_letter" ? "dead_letter" : "retry_scheduled";
   }
 
-  async retryDeadLetter(operationId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_unavailable"> {
-    if (!UUID.test(operationId)) throw new TypeError("Invalid provisioning operation ID.");
+
+  async getDeadLetterSummary(): Promise<{
+    deadLetter: number;
+    resourceMayExist: number;
+    oldestAgeSeconds: number | null;
+  }> {
+    const result = await this.pool.query<{
+      dead_letter: number;
+      resource_may_exist: number;
+      oldest_age_seconds: number | null;
+    }>(
+      "SELECT COUNT(*)::int AS dead_letter, " +
+      "COUNT(*) FILTER (WHERE resource_may_exist)::int AS resource_may_exist, " +
+      "EXTRACT(EPOCH FROM (clock_timestamp() - MIN(created_at)))::int AS oldest_age_seconds " +
+      "FROM provider_provisioning_operations WHERE status = 'dead_letter'",
+    );
+    const row = result.rows[0];
+    return {
+      deadLetter: row?.dead_letter ?? 0,
+      resourceMayExist: row?.resource_may_exist ?? 0,
+      oldestAgeSeconds: row?.oldest_age_seconds ?? null,
+    };
+  }
+
+  async listDeadLetters(limit = 50): Promise<Array<{
+    operationId: string;
+    region: string;
+    buildId: string;
+    providerServerId: string | null;
+    resourceMayExist: boolean;
+    attempts: number;
+    failureAttempts: number;
+    lastErrorCode: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }>> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new TypeError("Dead-letter list limit must be from 1 to 100.");
+    }
+    const result = await this.pool.query<{
+      operation_id: string;
+      region: string;
+      build_id: string;
+      provider_server_id: string | null;
+      resource_may_exist: boolean;
+      attempts: number;
+      failure_attempts: number;
+      last_error_code: string | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      "SELECT operation_id, region, build_id, provider_server_id, resource_may_exist, " +
+      "attempts, failure_attempts, last_error_code, created_at, updated_at " +
+      "FROM provider_provisioning_operations WHERE status = 'dead_letter' " +
+      "ORDER BY updated_at ASC, operation_id ASC LIMIT $1",
+      [limit],
+    );
+    return result.rows.map(row => ({
+      operationId: row.operation_id,
+      region: row.region,
+      buildId: row.build_id,
+      providerServerId: row.provider_server_id,
+      resourceMayExist: row.resource_may_exist,
+      attempts: row.attempts,
+      failureAttempts: row.failure_attempts,
+      lastErrorCode: row.last_error_code,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+    }));
+  }
+
+  async retryDeadLetter(operationId: string, actorPrincipalId: string): Promise<"requeued" | "not_found" | "not_dead_letter" | "server_unavailable"> {
+    if (!UUID.test(operationId) || typeof actorPrincipalId !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,128}$/.test(actorPrincipalId)) {
+      throw new TypeError("Invalid provisioning retry audit identity.");
+    }
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      // Read the immutable provider identity first, then lock the server before
-      // the provisioning row. This matches markTerminated's server-first order.
       const operation = await client.query<{ provider_server_id: string | null }>(
         "SELECT provider_server_id FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
         [operationId],
       );
+      let outcome: "requeued" | "not_found" | "not_dead_letter" | "server_unavailable";
       if (operation.rowCount === 0) {
-        await client.query("COMMIT");
-        return "not_found";
-      }
-      const providerServerId = operation.rows[0]?.provider_server_id;
-      if (providerServerId) {
-        const server = await client.query<{ status: string }>(
-          "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
-          [providerServerId],
-        );
-        if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
-          await client.query("COMMIT");
-          return "server_unavailable";
+        outcome = "not_found";
+      } else {
+        const providerServerId = operation.rows[0]?.provider_server_id;
+        if (providerServerId) {
+          const server = await client.query<{ status: string }>(
+            "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
+            [providerServerId],
+          );
+          if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+            outcome = "server_unavailable";
+          } else {
+            outcome = await this.requeueDeadLetter(client, operationId);
+          }
+        } else {
+          outcome = await this.requeueDeadLetter(client, operationId);
         }
       }
-      const result = await client.query(
-        "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
-        "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
-        "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
-        "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
-        [operationId],
-      );
-      if (result.rowCount === 1) {
-        await client.query("COMMIT");
-        return "requeued";
-      }
-      const existing = await client.query(
-        "SELECT 1 FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
-        [operationId],
+      await client.query(
+        "INSERT INTO provider_provisioning_operator_audit " +
+        "(operation_id, actor_principal_id, action, outcome) VALUES ($1::uuid, $2, 'retry_dead_letter', $3)",
+        [operationId, actorPrincipalId, outcome],
       );
       await client.query("COMMIT");
-      return existing.rowCount === 0 ? "not_found" : "not_dead_letter";
+      return outcome;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       client.release();
     }
+  }
+
+  private async requeueDeadLetter(
+    client: { query: (sql: string, params?: unknown[]) => Promise<{ rowCount: number | null; rows: unknown[] }> },
+    operationId: string,
+  ): Promise<"requeued" | "not_dead_letter"> {
+    const result = await client.query(
+      "UPDATE provider_provisioning_operations SET status = CASE WHEN provider_server_id IS NULL " +
+      "THEN 'pending' ELSE CASE WHEN registration_request_id IS NULL THEN 'resource_created' ELSE 'registration_pending' END END, " +
+      "attempts = 0, failure_attempts = 0, available_at = clock_timestamp(), last_error_code = NULL, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND status = 'dead_letter'",
+      [operationId],
+    );
+    return result.rowCount === 1 ? "requeued" : "not_dead_letter";
   }
 
   static createWorkerId(): string { return randomUUID(); }
