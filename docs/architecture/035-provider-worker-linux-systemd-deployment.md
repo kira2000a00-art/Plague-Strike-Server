@@ -56,7 +56,7 @@ The safe migration procedure is:
    `sudo systemctl stop psz-provider-provisioning-worker.service`
 2. Confirm it has fully exited:
    `sudo systemctl is-active psz-provider-provisioning-worker.service`
-   The expected result is `inactive`. If a provisioning worker is also running under another supervisor, stop it there and verify that it has exited. Do not infer its state from `psz-provider-worker.service`.
+   The expected result is `inactive`. Also verify that no provisioning-worker process is deployed or running under another supervisor; if one exists, stop it there and confirm that it has exited. Do not infer its state from `psz-provider-worker.service`.
 3. Apply the reviewed migrations using the migration-owner credentials.
 4. Run `npm run migrate -- status` and confirm migration 062 is applied with no checksum mismatch or pending migrations.
 5. Activate a provisioning-worker release compatible with the applied schema using `sudo bash scripts/switch-provider-provisioning-worker-release.sh <release-id>`.
