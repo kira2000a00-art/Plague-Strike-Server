@@ -29,6 +29,18 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
   const ticketIds: string[] = [];
   try {
     await migrate(pool);
+    const plannerIndexes = await pool.query<{ indexname: string }>(
+      "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() " +
+      "AND indexname = ANY($1::text[])",
+      [[
+        "matchmaking_matches_active_server_idx",
+        "matchmaking_matches_capacity_demand_idx",
+      ]],
+    );
+    assert.deepEqual(
+      plannerIndexes.rows.map(row => row.indexname).sort(),
+      ["matchmaking_matches_active_server_idx", "matchmaking_matches_capacity_demand_idx"],
+    );
     for (let index = 0; index < 20; index += 1) {
       const ticketId = randomUUID();
       ticketIds.push(ticketId);
