@@ -367,6 +367,15 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(typeof termination, "object");
     if (typeof termination === "string") throw new Error("Expected durable provider termination operation.");
     assert.equal(termination.status, "termination_queued");
+    const pendingTerminationServer = await pool.query<{ status: string; current_players: number; admission_credential_hash: string | null }>(
+      "SELECT status, current_players, admission_credential_hash FROM server_instances WHERE server_instance_id = $1",
+      [serverInstanceId],
+    );
+    assert.deepEqual(pendingTerminationServer.rows[0], {
+      status: "draining",
+      current_players: 0,
+      admission_credential_hash: null,
+    }, "queueing provider shutdown revokes process credentials but does not claim the process has stopped");
     const terminationRetry = await registry.markTerminated(serverInstanceId);
     assert.deepEqual(terminationRetry, termination);
     const providerOperations = await pool.query<{
