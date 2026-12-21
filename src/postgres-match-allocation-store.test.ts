@@ -109,7 +109,7 @@ test(
           "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
           "VALUES ($1::uuid, 'containment', 'europe', $2, $3, to_timestamp($4))",
           [matchId, buildId, options.status ?? "allocation_pending",
-            options.expiresAtSeconds ?? now + 300],
+            options.expiresAtSeconds ?? now + 120],
         );
         for (let index = 0; index < 10; index += 1) {
           const ticketId = randomUUID();
@@ -400,6 +400,14 @@ test(
           accountIds,
           allocationRequestIds,
           expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        assert.deepEqual(await store.allocateMatch({
+          matchId: matchIds["batch-match-1"],
+          region: "europe",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 119,
         }), { status: "allocation_conflict" });
       });
 
