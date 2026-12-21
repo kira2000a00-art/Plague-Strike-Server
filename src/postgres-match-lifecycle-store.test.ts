@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -160,9 +161,59 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
-    const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
-    });
+    // Race completion's release of an account allocation against a new
+    // allocation attempt for that same account on a different healthy server.
+    const nextServerId = randomUUID();
+    const nextMatchId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances " +
+      "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
+      "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
+      "VALUES ($1::uuid, $2, 'europe', 'test-build', 7778, 10, 0, 'ready', 0, " +
+      "clock_timestamp(), $3, 1, $4)",
+      [nextServerId, "provider-" + nextServerId, hash("pszsrv_" + "E".repeat(43)), hash("pszproc_" + "F".repeat(43))],
+    );
+    await pool.query(
+      "INSERT INTO matchmaking_matches " +
+      "(match_id, playlist, region, build_id, status, allocation_expires_at) " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'test-build', 'allocation_pending', " +
+      "clock_timestamp() + interval '15 minutes')",
+      [nextMatchId],
+    );
+    const allocationStore = new PostgresMatchAllocationStore(pool, 30);
+    const nextAllocation = {
+      accountId: accounts[0]!,
+      allocationRequestId: "after-completion-allocation-0",
+      matchId: nextMatchId,
+      serverInstanceId: nextServerId,
+      serverProcessGeneration: 1,
+      expiresAtSeconds: Math.floor(Date.now() / 1000) + 120,
+    };
+    const [completed, allocationRace] = await Promise.all([
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+      }),
+      allocationStore.createAllocation(nextAllocation),
+    ]);
+    assert.equal(completed.status, "accepted");
+    assert.ok(
+      allocationRace.status === "created" || allocationRace.status === "allocation_conflict",
+      "concurrent allocation must either wait for completion or reject while the prior allocation is active",
+    );
+    const retryAllocation = allocationRace.status === "created"
+      ? allocationRace
+      : await allocationStore.createAllocation(nextAllocation);
+    assert.deepEqual(retryAllocation, { status: "created" },
+      "a retry after completion must be able to allocate the released account");
+    const accountAllocations = await pool.query<{ count: number; active_match: string }>(
+      "SELECT COUNT(*)::int AS count, MIN(match_id) AS active_match FROM match_allocations " +
+      "WHERE account_id = $1 AND status = 'allocated' AND expires_at > clock_timestamp()",
+      [accounts[0]],
+    );
+    assert.equal(accountAllocations.rows[0]?.count, 1,
+      "the account must never retain two active allocations after completion/reallocation race");
+    assert.equal(accountAllocations.rows[0]?.active_match, nextMatchId);
+
     assert.deepEqual(completed, {
       status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false,
     });
