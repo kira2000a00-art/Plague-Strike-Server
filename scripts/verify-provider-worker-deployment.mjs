@@ -228,13 +228,13 @@ forbidLine(apiReleaseSwitch, /npm (?:install|ci|update)/, "API release switch mu
 
 // Keep the provisioning release-switch integration harness wired into the deployment test command.
 for (const [expression, message] of [
-  [/test:deployment.*test-api-release-switch\\.sh.*test-provider-provisioning-worker-release-switch\\.sh/s, "deployment test command must execute both API and provisioning release-switch integration suites"],
+  [/test:deployment.*test-api-release-switch\.sh.*test-provider-provisioning-worker-release-switch\.sh/s, "deployment test command must execute both API and provisioning release-switch integration suites"],
   [/MOCK_RESTART_MODE.*fail-first/, "provisioning integration suite must exercise rollback after candidate activation failure"],
   [/MOCK_RESTART_MODE.*fail-all/, "provisioning integration suite must exercise terminal activation and rollback failure"],
   [/escapes the managed releases directory/, "provisioning integration suite must reject an external current symlink"],
   [/damaged previous release/, "provisioning integration suite must reject an incomplete rollback target"],
   [/MOCK_FLOCK_FAIL/, "provisioning integration suite must cover deployment lock contention"],
-]) requireLine(provisioningReleaseSwitchTest + "\\n" + (await readFile(new URL("../package.json", import.meta.url), "utf8")), expression, message);
+]) requireLine(provisioningReleaseSwitchTest + "\n" + (await readFile(new URL("../package.json", import.meta.url), "utf8")), expression, message);
 
 execFileSync("bash", ["-n"], { input: provisioningReleaseSwitchTest, encoding: "utf8" });
 
