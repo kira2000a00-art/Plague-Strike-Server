@@ -292,6 +292,13 @@ export class PostgresMatchmakingMatchStore {
     try {
       await client.query("BEGIN");
       open = true;
+      // Allocation and failure must serialize on the same per-match fence.
+      // Otherwise a failure can mark the match failed while another transaction
+      // commits its ten server reservations.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["match:" + input.matchId],
+      );
       const current = await client.query<{ attempts: number; retry_window_open: boolean }>(
         "SELECT attempts, (allocation_expires_at > clock_timestamp() + ($3 * INTERVAL '1 second')) AS retry_window_open " +
         "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
@@ -300,6 +307,16 @@ export class PostgresMatchmakingMatchStore {
       );
       const row = current.rows[0];
       if (!row) {
+        await client.query("COMMIT"); open = false; return "lease_lost";
+      }
+      const committedAllocation = await client.query<{ present: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM match_allocations " +
+        "WHERE match_id = $1 AND status = 'allocated') AS present",
+        [input.matchId],
+      );
+      if (committedAllocation.rows[0]?.present === true) {
+        // Allocation commits atomically as ten rows. Never fail the match or
+        // expire its tickets while those reservations still exist.
         await client.query("COMMIT"); open = false; return "lease_lost";
       }
       const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
