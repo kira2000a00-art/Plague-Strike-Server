@@ -131,6 +131,32 @@ test("PostgreSQL matchmaking tickets are session-account scoped, idempotent and 
       assert.equal(currentAfterCompletion?.status, "waiting",
         "a completed historical match must not be returned as the current active ticket");
       assert.equal(currentAfterCompletion?.matchId, null);
+
+      // A ticket can expire after the cleanup UPDATE but before the lookup SELECT.
+      const expiryRaceAccount = "psz-account-expiry-race";
+      const expiryRaceTicket = await store.enqueue({
+        ...command, accountId: expiryRaceAccount, requestId: "expiry-race",
+      });
+      assert.equal(expiryRaceTicket.status, "created");
+      const expiryRacePool = {
+        query: async (...args: Parameters<Pool["query"]>) => {
+          const result = await pool.query(...args);
+          if (typeof args[0] === "string" &&
+              args[0].startsWith("UPDATE matchmaking_tickets SET status = 'expired'")) {
+            await pool.query(
+              "UPDATE matchmaking_tickets SET expires_at = clock_timestamp() - interval '1 second' " +
+              "WHERE account_id = $1 AND status = 'waiting'",
+              [expiryRaceAccount],
+            );
+          }
+          return result;
+        },
+      } as unknown as Pool;
+      assert.equal(
+        await new PostgresMatchmakingTicketStore(expiryRacePool).findCurrent(expiryRaceAccount),
+        null,
+        "findCurrent must recheck expiry in its SELECT after the cleanup statement",
+      );
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
