@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresCapacityPlanner } from "./postgres-capacity-planner.js";
+import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -77,6 +78,70 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
       [buildId],
     ).catch(() => undefined);
     if (ticketIds.length > 0) {
+      await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
+
+test("capacity accounting reserves uncertain dead-letter resources but excludes failures before provider create", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const suffix = randomUUID().replace(/-/g, "").slice(0, 16);
+  const buildId = "psz-uncertain-capacity-" + suffix;
+  const region = "africa" as const;
+  const ticketIds: string[] = [];
+  const operationIds: string[] = [];
+  const spec = {
+    region, buildId, gamePort: 27016, maxPlayers: 10,
+    machineType: "trusted-small", imageId: "trusted-psz-image",
+  };
+  async function insertDeadLetter(resourceMayExist: boolean): Promise<string> {
+    const operationId = randomUUID();
+    operationIds.push(operationId);
+    await pool.query(
+      "INSERT INTO provider_provisioning_operations " +
+      "(operation_id, idempotency_key, immutable_spec, region, build_id, game_port, max_players, status, resource_may_exist, last_error_code) " +
+      "VALUES ($1::uuid, $2::uuid, $3::jsonb, $4, $5, $6, $7, 'dead_letter', $8, 'provider_ambiguous_resource')",
+      [operationId, randomUUID(), JSON.stringify(spec), region, buildId, spec.gamePort, spec.maxPlayers, resourceMayExist],
+    );
+    return operationId;
+  }
+  try {
+    await migrate(pool);
+    for (let index = 0; index < 30; index += 1) {
+      const ticketId = randomUUID();
+      ticketIds.push(ticketId);
+      await pool.query(
+        "INSERT INTO matchmaking_tickets " +
+        "(ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+        "VALUES ($1::uuid, $2, $3::uuid, $4, 'containment', $5, clock_timestamp() + INTERVAL '1 hour')",
+        [ticketId, "uncertain-capacity-" + suffix + "-" + index, randomUUID(), region, buildId],
+      );
+    }
+    await insertDeadLetter(false);
+    const planner = new PostgresCapacityPlanner(pool, {
+      region, buildId, spec, maxServersGlobal: 1000, maxServersPerRegion: 1,
+      heartbeatMaxAgeSeconds: 30,
+    });
+    const first = await planner.planOne();
+    assert.equal(first.status, "provisioning_intent_created",
+      "a dead-letter operation that failed before provider create must not consume capacity");
+
+    await insertDeadLetter(true);
+    const second = await planner.planOne();
+    assert.equal(second.status, "fleet_limit_reached",
+      "a dead-letter operation with an uncertain external resource must reserve a fleet slot");
+    if (second.status === "fleet_limit_reached") {
+      assert.equal(second.inFlightIntents, 2,
+        "the active intent and uncertain dead-letter resource must both be counted");
+      assert.equal(second.fleetServers, 2);
+    }
+  } finally {
+    await pool.query("DELETE FROM provider_provisioning_operations WHERE build_id = $1", [buildId]).catch(() => undefined);
+    if (ticketIds.length) {
       await pool.query("DELETE FROM matchmaking_tickets WHERE ticket_id = ANY($1::uuid[])", [ticketIds]).catch(() => undefined);
     }
     await pool.end();

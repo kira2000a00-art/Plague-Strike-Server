@@ -132,6 +132,19 @@ export class PostgresProviderProvisioningStore {
     }));
   }
 
+  async markResourceMayExist(input: { operationId: string; leaseToken: string }): Promise<boolean> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.leaseToken)) {
+      throw new TypeError("Invalid provider create reservation.");
+    }
+    const result = await this.pool.query(
+      "UPDATE provider_provisioning_operations SET resource_may_exist = TRUE, updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +
+      "AND status = 'pending'",
+      [input.operationId, input.leaseToken],
+    );
+    return result.rowCount === 1;
+  }
+
   async recordResource(input: {
     operationId: string; leaseToken: string; providerServerId: string; providerMetadata: Record<string, string>;
   }): Promise<boolean> {
@@ -146,7 +159,7 @@ export class PostgresProviderProvisioningStore {
       throw new TypeError("Invalid provider resource result.");
     }
     const result = await this.pool.query(
-      "UPDATE provider_provisioning_operations SET status = 'resource_created', provider_server_id = $3, " +
+      "UPDATE provider_provisioning_operations SET status = 'resource_created', resource_may_exist = TRUE, provider_server_id = $3, " +
       "provider_metadata = $4::jsonb, worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
       "last_error_code = NULL, available_at = clock_timestamp(), updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND locked_by = $2::uuid AND locked_until > clock_timestamp() " +

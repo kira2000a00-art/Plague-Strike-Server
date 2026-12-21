@@ -62,6 +62,12 @@ test("provider provisioning recovers a lost create response and completes regist
     });
     assert.equal(firstAttempt.failed, 1);
     assert.equal(provider.resourceCount, 1);
+    const uncertainAfterLostResponse = await pool.query<{ resource_may_exist: boolean }>(
+      "SELECT resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.equal(uncertainAfterLostResponse.rows[0]?.resource_may_exist, true,
+      "the create-attempt marker must commit before the provider side effect");
     const idempotentReplay = await provider.createServer({
       idempotencyKey: operationId,
       operationId,
@@ -204,6 +210,9 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     const secondLease = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId: currentOperationId }))[0];
     assert.ok(secondLease);
     assert.notEqual(firstLease.leaseToken, secondLease.leaseToken);
+    assert.equal(await provisioning.markResourceMayExist({
+      operationId: currentOperationId, leaseToken: secondLease.leaseToken,
+    }), true, "the current lease must reserve capacity before a provider create call");
     assert.equal(await provisioning.recordResource({
       operationId: currentOperationId, leaseToken: firstLease.leaseToken,
       providerServerId: "stale-provider-resource",
@@ -229,6 +238,12 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
     );
     assert.equal(row.rows[0]?.status, "dead_letter");
     assert.equal(row.rows[0]?.last_error_code, "provider_ambiguous_resource");
+    const marker = await pool.query<{ resource_may_exist: boolean }>(
+      "SELECT resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [currentOperationId],
+    );
+    assert.equal(marker.rows[0]?.resource_may_exist, true,
+      "an ambiguous lookup must not release the capacity reservation");
   } finally {
     if (operationId) {
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);

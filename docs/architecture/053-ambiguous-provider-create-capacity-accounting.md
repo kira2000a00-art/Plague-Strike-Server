@@ -8,7 +8,7 @@ A dead-letter row with a null provider ID is therefore not sufficient evidence t
 
 ## Change
 
-The provisioning worker now persists `resource_may_exist = TRUE` under its current, unexpired lease immediately before calling provider `createServer`. A stale worker cannot set this marker or proceed with the provider call.
+The provisioning worker now persists `resource_may_exist = TRUE` under its current, unexpired lease immediately before calling provider `createServer`. A stale worker cannot set this marker or proceed with the provider call. The marker is monotonic, is also set when a provider resource ID is successfully recorded, and is introduced by migration `062_provider_resource_may_exist_capacity_marker.sql` (existing rows with a provider ID are backfilled).
 
 Capacity accounting counts a dead-letter operation when either:
 - a provider resource ID is persisted; or

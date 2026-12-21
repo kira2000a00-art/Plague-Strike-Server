@@ -29,6 +29,13 @@ async function processOne(input: {
       };
       let resource = await provider.findServerByProvisioningOperationId(operation.operationId, signal);
       if (!resource) {
+        // Reserve fleet capacity before the external side effect. If the lease
+        // has expired, do not call the provider with stale ownership.
+        const marked = await provisioning.markResourceMayExist({
+          operationId: operation.operationId,
+          leaseToken: operation.leaseToken,
+        });
+        if (!marked) return "lease_lost";
         resource = await provider.createServer({
           idempotencyKey: operation.operationId,
           operationId: operation.operationId,
