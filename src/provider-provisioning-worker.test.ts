@@ -606,3 +606,80 @@ test("worker restart discovers a server created before the process crashed and d
     await pool.end();
   }
 });
+
+
+test("worker dead-letters ambiguous provider lookup without issuing another create", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 8 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let createCalls = 0;
+  const adapter: DedicatedServerProvisioningProvider = {
+    findServerByProvisioningOperationId: (id, signal) =>
+      provider.findServerByProvisioningOperationId(id, signal),
+    createServer: async input => {
+      createCalls += 1;
+      return provider.createServer(input);
+    },
+    inspectServer: (id, signal) => provider.inspectServer(id, signal),
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    // Simulate a lost create response followed by two externally visible resources
+    // carrying the same operation identity. The lookup must fail closed.
+    provider.failAfterCreateOnce = true;
+    const first = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: adapter, workerId: randomUUID(),
+      operationId, limit: 1,
+    });
+    assert.equal(first.failed, 1);
+    assert.equal(createCalls, 1);
+    assert.equal(provider.resourceCount, 1);
+
+    provider.duplicateOperationResource(operationId);
+    provider.duplicateLookupResults = true;
+    assert.equal(provider.resourceCount, 2);
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' " +
+      "WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const retry = await processProviderProvisioningBatch({
+      provisioning, registrations, provider: adapter, workerId: randomUUID(),
+      operationId, limit: 1,
+    });
+    assert.equal(retry.failed, 1);
+    assert.equal(createCalls, 1, "ambiguous lookup must not fall through to another create");
+    assert.equal(provider.resourceCount, 2, "worker must not increase the ambiguous resource count");
+
+    const row = await pool.query<{
+      status: string; last_error_code: string; provider_server_id: string | null;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, last_error_code, provider_server_id, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "dead_letter",
+      last_error_code: "provider_ambiguous_resource",
+      provider_server_id: null,
+      resource_may_exist: true,
+      locked_by: null,
+    });
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
