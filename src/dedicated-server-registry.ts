@@ -546,19 +546,34 @@ export class PostgresDedicatedServerRegistry {
         "WHERE server_instance_id = $1 AND status = 'reserved' AND expires_at <= clock_timestamp()",
         [serverInstanceId],
       );
-      const usage = await client.query<{ active_allocations: number; active_reservations: number; unresolved_matches: number }>(
+      const usage = await client.query<{
+        active_allocations: number;
+        active_reservations: number;
+        unresolved_matches: number;
+        bootstrap_pending: boolean;
+      }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
         "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
         "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
         "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
-        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
+        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches, " +
+        "EXISTS (SELECT 1 FROM provider_provisioning_operations AS provisioning " +
+        "JOIN server_registration_outbox AS registration " +
+        "ON registration.registration_request_id = provisioning.registration_request_id " +
+        "AND registration.server_instance_id = provisioning.server_instance_id " +
+        "WHERE provisioning.server_instance_id = $1::uuid AND provisioning.status = 'completed' " +
+        "AND registration.status = 'completed' " +
+        "AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS bootstrap " +
+        "WHERE bootstrap.server_instance_id = $1::uuid AND bootstrap.status IN ('ready', 'dead_letter'))) " +
+        "AS bootstrap_pending",
         [serverInstanceId],
       );
       const counts = usage.rows[0];
       if (server.current_players !== 0 || !counts ||
-          counts.active_allocations !== 0 || counts.active_reservations !== 0 || counts.unresolved_matches !== 0) {
+          counts.active_allocations !== 0 || counts.active_reservations !== 0 ||
+          counts.unresolved_matches !== 0 || counts.bootstrap_pending) {
         await client.query("COMMIT");
         return "still_in_use";
       }
