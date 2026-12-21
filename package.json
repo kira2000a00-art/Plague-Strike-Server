@@ -19,7 +19,7 @@
     "worker:matchmaking": "node dist/matchmaking-worker-main.js",
     "worker:provider-provisioning": "node dist/provider-provisioning-worker-main.js",
     "verify:deployment": "node scripts/verify-provider-worker-deployment.mjs",
-    "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh && sudo -n bash scripts/test-provider-provisioning-worker-release-switch.sh",
+    "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh && sudo -n bash scripts/test-provider-provisioning-worker-release-switch.sh && sudo -n bash scripts/test-expired-match-recovery-worker-release-switch.sh",
     "worker:expired-match-recovery": "node dist/expired-match-recovery-worker-main.js"
   },
   "devDependencies": {
