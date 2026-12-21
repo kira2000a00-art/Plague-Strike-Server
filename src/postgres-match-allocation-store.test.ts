@@ -90,6 +90,7 @@ test(
         "single-match-a": randomUUID(),
         "single-match-b": randomUUID(),
         "guarded-batch-match": randomUUID(),
+        "failed-batch-match": randomUUID(),
       };
       async function seedCanonicalMatch(
         matchId: string,
@@ -319,6 +320,11 @@ test(
         assert.equal(result.serverInstanceId, serverIds[10]);
         assert.equal(result.allocations.length, 10);
         await pool.query(
+          "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
+          "allocated_at = clock_timestamp() WHERE match_id = $1::uuid",
+          [matchIds["batch-match-1"], result.serverInstanceId],
+        );
+        await pool.query(
           "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1",
           [result.serverInstanceId],
         );
@@ -332,6 +338,22 @@ test(
         });
         assert.equal(retry.status, "allocated");
         if (retry.status === "allocated") assert.equal(retry.serverInstanceId, result.serverInstanceId);
+        await pool.query(
+          "UPDATE matchmaking_matches SET server_instance_id = $2::uuid WHERE match_id = $1::uuid",
+          [matchIds["batch-match-1"], serverIds[0]],
+        );
+        assert.deepEqual(await store.allocateMatch({
+          matchId: matchIds["batch-match-1"],
+          region: "europe",
+          buildId: "batch-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
+        await pool.query(
+          "UPDATE matchmaking_matches SET server_instance_id = $2::uuid WHERE match_id = $1::uuid",
+          [matchIds["batch-match-1"], result.serverInstanceId],
+        );
         for (const accountId of accountIds) {
           const active = await store.findActiveAllocation(accountId);
           assert.equal(active?.matchId, "batch-match-1");
@@ -515,6 +537,20 @@ test(
           allocationRequestIds: guardedRequests,
           expiresAtSeconds: now + 120,
         }), { status: "no_server_capacity" });
+        const failedAccounts = Array.from({ length: 10 }, (_, index) => "failed-account-" + index);
+        const failedRequests = Array.from({ length: 10 }, (_, index) => "failed-request-" + index);
+        await seedCanonicalMatch(
+          matchIds["failed-batch-match"], "failed-build", failedAccounts, failedRequests,
+          { status: "failed" },
+        );
+        assert.deepEqual(await store.allocateMatch({
+          matchId: matchIds["failed-batch-match"],
+          region: "europe",
+          buildId: "failed-build",
+          accountIds: failedAccounts,
+          allocationRequestIds: failedRequests,
+          expiresAtSeconds: now + 120,
+        }), { status: "allocation_conflict" });
       });
 
       await t.test("does not return allocations assigned to offline or stale-heartbeat servers", async () => {
