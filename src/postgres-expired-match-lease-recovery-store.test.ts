@@ -40,6 +40,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
+      "065_server_process_credential_rotations.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
