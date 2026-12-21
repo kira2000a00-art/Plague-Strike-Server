@@ -215,7 +215,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   }
   const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(
     config.pool,
-    config.serverProcessCredentialRotationEncryptionKey ?? new Uint8Array(32),
+    config.serverProcessCredentialRotationEncryptionKey,
   );
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
   const providerProvisioningStore = new PostgresProviderProvisioningStore(config.pool);
