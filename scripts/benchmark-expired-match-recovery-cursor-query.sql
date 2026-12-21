@@ -108,6 +108,35 @@ WHERE recovery_scan_id > 0
 ORDER BY recovery_scan_id
 LIMIT 100;
 
+\echo 'ALTERNATIVE REWRITE: split status branches, first page'
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
+SELECT match_id, server_instance_id, recovery_scan_id
+FROM (
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 0
+      AND recovery_scan_id <= 500000
+      AND status = 'in_progress'
+      AND lease_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+  UNION ALL
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 0
+      AND recovery_scan_id <= 500000
+      AND status = 'allocated'
+      AND allocation_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+) AS candidates
+ORDER BY recovery_scan_id
+LIMIT 100;
+
 \echo 'BASELINE: exact recovery cursor query, middle of sweep'
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
 SELECT match_id, server_instance_id, recovery_scan_id
@@ -131,6 +160,35 @@ WHERE recovery_scan_id > 250000
     (status = 'in_progress' AND lease_expires_at <= clock_timestamp()) OR
     (status = 'allocated' AND allocation_expires_at <= clock_timestamp())
   )
+ORDER BY recovery_scan_id
+LIMIT 100;
+
+\echo 'ALTERNATIVE REWRITE: split status branches, middle of sweep'
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
+SELECT match_id, server_instance_id, recovery_scan_id
+FROM (
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 250000
+      AND recovery_scan_id <= 500000
+      AND status = 'in_progress'
+      AND lease_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+  UNION ALL
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 250000
+      AND recovery_scan_id <= 500000
+      AND status = 'allocated'
+      AND allocation_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+) AS candidates
 ORDER BY recovery_scan_id
 LIMIT 100;
 
@@ -161,6 +219,35 @@ WHERE recovery_scan_id > 0
     (status = 'in_progress' AND lease_expires_at <= clock_timestamp()) OR
     (status = 'allocated' AND allocation_expires_at <= clock_timestamp())
   )
+ORDER BY recovery_scan_id
+LIMIT 100;
+
+\echo 'ALTERNATIVE REWRITE: split status branches, empty queue'
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
+SELECT match_id, server_instance_id, recovery_scan_id
+FROM (
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 0
+      AND recovery_scan_id <= 500000
+      AND status = 'in_progress'
+      AND lease_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+  UNION ALL
+  (
+    SELECT match_id, server_instance_id, recovery_scan_id
+    FROM recovery_cursor_alternative
+    WHERE recovery_scan_id > 0
+      AND recovery_scan_id <= 500000
+      AND status = 'allocated'
+      AND allocation_expires_at <= clock_timestamp()
+    ORDER BY recovery_scan_id
+    LIMIT 100
+  )
+) AS candidates
 ORDER BY recovery_scan_id
 LIMIT 100;
 
