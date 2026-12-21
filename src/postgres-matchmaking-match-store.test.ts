@@ -293,7 +293,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
 
       // Recover a committed ten-player allocation after its original worker lease is lost.
       for (let index = 0; index < 10; index += 1) {
-        await addTicket({ region: "oceania", buildId: "recovery-build" });
+        await addTicket({ region: "asia", buildId: "recovery-build" });
       }
       assert.equal(await matches.formReadyMatches(), 1);
       const firstRecoveryClaim = await matches.claimPendingMatches({
@@ -304,7 +304,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       const recoveryServerId = randomUUID();
       await pool.query(
         "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
-        "VALUES ($1, $2, 'oceania', 'recovery-build', 7782, 10, 'ready', 1, clock_timestamp(), $3, 1)",
+        "VALUES ($1, $2, 'asia', 'recovery-build', 7782, 10, 'ready', 1, clock_timestamp(), $3, 1)",
         [recoveryServerId, "recovery-provider-" + recoveryServerId, "c".repeat(64)],
       );
       const allocator = new PostgresMatchAllocationStore(pool, 90);
