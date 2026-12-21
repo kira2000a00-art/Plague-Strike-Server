@@ -112,6 +112,9 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     bootstrapOperationId = row.rows[0]?.operation_id;
     assert.ok(bootstrapOperationId);
 
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "a completed managed provisioning must not be terminated before bootstrap starts");
+
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Q".repeat(43),
@@ -153,6 +156,12 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       admissionCredential: registrationLease.admissionCredential,
     };
     assert.deepEqual(provider.getDeliveredCredentials(serverInstanceId, 1), expectedCredentials);
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while the provider has accepted credential delivery");
 
     // The process first reports starting. An authenticated "ready" heartbeat
     // still cannot expose it to matchmaking before the provider start receipt.
@@ -198,6 +207,12 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
     });
     assert.equal(started.startsRequested, 1);
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [serverInstanceId],
+    );
+    assert.equal(await registry.markTerminated(serverInstanceId), "still_in_use",
+      "termination must wait while provider start has been accepted but readiness is unconfirmed");
 
     provider.setProcessState(serverInstanceId, 1, "ready");
     const providerReadyWithoutHeartbeat = await processServerProcessBootstrapBatch({
