@@ -431,7 +431,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "VALUES ($1::uuid, $2, 'europe', 'test-build', 8207, 10, 0, 'offline', 1, " +
       "clock_timestamp(), $3, 1, $4)",
       [secondBatchServerId, "provider-" + secondBatchServerId,
-        hash("pszsrv_" + "L".repeat(43)), hash("pszproc_" + "M".repeat(43))],
+        hash("pszsrv_" + randomUUID()), hash("pszproc_" + "M".repeat(43))],
     );
     await pool.query(
       "INSERT INTO matchmaking_matches " +
@@ -761,7 +761,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
       "VALUES ($1::uuid, $2, 'europe', 'test-build', 7782, 10, 0, 'ready', 0, " +
       "clock_timestamp(), $3, 1, $4)",
-      [allocationServerId, "provider-" + allocationServerId, hash("pszsrv_" + "N".repeat(43)),
+      [allocationServerId, "provider-" + allocationServerId, hash("pszsrv_" + randomUUID()),
         hash("pszproc_" + "P".repeat(43))],
     );
 
