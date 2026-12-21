@@ -266,6 +266,22 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
     }), null, "the generation-1 encrypted bootstrap payload must never be delivered as generation 2");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, expectedCredentials.admissionCredential), null);
 
+    // A dead-letter bootstrap row may be operator-terminated. Retrying that
+    // retained row afterwards must not resurrect provider delivery/start work.
+    await pool.query(
+      "UPDATE server_process_bootstrap_operations SET status = 'dead_letter', locked_by = NULL, locked_until = NULL " +
+      "WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.notEqual(await registry.markTerminated(serverInstanceId), "still_in_use");
+    assert.equal(await bootstrap.retryDeadLetter(bootstrapOperationId), "server_not_active");
+    const terminalBootstrap = await pool.query<{ status: string }>(
+      "SELECT status FROM server_process_bootstrap_operations WHERE operation_id = $1::uuid",
+      [bootstrapOperationId],
+    );
+    assert.equal(terminalBootstrap.rows[0]?.status, "dead_letter",
+      "a terminated server's bootstrap operation must remain terminal");
+
     const bootstrapJson = await pool.query<{ row_json: string }>(
       "SELECT to_jsonb(operation)::text AS row_json FROM server_process_bootstrap_operations AS operation WHERE operation_id = $1::uuid",
       [bootstrapOperationId],
