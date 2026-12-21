@@ -426,12 +426,14 @@ test(
           },
         } as unknown as Pool;
         const gatedStore = new PostgresMatchAllocationStore(gatedPool, 30);
-        const expiry = Math.floor(Date.now() / 1000) + 2;
         const deadlineAccounts = Array.from({ length: 10 }, (_, index) => "deadline-account-" + index);
         const deadlineRequests = Array.from({ length: 10 }, (_, index) => "deadline-request-" + index);
-        await seedCanonicalMatch(matchIds["deadline-match"], "deadline-build", deadlineAccounts, deadlineRequests, {
-          expiresAtSeconds: expiry,
-        });
+        await seedCanonicalMatch(matchIds["deadline-match"], "deadline-build", deadlineAccounts, deadlineRequests);
+        const expiry = Math.floor(Date.now() / 1000) + 2;
+        await pool.query(
+          "UPDATE matchmaking_matches SET allocation_expires_at = to_timestamp($2) WHERE match_id = $1::uuid",
+          [matchIds["deadline-match"], expiry],
+        );
         const pending = gatedStore.allocateMatch({
           matchId: matchIds["deadline-match"],
           region: "europe",
