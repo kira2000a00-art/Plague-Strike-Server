@@ -10,6 +10,11 @@ export interface ExpiredMatchLeaseRecoveryResult {
   inconsistent: number;
 }
 
+/** Recovery counters plus the number of shard leases actually acquired by this cycle. */
+export interface ShardedExpiredMatchLeaseRecoveryResult extends ExpiredMatchLeaseRecoveryResult {
+  shardsClaimed: number;
+}
+
 /**
  * Reconciles allocated matches whose admission window expired and in-progress matches whose trusted Dedicated Server lease expired.
  *
