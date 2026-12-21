@@ -435,3 +435,83 @@ test("provider operation deadline releases the lease when an adapter ignores Abo
     await pool.end();
   }
 });
+
+
+test("shutdown aborts every in-flight provider operation and releases all batch leases", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const controller = new AbortController();
+  const operationIds: string[] = [];
+  const expectedConcurrentCreates = 3;
+  let startedCount = 0;
+  let markAllCreatesStarted!: () => void;
+  const allCreatesStarted = new Promise<void>(resolve => { markAllCreatesStarted = resolve; });
+  const provider: DedicatedServerProvisioningProvider = {
+    findServerByProvisioningOperationId: async () => null,
+    createServer: async () => {
+      startedCount += 1;
+      if (startedCount === expectedConcurrentCreates) markAllCreatesStarted();
+      // Simulate adapters that do not cooperate with AbortSignal.
+      return await new Promise<ProviderServerResource>(() => undefined);
+    },
+    inspectServer: async () => { throw new Error("inspect must not run after shutdown abort"); },
+  };
+  try {
+    await migrate(pool);
+    for (let index = 0; index < expectedConcurrentCreates; index += 1) {
+      const intent = await provisioning.createIntent({ idempotencyKey: randomUUID(), spec });
+      if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+      operationIds.push(intent.intent.operationId);
+    }
+
+    const batch = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      limit: expectedConcurrentCreates, leaseSeconds: 80, operationTimeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    let startupTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      allCreatesStarted,
+      new Promise<never>((_, reject) => {
+        startupTimer = setTimeout(() => reject(new Error("not all batch operations reached provider create")), 2_000);
+      }),
+    ]).finally(() => { if (startupTimer) clearTimeout(startupTimer); });
+
+    controller.abort();
+
+    let completionTimer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      batch,
+      new Promise<never>((_, reject) => {
+        completionTimer = setTimeout(() => reject(new Error("batch did not settle after shutdown abort")), 2_000);
+      }),
+    ]).finally(() => { if (completionTimer) clearTimeout(completionTimer); });
+
+    assert.equal(result.claimed, expectedConcurrentCreates);
+    assert.equal(result.failed, expectedConcurrentCreates);
+    const rows = await pool.query<{
+      operation_id: string; status: string; last_error_code: string;
+      resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT operation_id, status, last_error_code, resource_may_exist, locked_by " +
+      "FROM provider_provisioning_operations WHERE operation_id = ANY($1::uuid[]) ORDER BY operation_id",
+      [operationIds],
+    );
+    assert.equal(rows.rowCount, expectedConcurrentCreates);
+    for (const row of rows.rows) {
+      assert.equal(operationIds.includes(row.operation_id), true);
+      assert.equal(row.status, "pending");
+      assert.equal(row.last_error_code, "provider_timeout");
+      assert.equal(row.resource_may_exist, true);
+      assert.equal(row.locked_by, null);
+    }
+  } finally {
+    if (operationIds.length > 0) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = ANY($1::uuid[])", [operationIds]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
