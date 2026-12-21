@@ -141,16 +141,23 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
       // Lock the authoritative server row first. Credential rotation takes the
       // same lock, so a stale process cannot race a successful redemption.
-      const server = await client.query<{ process_generation: string; status: string }>(
-        "SELECT process_generation, status FROM server_instances " +
-        "WHERE server_instance_id::text = $1 FOR UPDATE",
-        [command.serverInstanceId],
+      const server = await client.query<{
+        process_generation: string;
+        status: string;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT process_generation, status, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const serverRow = server.rows[0];
-      // Only an allocated/in-match server, or a draining server finishing
-      // an already-issued grant, may redeem admission. Offline, unhealthy,
-      // starting, ready and terminated processes must not admit new players.
-      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status)) {
+      // Only a heartbeat-fresh allocated/in-match server, or a draining
+      // server finishing an already-issued grant, may redeem admission.
+      // Stale processes must fail closed even before the maintenance sweep
+      // changes their persisted status.
+      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
+          serverRow.heartbeat_fresh !== true) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "reservation_mismatch" };
