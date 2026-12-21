@@ -50,6 +50,35 @@ function validateInput(input: ServerRegistrationInput): void {
   }
 }
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+/**
+ * Preserve the operation failure while ensuring a client with an uncertain
+ * transaction state is discarded instead of returned to the pool.
+ */
+async function rollbackPreservingError(
+  client: import("pg").PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
 function retryBounds(limit: number, leaseSeconds: number): void {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
       !Number.isSafeInteger(leaseSeconds) || leaseSeconds < 10 || leaseSeconds > 900) {
@@ -84,6 +113,7 @@ export class PostgresServerRegistrationStore {
       command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
@@ -131,10 +161,9 @@ export class PostgresServerRegistrationStore {
       await client.query("COMMIT");
       return { status: "existing", command: recovered };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
+      return await rollbackPreservingError(client, error, releaseState);
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
