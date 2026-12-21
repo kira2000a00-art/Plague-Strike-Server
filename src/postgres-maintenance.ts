@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresExpiredMatchLeaseRecoveryStore, type ExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
+import { PostgresExpiredMatchRecoveryShardLeases } from "./postgres-expired-match-recovery-shard-leases.js";
 
 export interface MaintenancePlanItem {
   key: string;
@@ -226,4 +228,53 @@ export async function runExpiredMatchLeaseRecovery(
   limit = 100,
 ): Promise<ExpiredMatchLeaseRecoveryResult> {
   return new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpired(limit);
+}
+
+/**
+ * Recover expired matches only through fenced shard leases. All available shard
+ * leases are claimed before work starts so a released low-numbered shard cannot
+ * be reclaimed repeatedly by this same maintenance invocation.
+ */
+export async function runExpiredMatchLeaseShardRecovery(
+  pool: Pool,
+  options: { limit?: number; leaseSeconds?: number; maxShards?: number } = {},
+): Promise<ExpiredMatchLeaseRecoveryResult> {
+  const limit = options.limit ?? 100;
+  const leaseSeconds = options.leaseSeconds ?? 900;
+  const maxShards = options.maxShards ?? 16;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+    throw new TypeError("Expired match recovery limit must be from 1 to 1000.");
+  }
+  if (!Number.isSafeInteger(leaseSeconds) || leaseSeconds < 10 || leaseSeconds > 900) {
+    throw new TypeError("Recovery shard lease duration must be from 10 to 900 seconds.");
+  }
+  if (!Number.isSafeInteger(maxShards) || maxShards < 1 || maxShards > 16) {
+    throw new TypeError("maxShards must be from 1 to 16.");
+  }
+
+  const ownerId = randomUUID();
+  const leases = new PostgresExpiredMatchRecoveryShardLeases(pool);
+  const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+  const owned = [];
+  for (let index = 0; index < maxShards; index += 1) {
+    const lease = await leases.claimNext(ownerId, leaseSeconds);
+    if (!lease) break;
+    owned.push(lease);
+  }
+
+  const total: ExpiredMatchLeaseRecoveryResult = {
+    examined: 0, recovered: 0, skipped: 0, inconsistent: 0,
+  };
+  try {
+    const results = await Promise.all(owned.map(lease => recovery.recoverExpiredShard(lease, limit)));
+    for (const result of results) {
+      total.examined += result.examined;
+      total.recovered += result.recovered;
+      total.skipped += result.skipped;
+      total.inconsistent += result.inconsistent;
+    }
+    return total;
+  } finally {
+    await Promise.all(owned.map(lease => leases.release(lease).catch(() => false)));
+  }
 }
