@@ -44,7 +44,27 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.equal(await matches.formReadyMatches(), 0);
 
       for (let i = 0; i < 10; i += 1) await addTicket();
-      const formed = await matches.formReadyMatches();
+
+      // Match formation must take the same account lock as queue intake before
+      // it locks/changes the ticket row. Holding that lock must therefore block
+      // formation instead of allowing an enqueue/formation race.
+      const accountLock = await pool.connect();
+      await accountLock.query("BEGIN");
+      await accountLock.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        ["matchmaking-account:match-account-1"],
+      );
+      let formationSettled = false;
+      const formationPromise = matches.formReadyMatches().then(value => {
+        formationSettled = true;
+        return value;
+      });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(formationSettled, false,
+        "formation must wait for the account-scoped queue lock");
+      await accountLock.query("COMMIT");
+      accountLock.release();
+      const formed = await formationPromise;
       assert.equal(formed, 1);
 
       const stored = await pool.query<{
