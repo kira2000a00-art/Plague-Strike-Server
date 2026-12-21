@@ -330,7 +330,7 @@ test(
         });
         assert.equal(result.status, "allocated");
         if (result.status !== "allocated") return;
-        assert.equal(result.serverInstanceId, serverIds[10]);
+        assert.equal(result.serverInstanceId, serverIds[14]);
         assert.equal(result.allocations.length, 10);
         await pool.query(
           "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
