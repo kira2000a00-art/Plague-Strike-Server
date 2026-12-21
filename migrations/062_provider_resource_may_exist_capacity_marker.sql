@@ -5,4 +5,5 @@ ALTER TABLE provider_provisioning_operations
 
 UPDATE provider_provisioning_operations
 SET resource_may_exist = TRUE
-WHERE provider_server_id IS NOT NULL AND resource_may_exist = FALSE;
+WHERE resource_may_exist = FALSE
+  AND (provider_server_id IS NOT NULL OR status IN ('pending', 'dead_letter'));

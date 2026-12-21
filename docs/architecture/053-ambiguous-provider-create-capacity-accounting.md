@@ -8,13 +8,13 @@ A dead-letter row with a null provider ID is therefore not sufficient evidence t
 
 ## Change
 
-The provisioning worker now persists `resource_may_exist = TRUE` under its current, unexpired lease immediately before calling provider `createServer`. A stale worker cannot set this marker or proceed with the provider call. The marker is monotonic, is also set when a provider resource ID is successfully recorded, and is introduced by migration `062_provider_resource_may_exist_capacity_marker.sql` (existing rows with a provider ID are backfilled).
+The provisioning worker now persists `resource_may_exist = TRUE` under its current, unexpired lease immediately before calling provider `createServer`. A stale worker cannot set this marker or proceed with the provider call. The marker is monotonic, is also set when a provider resource ID is successfully recorded, and is introduced by migration `062_provider_resource_may_exist_capacity_marker.sql` (existing rows with a provider ID are backfilled; legacy `pending` and `dead_letter` rows are conservatively marked because an older worker may have called the provider before this marker existed).
 
 Capacity accounting counts a dead-letter operation when either:
 - a provider resource ID is persisted; or
 - `resource_may_exist` is true.
 
-A dead-letter operation that failed before any provider create call and has no provider resource ID does not consume a fleet slot. The marker is monotonic: an ambiguous result never silently releases capacity.
+A dead-letter operation created by the new worker that failed before any provider create call and has no provider resource ID does not consume a fleet slot. During migration, legacy `dead_letter` rows are conservatively marked as possibly provisioned because their pre-marker execution history cannot prove that no provider call occurred. The marker is monotonic: an ambiguous result never silently releases capacity. Legacy `pending` rows are also marked so that a create call already in progress under the previous worker version cannot later become an unreserved dead letter.
 
 ## Recovery behavior
 
