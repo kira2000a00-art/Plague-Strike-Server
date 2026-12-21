@@ -31,14 +31,14 @@ SELECT
     ELSE NULL
   END,
   CASE
-    WHEN value % 50 = 0 AND value % 500 = 0
+    WHEN value % 50 = 0 AND value % 5000 = 0
       THEN clock_timestamp() - interval '1 hour'
     WHEN value % 50 = 0
       THEN clock_timestamp() + interval '1 hour'
     ELSE NULL
   END,
   CASE
-    WHEN value % 50 = 1 AND value % 500 = 1
+    WHEN value % 50 = 1 AND value % 5000 = 1
       THEN clock_timestamp() - interval '1 hour'
     WHEN value % 50 = 1
       THEN clock_timestamp() + interval '1 hour'
@@ -78,6 +78,27 @@ EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
 SELECT match_id, server_instance_id, recovery_scan_id
 FROM benchmark_recovery_matches
 WHERE recovery_scan_id > 250000
+  AND recovery_scan_id <= 500000
+  AND (
+    (status = 'in_progress' AND lease_expires_at <= clock_timestamp())
+    OR
+    (status = 'allocated' AND allocation_expires_at <= clock_timestamp())
+  )
+ORDER BY recovery_scan_id
+LIMIT 100;
+
+\\echo 'EMPTY RECOVERY QUEUE PLAN (all active rows are unexpired)'
+UPDATE benchmark_recovery_matches
+SET lease_expires_at = clock_timestamp() + interval '1 hour'
+WHERE status = 'in_progress';
+UPDATE benchmark_recovery_matches
+SET allocation_expires_at = clock_timestamp() + interval '1 hour'
+WHERE status = 'allocated';
+
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
+SELECT match_id, server_instance_id, recovery_scan_id
+FROM benchmark_recovery_matches
+WHERE recovery_scan_id > 0
   AND recovery_scan_id <= 500000
   AND (
     (status = 'in_progress' AND lease_expires_at <= clock_timestamp())
