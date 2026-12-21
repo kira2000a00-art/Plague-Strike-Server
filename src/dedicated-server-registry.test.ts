@@ -141,6 +141,16 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(rotatedCredential.processGeneration, 2);
     assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
       "retry after a lost response must return the same credential without advancing generation");
+    const durableRotation = await pool.query<{ admission_credential_ciphertext: string }>(
+      "SELECT admission_credential_ciphertext FROM server_process_credential_rotations WHERE rotation_id = $1::uuid",
+      [rotationCommand.rotationId],
+    );
+    assert.equal(durableRotation.rowCount, 1, "the rotation result must be durably recorded");
+    assert.equal(durableRotation.rows[0]!.admission_credential_ciphertext.includes(rotationCommand.admissionCredential), false,
+      "the raw candidate must not be stored in PostgreSQL");
+    const restartedRegistry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
+    assert.deepEqual(await restartedRegistry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
+      "a fresh registry instance must recover the same credential after a lost response");
     assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string; heartbeat_sequence: string }>(
       "SELECT admission_credential_hash, process_generation, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1",
