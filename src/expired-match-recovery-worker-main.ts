@@ -1,0 +1,77 @@
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Pool } from "pg";
+import { runExpiredMatchLeaseShardRecovery } from "./postgres-maintenance.js";
+import { runExpiredMatchRecoveryWorker } from "./expired-match-recovery-worker-runtime.js";
+
+function required(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error("Missing required environment variable: " + name);
+  return value;
+}
+
+function integer(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name]?.trim() || String(fallback);
+  if (!/^\d+$/.test(raw)) throw new Error(name + " must be an integer.");
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(name + " is outside safe bounds.");
+  }
+  return value;
+}
+
+async function main(): Promise<void> {
+  const abort = new AbortController();
+  const onSignal = () => abort.abort();
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  let pool: Pool | undefined;
+  try {
+    const databaseUrl = required("DATABASE_URL");
+    const database = new URL(databaseUrl);
+    if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") {
+      throw new Error("DATABASE_URL must be a PostgreSQL URL.");
+    }
+    const sslValue = required("DATABASE_SSL").toLowerCase();
+    if (sslValue !== "true" && sslValue !== "false") {
+      throw new Error("DATABASE_SSL must be explicitly true or false.");
+    }
+    const ca = process.env.DATABASE_SSL_CA?.trim();
+    if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
+    pool = new Pool({
+      connectionString: databaseUrl,
+      max: integer("EXPIRED_MATCH_RECOVERY_PG_POOL_MAX", 20, 1, 30),
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      ssl: sslValue === "true" ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
+    });
+    await pool.query("SELECT 1");
+    if (abort.signal.aborted) return;
+    await runExpiredMatchRecoveryWorker({
+      config: {
+        workerId: randomUUID(),
+        pollIntervalMs: integer("EXPIRED_MATCH_RECOVERY_POLL_INTERVAL_MS", 10_000, 250, 60_000),
+        batchSize: integer("EXPIRED_MATCH_RECOVERY_BATCH_SIZE", 6, 1, 1000),
+        leaseSeconds: integer("EXPIRED_MATCH_RECOVERY_LEASE_SECONDS", 900, 10, 900),
+        maxShards: integer("EXPIRED_MATCH_RECOVERY_MAX_SHARDS", 16, 1, 16),
+      },
+      signal: abort.signal,
+      recoverBatch: options => runExpiredMatchLeaseShardRecovery(pool!, options),
+    });
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    if (pool) await pool.end();
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch(() => {
+    process.stderr.write(JSON.stringify({
+      event: "expired_match_recovery_worker_startup_failed",
+      errorCode: "startup_failed",
+    }) + "\n");
+    process.exitCode = 1;
+  });
+}
