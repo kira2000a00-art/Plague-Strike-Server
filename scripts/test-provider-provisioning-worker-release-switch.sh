@@ -30,10 +30,9 @@ case "$1" in
     count="$((count + 1))"
     printf '%s\n' "$count" >"$MOCK_STATE/restart-count"
     touch "$MOCK_STATE/active"
-    if [[ "${MOCK_RESTART_MODE:-success}" == "fail-all" \
-      || ("${MOCK_RESTART_MODE:-success}" == "fail-first" && "$count" -eq 1) ]]; then
-      exit 1
-    fi
+    mode="${MOCK_RESTART_MODE:-success}"
+    [[ "$mode" != "fail-all" ]] || exit 1
+    [[ "$mode" != "fail-first" || "$count" -ne 1 ]] || exit 1
     ;;
   is-active)
     [[ -f "$MOCK_STATE/active" ]]
