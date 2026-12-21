@@ -260,6 +260,15 @@ export class PostgresMatchmakingTicketStore {
         "WHERE ticket_id = $1::uuid AND status = 'waiting' AND expires_at > clock_timestamp()",
         [ticket.ticket_id],
       );
+      if (cancelled.rowCount !== 1) {
+        // The ticket may expire after the cleanup statement but before cancellation.
+        // Persist that boundary transition instead of leaving an expired row as waiting.
+        await client.query(
+          "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+          "WHERE ticket_id = $1::uuid AND status = 'waiting' AND expires_at <= clock_timestamp()",
+          [ticket.ticket_id],
+        );
+      }
       await client.query("COMMIT");
       open = false;
       return cancelled.rowCount === 1 ? "cancelled" : "not_found";
