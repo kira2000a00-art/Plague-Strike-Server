@@ -8,6 +8,7 @@ import { PostgresProviderProvisioningStore } from "./postgres-provider-provision
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { FakeDedicatedServerProvisioningProvider } from "./dedicated-server-provisioning-provider.js";
+import type { DedicatedServerProvisioningProvider, ProviderServerResource } from "./dedicated-server-provisioning-provider.js";
 import { processProviderProvisioningBatch } from "./provider-provisioning-worker.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -368,6 +369,69 @@ test("migration 062 conservatively reserves capacity for legacy pending and dead
       "the migration backfill must not mark newly created operations as possibly provisioned");
   } finally {
     client.release();
+    await pool.end();
+  }
+});
+
+
+test("provider operation deadline releases the lease when an adapter ignores AbortSignal", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 3 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const controller = new AbortController();
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  let markCreateStarted!: () => void;
+  const createStarted = new Promise<void>(resolve => { markCreateStarted = resolve; });
+  const provider: DedicatedServerProvisioningProvider = {
+    findServerByProvisioningOperationId: async () => null,
+    createServer: async () => {
+      markCreateStarted();
+      // Deliberately ignore AbortSignal to prove the worker enforces the deadline itself.
+      return await new Promise<ProviderServerResource>(() => undefined);
+    },
+    inspectServer: async () => { throw new Error("inspect must not run after the create deadline"); },
+  };
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey, spec });
+    if (intent.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = intent.intent.operationId;
+
+    const batch = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(), operationId,
+      limit: 1, leaseSeconds: 80, operationTimeoutMs: 5_000, signal: controller.signal,
+    });
+    await createStarted;
+    controller.abort();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      batch,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("provider adapter timeout was not enforced")), 2_000);
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+
+    assert.equal(result.failed, 1);
+    const row = await pool.query<{
+      status: string; last_error_code: string; resource_may_exist: boolean; locked_by: string | null;
+    }>(
+      "SELECT status, last_error_code, resource_may_exist, locked_by FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "pending",
+      last_error_code: "provider_timeout",
+      resource_may_exist: true,
+      locked_by: null,
+    }, "timeout must release the lease but retain the conservative capacity marker");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
     await pool.end();
   }
 });
