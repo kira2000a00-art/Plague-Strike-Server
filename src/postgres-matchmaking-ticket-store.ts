@@ -36,6 +36,32 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const REQUEST = /^[A-Za-z0-9._:-]{1,128}$/;
 const PLAYLIST = /^[A-Za-z0-9._-]{1,64}$/;
 const BUILD = /^[A-Za-z0-9._+-]{1,128}$/;
+
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
 const REGIONS = new Set<MatchmakingRegion>([
   "europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa",
 ]);
@@ -76,6 +102,7 @@ export class PostgresMatchmakingTicketStore {
   async enqueue(command: EnqueueMatchmakingTicketCommand): Promise<EnqueueMatchmakingTicketResult> {
     if (!validCommand(command)) throw new TypeError("Invalid matchmaking ticket command.");
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -160,10 +187,10 @@ export class PostgresMatchmakingTicketStore {
       open = false;
       return { status: "created", ticket: mapTicket(inserted.rows[0]!) };
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) await rollbackPreservingError(client, error, releaseState);
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -196,6 +223,7 @@ export class PostgresMatchmakingTicketStore {
   async cancel(accountId: string): Promise<"cancelled" | "not_waiting" | "not_found"> {
     if (!ACCOUNT.test(accountId)) throw new TypeError("Invalid account ID.");
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -235,10 +263,10 @@ export class PostgresMatchmakingTicketStore {
       open = false;
       return cancelled.rowCount === 1 ? "cancelled" : "not_found";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) await rollbackPreservingError(client, error, releaseState);
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
