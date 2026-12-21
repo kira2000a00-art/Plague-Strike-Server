@@ -84,7 +84,9 @@ function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | nu
 function parseCredentialRotation(value: unknown): RotateAdmissionCredentialCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "admissionCredential,expectedProcessGeneration" ||
+  if (Object.keys(record).sort().join(",") !== "admissionCredential,expectedProcessGeneration,rotationId" ||
+      typeof record.rotationId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.rotationId) ||
       typeof record.admissionCredential !== "string" ||
       !/^pszproc_[A-Za-z0-9_-]{43}$/.test(record.admissionCredential) ||
       !Number.isSafeInteger(record.expectedProcessGeneration) ||
