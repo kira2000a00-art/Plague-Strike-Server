@@ -85,25 +85,21 @@ export async function processProviderOperationBatch(input: {
 
   await Promise.all(operations.map(async operation => {
     const operationSignal = AbortSignal.timeout(operationTimeoutMs);
+    let confirmation: ProviderTerminationConfirmation;
     try {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      const confirmation = await input.provider.terminateServer({
+      const providerResult: unknown = await input.provider.terminateServer({
         operationId: operation.operationId,
         serverInstanceId: operation.serverInstanceId,
         providerServerId: operation.providerServerId,
         signal: operationSignal,
       });
-      if (!isProviderTerminationConfirmation(confirmation)) {
+      if (!isProviderTerminationConfirmation(providerResult)) {
         throw new ProviderOperationError("provider_confirmation_invalid");
       }
-      if (!await input.store.complete(operation.operationId, operation.leaseToken, confirmation)) {
-        result.leaseLost += 1;
-        return;
-      }
-      result.completed += 1;
-      return;
+      confirmation = providerResult;
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
@@ -117,7 +113,17 @@ export async function processProviderOperationBatch(input: {
       else result.leaseLost += 1;
       return;
     }
- 
+
+    try {
+      if (await input.store.complete(operation.operationId, operation.leaseToken, confirmation)) {
+        result.completed += 1;
+      } else {
+        result.leaseLost += 1;
+      }
+    } catch {
+      // The provider may have completed. Leave the lease for idempotent reconciliation.
+      result.leaseLost += 1;
+    }
   }));
   return result;
 }
