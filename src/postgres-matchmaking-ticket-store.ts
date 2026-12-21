@@ -182,7 +182,8 @@ export class PostgresMatchmakingTicketStore {
       "SELECT ticket.ticket_id, ticket.request_id, ticket.account_id, ticket.region, ticket.playlist, " +
       "ticket.build_id, ticket.status, ticket.match_id, ticket.created_at, ticket.expires_at " +
       "FROM matchmaking_tickets AS ticket WHERE ticket.account_id = $1 AND (" +
-      "ticket.status = 'waiting' OR (ticket.status = 'matched' AND EXISTS (" +
+      "(ticket.status = 'waiting' AND ticket.expires_at > clock_timestamp()) OR " +
+      "(ticket.status = 'matched' AND EXISTS (" +
       "SELECT 1 FROM matchmaking_matches AS match_record WHERE match_record.match_id = ticket.match_id::uuid " +
       "AND ((match_record.status IN ('allocation_pending', 'allocated') " +
       "AND match_record.allocation_expires_at > clock_timestamp()) " +
