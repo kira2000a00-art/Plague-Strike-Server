@@ -5,7 +5,7 @@
 -- and the SELECT/MAX query shapes in PostgresExpiredMatchLeaseRecoveryStore.
 -- This does not execute per-match recovery transactions or claim the global cursor lock.
 
-\\echo 'Preparing 500,000 deterministic synthetic recovery-scan rows'
+\echo 'Preparing 500,000 deterministic synthetic recovery-scan rows'
 BEGIN;
 
 CREATE TEMP TABLE benchmark_recovery_matches (
@@ -54,12 +54,12 @@ CREATE INDEX benchmark_recovery_scan_candidates_idx
   WHERE status IN ('allocated', 'in_progress');
 ANALYZE benchmark_recovery_matches;
 
-\\echo 'HIGH-WATER MARK QUERY PLAN (same MAX query used when a sweep wraps)'
+\echo 'HIGH-WATER MARK QUERY PLAN (same MAX query used when a sweep wraps)'
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
 SELECT COALESCE(MAX(recovery_scan_id), 0)::text AS max_scan_id
 FROM benchmark_recovery_matches;
 
-\\echo 'RECOVERY CANDIDATE PAGE PLAN (first page, limit 100)'
+\echo 'RECOVERY CANDIDATE PAGE PLAN (first page, limit 100)'
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
 SELECT match_id, server_instance_id, recovery_scan_id
 FROM benchmark_recovery_matches
@@ -73,7 +73,7 @@ WHERE recovery_scan_id > 0
 ORDER BY recovery_scan_id
 LIMIT 100;
 
-\\echo 'RECOVERY CANDIDATE PAGE PLAN (middle of sweep, limit 100)'
+\echo 'RECOVERY CANDIDATE PAGE PLAN (middle of sweep, limit 100)'
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY, TIMING OFF)
 SELECT match_id, server_instance_id, recovery_scan_id
 FROM benchmark_recovery_matches
