@@ -19,6 +19,7 @@ LoadCredential=ACCOUNT_LINK_RATE_LIMIT_PEPPER:/etc/plague-strike/credentials/ACC
 LoadCredential=COMMUNITY_AGENT_RATE_LIMIT_PEPPER:/etc/plague-strike/credentials/COMMUNITY_AGENT_RATE_LIMIT_PEPPER
 LoadCredential=ADMISSION_GRANT_PRIVATE_KEY_PEM:/etc/plague-strike/credentials/ADMISSION_GRANT_PRIVATE_KEY_PEM
 LoadCredential=ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64
+LoadCredential=SERVER_PROCESS_CREDENTIAL_ROTATION_ENCRYPTION_KEY_BASE64:/etc/plague-strike/credentials/SERVER_PROCESS_CREDENTIAL_ROTATION_ENCRYPTION_KEY_BASE64
 LoadCredential=MATCHMAKER_SERVICE_SECRET:/etc/plague-strike/credentials/MATCHMAKER_SERVICE_SECRET
 ExecStart=/usr/bin/node /opt/plague-strike-api/current/dist/server.js
 Restart=on-failure
