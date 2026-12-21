@@ -218,7 +218,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         );
         await client.query(
           "UPDATE match_allocations SET status = 'expired' " +
-          "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
+          "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp() " +
+          "AND NOT EXISTS (SELECT 1 FROM matchmaking_matches AS active_match " +
+          "WHERE active_match.match_id::text = match_allocations.match_id " +
+          "AND active_match.status IN ('allocated', 'in_progress'))",
           [accountId],
         );
       }
@@ -369,7 +372,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
 
       await client.query(
         "UPDATE match_allocations SET status = 'expired' " +
-        "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp()",
+        "WHERE account_id = $1 AND status = 'allocated' AND expires_at <= clock_timestamp() " +
+        "AND NOT EXISTS (SELECT 1 FROM matchmaking_matches AS active_match " +
+        "WHERE active_match.match_id::text = match_allocations.match_id " +
+        "AND active_match.status IN ('allocated', 'in_progress'))",
         [command.accountId],
       );
 
