@@ -76,13 +76,15 @@ for (const [expression, message] of [
 
 forbidLine(releaseSwitch, /npm (?:install|ci|update)/, "release switch must not mutate dependencies on the production host");
 
-// Migration 062 must not run while an old worker can create unmarked operations.
+// The existing provider-operation unit must never be mistaken for the provisioning worker.
 for (const [expression, message] of [
-  [/Provisioning worker rollout ordering \(required\)/, "deployment guide must define the provisioning-worker rollout order"],
-  [/systemctl stop psz-provider-worker\.service/, "old provisioning worker must be stopped before migrations"],
-  [/systemctl is-active psz-provider-worker\.service/, "rollout must confirm the old worker is inactive"],
-  [/npm run migrate -- status/, "rollout must verify migration state before worker activation"],
-  [/Do not run the old worker concurrently with migration 062/, "mixed-version worker execution during migration must be forbidden"],
+  [/Provisioning worker rollout ordering \(required\)/, "deployment guide must define provisioning-worker migration safety"],
+  [/provider-operation-worker-main\.js/, "guide must identify the existing operation-worker entry point"],
+  [/provider-provisioning-worker-main\.js/, "guide must identify the distinct provisioning-worker entry point"],
+  [/does not stop or deploy the provisioning worker/, "guide must forbid treating the operation worker unit as provisioning-worker control"],
+  [/no provisioning-worker process is deployed or running/, "migration procedure must require provisioning worker quiescence"],
+  [/npm run migrate -- status/, "rollout must verify migration state"],
+  [/Keep old and new provisioning-worker versions from running concurrently/, "mixed-version provisioning workers must be forbidden"],
 ]) requireLine(deploymentDoc, expression, message);
 
 // The public API has a separate release root and service identity from the provider worker.
