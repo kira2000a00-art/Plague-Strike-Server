@@ -98,6 +98,11 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
 
   get resourceCount(): number { return this.resources.size; }
 
+  setResourceState(providerServerId: string, state: ProviderServerResource["state"]): void {
+    const resource = this.resources.get(providerServerId);
+    if (resource) resource.state = state;
+  }
+
   corruptMetadata(providerServerId: string, key: string, value: string): void {
     const resource = this.resources.get(providerServerId);
     if (resource) resource.metadata[key] = value;
