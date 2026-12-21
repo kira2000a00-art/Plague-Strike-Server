@@ -67,7 +67,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
   ): Promise<ExpiredMatchLeaseRecoveryResult> {
     validateLimit(limit);
     if (!lease || !Number.isInteger(lease.shardId) || lease.shardId < 0 || lease.shardId >= 16 ||
-        typeof lease.ownerId !== "string" || typeof lease.ownershipEpoch !== "string") {
+        typeof lease.ownerId !== "string" || !UUID.test(lease.ownerId) ||
+        typeof lease.ownershipEpoch !== "string" || !/^(0|[1-9][0-9]*)$/.test(lease.ownershipEpoch)) {
       throw new TypeError("A valid recovery shard lease is required.");
     }
     const candidates = await this.claimExpiredShardCandidates(lease, limit);
@@ -113,7 +114,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [lease.shardId, last.toString(), ceiling.toString(), limit],
       );
       let rows = await select();
-      if (rows.rowCount === 0) {
+      if (rows.rows.length === 0) {
         last = 0n;
         const max = await client.query<{max_id:string}>(
           "SELECT COALESCE(MAX(recovery_scan_id), 0)::text AS max_id FROM matchmaking_matches WHERE recovery_shard_id = $1",
