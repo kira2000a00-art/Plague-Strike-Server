@@ -37,9 +37,30 @@ case "$1" in
   show)
     [[ -f "$MOCK_STATE/active" ]] || exit 1
     case "$3" in
-      --property=ActiveState) printf 'active\n' ;;
-      --property=SubState) printf 'running\n' ;;
-      --property=MainPID) printf '4242\n' ;;
+      --property=ActiveState)
+        if [[ -f "$MOCK_STATE/fail-active-once" ]]; then
+          rm "$MOCK_STATE/fail-active-once"
+          printf 'activating\n'
+        else
+          printf 'active\n'
+        fi
+        ;;
+      --property=SubState)
+        if [[ -f "$MOCK_STATE/fail-substate-once" ]]; then
+          rm "$MOCK_STATE/fail-substate-once"
+          printf 'auto-restart\n'
+        else
+          printf 'running\n'
+        fi
+        ;;
+      --property=MainPID)
+        if [[ -f "$MOCK_STATE/fail-mainpid-once" ]]; then
+          rm "$MOCK_STATE/fail-mainpid-once"
+          printf '0\n'
+        else
+          printf '4242\n'
+        fi
+        ;;
       *) exit 91 ;;
     esac
     ;;
@@ -107,6 +128,18 @@ ln -s "$DEPLOY_ROOT/releases/previous" "$DEPLOY_ROOT/current"
 run_expect 1 env MOCK_RESTART_MODE=fail-first bash "$TEST_SCRIPT" candidate
 [[ "$(readlink "$DEPLOY_ROOT/current")" == "$DEPLOY_ROOT/releases/previous" ]] || fail "rollback did not restore previous release"
 [[ "$(cat "$MOCK_STATE/restart-count")" == "2" ]] || fail "rollback did not attempt a second restart"
+
+# A successful restart command is not enough: reject each unhealthy systemd readiness field and roll back.
+for readiness_failure in active substate mainpid; do
+  reset_case
+  make_release previous
+  make_release candidate
+  ln -s "$DEPLOY_ROOT/releases/previous" "$DEPLOY_ROOT/current"
+  touch "$MOCK_STATE/fail-${readiness_failure}-once"
+  run_expect 1 bash "$TEST_SCRIPT" candidate
+  [[ "$(readlink "$DEPLOY_ROOT/current")" == "$DEPLOY_ROOT/releases/previous" ]] || fail "$readiness_failure readiness failure did not restore previous release"
+  [[ "$(cat "$MOCK_STATE/restart-count")" == "2" ]] || fail "$readiness_failure readiness failure did not restart rollback release"
+done
 
 # Failed first deployment must stop the service and remove the unusable current link.
 reset_case
