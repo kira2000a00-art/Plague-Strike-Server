@@ -87,7 +87,7 @@ WHERE recovery_scan_id > 250000
 ORDER BY recovery_scan_id
 LIMIT 100;
 
-\\echo 'EMPTY RECOVERY QUEUE PLAN (all active rows are unexpired)'
+\echo 'EMPTY RECOVERY QUEUE PLAN (all active rows are unexpired)'
 UPDATE benchmark_recovery_matches
 SET lease_expires_at = clock_timestamp() + interval '1 hour'
 WHERE status = 'in_progress';
