@@ -21,6 +21,49 @@ function integer(name: string, fallback: number, min: number, max: number): numb
   return value;
 }
 
+
+export async function assertExpiredMatchRecoverySchema(pool: Pick<Pool, "query">): Promise<void> {
+  const ledger = await pool.query<{ present: boolean }>(
+    "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS present",
+  );
+  if (!ledger.rows[0]?.present) {
+    throw new Error("Required schema migration ledger is missing.");
+  }
+
+  const result = await pool.query<{
+    migration_032: string | null;
+    migration_033: string | null;
+    ownership_table: boolean;
+    cursor_table: boolean;
+    shard_columns: boolean;
+    ownership_rows: number;
+    cursor_rows: number;
+  }>(`
+    SELECT
+      (SELECT name FROM public.schema_migrations WHERE version = '032') AS migration_032,
+      (SELECT name FROM public.schema_migrations WHERE version = '033') AS migration_033,
+      to_regclass('public.expired_match_recovery_shard_ownership') IS NOT NULL AS ownership_table,
+      to_regclass('public.expired_match_recovery_shard_cursor') IS NOT NULL AS cursor_table,
+      (
+        SELECT count(DISTINCT column_name) = 2
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'matchmaking_matches'
+          AND column_name IN ('recovery_scan_id', 'recovery_shard_id')
+      ) AS shard_columns,
+      (SELECT count(*)::int FROM public.expired_match_recovery_shard_ownership) AS ownership_rows,
+      (SELECT count(*)::int FROM public.expired_match_recovery_shard_cursor) AS cursor_rows
+  `);
+  const schema = result.rows[0];
+  if (!schema ||
+      schema.migration_032 !== "032_expired_match_recovery_scan_cursor.sql" ||
+      schema.migration_033 !== "033_expired_match_recovery_shards.sql" ||
+      !schema.ownership_table || !schema.cursor_table || !schema.shard_columns ||
+      schema.ownership_rows !== 16 || schema.cursor_rows !== 16) {
+    throw new Error("Required expired-match recovery migrations 032/033 are not fully applied.");
+  }
+}
+
 async function main(): Promise<void> {
   const abort = new AbortController();
   const onSignal = () => abort.abort();
@@ -47,6 +90,7 @@ async function main(): Promise<void> {
       ssl: sslValue === "true" ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
     });
     await pool.query("SELECT 1");
+    await assertExpiredMatchRecoverySchema(pool);
     if (abort.signal.aborted) return;
     await runExpiredMatchRecoveryWorker({
       config: {
