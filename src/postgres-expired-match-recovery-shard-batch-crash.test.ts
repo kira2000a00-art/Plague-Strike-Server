@@ -167,11 +167,11 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
     // Terminate the PostgreSQL backend after its first reconciliation write.
     // PostgreSQL must roll back every write in that transaction; the next sweep
     // must rediscover the still-expired match from the durable shard cursor.
-    const originalConnect = pool.connect.bind(pool);
+    const connectionLossOriginalConnect = pool.connect.bind(pool);
     const connectionLossPool = {
       query: pool.query.bind(pool),
       connect: async () => {
-        const client = await originalConnect();
+        const client = await connectionLossOriginalConnect();
         const backend = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
         const backendPid = backend.rows[0]!.pid;
         let terminated = false;
