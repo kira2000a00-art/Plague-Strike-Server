@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresExpiredMatchLeaseRecoveryStore } from "./postgres-expired-match-lease-recovery-store.js";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -51,7 +52,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
       "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation, admission_credential_hash) " +
       "VALUES ($1::uuid, $2, 'europe', 'test-build', 7777, 10, 4, 'in_match', 4, " +
-      "clock_timestamp(), $3, 1, $4)",
+      "clock_timestamp() - interval '1 hour', $3, 1, $4)",
       [serverId, "provider-" + serverId, hash(heartbeatToken), hash(processCredential)],
     );
 
@@ -101,7 +102,9 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       [matchId, serverId, "a".repeat(64), "b".repeat(64)],
     );
 
-    assert.equal(await recovery.inspectExpired(), 1);
+    const registry = new PostgresDedicatedServerRegistry(pool);
+    assert.equal(await registry.markStale({ staleAfterSeconds: 30, limit: 10 }), 1,
+      "stale server sweep must offline the unresponsive process before match recovery");
     const recovered = await recovery.recoverExpired(10);
     assert.deepEqual(recovered, { examined: 1, recovered: 1, skipped: 0, inconsistent: 0 });
 
@@ -150,7 +153,16 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "SELECT status, current_players FROM server_instances WHERE server_instance_id = $1::uuid",
       [serverId],
     );
-    assert.deepEqual(server.rows[0], { status: "offline", current_players: 4 });
+    assert.deepEqual(server.rows[0], { status: "offline", current_players: 0 },
+      "stale player telemetry must be cleared before a recovered server can rotate its process credential");
+    const rotated = await registry.rotateAdmissionCredential(serverId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: "pszproc_" + "Z".repeat(43),
+    });
+    assert.equal(typeof rotated, "object");
+    if (typeof rotated === "string") throw new Error("Expected process rotation after expired-match recovery.");
+    assert.equal(rotated.processGeneration, 2,
+      "after recovery has invalidated allocations and tickets, the stale process must be replaceable");
 
     const results = await pool.query("SELECT 1 FROM matchmaking_match_results WHERE match_id = $1::uuid", [matchId]);
     assert.equal(results.rowCount, 0);
