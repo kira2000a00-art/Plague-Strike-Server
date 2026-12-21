@@ -203,7 +203,6 @@ test("shard recovery rediscovers the unprocessed tail after a mid-batch worker c
 
     await assert.rejects(
       new PostgresExpiredMatchLeaseRecoveryStore(connectionLossPool).recoverExpiredShard(lease, 3),
-      "a terminated PostgreSQL connection must fail the interrupted recovery cycle",
     );
     const statusesAfterConnectionLoss = await pool.query<{ match_id: string; status: string }>(
       "SELECT match_id::text, status FROM matchmaking_matches WHERE match_id = ANY($1::uuid[]) ORDER BY recovery_scan_id",
