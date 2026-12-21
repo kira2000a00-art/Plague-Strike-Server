@@ -75,6 +75,13 @@ test("production recovery shard leases fence stale owners and serialize takeover
     const entered = new Promise<void>(resolve => { callbackEntered = resolve; });
     const hold = new Promise<void>(resolve => { finishCallback = resolve; });
     const protectedWork = leases.withOwnedShard(lease, async client => {
+      // Expire the lease while its protected transaction still owns the row lock.
+      // A takeover must remain blocked until this transaction commits.
+      await client.query(
+        "UPDATE expired_match_recovery_shard_ownership " +
+        "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE shard_id = $1",
+        [lease.shardId],
+      );
       callbackEntered();
       await hold;
       await client.query("SELECT 1");
