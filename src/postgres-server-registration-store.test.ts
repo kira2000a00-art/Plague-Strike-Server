@@ -443,6 +443,44 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       workerId: randomUUID(), limit: 1, leaseSeconds: 30,
       registrationRequestId: activeItem.registrationRequestId,
     })).length, 0);
+    // Bootstrap material must not be released again after the server enters draining.
+    const bootstrapInput = {
+      ...input,
+      providerServerId: providerServerId + "-bootstrap-draining",
+    };
+    const bootstrapQueued = await store.enqueue(bootstrapInput);
+    assert.equal(bootstrapQueued.status, "queued");
+    const bootstrapServer = await registry.provision(bootstrapQueued.command);
+    if (typeof bootstrapServer === "string") throw new Error("Expected bootstrap test server registration.");
+    await pool.query(
+      "UPDATE server_registration_outbox SET status = 'completed', server_instance_id = $2::uuid, " +
+      "completed_at = clock_timestamp() WHERE registration_request_id = $1::uuid",
+      [bootstrapQueued.command.registrationRequestId, bootstrapServer.serverInstanceId],
+    );
+    const bootstrapMaterial = await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    });
+    assert.deepEqual(bootstrapMaterial, {
+      providerServerId: bootstrapInput.providerServerId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+      heartbeatToken: bootstrapQueued.command.heartbeatToken,
+      admissionCredential: bootstrapQueued.command.admissionCredential,
+    });
+    await pool.query(
+      "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
+      [bootstrapServer.serverInstanceId],
+    );
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    }), null, "draining servers must not receive bootstrap credentials");
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [bootstrapInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE server_instance_id = $1::uuid", [bootstrapServer.serverInstanceId]);
+
     await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1::uuid", [leasedServer.serverInstanceId]);
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [leasedInput.providerServerId]);
     await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [leasedInput.providerServerId]);
