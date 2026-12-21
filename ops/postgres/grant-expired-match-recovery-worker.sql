@@ -31,29 +31,29 @@ BEGIN
 
   EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.schema_migrations TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (version, name) ON TABLE public.schema_migrations TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.expired_match_recovery_shard_ownership TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (shard_id, owner_id, ownership_epoch, lease_expires_at) ON TABLE public.expired_match_recovery_shard_ownership TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (owner_id, ownership_epoch, lease_expires_at, updated_at) ON TABLE public.expired_match_recovery_shard_ownership TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.expired_match_recovery_shard_cursor TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (shard_id, last_scan_id, scan_ceiling_id) ON TABLE public.expired_match_recovery_shard_cursor TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (last_scan_id, scan_ceiling_id, updated_at) ON TABLE public.expired_match_recovery_shard_cursor TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.matchmaking_matches TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (match_id, status, server_instance_id, allocation_expires_at, lease_expires_at, recovery_scan_id, recovery_shard_id) ON TABLE public.matchmaking_matches TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (status, server_instance_id, allocated_at, started_at, lease_expires_at, last_error_code, updated_at) ON TABLE public.matchmaking_matches TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.server_instances TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (server_instance_id, process_generation, status) ON TABLE public.server_instances TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (status, updated_at) ON TABLE public.server_instances TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.match_allocations TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (match_id, account_id, allocation_request_id, server_instance_id, server_process_generation, status, expires_at) ON TABLE public.match_allocations TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (status) ON TABLE public.match_allocations TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.admission_reservations TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (match_id, server_instance_id, status, expires_at) ON TABLE public.admission_reservations TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (status, protected_grant_token) ON TABLE public.admission_reservations TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.matchmaking_tickets TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (ticket_id, account_id, match_id, status) ON TABLE public.matchmaking_tickets TO %I', runtime_role);
   EXECUTE format('GRANT UPDATE (status, match_id, updated_at) ON TABLE public.matchmaking_tickets TO %I', runtime_role);
 
-  EXECUTE format('GRANT SELECT ON TABLE public.matchmaking_match_players TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT (match_id, ticket_id, account_id, allocation_request_id) ON TABLE public.matchmaking_match_players TO %I', runtime_role);
 END
 $grant_expired_match_recovery_worker$;
