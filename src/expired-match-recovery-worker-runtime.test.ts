@@ -41,6 +41,29 @@ test("recovery worker runs a bounded batch and stops after graceful abort", asyn
   ]);
 });
 
+test("recovery worker keeps retrying during a persistent database outage without a hot loop", async () => {
+  const controller = new AbortController();
+  const failures: number[] = [];
+  let calls = 0;
+  await runExpiredMatchRecoveryWorker({
+    config: { ...config, pollIntervalMs: 250 },
+    signal: controller.signal,
+    recoverBatch: async () => {
+      calls += 1;
+      if (calls === 2) controller.abort();
+      throw new Error("simulated persistent PostgreSQL outage");
+    },
+    log: entry => {
+      if (entry.event === "expired_match_recovery_worker_cycle_failed") {
+        failures.push(Number(entry.consecutiveFailures));
+      }
+    },
+  });
+  assert.equal(calls, 2, "the worker must retry after the first failed cycle");
+  assert.deepEqual(failures, [1, 2],
+    "consecutive database failures must increase the backoff counter rather than hot-loop");
+});
+
 test("recovery worker retries a failed cycle with bounded backoff then shuts down", async () => {
   const controller = new AbortController();
   const events: string[] = [];
