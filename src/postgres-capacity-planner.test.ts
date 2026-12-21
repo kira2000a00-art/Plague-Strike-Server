@@ -35,7 +35,7 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
       await pool.query(
         "INSERT INTO matchmaking_tickets " +
         "(ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, $4, 'mutation-wars', $5, clock_timestamp() + INTERVAL '1 hour')",
+        "VALUES ($1::uuid, $2, $3, $4, 'containment', $5, clock_timestamp() + INTERVAL '1 hour')",
         [ticketId, "capacity-" + suffix + "-" + index, randomUUID(), region, buildId],
       );
     }
@@ -59,6 +59,8 @@ test("capacity planner serializes concurrent decisions and enforces regional fle
     const plannerB = new PostgresCapacityPlanner(pool, config);
     const concurrent = await Promise.all([plannerA.planOne(), plannerB.planOne()]);
     assert.equal(concurrent.filter(result => result.status === "provisioning_intent_created").length, 1);
+    assert.equal(concurrent.find(result => result.status === "provisioning_intent_created")?.demandMatches, 2,
+      "the planner must count waiting tickets in the current containment playlist");
     assert.equal(concurrent.filter(result => result.status === "fleet_limit_reached").length, 1);
 
     const operations = await pool.query<{ count: number }>(

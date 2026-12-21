@@ -65,7 +65,7 @@ export class PostgresCapacityPlanner {
       }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM matchmaking_tickets WHERE status = 'waiting' " +
-        "AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
+        "AND playlist = 'containment' AND region = $1 AND build_id = $2 " +
         "AND expires_at > clock_timestamp()) AS waiting_tickets, " +
         "(SELECT COUNT(*)::int FROM matchmaking_matches AS pending_match WHERE pending_match.status = 'allocation_pending' " +
         "AND pending_match.region = $1 AND pending_match.build_id = $2 AND pending_match.allocation_expires_at > clock_timestamp() " +

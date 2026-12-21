@@ -26,7 +26,7 @@ The matchmaking worker can optionally invoke `PostgresCapacityPlanner` after its
 
 Each planner pass:
 1. Takes one global PostgreSQL transaction advisory lock shared by all planner instances and regions.
-2. Counts unexpired waiting Mutation Wars tickets in complete groups of ten plus unexpired `allocation_pending` matches for the configured region/build.
+2. Counts unexpired waiting Containment tickets in complete groups of ten plus unexpired `allocation_pending` matches for the configured region/build.
 3. Counts fresh idle `ready` servers, servers still in `provisioning`/`starting`, and durable provisioning intents.
 4. Creates at most one new provisioning intent in the same transaction only when estimated demand exceeds ready/warming/in-flight capacity and both global and regional fleet caps allow it.
 5. Uses the existing provisioning worker/outbox/bootstrap pipeline; it never calls the provider directly.
