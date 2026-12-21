@@ -262,6 +262,115 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1::uuid", [raceServer.serverInstanceId]);
     await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [raceInput.providerServerId]);
     await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [raceInput.providerServerId]);
+
+    // Reverse ordering: the operator retry obtains the server lock first.
+    // Requeue is valid at that point, but termination must still prevent the
+    // later registration worker from reviving the terminated instance.
+    const reverseInput = { ...input, providerServerId: providerServerId + "-retry-first-race" };
+    const reverseQueued = await store.enqueue(reverseInput);
+    assert.equal(reverseQueued.status, "queued");
+    const reverseClaim = await store.claim({
+      workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+      registrationRequestId: reverseQueued.command.registrationRequestId,
+    });
+    assert.equal(reverseClaim.length, 1);
+    const reverseItem = reverseClaim[0]!;
+    assert.equal(await store.fail({
+      registrationRequestId: reverseItem.registrationRequestId,
+      leaseToken: reverseItem.leaseToken,
+      errorCode: "registration_conflict",
+      retryable: false,
+      retryDelaySeconds: 1,
+    }), "dead_letter");
+    const reverseServer = await registry.provision({ ...reverseItem });
+    if (typeof reverseServer === "string") throw new Error("Expected a server for reverse race coverage.");
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
+      [reverseServer.serverInstanceId],
+    );
+
+    const reverseBlocker = await pool.connect();
+    try {
+      await reverseBlocker.query("BEGIN");
+      await reverseBlocker.query(
+        "SELECT server_instance_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [reverseServer.serverInstanceId],
+      );
+      const retryFirstPromise = store.retryDeadLetter(reverseItem.registrationRequestId);
+      let retryFirstWaiting = false;
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await pool.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1 " +
+          "AND wait_event_type = 'Lock' AND query LIKE '%SELECT status FROM server_instances WHERE provider_server_id%') AS waiting",
+          [applicationName],
+        );
+        if (waiting.rows[0]?.waiting) {
+          retryFirstWaiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(retryFirstWaiting, true, "retryDeadLetter must wait before winning the reverse race");
+      const terminationSecondPromise = registry.markTerminated(reverseServer.serverInstanceId);
+      let terminationSecondWaiting = false;
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await pool.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1 " +
+          "AND wait_event_type = 'Lock' AND query LIKE '%SELECT status, current_players, provider_server_id%') AS waiting",
+          [applicationName],
+        );
+        if (waiting.rows[0]?.waiting) {
+          terminationSecondWaiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(terminationSecondWaiting, true, "markTerminated must queue behind the earlier retry");
+      await reverseBlocker.query("COMMIT");
+      assert.equal(await retryFirstPromise, "requeued");
+      const terminationSecondResult = await terminationSecondPromise;
+      assert.equal(typeof terminationSecondResult, "object");
+      if (typeof terminationSecondResult === "string") throw new Error("Expected reverse-race termination to be queued.");
+      assert.equal(terminationSecondResult.status, "termination_queued");
+
+      const queuedAfterTermination = await pool.query<{ status: string }>(
+        "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+        [reverseItem.registrationRequestId],
+      );
+      assert.equal(queuedAfterTermination.rows[0]?.status, "pending");
+      const postTerminationClaim = await store.claim({
+        workerId: randomUUID(), limit: 1, leaseSeconds: 30,
+        registrationRequestId: reverseItem.registrationRequestId,
+      });
+      assert.equal(postTerminationClaim.length, 1);
+      assert.equal(
+        await registry.provision({ ...postTerminationClaim[0]! }),
+        "registration_conflict",
+        "a queued retry must not recreate or replay a terminated server",
+      );
+      assert.equal(await store.fail({
+        registrationRequestId: postTerminationClaim[0]!.registrationRequestId,
+        leaseToken: postTerminationClaim[0]!.leaseToken,
+        errorCode: "registration_conflict",
+        retryable: false,
+        retryDelaySeconds: 1,
+      }), "dead_letter");
+      const reverseState = await pool.query<{ server_status: string; registration_status: string }>(
+        "SELECT server.status AS server_status, registration.status AS registration_status " +
+        "FROM server_instances AS server JOIN server_registration_outbox AS registration " +
+        "ON registration.provider_server_id = server.provider_server_id " +
+        "WHERE server.server_instance_id = $1::uuid",
+        [reverseServer.serverInstanceId],
+      );
+      assert.deepEqual(reverseState.rows[0], { server_status: "terminated", registration_status: "dead_letter" });
+    } finally {
+      await reverseBlocker.query("ROLLBACK").catch(() => undefined);
+      reverseBlocker.release();
+    }
+    await pool.query("DELETE FROM provider_operations WHERE server_instance_id = $1::uuid", [reverseServer.serverInstanceId]);
+    await pool.query("DELETE FROM server_registration_outbox WHERE provider_server_id = $1", [reverseInput.providerServerId]);
+    await pool.query("DELETE FROM server_instances WHERE provider_server_id = $1", [reverseInput.providerServerId]);
+
   } finally {
     if (registrationRequestId) {
       await pool.query("DELETE FROM server_registration_outbox WHERE registration_request_id = $1", [registrationRequestId]).catch(() => undefined);
