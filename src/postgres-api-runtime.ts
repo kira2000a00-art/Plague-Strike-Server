@@ -43,6 +43,7 @@ import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js"
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
+import { PostgresProviderProvisioningStore } from "./postgres-provider-provisioning-store.js";
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
@@ -210,6 +211,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   });
   const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
+  const providerProvisioningStore = new PostgresProviderProvisioningStore(config.pool);
   const providerWorkerRegistry = new PostgresProviderWorkerRegistry(config.pool);
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
@@ -256,7 +258,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     serviceKeys[config.serverOrchestratorServiceKeyId] = {
       secret: config.serverOrchestratorServiceSecret,
       principalId: "server-orchestrator",
-      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate"],
+      permissions: ["server:register", "server:maintenance", "server:drain", "server:terminate", "server:credential:rotate", "server:provisioning:read", "server:provisioning:retry"],
     };
   }
   const serviceNonceStore = new PostgresServiceRequestNonceStore(config.pool);
@@ -269,6 +271,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         authenticator: serviceAuthenticator,
         registry: dedicatedServerRegistry,
         operations: providerOperationStore,
+        provisioning: providerProvisioningStore,
         workers: providerWorkerRegistry,
         staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
         provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
@@ -383,6 +386,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
+    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerProvisioningStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
   };
 }
