@@ -80,9 +80,9 @@ FROM benchmark_recovery_index_matches
 WHERE recovery_scan_id > 0
   AND recovery_scan_id <= 500000
   AND (
-    (status = 'in_progress' AND lease_expires_at <= clock_timestamp())
+    (status = 'in_progress' AND lease_expires_at <= statement_timestamp())
     OR
-    (status = 'allocated' AND allocation_expires_at <= clock_timestamp())
+    (status = 'allocated' AND allocation_expires_at <= statement_timestamp())
   )
 ORDER BY recovery_scan_id
 LIMIT 100;
@@ -118,14 +118,14 @@ FROM (
   SELECT match_id, server_instance_id, recovery_scan_id
   FROM benchmark_recovery_index_matches
   WHERE status = 'in_progress'
-    AND lease_expires_at <= clock_timestamp()
+    AND lease_expires_at <= statement_timestamp()
     AND recovery_scan_id > 0
     AND recovery_scan_id <= 500000
   UNION ALL
   SELECT match_id, server_instance_id, recovery_scan_id
   FROM benchmark_recovery_index_matches
   WHERE status = 'allocated'
-    AND allocation_expires_at <= clock_timestamp()
+    AND allocation_expires_at <= statement_timestamp()
     AND recovery_scan_id > 0
     AND recovery_scan_id <= 500000
 ) AS expired_candidates
@@ -146,14 +146,14 @@ FROM (
   SELECT match_id, server_instance_id, recovery_scan_id
   FROM benchmark_recovery_index_matches
   WHERE status = 'in_progress'
-    AND lease_expires_at <= clock_timestamp()
+    AND lease_expires_at <= statement_timestamp()
     AND recovery_scan_id > 0
     AND recovery_scan_id <= 500000
   UNION ALL
   SELECT match_id, server_instance_id, recovery_scan_id
   FROM benchmark_recovery_index_matches
   WHERE status = 'allocated'
-    AND allocation_expires_at <= clock_timestamp()
+    AND allocation_expires_at <= statement_timestamp()
     AND recovery_scan_id > 0
     AND recovery_scan_id <= 500000
 ) AS expired_candidates
