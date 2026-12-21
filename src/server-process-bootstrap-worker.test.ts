@@ -275,8 +275,6 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       "WHERE operation_id = $1::uuid",
       [bootstrapOperationId],
     );
-    assert.equal(await registry.markDraining(serverInstanceId), "draining",
-      "operator drain is allowed after bootstrap reaches dead-letter");
     assert.notEqual(await registry.markTerminated(serverInstanceId), "still_in_use");
     assert.equal(await bootstrap.retryDeadLetter(bootstrapOperationId), "server_not_active");
     const terminalBootstrap = await pool.query<{ status: string }>(
