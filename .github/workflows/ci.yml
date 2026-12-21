@@ -84,6 +84,14 @@ jobs:
           sudo install -o root -g psz-provisioning -m 0640 ops/systemd/provisioning-worker.env.example /etc/plague-strike/provisioning-worker.env
           sudo install -o root -g root -m 0644 ops/systemd/psz-provider-provisioning-worker.service /etc/systemd/system/psz-provider-provisioning-worker.service
           sudo systemd-analyze verify /etc/systemd/system/psz-provider-provisioning-worker.service
+          if ! getent passwd psz-recovery >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-recovery
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-recovery/current
+          sudo install -d -o root -g psz-recovery -m 0750 /etc/plague-strike
+          sudo install -o root -g psz-recovery -m 0640 ops/systemd/expired-match-recovery-worker.env.example /etc/plague-strike/expired-match-recovery-worker.env
+          sudo install -o root -g root -m 0644 ops/systemd/psz-expired-match-recovery-worker.service /etc/systemd/system/psz-expired-match-recovery-worker.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-expired-match-recovery-worker.service
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
