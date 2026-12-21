@@ -107,7 +107,10 @@ make_release first-fails
 run_expect 1 env MOCK_RESTART_MODE=fail-all bash "$TEST_SCRIPT" first-fails
 [[ ! -e "$DEPLOY_ROOT/current" && ! -L "$DEPLOY_ROOT/current" ]] || fail "failed first deployment retained current"
 [[ ! -f "$MOCK_STATE/active" ]] || fail "failed first deployment left service active"
-[[ "$(cat "$MOCK_STATE/systemctl.log")" == 
+[[ "$(cat "$MOCK_STATE/systemctl.log")" == "restart" ]] || fail "failed first deployment did not stop the service"
+
+# Reject a current symlink that escapes the managed releases directory.
+reset_case
 make_release candidate
 mkdir -p "$TEST_ROOT/outside-release"
 ln -s "$TEST_ROOT/outside-release" "$DEPLOY_ROOT/current"
