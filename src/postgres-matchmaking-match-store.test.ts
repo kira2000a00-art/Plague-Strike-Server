@@ -362,14 +362,14 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
           };
         },
       } as unknown as Pool;
-      const deadlineRaceClaim = new PostgresMatchmakingMatchStore(
+      const deadlineRaceExpiry = new PostgresMatchmakingMatchStore(
         gatedDeadlineRaceClaimPool,
       ).claimPendingMatches({ workerId: workerA, limit: 1, leaseSeconds: 30 });
       await deadlineRaceClaimLockAttempt;
       resumeDeadlineRaceAllocator();
 
       assert.deepEqual(await deadlineRaceAllocator, { status: "allocation_conflict" });
-      assert.deepEqual(await deadlineRaceClaim, []);
+      assert.deepEqual(await deadlineRaceExpiry, []);
       const deadlineRaceFinal = await pool.query<{
         status: string; last_error_code: string; allocation_count: number; expired_ticket_count: number;
       }>(
