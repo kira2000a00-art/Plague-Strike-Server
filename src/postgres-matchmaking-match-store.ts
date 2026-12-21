@@ -19,6 +19,31 @@ export interface ClaimedMatchmakingMatch {
 }
 export type MatchAllocationFailureResult = "retry_scheduled" | "failed" | "lease_lost";
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class PostgresMatchmakingMatchStore {
@@ -28,6 +53,7 @@ export class PostgresMatchmakingMatchStore {
   async formReadyMatches(limit = 10): Promise<number> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError("limit is outside safe bounds.");
     const client: PoolClient = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -98,10 +124,10 @@ export class PostgresMatchmakingMatchStore {
       open = false;
       return formed;
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) await rollbackPreservingError(client, error, releaseState);
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -111,6 +137,7 @@ export class PostgresMatchmakingMatchStore {
       throw new TypeError("Invalid matchmaking worker claim.");
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -173,10 +200,10 @@ export class PostgresMatchmakingMatchStore {
       open = false;
       return matches;
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) await rollbackPreservingError(client, error, releaseState);
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
