@@ -57,17 +57,33 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       roleCreated = true;
 
       const grantClient = await pool!.connect();
+      const grantSql = await readFile(
+        new URL("../ops/postgres/grant-expired-match-recovery-worker.sql", import.meta.url),
+        "utf8",
+      );
+      const inheritedRoleName = "psz_recovery_inherited_" + randomUUID().replaceAll("-", "");
+      let inheritedRoleCreated = false;
       try {
         await grantClient.query("SELECT set_config($1, $2, false)", [
           "psz.expired_match_recovery_role",
           roleName,
         ]);
-        await grantClient.query(await readFile(
-          new URL("../ops/postgres/grant-expired-match-recovery-worker.sql", import.meta.url),
-          "utf8",
-        ));
+
+        await pool!.query(`CREATE ROLE "${inheritedRoleName}" NOLOGIN`);
+        inheritedRoleCreated = true;
+        await pool!.query(`GRANT "${inheritedRoleName}" TO "${roleName}"`);
+        await assert.rejects(
+          () => grantClient.query(grantSql),
+          /must not be a member of any other role/,
+        );
+        await pool!.query(`REVOKE "${inheritedRoleName}" FROM "${roleName}"`);
+
+        await grantClient.query(grantSql);
       } finally {
         grantClient.release();
+        if (inheritedRoleCreated) {
+          await pool!.query(`DROP ROLE "${inheritedRoleName}"`);
+        }
       }
 
       const runtimeUrl = new URL(isolatedUrl.toString());
