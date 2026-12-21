@@ -62,7 +62,7 @@ async function main(): Promise<void> {
       heartbeatMaxAgeSeconds,
     }) : undefined;
     await runMatchmakingWorker({
-      store: new PostgresMatchmakingMatchStore(pool),
+      store: new PostgresMatchmakingMatchStore(pool, heartbeatMaxAgeSeconds),
       allocator: new PostgresMatchAllocationStore(pool, heartbeatMaxAgeSeconds),
       ...(capacityPlanner ? { capacityPlanner } : {}),
       config: {
