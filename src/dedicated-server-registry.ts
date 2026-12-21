@@ -284,6 +284,8 @@ export class PostgresDedicatedServerRegistry {
       );
       const server = selected.rows[0];
       if (!server) { await client.query("COMMIT"); return "not_found"; }
+      if (server.status === "terminated") { await client.query("COMMIT"); return "terminated"; }
+      const currentGeneration = Number(server.process_generation);
 
       const prior = await client.query<{
         server_instance_id: string; expected_process_generation: string;
@@ -296,12 +298,13 @@ export class PostgresDedicatedServerRegistry {
       if (prior.rowCount === 1) {
         const row = prior.rows[0]!;
         if (row.server_instance_id !== serverInstanceId ||
-            Number(row.expected_process_generation) !== command.expectedProcessGeneration) {
+            Number(row.expected_process_generation) !== command.expectedProcessGeneration ||
+            Number(row.process_generation) !== currentGeneration) {
           await client.query("COMMIT");
           return "generation_conflict";
         }
         const recovered = await protector.open(row.admission_credential_ciphertext, context);
-        if (hashToken(recovered) !== candidateHash) {
+        if (hashToken(recovered) !== candidateHash || server.admission_credential_hash !== candidateHash) {
           await client.query("COMMIT");
           return "generation_conflict";
         }
@@ -309,8 +312,6 @@ export class PostgresDedicatedServerRegistry {
         return { serverInstanceId, admissionCredential: recovered, processGeneration: Number(row.process_generation) };
       }
 
-      if (server.status === "terminated") { await client.query("COMMIT"); return "terminated"; }
-      const currentGeneration = Number(server.process_generation);
       if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
           currentGeneration >= Number.MAX_SAFE_INTEGER ||
           currentGeneration !== command.expectedProcessGeneration) {
