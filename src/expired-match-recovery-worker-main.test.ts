@@ -13,12 +13,23 @@ const validRelations = {
   shard_columns: true,
 };
 const validCounts = { ownership_rows: 16, cursor_rows: 16 };
+const validRole = {
+  can_login: true,
+  is_superuser: false,
+  can_create_db: false,
+  can_create_role: false,
+  can_replicate: false,
+  bypasses_rls: false,
+  inherits_roles: false,
+  has_no_role_memberships: true,
+};
 
 function fakePool(options: {
   ledgerPresent?: boolean;
   migrations?: typeof validMigrations;
   relations?: typeof validRelations;
   counts?: typeof validCounts;
+  role?: Partial<typeof validRole>;
 } = {}): Pick<Pool, "query"> {
   let calls = 0;
   return {
@@ -28,6 +39,7 @@ function fakePool(options: {
       if (calls === 2) return { rows: options.migrations ?? validMigrations };
       if (calls === 3) return { rows: [options.relations ?? validRelations] };
       if (calls === 4) return { rows: [options.counts ?? validCounts] };
+      if (calls === 5) return { rows: [{ ...validRole, ...options.role }] };
       throw new Error("Unexpected schema preflight query.");
     }) as unknown as Pool["query"],
   };
@@ -72,5 +84,41 @@ test("recovery worker schema preflight rejects incomplete shard seed rows", asyn
       counts: { ownership_rows: 15, cursor_rows: 16 },
     })),
     /migrations 032\/033 are not fully applied/,
+  );
+});
+
+test("recovery worker preflight rejects privileged PostgreSQL login roles", async () => {
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      role: { is_superuser: true },
+    })),
+    /dedicated non-privileged LOGIN role/,
+  );
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      role: { can_create_db: true },
+    })),
+    /dedicated non-privileged LOGIN role/,
+  );
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      role: { can_create_role: true },
+    })),
+    /dedicated non-privileged LOGIN role/,
+  );
+});
+
+test("recovery worker preflight rejects inherited or role-member PostgreSQL identities", async () => {
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      role: { inherits_roles: true },
+    })),
+    /dedicated non-privileged LOGIN role/,
+  );
+  await assert.rejects(
+    () => assertExpiredMatchRecoverySchema(fakePool({
+      role: { has_no_role_memberships: false },
+    })),
+    /dedicated non-privileged LOGIN role/,
   );
 });
