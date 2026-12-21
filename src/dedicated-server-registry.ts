@@ -104,8 +104,9 @@ async function ensureProviderTerminationOperation(
   const operation = await client.query<{
     operation_id: string;
     status: "pending" | "processing" | "completed" | "dead_letter";
+    provider_confirmation_status: "terminated" | "already_absent" | null;
   }>(
-    "SELECT operation_id, status FROM provider_operations " +
+    "SELECT operation_id, status, provider_confirmation_status FROM provider_operations " +
     "WHERE server_instance_id = $1::uuid AND operation_type = 'terminate_server' FOR UPDATE",
     [serverInstanceId],
   );
