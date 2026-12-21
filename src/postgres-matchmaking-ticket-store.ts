@@ -143,22 +143,50 @@ export class PostgresMatchmakingTicketStore {
         open = false;
         return { status: "already_queued", ticket: mapTicket(active.rows[0]) };
       }
-      const inserted = await client.query<{
-        ticket_id: string; request_id: string; account_id: string; region: MatchmakingRegion;
-        playlist: string; build_id: string; status: MatchmakingTicket["status"];
-        match_id: string | null; created_at: Date; expires_at: Date;
-      }>(
-        "INSERT INTO matchmaking_tickets " +
-        "(ticket_id, account_id, request_id, region, playlist, build_id, created_at, expires_at) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, statement_timestamp(), " +
-        "statement_timestamp() + ($7 * INTERVAL '1 second')) " +
-        "RETURNING ticket_id, request_id, account_id, region, playlist, build_id, status, match_id, created_at, expires_at",
-        [randomUUID(), command.accountId, command.requestId, command.region,
-          command.playlist, command.buildId, this.ticketLifetimeSeconds],
-      );
-      await client.query("COMMIT");
-      open = false;
-      return { status: "created", ticket: mapTicket(inserted.rows[0]!) };
+      while (true) {
+        const inserted = await client.query<{
+          ticket_id: string; request_id: string; account_id: string; region: MatchmakingRegion;
+          playlist: string; build_id: string; status: MatchmakingTicket["status"];
+          match_id: string | null; created_at: Date; expires_at: Date;
+        }>(
+          "INSERT INTO matchmaking_tickets " +
+          "(ticket_id, account_id, request_id, region, playlist, build_id, created_at, expires_at) " +
+          "VALUES ($1::uuid, $2, $3, $4, $5, $6, statement_timestamp(), " +
+          "statement_timestamp() + ($7 * INTERVAL '1 second')) " +
+          "ON CONFLICT (account_id) WHERE status = 'waiting' DO NOTHING " +
+          "RETURNING ticket_id, request_id, account_id, region, playlist, build_id, status, match_id, created_at, expires_at",
+          [randomUUID(), command.accountId, command.requestId, command.region,
+            command.playlist, command.buildId, this.ticketLifetimeSeconds],
+        );
+        if (inserted.rows[0]) {
+          await client.query("COMMIT");
+          open = false;
+          return { status: "created", ticket: mapTicket(inserted.rows[0]) };
+        }
+
+        // A waiting ticket may expire after the earlier cleanup and active-ticket lookup.
+        // Resolve the partial-index conflict by expiring it and checking for a live ticket.
+        await client.query(
+          "UPDATE matchmaking_tickets SET status = 'expired', updated_at = clock_timestamp() " +
+          "WHERE account_id = $1 AND status = 'waiting' AND expires_at <= clock_timestamp()",
+          [command.accountId],
+        );
+        const racedActive = await client.query<{
+          ticket_id: string; request_id: string; account_id: string; region: MatchmakingRegion;
+          playlist: string; build_id: string; status: MatchmakingTicket["status"];
+          match_id: string | null; created_at: Date; expires_at: Date;
+        }>(
+          "SELECT ticket_id, request_id, account_id, region, playlist, build_id, status, match_id, created_at, expires_at " +
+          "FROM matchmaking_tickets WHERE account_id = $1 AND status = 'waiting' " +
+          "AND expires_at > clock_timestamp() LIMIT 1",
+          [command.accountId],
+        );
+        if (racedActive.rows[0]) {
+          await client.query("COMMIT");
+          open = false;
+          return { status: "already_queued", ticket: mapTicket(racedActive.rows[0]) };
+        }
+      }
     } catch (error) {
       if (open) await client.query("ROLLBACK").catch(() => undefined);
       throw error;
