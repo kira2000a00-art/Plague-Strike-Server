@@ -1,59 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { Pool, type PoolClient } from "pg";
+import { Pool } from "pg";
 import test from "node:test";
 import { PostgresExpiredMatchLeaseRecoveryStore } from "./postgres-expired-match-lease-recovery-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
-interface Lease {
-  shard_id: number;
-  owner_id: string;
-  ownership_epoch: string;
-  lease_expires_at: Date;
-}
-
-async function recoverUnderShardFence(
-  pool: Pool,
-  recovery: PostgresExpiredMatchLeaseRecoveryStore,
-  lease: Lease,
-  matchId: string,
-  serverId: string,
-): Promise<"stale-owner" | "recovered" | "skipped" | "inconsistent"> {
-  const guard: PoolClient = await pool.connect();
-  try {
-    await guard.query("BEGIN");
-    const current = await guard.query<Lease>(
-      "SELECT shard_id, owner_id, ownership_epoch::text, lease_expires_at " +
-      "FROM recovery_shard_ownership WHERE shard_id = $1 FOR SHARE",
-      [lease.shard_id],
-    );
-    const row = current.rows[0];
-    if (!row || row.owner_id !== lease.owner_id ||
-        row.ownership_epoch !== lease.ownership_epoch ||
-        new Date(row.lease_expires_at).getTime() <= Date.now()) {
-      await guard.query("ROLLBACK");
-      return "stale-owner";
-    }
-
-    // Keep the shared row lock until the real production recovery transaction
-    // finishes. A takeover UPDATE must wait for this transaction to end.
-    const internals = recovery as unknown as {
-      recoverOne: (candidateMatchId: string, candidateServerId: string | null) =>
-        Promise<"recovered" | "skipped" | "inconsistent">;
-    };
-    const outcome = await internals.recoverOne(matchId, serverId);
-    await guard.query("COMMIT");
-    return outcome;
-  } catch (error) {
-    await guard.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    guard.release();
-  }
-}
 
 test("recovery transaction holds a shard fencing lock until recoverOne commits and rejects stale owners", {
   skip: !databaseUrl,
@@ -86,35 +40,42 @@ test("recovery transaction holds a shard fencing lock until recoverOne commits a
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
+      "033_expired_match_recovery_shards.sql",
       "065_server_process_credential_rotations.sql",
       "066_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
 
-    await pool.query(
-      "CREATE TABLE recovery_shard_ownership (" +
-      "shard_id INTEGER PRIMARY KEY, owner_id UUID NOT NULL, " +
-      "ownership_epoch BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ NOT NULL)",
-    );
-
     const ownerId = randomUUID();
     const replacementOwnerId = randomUUID();
-    const shardId = 3;
+    let matchId = randomUUID();
+    let shardId = -1;
+    // Match the actual generated shard assignment instead of assuming a UUID
+    // hashes to a particular shard.
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      matchId = randomUUID();
+      const shard = await pool.query<{ shard_id: number }>(
+        "SELECT ((hashtextextended($1, 0) & 9223372036854775807) % 16)::int AS shard_id",
+        [matchId],
+      );
+      shardId = shard.rows[0]!.shard_id;
+      if (shardId >= 0 && shardId < 16) break;
+    }
+    assert.ok(shardId >= 0 && shardId < 16, "a valid recovery shard must be selected");
     await pool.query(
-      "INSERT INTO recovery_shard_ownership (shard_id, owner_id, ownership_epoch, lease_expires_at) " +
-      "VALUES ($1, $2::uuid, 7, clock_timestamp() + interval '2 minutes')",
+      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $2::uuid, ownership_epoch = 7, " +
+      "lease_expires_at = clock_timestamp() + interval '2 minutes' WHERE shard_id = $1",
       [shardId, ownerId],
     );
-    const lease: Lease = {
-      shard_id: shardId,
-      owner_id: ownerId,
-      ownership_epoch: "7",
-      lease_expires_at: new Date(Date.now() + 120_000),
+    const lease = {
+      shardId,
+      ownerId,
+      ownershipEpoch: "7",
+      leaseExpiresAt: new Date(Date.now() + 120_000),
     };
 
     const serverId = randomUUID();
-    const matchId = randomUUID();
     await pool.query(
       "INSERT INTO server_instances " +
       "(server_instance_id, provider_server_id, region, build_id, game_port, max_players, current_players, status, " +
@@ -158,64 +119,79 @@ test("recovery transaction holds a shard fencing lock until recoverOne commits a
       );
     }
 
-    const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
-    const guard = await pool.connect();
+    let signalLockAcquired!: () => void;
+    let releaseRecovery!: () => void;
+    const lockAcquired = new Promise<void>(resolve => { signalLockAcquired = resolve; });
+    const recoveryGate = new Promise<void>(resolve => { releaseRecovery = resolve; });
+    let ownershipShareLocks = 0;
+    const observedPool = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const client = await pool.connect();
+        const observedClient = {
+          query: async (query: string | { text: string; values?: unknown[] }, values?: unknown[]) => {
+            const result = await client.query(query as never, values as never);
+            const sql = typeof query === "string" ? query : query.text;
+            if (sql.includes("FROM expired_match_recovery_shard_ownership") && sql.includes("FOR SHARE")) {
+              ownershipShareLocks += 1;
+              // First lock is the candidate-claim transaction. Pause only after
+              // the second lock: the real per-match recovery transaction.
+              if (ownershipShareLocks === 2) {
+                signalLockAcquired();
+                await recoveryGate;
+              }
+            }
+            return result;
+          },
+          release: client.release.bind(client),
+        };
+        return observedClient;
+      },
+    } as unknown as Pool;
+    const recovery = new PostgresExpiredMatchLeaseRecoveryStore(observedPool);
+    const recoveryPromise = recovery.recoverExpiredShard(lease, 1, 120);
+    await lockAcquired;
+
+    // Attempt a takeover while the production recovery transaction itself
+    // holds FOR SHARE on expired_match_recovery_shard_ownership.
+    const takeoverClient = await pool.connect();
     try {
-      await guard.query("BEGIN");
-      const locked = await guard.query(
-        "SELECT shard_id FROM recovery_shard_ownership " +
-        "WHERE shard_id = $1 AND owner_id = $2::uuid AND ownership_epoch = $3::bigint " +
-        "AND lease_expires_at > clock_timestamp() FOR SHARE",
-        [lease.shard_id, lease.owner_id, lease.ownership_epoch],
+      await takeoverClient.query("BEGIN");
+      await takeoverClient.query("SET LOCAL lock_timeout = '200ms'");
+      await assert.rejects(
+        takeoverClient.query(
+          "UPDATE expired_match_recovery_shard_ownership SET owner_id = $2::uuid, " +
+          "ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp() + interval '2 minutes' " +
+          "WHERE shard_id = $1",
+          [shardId, replacementOwnerId],
+        ),
+        (error: unknown) => typeof error === "object" && error !== null &&
+          "code" in error && error.code === "55P03",
+        "takeover must be blocked by the actual recovery transaction's FOR SHARE lock",
       );
-      assert.equal(locked.rowCount, 1, "current owner must acquire the fencing lock");
-
-      // NOWAIT makes the exclusion deterministic: takeover must not pass the
-      // row lock held across the production recoverOne transaction.
-      const takeoverClient = await pool.connect();
-      try {
-        await takeoverClient.query("BEGIN");
-        await takeoverClient.query("SET LOCAL lock_timeout = '200ms'");
-        await assert.rejects(
-          takeoverClient.query(
-            "UPDATE recovery_shard_ownership SET owner_id = $2::uuid, " +
-            "ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp() + interval '2 minutes' " +
-            "WHERE shard_id = $1",
-            [shardId, replacementOwnerId],
-          ),
-          (error: unknown) => typeof error === "object" && error !== null &&
-            "code" in error && error.code === "55P03",
-          "takeover must wait while the recovery fencing lock is held",
-        );
-      } finally {
-        await takeoverClient.query("ROLLBACK").catch(() => undefined);
-        takeoverClient.release();
-      }
-
-      const internals = recovery as unknown as {
-        recoverOne: (candidateMatchId: string, candidateServerId: string | null) =>
-          Promise<"recovered" | "skipped" | "inconsistent">;
-      };
-      assert.equal(await internals.recoverOne(matchId, serverId), "recovered");
-      await guard.query("COMMIT");
     } finally {
-      await guard.query("ROLLBACK").catch(() => undefined);
-      guard.release();
+      await takeoverClient.query("ROLLBACK").catch(() => undefined);
+      takeoverClient.release();
     }
 
-    const takeover = await pool.query<Lease>(
-      "UPDATE recovery_shard_ownership SET owner_id = $2::uuid, " +
+    releaseRecovery();
+    const recovered = await recoveryPromise;
+    assert.deepEqual(recovered, { examined: 1, recovered: 1, skipped: 0, inconsistent: 0 });
+    assert.equal(ownershipShareLocks, 2, "both claim and per-match recovery must lock the production ownership row");
+
+    const takeover = await pool.query<{ ownership_epoch: string }>(
+      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $2::uuid, " +
       "ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp() + interval '2 minutes' " +
-      "WHERE shard_id = $1 RETURNING shard_id, owner_id, ownership_epoch::text, lease_expires_at",
+      "WHERE shard_id = $1 RETURNING ownership_epoch::text",
       [shardId, replacementOwnerId],
     );
     assert.equal(takeover.rows[0]?.ownership_epoch, "8",
-      "takeover must advance the fencing epoch after recovery commits");
+      "takeover must advance the real ownership epoch after recovery commits");
 
-    assert.equal(
-      await recoverUnderShardFence(pool, recovery, lease, matchId, serverId),
-      "stale-owner",
-      "the previous owner must be rejected before it can invoke recoverOne",
+    await assert.rejects(
+      recovery.recoverExpiredShard(lease, 1, 120),
+      /Recovery shard lease is stale/,
+      "the previous owner must be rejected by the real shard claim path",
     );
     const finalMatch = await pool.query<{ status: string }>(
       "SELECT status FROM matchmaking_matches WHERE match_id = $1::uuid",

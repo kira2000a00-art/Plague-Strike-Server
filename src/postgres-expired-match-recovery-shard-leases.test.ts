@@ -55,6 +55,17 @@ test("production recovery shard leases fence stale owners and serialize takeover
     assert.equal(lease.shardId, 0);
     assert.equal(lease.ownershipEpoch, "1");
 
+    // Independent workers racing for ownership must receive different shards.
+    const concurrentClaims = await Promise.all(
+      Array.from({ length: 8 }, () => leases.claimNext(randomUUID(), 60)),
+    );
+    assert.ok(concurrentClaims.every(Boolean), "all eight workers should obtain a free shard");
+    const concurrentlyClaimedIds = concurrentClaims.map(candidate => candidate!.shardId);
+    assert.equal(new Set(concurrentlyClaimedIds).size, 8,
+      "concurrent claims must never assign the same shard to two workers");
+    assert.ok(concurrentlyClaimedIds.every(shardId => shardId !== lease.shardId),
+      "a live shard owner must not be displaced by concurrent claims");
+
     assert.equal(await leases.renew(lease, 90), true);
     assert.equal(await leases.renew({ ...lease, ownershipEpoch: "0" }, 90), false);
 
@@ -64,6 +75,13 @@ test("production recovery shard leases fence stale owners and serialize takeover
     const entered = new Promise<void>(resolve => { callbackEntered = resolve; });
     const hold = new Promise<void>(resolve => { finishCallback = resolve; });
     const protectedWork = leases.withOwnedShard(lease, async client => {
+      // Expire the lease while its protected transaction still owns the row lock.
+      // A takeover must remain blocked until this transaction commits.
+      await client.query(
+        "UPDATE expired_match_recovery_shard_ownership " +
+        "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE shard_id = $1",
+        [lease.shardId],
+      );
       callbackEntered();
       await hold;
       await client.query("SELECT 1");
@@ -93,17 +111,19 @@ test("production recovery shard leases fence stale owners and serialize takeover
     finishCallback();
     assert.equal(await protectedWork, "completed");
 
-    const replacementOwner = randomUUID();
-    const replacement = await pool.query<{
-      owner_id: string;
-      ownership_epoch: string;
-    }>(
-      "UPDATE expired_match_recovery_shard_ownership SET owner_id = $2::uuid, " +
-      "ownership_epoch = ownership_epoch + 1, lease_expires_at = clock_timestamp() + interval '60 seconds' " +
-      "WHERE shard_id = $1 RETURNING owner_id, ownership_epoch::text",
-      [lease.shardId, replacementOwner],
+    // Expire the lease using the disposable database, then let the real
+    // acquisition path perform the takeover and advance its fencing epoch.
+    await admin.query(
+      "UPDATE \"" + schema + "\".expired_match_recovery_shard_ownership " +
+      "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE shard_id = $1",
+      [lease.shardId],
     );
-    assert.deepEqual(replacement.rows[0], { owner_id: replacementOwner, ownership_epoch: "2" });
+    const replacementOwner = randomUUID();
+    const replacement = await leases.claimNext(replacementOwner, 60);
+    assert.ok(replacement);
+    assert.equal(replacement.shardId, lease.shardId);
+    assert.equal(replacement.ownerId, replacementOwner);
+    assert.equal(replacement.ownershipEpoch, "2");
 
     assert.equal(await leases.renew(lease, 60), false);
     assert.equal(await leases.release(lease), false);
@@ -112,7 +132,7 @@ test("production recovery shard leases fence stale owners and serialize takeover
     const next = await leases.claimNext(randomUUID(), 60);
     assert.ok(next);
     assert.notEqual(next.shardId, lease.shardId,
-      "claimNext must not steal a shard with a live owner");
+      "claimNext must not steal a shard with a live replacement owner");
 
     const shardCounts = await pool.query<{ ownership: number; cursors: number }>(
       "SELECT (SELECT COUNT(*)::int FROM expired_match_recovery_shard_ownership) AS ownership, " +

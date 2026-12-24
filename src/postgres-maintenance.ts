@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
-import { PostgresExpiredMatchLeaseRecoveryStore, type ExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
+import { PostgresExpiredMatchLeaseRecoveryStore, type ShardedExpiredMatchLeaseRecoveryResult } from "./postgres-expired-match-lease-recovery-store.js";
 import { PostgresExpiredMatchRecoveryShardLeases, type ExpiredMatchRecoveryShardLease } from "./postgres-expired-match-recovery-shard-leases.js";
 
 export interface MaintenancePlanItem {
@@ -222,14 +222,6 @@ export async function inspectExpiredMatchLeaseRecovery(
   return new PostgresExpiredMatchLeaseRecoveryStore(pool).inspectExpired(limit);
 }
 
-/** Fail expired matches closed and atomically invalidate their allocations and pending grants. */
-export async function runExpiredMatchLeaseRecovery(
-  pool: Pool,
-  limit = 100,
-): Promise<ExpiredMatchLeaseRecoveryResult> {
-  return new PostgresExpiredMatchLeaseRecoveryStore(pool).recoverExpired(limit);
-}
-
 /**
  * Recover expired matches only through fenced shard leases. All available shard
  * leases are claimed before work starts so a released low-numbered shard cannot
@@ -238,7 +230,7 @@ export async function runExpiredMatchLeaseRecovery(
 export async function runExpiredMatchLeaseShardRecovery(
   pool: Pool,
   options: { limit?: number; leaseSeconds?: number; maxShards?: number } = {},
-): Promise<ExpiredMatchLeaseRecoveryResult> {
+): Promise<ShardedExpiredMatchLeaseRecoveryResult> {
   const limit = options.limit ?? 100;
   const leaseSeconds = options.leaseSeconds ?? 900;
   const maxShards = options.maxShards ?? 16;
@@ -264,10 +256,11 @@ export async function runExpiredMatchLeaseShardRecovery(
     }
 
     const settled = await Promise.allSettled(
-      owned.map(lease => recovery.recoverExpiredShard(lease, limit)),
+      owned.map(lease => recovery.recoverExpiredShard(lease, limit, leaseSeconds)),
     );
-    const total: ExpiredMatchLeaseRecoveryResult = {
+    const total: ShardedExpiredMatchLeaseRecoveryResult = {
       examined: 0, recovered: 0, skipped: 0, inconsistent: 0,
+      shardsClaimed: owned.length,
     };
     for (const entry of settled) {
       if (entry.status === "rejected") throw entry.reason;

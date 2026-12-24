@@ -143,6 +143,9 @@ The API template binds to loopback and expects TLS termination at a separately m
 
 - `ops/systemd/psz-provider-worker.service` and `ops/systemd/provider-worker.env.example`: hardened Linux systemd service template and non-secret configuration example for the separate provider-operation worker.
 - `docs/architecture/035-provider-worker-linux-systemd-deployment.md`: release prerequisites, installation layout, secret handling, service operations, rollback and explicit deployment limitations.
+- `ops/systemd/psz-expired-match-recovery-worker.service` and `ops/systemd/expired-match-recovery-worker.env.example`: hardened systemd template and placeholder-only configuration for the separate fenced expired-match recovery worker.
+- `scripts/switch-expired-match-recovery-worker-release.sh`: guarded immutable-release activation with atomic symlink switch, service health check and rollback; see `docs/architecture/057-fenced-expired-match-recovery-worker-operations.md` for migration prerequisites, runtime limits, rollout and monitoring.
+- `docs/architecture/057-fenced-expired-match-recovery-worker-operations.md`: operator procedure and explicit boundaries for the continuous sharded recovery worker; it is a template, not a production deployment.
 - `scripts/switch-provider-worker-release.sh`: guarded immutable-release activation, serialized atomic symlink switch, service activation check and best-effort rollback; see architecture document 035.
 - `scripts/verify-provider-worker-deployment.mjs` and `npm run verify:deployment`: static checks for the systemd unit and placeholder-only environment example; also executed by GitHub Actions.
 - `docs/architecture/034-provider-operation-worker-process.md`: worker runtime, provider adapter contract, queue behavior and DB-backed liveness registry.

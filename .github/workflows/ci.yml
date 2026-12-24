@@ -3,9 +3,9 @@ name: Server Directory CI
 on:
   workflow_dispatch:
   push:
-    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, 'fix/**', feat/provider-termination-confirmation, feat/authoritative-provisioning-lookup, feat/provisioning-dead-letter-ops, feat/durable-process-credential-rotation, test/dedicated-server-lifecycle-rotation-races, test/match-allocation-drain-race, test/concurrent-match-roster-allocation, test/match-completion-allocation-release-race, fix/preserve-expired-match-roster-during-reallocation, test/batch-allocation-preserves-expired-match-roster, test/batch-allocation-recovery-race, test/match-recovery-batch-allocation-race, test/concurrent-expired-match-recovery-workers, test/match-completion-expired-recovery-race, test/expired-recovery-claimed-batch-retry, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection, perf/benchmark-expired-match-recovery-scan, perf/benchmark-expired-match-expiry-index, perf/benchmark-expired-match-index-maintenance-v2, perf/benchmark-recovery-cursor-query-plan, perf/benchmark-recovery-worker-throughput, perf/instrument-recovery-worker-contention, perf/benchmark-sharded-recovery-cursor, test/expired-recovery-crash-after-claim, perf/benchmark-sharded-real-match-recovery, test/recovery-shard-lease-ownership, test/recovery-shard-fencing-during-reconcile, feat/production-recovery-shard-leases, feat/fenced-sharded-match-recovery, feat/fenced-recovery-maintenance]
+    branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning, 'fix/**', feat/provider-termination-confirmation, feat/authoritative-provisioning-lookup, feat/provisioning-dead-letter-ops, feat/durable-process-credential-rotation, test/dedicated-server-lifecycle-rotation-races, test/match-allocation-drain-race, test/concurrent-match-roster-allocation, test/match-completion-allocation-release-race, fix/preserve-expired-match-roster-during-reallocation, test/batch-allocation-preserves-expired-match-roster, test/batch-allocation-recovery-race, test/match-recovery-batch-allocation-race, test/concurrent-expired-match-recovery-workers, test/match-completion-expired-recovery-race, test/expired-recovery-claimed-batch-retry, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection, perf/benchmark-expired-match-recovery-scan, perf/benchmark-expired-match-expiry-index, perf/benchmark-expired-match-index-maintenance-v2, perf/benchmark-recovery-cursor-query-plan, perf/benchmark-recovery-worker-throughput, perf/instrument-recovery-worker-contention, perf/benchmark-sharded-recovery-cursor, test/expired-recovery-crash-after-claim, perf/benchmark-sharded-real-match-recovery, test/recovery-shard-lease-ownership, test/recovery-shard-fencing-during-reconcile, feat/production-recovery-shard-leases, feat/fenced-sharded-match-recovery, feat/fenced-recovery-maintenance, feat/continuous-fenced-recovery-worker]
   pull_request:
-    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection, perf/benchmark-expired-match-recovery-scan, perf/benchmark-expired-match-expiry-index, perf/benchmark-expired-match-index-maintenance-v2, perf/benchmark-recovery-cursor-query-plan, perf/benchmark-recovery-worker-throughput, perf/instrument-recovery-worker-contention, perf/benchmark-sharded-recovery-cursor, test/expired-recovery-crash-after-claim, perf/benchmark-sharded-real-match-recovery, test/recovery-shard-lease-ownership, test/recovery-shard-fencing-during-reconcile, feat/production-recovery-shard-leases, feat/fenced-sharded-match-recovery]
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, perf/index-expired-match-inspection, perf/benchmark-expired-match-inspection, perf/benchmark-expired-match-recovery-scan, perf/benchmark-expired-match-expiry-index, perf/benchmark-expired-match-index-maintenance-v2, perf/benchmark-recovery-cursor-query-plan, perf/benchmark-recovery-worker-throughput, perf/instrument-recovery-worker-contention, perf/benchmark-sharded-recovery-cursor, test/expired-recovery-crash-after-claim, perf/benchmark-sharded-real-match-recovery, test/recovery-shard-lease-ownership, test/recovery-shard-fencing-during-reconcile, feat/production-recovery-shard-leases, feat/fenced-sharded-match-recovery, feat/fenced-recovery-maintenance]
 
 permissions:
   contents: read
@@ -84,6 +84,14 @@ jobs:
           sudo install -o root -g psz-provisioning -m 0640 ops/systemd/provisioning-worker.env.example /etc/plague-strike/provisioning-worker.env
           sudo install -o root -g root -m 0644 ops/systemd/psz-provider-provisioning-worker.service /etc/systemd/system/psz-provider-provisioning-worker.service
           sudo systemd-analyze verify /etc/systemd/system/psz-provider-provisioning-worker.service
+          if ! getent passwd psz-recovery >/dev/null; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-recovery
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-recovery/current
+          sudo install -d -o root -g psz-recovery -m 0750 /etc/plague-strike
+          sudo install -o root -g psz-recovery -m 0640 ops/systemd/expired-match-recovery-worker.env.example /etc/plague-strike/expired-match-recovery-worker.env
+          sudo install -o root -g root -m 0644 ops/systemd/psz-expired-match-recovery-worker.service /etc/systemd/system/psz-expired-match-recovery-worker.service
+          sudo systemd-analyze verify /etc/systemd/system/psz-expired-match-recovery-worker.service
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
@@ -98,6 +106,8 @@ jobs:
           bash -n scripts/test-provider-provisioning-worker-release-switch.sh
           bash -n scripts/switch-provider-worker-release.sh
           bash -n scripts/switch-provider-provisioning-worker-release.sh
+          bash -n scripts/switch-expired-match-recovery-worker-release.sh
+          bash -n scripts/test-expired-match-recovery-worker-release-switch.sh
 
       - name: Install locked dependencies
         run: npm ci
