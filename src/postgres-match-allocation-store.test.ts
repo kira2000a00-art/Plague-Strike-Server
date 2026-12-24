@@ -325,7 +325,7 @@ test(
           "SELECT status FROM server_instances WHERE server_instance_id = $1",
           [serverIds[10]],
         );
-        assert.equal(server.rows[0]?.status, "ready");
+        assert.equal(server.rows[0]?.status, "draining");
       });
 
       await t.test("concurrent matches cannot claim the same final ready server", async () => {
