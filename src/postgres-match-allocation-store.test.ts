@@ -276,7 +276,7 @@ test(
         if (retry.status === "allocated") assert.equal(retry.serverInstanceId, result.serverInstanceId);
         for (const accountId of accountIds) {
           const active = await store.findActiveAllocation(accountId);
-          assert.equal(active?.matchId, "batch-match-1");
+          assert.equal(active?.matchId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1");
           assert.equal(active?.serverInstanceId, result.serverInstanceId);
         }
         assert.deepEqual(await allocateMatch({
