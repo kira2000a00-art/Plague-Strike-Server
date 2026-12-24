@@ -141,6 +141,33 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A valid worker lease must not authorize completion after the match allocation deadline.
+      await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const expiredClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(expiredClaim.length, 1);
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1",
+        [expiredClaim[0]!.matchId],
+      );
+      assert.equal(
+        await matches.completeAllocation(expiredClaim[0]!.matchId, expiredClaim[0]!.leaseToken, serverId),
+        false,
+      );
+      const stillPending = await pool.query<{
+        status: string; server_instance_id: string | null;
+      }>(
+        "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
+        [expiredClaim[0]!.matchId],
+      );
+      assert.deepEqual(stillPending.rows[0], {
+        status: "allocation_pending",
+        server_instance_id: null,
+      });
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
