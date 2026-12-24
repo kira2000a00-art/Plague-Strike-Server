@@ -134,18 +134,7 @@ UPDATE benchmark_recovery_write_alternative
 SET lease_expires_at = lease_expires_at + interval '30 seconds'
 WHERE status = 'in_progress';
 
-\echo 'PRODUCTION: extend all allocated admission windows'
-EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
-UPDATE benchmark_recovery_write_baseline
-SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
-WHERE status = 'allocated';
-
-\echo 'CANDIDATE: extend all allocated admission windows'
-EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
-UPDATE benchmark_recovery_write_alternative
-SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
-WHERE status = 'allocated';
-
+-- No bulk allocation-expiry extension is measured: production has no such write path.
 \echo 'PRODUCTION: insert 10,000 rows while production indexes are maintained'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 INSERT INTO benchmark_recovery_write_baseline
