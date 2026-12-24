@@ -416,8 +416,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [matchId],
       );
       if (roster.rows[0]?.count !== 10 || matchedTickets.rows[0]?.count !== 10) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
