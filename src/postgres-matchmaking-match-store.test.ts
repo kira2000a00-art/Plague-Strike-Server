@@ -143,7 +143,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
 
       // A valid worker lease must not authorize completion after the match allocation deadline.
-      await addTicket();
+      for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
       const expiredClaim = await matches.claimPendingMatches({
         workerId: workerA, limit: 1, leaseSeconds: 30,
