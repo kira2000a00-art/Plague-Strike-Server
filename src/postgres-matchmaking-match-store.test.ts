@@ -18,7 +18,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
-        "030_trusted_match_lifecycle_start_and_lease.sql",
+        "030_trusted_match_lifecycle_start_and_lease.sql", "057_containment_matchmaking_playlist.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
