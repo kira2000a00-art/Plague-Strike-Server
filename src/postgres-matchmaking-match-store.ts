@@ -218,6 +218,16 @@ export class PostgresMatchmakingMatchStore {
       if (!row) {
         await client.query("COMMIT"); open = false; return "lease_lost";
       }
+      // Allocation creation and failure handling both lock the matchmaking row first.
+      // If allocation committed while this failure waited for the row lock, do not
+      // transition the match to failed or release its matched tickets.
+      const existingAllocations = await client.query(
+        "SELECT 1 FROM match_allocations WHERE match_id = $1 LIMIT 1",
+        [input.matchId],
+      );
+      if (existingAllocations.rowCount > 0) {
+        await client.query("COMMIT"); open = false; return "lease_lost";
+      }
       const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
       if (canRetry) {
         await client.query(
