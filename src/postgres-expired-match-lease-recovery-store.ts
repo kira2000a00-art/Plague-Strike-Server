@@ -1,6 +1,45 @@
 import type { Pool } from "pg";
 import { PostgresExpiredMatchRecoveryShardLeases } from "./postgres-expired-match-recovery-shard-leases.js";
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: import("pg").PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: import("pg").PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface ExpiredMatchLeaseRecoveryResult {
@@ -106,8 +145,11 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     limit: number,
   ): Promise<Array<{ match_id: string; server_instance_id: string | null }>> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       const owner = await client.query(
         "SELECT shard_id FROM expired_match_recovery_shard_ownership WHERE shard_id = $1 " +
         "AND owner_id = $2::uuid AND ownership_epoch = $3::bigint " +
@@ -147,12 +189,16 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [lease.shardId, next.toString(), ceiling.toString()],
       );
       await client.query("COMMIT");
+      open = false;
       return rows.rows.map(({match_id,server_instance_id}) => ({match_id,server_instance_id}));
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -168,8 +214,11 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     server_instance_id: string | null;
   }>> {
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["psz:expired-match-recovery-cursor"],
@@ -205,12 +254,16 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         );
       }
       await client.query("COMMIT");
+      open = false;
       return candidates.map(({ match_id, server_instance_id }) => ({ match_id, server_instance_id }));
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 
@@ -251,6 +304,7 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       return "inconsistent";
     }
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
     let open = false;
     try {
       await client.query("BEGIN");
@@ -263,8 +317,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
           [lease.shardId, lease.ownerId, lease.ownershipEpoch],
         );
         if (ownership.rowCount !== 1) {
-          await client.query("ROLLBACK");
           open = false;
+          await rollbackForResult(client, releaseState);
           return "skipped";
         }
       }
@@ -277,8 +331,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
         [candidateServerId],
       );
       if (server.rowCount !== 1) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
@@ -410,10 +464,13 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
       open = false;
       return "recovered";
     } catch (error) {
-      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
