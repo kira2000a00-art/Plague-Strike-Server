@@ -52,6 +52,12 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       );
       assert.deepEqual(migratedMatches.rows, [{ playlist: "containment" }]);
 
+      // Keep the migrated legacy ticket out of the new-match formation fixture.
+      await pool.query(
+        "UPDATE matchmaking_tickets SET status = 'cancelled', updated_at = clock_timestamp() WHERE ticket_id = $1",
+        [legacyTicketId],
+      );
+
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
