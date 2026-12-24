@@ -192,19 +192,52 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       });
       assert.equal(allocationCommittedClaim.length, 1);
       const allocatedMatchId = allocationCommittedClaim[0]!.matchId;
-      await pool.query(
-        "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
-        "VALUES ($1, $2, $3, $4, clock_timestamp() + interval '2 minutes')",
-        ["race-allocation-" + randomUUID(), "race-account-" + randomUUID(), allocatedMatchId, randomUUID()],
-      );
-      assert.equal(await matches.failAllocation({
-        matchId: allocatedMatchId,
-        leaseToken: allocationCommittedClaim[0]!.leaseToken,
-        retryable: false,
-        maxAttempts: 12,
-        retryDelaySeconds: 5,
-        errorCode: "allocation_conflict",
-      }), "lease_lost");
+      const allocationTransaction = await pool.connect();
+      let allocationTransactionOpen = false;
+      try {
+        await allocationTransaction.query("BEGIN");
+        allocationTransactionOpen = true;
+        await allocationTransaction.query(
+          "SELECT match_id FROM matchmaking_matches WHERE match_id = $1 FOR UPDATE",
+          [allocatedMatchId],
+        );
+        await allocationTransaction.query(
+          "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, clock_timestamp() + interval '2 minutes')",
+          ["race-allocation-" + randomUUID(), "race-account-" + randomUUID(), allocatedMatchId, randomUUID()],
+        );
+
+        const failurePromise = matches.failAllocation({
+          matchId: allocatedMatchId,
+          leaseToken: allocationCommittedClaim[0]!.leaseToken,
+          retryable: false,
+          maxAttempts: 12,
+          retryDelaySeconds: 5,
+          errorCode: "allocation_conflict",
+        });
+        // Wait until failAllocation is demonstrably blocked on the row lock held above.
+        const waitDeadline = Date.now() + 5000;
+        let failureIsWaiting = false;
+        while (Date.now() < waitDeadline) {
+          const waiting = await pool.query<{ waiting: boolean }>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " +
+            "AND state = 'active' AND wait_event_type = 'Lock' " +
+            "AND query LIKE 'SELECT attempts, (allocation_expires_at%') AS waiting",
+          );
+          if (waiting.rows[0]?.waiting === true) {
+            failureIsWaiting = true;
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.equal(failureIsWaiting, true, "failure handler should wait on the allocation transaction row lock");
+        await allocationTransaction.query("COMMIT");
+        allocationTransactionOpen = false;
+        assert.equal(await failurePromise, "lease_lost");
+      } finally {
+        if (allocationTransactionOpen) await allocationTransaction.query("ROLLBACK").catch(() => undefined);
+        allocationTransaction.release();
+      }
       const allocationPreservedMatch = await pool.query<{ status: string }>(
         "SELECT status FROM matchmaking_matches WHERE match_id = $1",
         [allocatedMatchId],
