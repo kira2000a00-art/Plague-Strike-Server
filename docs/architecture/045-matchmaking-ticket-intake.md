@@ -29,7 +29,7 @@ JSON body has exactly these fields:
 {
   "requestId": "client-generated-idempotency-key",
   "region": "europe",
-  "playlist": "mutation-wars",
+  "playlist": "containment",
   "buildId": "psz-0.1.0"
 }
 ```
@@ -38,7 +38,7 @@ The account ID, ticket ID, status, match ID, creation time and expiry are never 
 
 Allowed regions: `europe`, `north_america`, `south_america`, `asia`, `oceania`, `middle_east`, `africa`.
 
-Only `mutation-wars` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
+Only `containment` is currently enabled for public queue intake. Other syntactically valid playlist IDs return `400 UNSUPPORTED_PLAYLIST`; this prevents clients from entering queues that have no implemented matcher.
 
 Responses:
 - `201 created`: a new ticket was persisted.
