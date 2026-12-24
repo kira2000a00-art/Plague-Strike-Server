@@ -2,6 +2,45 @@ import type { Pool, PoolClient } from "pg";
 
 export const EXPIRED_MATCH_RECOVERY_SHARD_COUNT = 16;
 
+interface TransactionReleaseState {
+  discardError?: Error;
+}
+
+async function rollbackPreservingError(
+  client: PoolClient,
+  operationError: unknown,
+  releaseState: TransactionReleaseState,
+): Promise<never> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    const discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    releaseState.discardError = discardError;
+    throw new AggregateError(
+      [operationError, rollbackError],
+      "PostgreSQL operation failed and its transaction rollback also failed; the connection will be discarded.",
+      { cause: operationError },
+    );
+  }
+  throw operationError;
+}
+
+async function rollbackForResult(
+  client: PoolClient,
+  releaseState: TransactionReleaseState,
+): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    releaseState.discardError = rollbackError instanceof Error
+      ? rollbackError
+      : new Error("PostgreSQL transaction rollback failed.", { cause: rollbackError });
+    throw rollbackError;
+  }
+}
+
 export interface ExpiredMatchRecoveryShardLease {
   shardId: number;
   ownerId: string;
@@ -75,8 +114,11 @@ export class PostgresExpiredMatchRecoveryShardLeases {
     validateLease(lease);
     if (typeof operation !== "function") throw new TypeError("A fenced operation is required.");
     const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let open = false;
     try {
       await client.query("BEGIN");
+      open = true;
       const current = await client.query(
         "SELECT shard_id FROM expired_match_recovery_shard_ownership " +
         "WHERE shard_id = $1 AND owner_id = $2::uuid AND ownership_epoch = $3::bigint " +
@@ -84,17 +126,22 @@ export class PostgresExpiredMatchRecoveryShardLeases {
         [lease.shardId, lease.ownerId, lease.ownershipEpoch],
       );
       if (current.rowCount !== 1) {
-        await client.query("ROLLBACK");
+        open = false;
+        await rollbackForResult(client, releaseState);
         return null;
       }
       const result = await operation(client);
       await client.query("COMMIT");
+      open = false;
       return result;
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      if (open) {
+        open = false;
+        await rollbackPreservingError(client, error, releaseState);
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseState.discardError);
     }
   }
 }
