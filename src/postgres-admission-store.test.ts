@@ -167,6 +167,53 @@ test(
         );
       });
 
+      await t.test("concurrent grant recovery and consumption serialize without recovering a consumed grant", async () => {
+        const command = {
+          reservationId: "reservation-recovery-consume-race",
+          allocationRequestId: "allocator-request-recovery-consume-race",
+          accountId: "psz-account-recovery-consume-race",
+          matchId: "match-recovery-consume-race",
+          serverInstanceId: recoveryServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: now + 90,
+        };
+        const fingerprint = "6".repeat(64);
+        await seedAllocation(
+          command.allocationRequestId,
+          command.accountId,
+          command.matchId,
+          command.serverInstanceId,
+        );
+        assert.deepEqual(
+          await store.createOrGetReservation(command, fingerprint, "race-protected-envelope"),
+          { status: "created" },
+        );
+
+        const [recovery, consumption] = await Promise.all([
+          store.recoverExistingReservation(command, fingerprint),
+          store.consumeGrant({
+            grantId: "jti-recovery-consume-race",
+            accountId: command.accountId,
+            matchId: command.matchId,
+            serverInstanceId: command.serverInstanceId,
+            serverProcessGeneration: command.serverProcessGeneration,
+            reservationId: command.reservationId,
+            grantExpiresAtSeconds: now + 90,
+            nowSeconds: now,
+          }),
+        ]);
+        assert.deepEqual(consumption, { status: "consumed" });
+        assert.ok(
+          recovery.status === "reused" || recovery.status === "allocation_request_conflict",
+          "recovery may win the row lock before consumption, or observe the consumed reservation",
+        );
+        assert.deepEqual(
+          await store.recoverExistingReservation(command, fingerprint),
+          { status: "allocation_request_conflict" },
+          "once consumption commits, later recovery must fail closed",
+        );
+      });
+
       await t.test("recoverExistingReservation rejects expired reservations and allocations", async () => {
         const expiredReservationCommand = {
           reservationId: "reservation-recovery-expired",
