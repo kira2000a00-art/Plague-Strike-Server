@@ -58,6 +58,12 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         [legacyTicketId],
       );
 
+      // The legacy match has no roster; keep it out of allocation-claim fixtures.
+      await pool.query(
+        "UPDATE matchmaking_matches SET status = 'failed', updated_at = clock_timestamp() WHERE match_id = $1",
+        [legacyMatchId],
+      );
+
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
