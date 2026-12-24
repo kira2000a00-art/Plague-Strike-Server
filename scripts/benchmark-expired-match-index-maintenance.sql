@@ -3,7 +3,7 @@
 -- partial indexes. The candidate replaces only the expiry-index suffix with recovery_scan_id
 -- so the cursor query can use expiry ranges while preserving scan-order tie breaking.
 -- Disposable PostgreSQL 19 only; all rows and index changes are rolled back.
-\\echo 'Preparing paired 500,000-row recovery datasets'
+\echo 'Preparing paired 500,000-row recovery datasets'
 BEGIN;
 
 CREATE TABLE benchmark_recovery_write_baseline (
@@ -83,7 +83,7 @@ CREATE INDEX benchmark_recovery_write_alternative_allocation_expiry_idx
 ANALYZE benchmark_recovery_write_baseline;
 ANALYZE benchmark_recovery_write_alternative;
 
-\\echo 'INDEX STORAGE: production migration 066 versus cursor-index candidate'
+\echo 'INDEX STORAGE: production migration 066 versus cursor-index candidate'
 SELECT
   'production_migration_066' AS strategy,
   pg_size_pretty(pg_indexes_size('benchmark_recovery_write_baseline'::regclass)) AS indexes,
@@ -98,7 +98,7 @@ SELECT
   pg_size_pretty(pg_total_relation_size('benchmark_recovery_write_alternative'::regclass)),
   pg_total_relation_size('benchmark_recovery_write_alternative'::regclass);
 
-\\echo 'PRODUCTION: individual expiry index sizes'
+\echo 'PRODUCTION: individual expiry index sizes'
 SELECT
   indexrelid::regclass AS index_name,
   pg_size_pretty(pg_relation_size(indexrelid)) AS size,
@@ -110,7 +110,7 @@ WHERE indexrelid IN (
 )
 ORDER BY indexrelid::regclass::text;
 
-\\echo 'CANDIDATE: individual expiry index sizes'
+\echo 'CANDIDATE: individual expiry index sizes'
 SELECT
   indexrelid::regclass AS index_name,
   pg_size_pretty(pg_relation_size(indexrelid)) AS size,
@@ -122,31 +122,31 @@ WHERE indexrelid IN (
 )
 ORDER BY indexrelid::regclass::text;
 
-\\echo 'PRODUCTION: renew all in-progress leases'
+\echo 'PRODUCTION: renew all in-progress leases'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_baseline
 SET lease_expires_at = lease_expires_at + interval '30 seconds'
 WHERE status = 'in_progress';
 
-\\echo 'CANDIDATE: renew all in-progress leases'
+\echo 'CANDIDATE: renew all in-progress leases'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_alternative
 SET lease_expires_at = lease_expires_at + interval '30 seconds'
 WHERE status = 'in_progress';
 
-\\echo 'PRODUCTION: extend all allocated admission windows'
+\echo 'PRODUCTION: extend all allocated admission windows'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_baseline
 SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
 WHERE status = 'allocated';
 
-\\echo 'CANDIDATE: extend all allocated admission windows'
+\echo 'CANDIDATE: extend all allocated admission windows'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_alternative
 SET allocation_expires_at = allocation_expires_at + interval '30 seconds'
 WHERE status = 'allocated';
 
-\\echo 'PRODUCTION: insert 10,000 rows while production indexes are maintained'
+\echo 'PRODUCTION: insert 10,000 rows while production indexes are maintained'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 INSERT INTO benchmark_recovery_write_baseline
   (recovery_scan_id, match_id, status, lease_expires_at, allocation_expires_at)
@@ -164,7 +164,7 @@ SELECT
     THEN statement_timestamp() + interval '15 minutes' ELSE NULL END
 FROM generate_series(500001, 510000) AS value;
 
-\\echo 'CANDIDATE: insert 10,000 rows while candidate indexes are maintained'
+\echo 'CANDIDATE: insert 10,000 rows while candidate indexes are maintained'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 INSERT INTO benchmark_recovery_write_alternative
   (recovery_scan_id, match_id, status, lease_expires_at, allocation_expires_at)
@@ -182,28 +182,28 @@ SELECT
     THEN statement_timestamp() + interval '15 minutes' ELSE NULL END
 FROM generate_series(500001, 510000) AS value;
 
-\\echo 'PRODUCTION: expire the overdue in-progress subset'
+\echo 'PRODUCTION: expire the overdue in-progress subset'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_baseline
 SET status = 'failed'
 WHERE status = 'in_progress'
   AND lease_expires_at <= statement_timestamp();
 
-\\echo 'CANDIDATE: expire the overdue in-progress subset'
+\echo 'CANDIDATE: expire the overdue in-progress subset'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_alternative
 SET status = 'failed'
 WHERE status = 'in_progress'
   AND lease_expires_at <= statement_timestamp();
 
-\\echo 'PRODUCTION: expire the overdue allocated subset'
+\echo 'PRODUCTION: expire the overdue allocated subset'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_baseline
 SET status = 'failed'
 WHERE status = 'allocated'
   AND allocation_expires_at <= statement_timestamp();
 
-\\echo 'CANDIDATE: expire the overdue allocated subset'
+\echo 'CANDIDATE: expire the overdue allocated subset'
 EXPLAIN (ANALYZE, BUFFERS, WAL, SUMMARY, TIMING OFF)
 UPDATE benchmark_recovery_write_alternative
 SET status = 'failed'
