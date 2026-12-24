@@ -226,7 +226,7 @@ export class PostgresMatchmakingMatchStore {
         "AND expires_at > clock_timestamp() LIMIT 1",
         [input.matchId],
       );
-      if (existingAllocations.rowCount > 0) {
+      if (existingAllocations.rows.length > 0) {
         await client.query("COMMIT"); open = false; return "lease_lost";
       }
       const canRetry = input.retryable && row.attempts < input.maxAttempts && row.retry_window_open;
