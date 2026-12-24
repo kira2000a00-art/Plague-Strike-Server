@@ -222,7 +222,8 @@ export class PostgresMatchmakingMatchStore {
       // If allocation committed while this failure waited for the row lock, do not
       // transition the match to failed or release its matched tickets.
       const existingAllocations = await client.query(
-        "SELECT 1 FROM match_allocations WHERE match_id = $1 LIMIT 1",
+        "SELECT 1 FROM match_allocations WHERE match_id = $1 AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp() LIMIT 1",
         [input.matchId],
       );
       if (existingAllocations.rowCount > 0) {
