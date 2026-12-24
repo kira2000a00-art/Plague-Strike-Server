@@ -184,7 +184,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
 
-      // A concurrent failure handler must not invalidate a match after allocation committed.
+      // A failure handler must not invalidate a match after allocation has committed.
       for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
       const allocationCommittedClaim = await matches.claimPendingMatches({
