@@ -197,6 +197,9 @@ test("runtime issues a signed grant only after HMAC, Steam verification, account
           if (sql.includes("FROM match_allocations") && sql.includes("allocation_request_id = $1")) {
             return { rows: [{ allocation_request_id: params[0] }], rowCount: 1 };
           }
+          if (sql.includes("FROM admission_reservations AS reservation")) {
+            return { rows: [], rowCount: 0 };
+          }
           if (sql.includes("INSERT INTO admission_reservations")) {
             protectedGrantToken = String(params[8]);
             return { rows: [{ reservation_id: params[0] }], rowCount: 1 };

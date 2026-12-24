@@ -10,6 +10,23 @@ const allocation = { allocationRequestId: "alloc-1", matchId: "match-1", serverI
 
 class FakeStore implements ReservationCreationStore {
   records = new Map<string, { fingerprint: string; reservationId: string; protectedToken: string; expiresAtSeconds: number }>();
+  async recoverExistingReservation(
+    command: CreateReservationCommand,
+    fingerprint: string,
+  ): Promise<CreateReservationResult | { status: "not_found" }> {
+    const existing = this.records.get(command.allocationRequestId);
+    if (!existing) return { status: "not_found" };
+    if (existing.fingerprint !== fingerprint || existing.expiresAtSeconds <= 1_900_000_000) {
+      return { status: "allocation_request_conflict" };
+    }
+    return {
+      status: "reused",
+      reservationId: existing.reservationId,
+      protectedGrantToken: existing.protectedToken,
+      expiresAtSeconds: existing.expiresAtSeconds,
+    };
+  }
+
   async createOrGetReservation(
     command: CreateReservationCommand,
     fingerprint: string,
@@ -85,7 +102,25 @@ test("a retry after response loss returns the exact original grant and reservati
   assert.equal(retry.reservationId, first.reservationId);
   assert.equal(retry.token, first.token);
   assert.equal(retry.expiresAtSeconds, first.expiresAtSeconds);
-  assert.equal(signatures, 2);
+  assert.equal(signatures, 1, "a persisted grant must be recovered without invoking the signer again");
+});
+
+test("a persisted grant is recovered when the signer becomes unavailable", async () => {
+  const store = new FakeStore();
+  let signatures = 0;
+  const service = createService(store, async () => {
+    signatures += 1;
+    if (signatures > 1) throw new Error("signer unavailable");
+    return "original.signed.jwt";
+  });
+  const first = await service.issue(identity, allocation);
+  assert.equal(first.status, "issued");
+  const retry = await service.issue(identity, allocation);
+  assert.equal(retry.status, "issued");
+  if (first.status !== "issued" || retry.status !== "issued") return;
+  assert.equal(retry.token, first.token);
+  assert.equal(retry.reservationId, first.reservationId);
+  assert.equal(signatures, 1);
 });
 
 test("the same allocation request with a different verified identity conflicts", async () => {

@@ -57,6 +57,105 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
     }
   }
 
+  async recoverExistingReservation(
+    command: CreateReservationCommand,
+    issuanceFingerprint: string,
+  ): Promise<CreateReservationResult | { status: "not_found" }> {
+    if (!/^[0-9a-f]{64}$/.test(issuanceFingerprint) ||
+        !Number.isSafeInteger(command.serverProcessGeneration) || command.serverProcessGeneration < 0) {
+      throw new TypeError("Invalid reservation recovery data.");
+    }
+    const client = await this.pool.connect();
+    const releaseState: TransactionReleaseState = {};
+    let transactionOpen = false;
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      const server = await client.query<{ status: string; heartbeat_fresh: boolean; process_generation: string }>(
+        "SELECT status, process_generation, (last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
+      );
+      const serverRow = server.rows[0];
+      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
+          serverRow.heartbeat_fresh !== true ||
+          Number(serverRow.process_generation) !== command.serverProcessGeneration) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+
+      const allocation = await client.query(
+        "SELECT allocation_request_id FROM match_allocations " +
+        "WHERE allocation_request_id = $1 AND account_id = $2 AND match_id = $3 " +
+        "AND server_instance_id = $4 AND server_process_generation = $5 AND status = 'allocated' " +
+        "AND expires_at > clock_timestamp() FOR UPDATE",
+        [command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId,
+          command.serverProcessGeneration],
+      );
+      if (allocation.rowCount !== 1) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+
+      const existing = await client.query<{
+        reservation_id: string;
+        account_id: string;
+        match_id: string;
+        server_instance_id: string;
+        server_process_generation: string;
+        issuance_fingerprint: string | null;
+        protected_grant_token: string | null;
+        expires_at: Date;
+        status: string;
+        is_active: boolean;
+        within_allocation: boolean;
+      }>(
+        "SELECT reservation.reservation_id, reservation.account_id, reservation.match_id, " +
+        "reservation.server_instance_id, reservation.server_process_generation, reservation.issuance_fingerprint, " +
+        "reservation.protected_grant_token, reservation.expires_at, reservation.status, " +
+        "(reservation.expires_at > clock_timestamp()) AS is_active, " +
+        "(reservation.expires_at <= allocation.expires_at) AS within_allocation " +
+        "FROM admission_reservations AS reservation " +
+        "JOIN match_allocations AS allocation ON allocation.allocation_request_id = reservation.allocation_request_id " +
+        "WHERE reservation.allocation_request_id = $1 FOR UPDATE OF reservation",
+        [command.allocationRequestId],
+      );
+      const row = existing.rows[0];
+      if (!row) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "not_found" };
+      }
+      if (row.account_id !== command.accountId || row.match_id !== command.matchId ||
+          row.server_instance_id !== command.serverInstanceId ||
+          Number(row.server_process_generation) !== command.serverProcessGeneration ||
+          row.issuance_fingerprint !== issuanceFingerprint || !row.protected_grant_token ||
+          row.status !== "reserved" || !row.is_active || !row.within_allocation) {
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "allocation_request_conflict" };
+      }
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return {
+        status: "reused",
+        reservationId: row.reservation_id,
+        protectedGrantToken: row.protected_grant_token,
+        expiresAtSeconds: Math.floor(new Date(row.expires_at).getTime() / 1000),
+      };
+    } catch (error) {
+      if (transactionOpen && !releaseState.discardError) {
+        return await rollbackPreservingError(client, error, releaseState);
+      }
+      throw error;
+    } finally {
+      client.release(releaseState.discardError);
+    }
+  }
+
   async createOrGetReservation(
     command: CreateReservationCommand,
     issuanceFingerprint: string,
@@ -290,6 +389,10 @@ export type CreateReservationResult =
   | { status: "allocation_request_conflict" };
 
 export interface ReservationCreationStore {
+  recoverExistingReservation(
+    command: CreateReservationCommand,
+    issuanceFingerprint: string,
+  ): Promise<CreateReservationResult | { status: "not_found" }>;
   createOrGetReservation(
     command: CreateReservationCommand,
     issuanceFingerprint: string,
