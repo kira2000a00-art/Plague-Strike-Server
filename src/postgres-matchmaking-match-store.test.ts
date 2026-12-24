@@ -18,10 +18,40 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       for (const name of [
         "013_session_rate_limits.sql", "014_dedicated_server_registry.sql",
         "022_server_process_credentials.sql", "028_matchmaking_tickets.sql", "029_matchmaking_match_formation.sql",
+      ]) {
+        await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
+      }
+
+      // Reproduce rows written by the legacy 029 schema before applying the playlist upgrade.
+      const legacyTicketId = randomUUID();
+      const legacyMatchId = randomUUID();
+      await pool.query(
+        "INSERT INTO matchmaking_tickets (ticket_id, account_id, request_id, region, playlist, build_id, expires_at) " +
+        "VALUES ($1, 'legacy-account', 'legacy-request', 'europe', 'mutation-wars', 'psz-0.1.0', clock_timestamp() + interval '3 minutes')",
+        [legacyTicketId],
+      );
+      await pool.query(
+        "INSERT INTO matchmaking_matches (match_id, playlist, region, build_id, allocation_expires_at) " +
+        "VALUES ($1, 'mutation-wars', 'europe', 'psz-0.1.0', clock_timestamp() + interval '15 minutes')",
+        [legacyMatchId],
+      );
+
+      for (const name of [
         "030_trusted_match_lifecycle_start_and_lease.sql", "057_containment_matchmaking_playlist.sql",
       ]) {
         await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
       }
+      const migratedTickets = await pool.query<{ playlist: string }>(
+        "SELECT playlist FROM matchmaking_tickets WHERE ticket_id = $1",
+        [legacyTicketId],
+      );
+      assert.deepEqual(migratedTickets.rows, [{ playlist: "containment" }]);
+      const migratedMatches = await pool.query<{ playlist: string }>(
+        "SELECT playlist FROM matchmaking_matches WHERE match_id = $1",
+        [legacyMatchId],
+      );
+      assert.deepEqual(migratedMatches.rows, [{ playlist: "containment" }]);
+
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
@@ -49,7 +79,7 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
 
       const stored = await pool.query<{
         match_id: string; status: string; region: string; build_id: string;
-      }>("SELECT match_id, status, region, build_id FROM matchmaking_matches");
+      }>("SELECT match_id, status, region, build_id FROM matchmaking_matches WHERE match_id <> $1", [legacyMatchId]);
       assert.equal(stored.rows.length, 1);
       assert.equal(stored.rows[0]?.status, "allocation_pending");
       assert.equal(stored.rows[0]?.region, "europe");
