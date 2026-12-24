@@ -9,7 +9,7 @@ import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-st
 const databaseUrl = process.env.DATABASE_URL;
 
 test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences allocation retries",
-  { skip: !databaseUrl }, async () => {
+  { skip: !databaseUrl }, async (t) => {
     const schema = "psz_match_formation_test_" + randomUUID().replaceAll("-", "");
     const admin = new Pool({ connectionString: databaseUrl, max: 2 });
     await admin.query('CREATE SCHEMA "' + schema + '"');
@@ -141,6 +141,67 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
+
+      // A valid worker lease must not authorize completion after the match allocation deadline.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const expiredClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(expiredClaim.length, 1);
+      await pool.query(
+        "UPDATE matchmaking_matches SET allocation_expires_at = clock_timestamp() - interval '1 second' " +
+        "WHERE match_id = $1",
+        [expiredClaim[0]!.matchId],
+      );
+      assert.equal(
+        await matches.completeAllocation(expiredClaim[0]!.matchId, expiredClaim[0]!.leaseToken, serverId),
+        false,
+      );
+      const stillPending = await pool.query<{
+        status: string; server_instance_id: string | null;
+      }>(
+        "SELECT status, server_instance_id FROM matchmaking_matches WHERE match_id = $1",
+        [expiredClaim[0]!.matchId],
+      );
+      assert.deepEqual(stillPending.rows[0], {
+        status: "allocation_pending",
+        server_instance_id: null,
+      });
+
+      // An expired worker lease can be reclaimed without an explicit failure callback.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const leaseOwnerA = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(leaseOwnerA.length, 1);
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second' WHERE match_id = $1",
+        [leaseOwnerA[0]!.matchId],
+      );
+      const leaseOwnerB = await matches.claimPendingMatches({
+        workerId: workerB, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(leaseOwnerB.length, 1);
+      assert.equal(leaseOwnerB[0]!.matchId, leaseOwnerA[0]!.matchId);
+      assert.notEqual(leaseOwnerB[0]!.leaseToken, leaseOwnerA[0]!.leaseToken);
+      assert.equal(
+        await matches.completeAllocation(leaseOwnerA[0]!.matchId, leaseOwnerA[0]!.leaseToken, serverId),
+        false,
+      );
+      assert.equal(await matches.failAllocation({
+        matchId: leaseOwnerA[0]!.matchId,
+        leaseToken: leaseOwnerA[0]!.leaseToken,
+        retryable: true,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "stale_worker_failure",
+      }), "lease_lost");
+      assert.equal(
+        await matches.completeAllocation(leaseOwnerB[0]!.matchId, leaseOwnerB[0]!.leaseToken, serverId),
+        true,
+      );
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
