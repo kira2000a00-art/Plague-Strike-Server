@@ -183,7 +183,39 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       );
       assert.equal(releasedTickets.rows.length, 10);
       assert.ok(releasedTickets.rows.every(row => row.status === "expired" && row.match_id === null));
-      
+
+      // A concurrent failure handler must not invalidate a match after allocation committed.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const allocationCommittedClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(allocationCommittedClaim.length, 1);
+      const allocatedMatchId = allocationCommittedClaim[0]!.matchId;
+      await pool.query(
+        "INSERT INTO match_allocations (allocation_request_id, account_id, match_id, server_instance_id, expires_at) " +
+        "VALUES ($1, $2, $3, $4, clock_timestamp() + interval '2 minutes')",
+        ["race-allocation-" + randomUUID(), "race-account-" + randomUUID(), allocatedMatchId, randomUUID()],
+      );
+      assert.equal(await matches.failAllocation({
+        matchId: allocatedMatchId,
+        leaseToken: allocationCommittedClaim[0]!.leaseToken,
+        retryable: false,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "allocation_conflict",
+      }), "lease_lost");
+      const allocationPreservedMatch = await pool.query<{ status: string }>(
+        "SELECT status FROM matchmaking_matches WHERE match_id = $1",
+        [allocatedMatchId],
+      );
+      assert.equal(allocationPreservedMatch.rows[0]?.status, "allocation_pending");
+      const allocationPreservedTickets = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM matchmaking_tickets WHERE match_id = $1 AND status = 'matched'",
+        [allocatedMatchId],
+      );
+      assert.equal(allocationPreservedTickets.rows[0]?.count, "10");
+
       // A valid worker lease must not authorize completion after the match allocation deadline.
       for (let i = 0; i < 10; i += 1) await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
