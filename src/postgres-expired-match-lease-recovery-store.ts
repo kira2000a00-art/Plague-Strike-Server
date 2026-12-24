@@ -382,8 +382,8 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
           allocationSet.rows[0]?.generations !== 1 ||
           allocationSet.rows[0]?.current_generation !== 10 ||
           allocationSet.rows[0]?.expired !== 10) {
-        await client.query("ROLLBACK");
         open = false;
+        await rollbackForResult(client, releaseState);
         return "inconsistent";
       }
 
