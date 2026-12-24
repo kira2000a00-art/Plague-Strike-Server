@@ -32,10 +32,11 @@ function harness(allocation: { status: "allocated"; serverInstanceId: string } |
   };
   const allocator = {
     allocateMatch: async (command: {
-      matchId: string; accountIds: string[]; allocationRequestIds: string[]; expiresAtSeconds: number;
+      matchId: string; leaseToken: string; accountIds: string[]; allocationRequestIds: string[]; expiresAtSeconds: number;
     }) => {
       calls.push("allocate");
       assert.equal(command.matchId, match.matchId);
+      assert.equal(command.leaseToken, match.leaseToken);
       assert.equal(command.accountIds.length, 10);
       assert.equal(command.allocationRequestIds.length, 10);
       assert.equal(command.expiresAtSeconds, match.allocationExpiresAtSeconds);
