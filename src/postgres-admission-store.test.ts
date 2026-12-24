@@ -92,7 +92,8 @@ test(
       const offlineServerId = randomUUID();
       const staleServerId = randomUUID();
       const staleGenerationServerId = randomUUID();
-      for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId].entries()) {
+      const recoveryServerId = randomUUID();
+      for (const [index, serverInstanceId] of [reservationServerId, concurrentServerId, clearTokenServerId, recoveryServerId].entries()) {
         await pool.query(
           "INSERT INTO server_instances (server_instance_id, provider_server_id, region, build_id, game_port, max_players, status, heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash) " +
           "VALUES ($1, $2, 'europe', 'test-build', $3, 16, 'allocated', 1, clock_timestamp(), $4)",
@@ -118,6 +119,102 @@ test(
           [allocationRequestId, accountId, matchId, serverInstanceId, now + 120],
         );
       }
+
+      await t.test("recoverExistingReservation returns the committed grant only while its reservation and allocation remain active", async () => {
+        const command = {
+          reservationId: "reservation-recovery-integration",
+          allocationRequestId: "allocator-request-recovery-integration",
+          accountId: "psz-account-recovery-integration",
+          matchId: "match-recovery-integration",
+          serverInstanceId: recoveryServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: now + 90,
+        };
+        const fingerprint = "7".repeat(64);
+        await seedAllocation(command.allocationRequestId, command.accountId, command.matchId, command.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation(command, fingerprint, "persisted-recovery-envelope"),
+          { status: "created" },
+        );
+
+        const recovered = await store.recoverExistingReservation(command, fingerprint);
+        assert.deepEqual(recovered, {
+          status: "reused",
+          reservationId: command.reservationId,
+          protectedGrantToken: "persisted-recovery-envelope",
+          expiresAtSeconds: command.expiresAtSeconds,
+        });
+        assert.deepEqual(
+          await store.recoverExistingReservation(command, "8".repeat(64)),
+          { status: "allocation_request_conflict" },
+        );
+
+        const consumed = await store.consumeGrant({
+          grantId: "jti-recovery-integration",
+          accountId: command.accountId,
+          matchId: command.matchId,
+          serverInstanceId: command.serverInstanceId,
+          serverProcessGeneration: command.serverProcessGeneration,
+          reservationId: command.reservationId,
+          grantExpiresAtSeconds: now + 90,
+          nowSeconds: now,
+        });
+        assert.deepEqual(consumed, { status: "consumed" });
+        assert.deepEqual(
+          await store.recoverExistingReservation(command, fingerprint),
+          { status: "allocation_request_conflict" },
+          "a consumed reservation with a cleared envelope must never be recovered",
+        );
+      });
+
+      await t.test("recoverExistingReservation rejects expired reservations and allocations", async () => {
+        const expiredReservationCommand = {
+          reservationId: "reservation-recovery-expired",
+          allocationRequestId: "allocator-request-recovery-expired",
+          accountId: "psz-account-recovery-expired",
+          matchId: "match-recovery-expired",
+          serverInstanceId: recoveryServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: now + 90,
+        };
+        const fingerprint = "9".repeat(64);
+        await seedAllocation(expiredReservationCommand.allocationRequestId, expiredReservationCommand.accountId, expiredReservationCommand.matchId, expiredReservationCommand.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation(expiredReservationCommand, fingerprint, "expired-reservation-envelope"),
+          { status: "created" },
+        );
+        await pool.query(
+          "UPDATE admission_reservations SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE reservation_id = $1",
+          [expiredReservationCommand.reservationId],
+        );
+        assert.deepEqual(
+          await store.recoverExistingReservation(expiredReservationCommand, fingerprint),
+          { status: "allocation_request_conflict" },
+        );
+
+        const expiredAllocationCommand = {
+          reservationId: "reservation-allocation-recovery-expired",
+          allocationRequestId: "allocator-request-allocation-recovery-expired",
+          accountId: "psz-account-allocation-recovery-expired",
+          matchId: "match-allocation-recovery-expired",
+          serverInstanceId: recoveryServerId,
+          serverProcessGeneration: 0,
+          expiresAtSeconds: now + 90,
+        };
+        await seedAllocation(expiredAllocationCommand.allocationRequestId, expiredAllocationCommand.accountId, expiredAllocationCommand.matchId, expiredAllocationCommand.serverInstanceId);
+        assert.deepEqual(
+          await store.createOrGetReservation(expiredAllocationCommand, fingerprint, "expired-allocation-envelope"),
+          { status: "created" },
+        );
+        await pool.query(
+          "UPDATE match_allocations SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE allocation_request_id = $1",
+          [expiredAllocationCommand.allocationRequestId],
+        );
+        assert.deepEqual(
+          await store.recoverExistingReservation(expiredAllocationCommand, fingerprint),
+          { status: "allocation_request_conflict" },
+        );
+      });
 
       await t.test("reservation creation is protected by a unique allocation request ID", async () => {
         const command = {
