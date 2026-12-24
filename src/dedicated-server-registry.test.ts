@@ -363,7 +363,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, " +
       "allocated_at, started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [matchId, serverInstanceId],
