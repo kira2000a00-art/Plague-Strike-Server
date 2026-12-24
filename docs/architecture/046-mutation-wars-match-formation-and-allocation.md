@@ -1,15 +1,15 @@
-# 046 — Mutation Wars 5v5 match formation and allocation worker
+# 046 — Containment 5v5 match formation and allocation worker
 
 ## Scope
 
 This stage adds the first trusted match-formation policy to the durable queue:
-- Only the exact playlist ID `mutation-wars` is eligible.
+- Only the exact playlist ID `containment` is eligible.
 - A match requires exactly ten distinct accounts.
 - Tickets must have the same region, build ID and playlist.
 - Team assignment is randomized with a cryptographically secure shuffle, then split into two teams of five with slots 0–4.
 - No skill/MMR, latency scoring, party grouping, region fallback, queue priority or other playlist is inferred or implemented.
 
-This is the backend representation of the currently selected Mutation Wars 5v5 queue rule. It is not a claim that UE gameplay or team semantics have been implemented.
+This is the backend representation of the currently selected Containment 5v5 queue rule. It is not a claim that UE gameplay or team semantics have been implemented.
 
 ## Durable formation transaction
 
