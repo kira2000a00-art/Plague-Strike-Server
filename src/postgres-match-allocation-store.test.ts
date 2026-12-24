@@ -336,6 +336,17 @@ test(
           ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2", serverIds[11]],
         );
         assert.equal(current.rows[0]?.count, 2);
+
+        // Keep this integration test isolated: the following concurrency test
+        // needs the single-build fixture server to be ready and unreserved.
+        await pool.query(
+          "DELETE FROM match_allocations WHERE match_id = $1",
+          ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2"],
+        );
+        await pool.query(
+          "UPDATE server_instances SET status = 'ready' WHERE server_instance_id = $1",
+          [serverIds[11]],
+        );
       });
 
       await t.test("rejects allocation from a worker whose lease was replaced", async () => {
