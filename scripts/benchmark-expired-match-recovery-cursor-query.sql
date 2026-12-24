@@ -66,7 +66,7 @@ CREATE INDEX recovery_cursor_alternative_candidates_idx
   ON recovery_cursor_alternative (recovery_scan_id)
   WHERE status IN ('allocated', 'in_progress');
 
--- Baseline exactly models migration 066's production expiry indexes.
+-- Baseline exactly models migration 066's production expiry indexes; migration 032's scan indexes remain on both sides.
 CREATE INDEX recovery_cursor_baseline_active_lease_idx
   ON recovery_cursor_baseline (lease_expires_at, match_id)
   WHERE status = 'in_progress';
