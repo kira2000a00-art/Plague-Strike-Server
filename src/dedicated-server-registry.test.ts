@@ -417,7 +417,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
       [allocatedMatchId, serverInstanceId],
     );
