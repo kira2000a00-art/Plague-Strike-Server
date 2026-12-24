@@ -38,6 +38,7 @@ export async function processMatchmakingBatch(input: {
     try {
       const allocation = await input.allocator.allocateMatch({
         matchId: match.matchId,
+        leaseToken: match.leaseToken,
         region: match.region,
         buildId: match.buildId,
         accountIds: match.players.map(player => player.accountId),

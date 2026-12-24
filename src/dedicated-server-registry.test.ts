@@ -363,7 +363,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, " +
       "allocated_at, started_at, lease_expires_at, lifecycle_sequence, last_lifecycle_event) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'in_progress', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'in_progress', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes', " +
       "clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '1 second', 1, 'renew')",
       [matchId, serverInstanceId],
@@ -417,7 +417,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     await pool.query(
       "INSERT INTO matchmaking_matches " +
       "(match_id, playlist, region, build_id, status, allocation_expires_at, server_instance_id, allocated_at) " +
-      "VALUES ($1::uuid, 'mutation-wars', 'europe', 'psz-0.1.0', 'allocated', " +
+      "VALUES ($1::uuid, 'containment', 'europe', 'psz-0.1.0', 'allocated', " +
       "clock_timestamp() - interval '2 minutes', $2::uuid, clock_timestamp() - interval '3 minutes')",
       [allocatedMatchId, serverInstanceId],
     );
@@ -457,6 +457,26 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       throw new Error("Expected process rotation after allocated-match recovery.");
     }
     assert.equal(rotatedAfterAllocationRecovery.processGeneration, 3);
+    const restartingAfterRecovery = await registry.heartbeat(
+      heartbeatToken,
+      "pszproc_" + "Z".repeat(43),
+      { processGeneration: 3, sequence: 1, status: "starting", currentPlayers: 0 },
+    );
+    assert.deepEqual(restartingAfterRecovery, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "starting",
+    }, "a recovered offline server must re-enter service through a new process generation");
+    const readyAfterRecovery = await registry.heartbeat(
+      heartbeatToken,
+      "pszproc_" + "Z".repeat(43),
+      { processGeneration: 3, sequence: 2, status: "ready", currentPlayers: 0 },
+    );
+    assert.deepEqual(readyAfterRecovery, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "ready",
+    }, "the replacement process must complete startup before the recovered server is allocatable");
     await pool.query("DELETE FROM match_allocations WHERE allocation_request_id = $1", [allocatedAllocationId]);
     await pool.query("DELETE FROM matchmaking_matches WHERE match_id = $1::uuid", [allocatedMatchId]);
   } finally {

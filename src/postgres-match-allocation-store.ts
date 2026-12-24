@@ -13,6 +13,7 @@ export type CreateMatchAllocationResult =
 
 export interface AllocateMatchCommand {
   matchId: string;
+  leaseToken: string;
   region: "europe" | "north_america" | "south_america" | "asia" | "oceania" | "middle_east" | "africa";
   buildId: string;
   accountIds: string[];
@@ -52,9 +53,10 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
    * policy/party formation stays outside this persistence adapter.
    */
   async allocateMatch(command: AllocateMatchCommand): Promise<AllocateMatchResult> {
-    const { matchId, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
+    const { matchId, leaseToken, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
     const regions = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
     if (typeof matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(matchId) ||
+        typeof leaseToken !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(leaseToken) ||
         !regions.has(region) || typeof buildId !== "string" ||
         !/^[A-Za-z0-9._+-]{1,128}$/.test(buildId) ||
         !Array.isArray(accountIds) || accountIds.length < 1 || accountIds.length > 256 ||
@@ -82,6 +84,20 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + matchId],
       );
+      // Lock and validate the durable lease before any idempotent return or allocation write.
+      // This serializes with fail/reclaim transactions that update the matchmaking row.
+      const lease = await client.query(
+        "SELECT match_id FROM matchmaking_matches WHERE match_id::text = $1 " +
+        "AND status = 'allocation_pending' AND lease_token::text = $2 " +
+        "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp() " +
+        "FOR UPDATE",
+        [matchId, leaseToken],
+      );
+      if (lease.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
       const existingMatch = await client.query<{
         allocation_request_id: string;
         account_id: string;
