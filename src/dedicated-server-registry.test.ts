@@ -457,6 +457,26 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       throw new Error("Expected process rotation after allocated-match recovery.");
     }
     assert.equal(rotatedAfterAllocationRecovery.processGeneration, 3);
+    const restartingAfterRecovery = await registry.heartbeat(
+      heartbeatToken,
+      "pszproc_" + "Z".repeat(43),
+      { processGeneration: 3, sequence: 1, status: "starting", currentPlayers: 0 },
+    );
+    assert.deepEqual(restartingAfterRecovery, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "starting",
+    }, "a recovered offline server must re-enter service through a new process generation");
+    const readyAfterRecovery = await registry.heartbeat(
+      heartbeatToken,
+      "pszproc_" + "Z".repeat(43),
+      { processGeneration: 3, sequence: 2, status: "ready", currentPlayers: 0 },
+    );
+    assert.deepEqual(readyAfterRecovery, {
+      status: "accepted",
+      serverInstanceId,
+      serverStatus: "ready",
+    }, "the replacement process must complete startup before the recovered server is allocatable");
     await pool.query("DELETE FROM match_allocations WHERE allocation_request_id = $1", [allocatedAllocationId]);
     await pool.query("DELETE FROM matchmaking_matches WHERE match_id = $1::uuid", [allocatedMatchId]);
   } finally {
