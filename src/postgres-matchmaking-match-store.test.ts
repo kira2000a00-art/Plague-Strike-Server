@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchmakingMatchStore } from "./postgres-matchmaking-match-store.js";
 import { PostgresMatchmakingTicketStore } from "./postgres-matchmaking-ticket-store.js";
+import { PostgresMatchAllocationStore } from "./postgres-match-allocation-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -248,6 +249,83 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
         [allocatedMatchId],
       );
       assert.equal(allocationPreservedTickets.rows[0]?.count, "10");
+
+      // When failure handling locks the match first, a waiting allocator must reject the stale lease.
+      for (let i = 0; i < 10; i += 1) await addTicket();
+      assert.equal(await matches.formReadyMatches(), 1);
+      const failureFirstClaim = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(failureFirstClaim.length, 1);
+      const failureFirstMatchId = failureFirstClaim[0]!.matchId;
+      const ticketBlocker = await pool.connect();
+      let ticketBlockerOpen = false;
+      try {
+        await ticketBlocker.query("BEGIN");
+        ticketBlockerOpen = true;
+        await ticketBlocker.query(
+          "SELECT ticket_id FROM matchmaking_tickets WHERE match_id = $1 LIMIT 1 FOR UPDATE",
+          [failureFirstMatchId],
+        );
+
+        const failureFirstPromise = matches.failAllocation({
+          matchId: failureFirstMatchId,
+          leaseToken: failureFirstClaim[0]!.leaseToken,
+          retryable: false,
+          maxAttempts: 12,
+          retryDelaySeconds: 5,
+          errorCode: "allocation_conflict",
+        });
+        const waitDeadline = Date.now() + 5000;
+        let failureIsWaitingOnTicket = false;
+        while (Date.now() < waitDeadline) {
+          const waiting = await pool.query<{ waiting: boolean }>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " +
+            "AND state = 'active' AND wait_event_type = 'Lock' " +
+            "AND query LIKE 'UPDATE matchmaking_tickets SET status = %') AS waiting",
+          );
+          if (waiting.rows[0]?.waiting === true) {
+            failureIsWaitingOnTicket = true;
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.equal(failureIsWaitingOnTicket, true, "failure handler should hold the match lock while waiting on ticket lock");
+
+        const allocator = new PostgresMatchAllocationStore(pool, 30);
+        const allocationPromise = allocator.allocateMatch({
+          matchId: failureFirstMatchId,
+          leaseToken: failureFirstClaim[0]!.leaseToken,
+          region: failureFirstClaim[0]!.region,
+          buildId: failureFirstClaim[0]!.buildId,
+          accountIds: failureFirstClaim[0]!.players.map(player => player.accountId),
+          allocationRequestIds: failureFirstClaim[0]!.players.map(player => player.allocationRequestId),
+          expiresAtSeconds: failureFirstClaim[0]!.allocationExpiresAtSeconds,
+        });
+        await ticketBlocker.query("COMMIT");
+        ticketBlockerOpen = false;
+
+        assert.equal(await failureFirstPromise, "failed");
+        assert.deepEqual(await allocationPromise, { status: "allocation_conflict" });
+      } finally {
+        if (ticketBlockerOpen) await ticketBlocker.query("ROLLBACK").catch(() => undefined);
+        ticketBlocker.release();
+      }
+      const failureFirstState = await pool.query<{ status: string; lease_token: string | null }>(
+        "SELECT status, lease_token FROM matchmaking_matches WHERE match_id = $1",
+        [failureFirstMatchId],
+      );
+      assert.deepEqual(failureFirstState.rows[0], { status: "failed", lease_token: null });
+      const failureFirstAllocations = await pool.query(
+        "SELECT 1 FROM match_allocations WHERE match_id = $1",
+        [failureFirstMatchId],
+      );
+      assert.equal(failureFirstAllocations.rowCount, 0);
+      const failureFirstTickets = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM matchmaking_tickets WHERE match_id IS NULL AND status = 'expired' " +
+        "AND account_id LIKE 'match-account-%'",
+      );
+      assert.equal(failureFirstTickets.rows[0]?.count, "20");
 
       // A valid worker lease must not authorize completion after the match allocation deadline.
       for (let i = 0; i < 10; i += 1) await addTicket();
