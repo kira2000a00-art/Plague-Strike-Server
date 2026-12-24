@@ -66,10 +66,13 @@ CREATE INDEX recovery_cursor_alternative_candidates_idx
   ON recovery_cursor_alternative (recovery_scan_id)
   WHERE status IN ('allocated', 'in_progress');
 
--- Baseline also retains migration 030's existing partial lease index.
+-- Baseline exactly models migration 066's production expiry indexes.
 CREATE INDEX recovery_cursor_baseline_active_lease_idx
-  ON recovery_cursor_baseline (lease_expires_at)
+  ON recovery_cursor_baseline (lease_expires_at, match_id)
   WHERE status = 'in_progress';
+CREATE INDEX recovery_cursor_baseline_allocation_expiry_idx
+  ON recovery_cursor_baseline (allocation_expires_at, match_id)
+  WHERE status = 'allocated';
 
 -- Candidate adds expiry-leading partial indexes, as evaluated in PR #117.
 CREATE INDEX recovery_cursor_alternative_active_lease_idx
