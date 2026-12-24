@@ -297,6 +297,47 @@ test(
         }), { status: "allocation_conflict" });
       });
 
+      await t.test("reuses a ready server after expiring the same players' stale allocations", async () => {
+        const previousMatchId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+        const accountIds = ["reuse-account-a", "reuse-account-b"];
+        const allocationRequestIds = ["reuse-request-a", "reuse-request-b"];
+        for (let index = 0; index < accountIds.length; index += 1) {
+          await pool.query(
+            "INSERT INTO match_allocations " +
+            "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+            "VALUES ($1, $2, $3, $4, 1, 'allocated', clock_timestamp() - interval '1 second')",
+            ["old-" + allocationRequestIds[index], accountIds[index], previousMatchId, serverIds[11]],
+          );
+        }
+
+        const result = await allocateMatch({
+          matchId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2",
+          region: "europe",
+          buildId: "single-build",
+          accountIds,
+          allocationRequestIds,
+          expiresAtSeconds: now + 120,
+        });
+        assert.equal(result.status, "allocated");
+        if (result.status !== "allocated") return;
+        assert.equal(result.serverInstanceId, serverIds[11]);
+        assert.equal(result.allocations.length, accountIds.length);
+
+        const previous = await pool.query<{ status: string; count: number }>(
+          "SELECT status, COUNT(*)::int AS count FROM match_allocations " +
+          "WHERE match_id = $1 GROUP BY status",
+          [previousMatchId],
+        );
+        assert.deepEqual(previous.rows, [{ status: "expired", count: 2 }]);
+        const current = await pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM match_allocations " +
+          "WHERE match_id = $1 AND server_instance_id = $2 AND status = 'allocated' " +
+          "AND expires_at > clock_timestamp()",
+          ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2", serverIds[11]],
+        );
+        assert.equal(current.rows[0]?.count, 2);
+      });
+
       await t.test("rejects allocation from a worker whose lease was replaced", async () => {
         const matchId = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
         const staleToken = randomUUID();
