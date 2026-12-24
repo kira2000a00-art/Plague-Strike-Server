@@ -1407,3 +1407,113 @@ test("expired match recovery revisits a claimed batch after a per-match transact
     await admin.end();
   }
 });
+
+
+test("recovery store discards clients when rollback fails", async () => {
+  const operationError = new Error("injected recovery operation failure");
+  const rollbackError = new Error("injected rollback failure");
+
+  async function exercise(
+    invoke: (recovery: PostgresExpiredMatchLeaseRecoveryStore) => Promise<unknown>,
+    query: (sql: string) => Promise<{ rowCount: number | null; rows: unknown[] }>,
+  ): Promise<void> {
+    let releasedWith: Error | undefined;
+    const client = {
+      query: async (sql: string | { text: string }) => query(typeof sql === "string" ? sql : sql.text),
+      release: (error?: Error) => { releasedWith = error; },
+    };
+    const pool = {
+      connect: async () => client,
+      query: async () => ({ rowCount: 0, rows: [] }),
+    } as unknown as Pool;
+    const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+    await assert.rejects(
+      invoke(recovery),
+      (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.cause, operationError);
+        assert.deepEqual(error.errors, [operationError, rollbackError]);
+        return true;
+      },
+    );
+    assert.equal(releasedWith, rollbackError,
+      "a connection whose rollback failed must be discarded from the pool");
+  }
+
+  await exercise(
+    recovery => (recovery as unknown as {
+      claimExpiredCandidates(limit: number): Promise<unknown>;
+    }).claimExpiredCandidates(1),
+    async sql => {
+      if (sql === "BEGIN") return { rowCount: null, rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in global cursor rollback test: " + sql);
+    },
+  );
+
+  await exercise(
+    recovery => (recovery as unknown as {
+      claimExpiredShardCandidates(lease: unknown, limit: number): Promise<unknown>;
+    }).claimExpiredShardCandidates({
+      shardId: 0,
+      ownerId: "00000000-0000-4000-8000-000000000001",
+      ownershipEpoch: "1",
+      leaseExpiresAt: new Date(Date.now() + 60_000),
+    }, 1),
+    async sql => {
+      if (sql === "BEGIN") return { rowCount: null, rows: [] };
+      if (sql.includes("expired_match_recovery_shard_ownership")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in shard cursor rollback test: " + sql);
+    },
+  );
+
+  await exercise(
+    recovery => (recovery as unknown as {
+      recoverOne(matchId: string, serverId: string): Promise<unknown>;
+    }).recoverOne(
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000003",
+    ),
+    async sql => {
+      if (sql === "BEGIN") return { rowCount: null, rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) throw operationError;
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw new Error("Unexpected SQL in per-match rollback test: " + sql);
+    },
+  );
+});
+
+test("recovery expected-result rollback failure is attempted once and discards the client", async () => {
+  const rollbackError = new Error("injected expected-result rollback failure");
+  let rollbackAttempts = 0;
+  let releasedWith: Error | undefined;
+  const client = {
+    query: async (sql: string | { text: string }) => {
+      const statement = typeof sql === "string" ? sql : sql.text;
+      if (statement === "BEGIN") return { rowCount: null, rows: [] };
+      if (statement.includes("pg_advisory_xact_lock")) return { rowCount: null, rows: [] };
+      if (statement.includes("FROM server_instances")) return { rowCount: 0, rows: [] };
+      if (statement === "ROLLBACK") {
+        rollbackAttempts += 1;
+        throw rollbackError;
+      }
+      throw new Error("Unexpected SQL in expected-result rollback test: " + statement);
+    },
+    release: (error?: Error) => { releasedWith = error; },
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+  await assert.rejects(
+    (recovery as unknown as {
+      recoverOne(matchId: string, serverId: string): Promise<unknown>;
+    }).recoverOne(
+      "00000000-0000-4000-8000-000000000004",
+      "00000000-0000-4000-8000-000000000005",
+    ),
+    /injected expected-result rollback failure/,
+  );
+  assert.equal(rollbackAttempts, 1, "a failed expected-result rollback must not be retried");
+  assert.equal(releasedWith, rollbackError);
+});
