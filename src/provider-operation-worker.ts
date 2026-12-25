@@ -55,12 +55,12 @@ function safeErrorCode(error: unknown): string {
 }
 
 /** Enforce the operation deadline even if an adapter ignores AbortSignal. */
-function awaitWithAbort<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
+function awaitWithAbort<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<T>;
   try {
-    pending = operationWithSignal(operation, controller.signal);
+    pending = operation(controller.signal);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -86,9 +86,6 @@ function awaitWithAbort<T>(operation: () => Promise<T>, timeoutMs: number): Prom
   });
 }
 
-function operationWithSignal<T>(operation: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
-  return operation(signal);
-}
 
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
 export async function processProviderOperationBatch(input: {
