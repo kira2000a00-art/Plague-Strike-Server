@@ -89,7 +89,7 @@ test("rejects a non-canonical Steam identity and unsigned required fields", asyn
     "openid.identity": "https://steamcommunity.com/openid/id/not-a-steamid",
   });
   const unsigned = assertion({
-    "openid.signed": "op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle",
+    "openid.signed": "op_endpoint,claimed_id,identity,return_to,assoc_handle",
   });
   for (const params of [badIdentity, unsigned]) {
     const { instance, requests } = verifier();
