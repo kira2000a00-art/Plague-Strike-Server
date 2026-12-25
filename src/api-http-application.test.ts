@@ -267,3 +267,4 @@ test("routes owner community server listing through the Community Agent handler"
   }));
   assert.equal(update.status, 200);
   assert.deepEqual(calls, ["/v1/community-servers/owned", `/v1/community-servers/${serverId}/listing`]);
+});
