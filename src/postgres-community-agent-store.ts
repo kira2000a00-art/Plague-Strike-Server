@@ -13,6 +13,18 @@ export type CommunityAgentProcessState =
 export type CommunityServerRegion =
   | "europe" | "north_america" | "south_america" | "asia" | "oceania" | "middle_east" | "africa" | "unknown";
 
+
+export interface CommunityServerListingInput {
+  enabled: boolean;
+  address: string | null;
+  gamePort: number | null;
+  queryPort: number | null;
+  maxPlayers: number | null;
+  region: CommunityServerRegion;
+  passwordProtected: boolean;
+  tags: string[];
+}
+
 export interface CommunityAgentHeartbeat {
   protocolVersion: 1;
   agentVersion: string;
@@ -531,6 +543,50 @@ export class PostgresCommunityAgentStore {
     }
   }
 
+
+
+  async updateOwnerServerListing(input: {
+    accountId: string;
+    communityServerId: string;
+    listing: CommunityServerListingInput;
+  }): Promise<boolean> {
+    if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId)) {
+      throw new TypeError("Invalid community server owner or ID.");
+    }
+    const listing = input.listing;
+    if (typeof listing.enabled !== "boolean" ||
+        !(listing.address === null || (typeof listing.address === "string" && listing.address.length <= 253)) ||
+        !(listing.gamePort === null || (Number.isSafeInteger(listing.gamePort) && listing.gamePort >= 1 && listing.gamePort <= 65535)) ||
+        !(listing.queryPort === null || (Number.isSafeInteger(listing.queryPort) && listing.queryPort >= 1 && listing.queryPort <= 65535)) ||
+        !(listing.maxPlayers === null || (Number.isSafeInteger(listing.maxPlayers) && listing.maxPlayers >= 1 && listing.maxPlayers <= 512)) ||
+        !["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa", "unknown"].includes(listing.region) ||
+        typeof listing.passwordProtected !== "boolean" ||
+        !Array.isArray(listing.tags) || listing.tags.length > 32 ||
+        listing.tags.some(tag => typeof tag !== "string" || !/^[A-Za-z0-9_-]{1,24}$/.test(tag))) {
+      throw new TypeError("Invalid community server public listing.");
+    }
+    if (listing.enabled && (!listing.address || listing.gamePort === null || listing.maxPlayers === null)) {
+      throw new TypeError("Enabled public listing requires address, game port and max players.");
+    }
+    const result = await this.pool.query<{ community_server_id: string }>(
+      "WITH updated AS (" +
+      "UPDATE community_servers SET is_listed = $3, public_address = $4, game_port = $5, " +
+      "query_port = $6, max_players = $7, region = $8, password_protected = $9, tags = $10 " +
+      "WHERE community_server_id = $1::uuid AND owner_account_id = $2 AND revoked_at IS NULL " +
+      "RETURNING community_server_id" +
+      "), audited AS (" +
+      "INSERT INTO community_server_audit_events " +
+      "(community_server_id, actor_account_id, event_type, outcome_code) " +
+      "SELECT community_server_id, $2, 'community_server.listing.updated', " +
+      "CASE WHEN $3 THEN 'enabled' ELSE 'disabled' END FROM updated " +
+      "RETURNING community_server_id" +
+      ") SELECT community_server_id::text FROM audited",
+      [input.communityServerId, input.accountId, listing.enabled, listing.address,
+        listing.gamePort, listing.queryPort, listing.maxPlayers, listing.region,
+        listing.passwordProtected, listing.tags],
+    );
+    return result.rowCount === 1;
+  }
 
   async listOwnerServers(accountId: string): Promise<Array<{
     communityServerId: string;
