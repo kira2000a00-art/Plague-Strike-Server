@@ -433,6 +433,7 @@ test("runtime wires Steam OpenID browser login only when the Manager origin is c
     { headers: {
       referer: "https://manager.plague-strike-zombie.com/",
       "sec-fetch-site": "same-site",
+      "x-psz-runtime-client-key": "test-client",
     } },
   ));
   assert.equal(response.status, 302);
