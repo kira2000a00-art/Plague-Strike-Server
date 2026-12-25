@@ -151,7 +151,7 @@ test("owner server list rejects query parameters after session validation", asyn
     async authenticate() {
       return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
     },
-    async verifyCsrf() { return true; },
+    async verifyCsrf(request: Request) { return request.headers.get("x-psz-csrf") === "csrf-token"; },
     allowedOrigins: ["https://manager.example"],
     getTrustedClientKey() { return "test-client"; },
   });
@@ -225,7 +225,7 @@ test("owner listing update rejects private addresses and incomplete enabled list
     async authenticate() {
       return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
     },
-    async verifyCsrf() { return true; },
+    async verifyCsrf(request: Request) { return request.headers.get("x-psz-csrf") === "csrf-token"; },
     allowedOrigins: ["https://manager.example"],
     getTrustedClientKey() { return "test-client"; },
   });
@@ -235,7 +235,7 @@ test("owner listing update rejects private addresses and incomplete enabled list
   };
   const privateAddress = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
     method: "PUT",
-    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "x-psz-csrf": "csrf-token", "content-type": "application/json" },
     body: JSON.stringify(base),
   }));
   assert.equal(privateAddress.status, 400);
