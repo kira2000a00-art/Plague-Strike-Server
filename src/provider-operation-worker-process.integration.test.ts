@@ -148,15 +148,17 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
     const firstExit = waitForExit(firstWorker);
     try {
       await waitFor(async () => {
-        if (firstWorker?.exitCode !== null || firstWorker?.signalCode !== null) {
-          throw new Error("First provider worker exited before the fake provider side effect. " +
-            `exitCode=${firstWorker?.exitCode}, signalCode=${firstWorker?.signalCode}. ` +
-            `Output: ${firstWorkerOutput.join("").slice(-8_000)}`);
-        }
         try {
+          // The fake provider deliberately SIGKILLs the worker immediately after
+          // persisting the side effect. Check the durable marker before exit state.
           await access(join(stateDirectory, operationId + ".done"));
           return true;
         } catch {
+          if (firstWorker?.exitCode !== null || firstWorker?.signalCode !== null) {
+            throw new Error("First provider worker exited before the fake provider side effect. " +
+              `exitCode=${firstWorker?.exitCode}, signalCode=${firstWorker?.signalCode}. ` +
+              `Output: ${firstWorkerOutput.join("").slice(-8_000)}`);
+          }
           return false;
         }
       }, 10_000, "first fake provider side effect");
