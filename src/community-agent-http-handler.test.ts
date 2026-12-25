@@ -259,7 +259,7 @@ test("owner listing update returns not found for servers outside the authenticat
     async authenticate() {
       return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
     },
-    async verifyCsrf() { return true; },
+    async verifyCsrf(request: Request) { return request.headers.get("x-psz-csrf") === "csrf-token"; },
     allowedOrigins: ["https://manager.example"],
     getTrustedClientKey() { return "test-client"; },
   });
