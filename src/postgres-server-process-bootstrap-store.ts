@@ -54,6 +54,8 @@ export class PostgresServerProcessBootstrapStore {
       "WHERE provisioning.status = 'completed' AND registration.status = 'completed' " +
       "AND provisioning.server_instance_id IS NOT NULL AND provisioning.provider_server_id IS NOT NULL " +
       "AND server.status IN ('provisioning', 'offline') AND server.process_generation >= 1 " +
+      "AND NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+      "WHERE termination.server_instance_id = server.server_instance_id AND termination.operation_type = 'terminate_server') " +
       "AND NOT EXISTS (SELECT 1 FROM server_process_bootstrap_operations AS existing " +
       "WHERE existing.provisioning_operation_id = provisioning.operation_id) " +
       "ORDER BY provisioning.completed_at LIMIT $1 " +
@@ -89,6 +91,9 @@ export class PostgresServerProcessBootstrapStore {
       " AND available_at <= clock_timestamp() " +
       " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
       " AND ($4::uuid IS NULL OR operation_id = $4::uuid) " +
+      " AND NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+      " WHERE termination.server_instance_id = server_process_bootstrap_operations.server_instance_id " +
+      " AND termination.operation_type = 'terminate_server') " +
       " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_process_bootstrap_operations AS operation SET attempts = operation.attempts + 1, " +
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
@@ -170,7 +175,9 @@ export class PostgresServerProcessBootstrapStore {
       "AND EXISTS (SELECT 1 FROM server_instances AS server WHERE server.server_instance_id = operation.server_instance_id " +
       "AND server.process_generation = operation.process_generation " +
       "AND server.status IN ('ready', 'allocated', 'in_match', 'draining') " +
-      "AND server.last_heartbeat_at >= clock_timestamp() - ($3 * INTERVAL '1 second'))",
+      "AND server.last_heartbeat_at >= clock_timestamp() - ($3 * INTERVAL '1 second') " +
+      "AND NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+      "WHERE termination.server_instance_id = server.server_instance_id AND termination.operation_type = 'terminate_server'))",
       [input.operationId, input.leaseToken, maxAge],
     );
     return result.rowCount === 1;
@@ -239,7 +246,13 @@ export class PostgresServerProcessBootstrapStore {
         [serverInstanceId],
       );
       const current = server.rows[0];
-      if (!current || current.status === "terminated" || current.status === "draining") {
+      const termination = await client.query(
+        "SELECT 1 FROM provider_operations WHERE server_instance_id = $1::uuid " +
+        "AND operation_type = 'terminate_server' LIMIT 1",
+        [serverInstanceId],
+      );
+      if (!current || current.status === "terminated" || current.status === "draining" ||
+          termination.rows.length > 0) {
         await client.query("COMMIT");
         return "server_not_active";
       }

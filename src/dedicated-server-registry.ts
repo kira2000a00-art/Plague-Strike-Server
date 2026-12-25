@@ -648,8 +648,10 @@ export class PostgresDedicatedServerRegistry {
         await client.query("COMMIT");
         return "still_in_use";
       }
+      // Revoke process credentials before asking the provider to stop the resource,
+      // but do not claim the process is terminated until the provider confirms it.
       await client.query(
-        "UPDATE server_instances SET status = 'terminated', heartbeat_token_hash = $2, " +
+        "UPDATE server_instances SET heartbeat_token_hash = $2, " +
         "admission_credential_hash = NULL, updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid",
         [serverInstanceId, hashToken(`pszsrv_${randomBytes(32).toString("base64url")}`)],
       );

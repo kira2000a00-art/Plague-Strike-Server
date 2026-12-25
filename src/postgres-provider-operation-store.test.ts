@@ -62,6 +62,12 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       /Invalid provider termination confirmation/,
     );
     assert.equal(await operations.complete(firstOperationId, claimed[0]!.leaseToken, { status: "terminated", confirmationId: "provider-op-first" }), true);
+    const stoppedServer = await pool.query<{ status: string; admission_credential_hash: string | null }>(
+      "SELECT status, admission_credential_hash FROM server_instances WHERE server_instance_id = $1::uuid",
+      [serverIds[0]],
+    );
+    assert.deepEqual(stoppedServer.rows[0], { status: "terminated", admission_credential_hash: null },
+      "only the lease-fenced provider stop confirmation may advance the server to terminated");
     await pool.query(
       "UPDATE provider_operations SET provider_confirmation_status = NULL, provider_confirmation_id = NULL, provider_confirmed_at = NULL WHERE operation_id = $1",
       [firstOperationId],

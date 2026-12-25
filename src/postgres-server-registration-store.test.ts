@@ -254,7 +254,7 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
         "WHERE server.server_instance_id = $1::uuid",
         [raceServer.serverInstanceId],
       );
-      assert.deepEqual(raceState.rows[0], { server_status: "terminated", registration_status: "dead_letter" });
+      assert.deepEqual(raceState.rows[0], { server_status: "offline", registration_status: "dead_letter" });
     } finally {
       await blocker.query("ROLLBACK").catch(() => undefined);
       blocker.release();
@@ -361,7 +361,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
         "WHERE server.server_instance_id = $1::uuid",
         [reverseServer.serverInstanceId],
       );
-      assert.deepEqual(reverseState.rows[0], { server_status: "terminated", registration_status: "dead_letter" });
+      assert.deepEqual(reverseState.rows[0], { server_status: "offline", registration_status: "dead_letter" },
+        "queueing termination preserves offline until the provider confirms the process has stopped");
     } finally {
       await reverseBlocker.query("ROLLBACK").catch(() => undefined);
       reverseBlocker.release();

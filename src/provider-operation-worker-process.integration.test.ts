@@ -137,20 +137,38 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
       FAKE_PROVIDER_CRASH_AFTER_SIDE_EFFECT: "true",
     };
 
+    const firstWorkerOutput: string[] = [];
     firstWorker = spawn(process.execPath, [workerEntry], {
       cwd: process.cwd(),
       env: workerEnvironment,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    firstWorker.stdout?.on("data", chunk => firstWorkerOutput.push(String(chunk)));
+    firstWorker.stderr?.on("data", chunk => firstWorkerOutput.push(String(chunk)));
     const firstExit = waitForExit(firstWorker);
-    await waitFor(async () => {
-      try {
-        await access(join(stateDirectory, operationId + ".done"));
-        return true;
-      } catch {
-        return false;
-      }
-    }, 10_000, "first fake provider side effect");
+    try {
+      await waitFor(async () => {
+        try {
+          // The fake provider deliberately SIGKILLs the worker immediately after
+          // persisting the side effect. Check the durable marker before exit state.
+          await access(join(stateDirectory, operationId + ".done"));
+          return true;
+        } catch {
+          if (firstWorker?.exitCode !== null || firstWorker?.signalCode !== null) {
+            throw new Error("First provider worker exited before the fake provider side effect. " +
+              `exitCode=${firstWorker?.exitCode}, signalCode=${firstWorker?.signalCode}. ` +
+              `Output: ${firstWorkerOutput.join("").slice(-8_000)}`);
+          }
+          return false;
+        }
+      }, 10_000, "first fake provider side effect");
+    } catch (error) {
+      const operationState = await pool.query<{ status: string; attempts: number; last_error_code: string | null }>(
+        "SELECT status, attempts, last_error_code FROM provider_operations WHERE operation_id = $1",
+        [operationId],
+      );
+      throw new Error(`${error instanceof Error ? error.message : String(error)} Provider operation: ${JSON.stringify(operationState.rows[0] ?? null)}`);
+    }
     const crashed = await firstExit;
     assert.equal(crashed.signal, "SIGKILL");
 
@@ -166,14 +184,17 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
       [operationId],
     );
 
+    const secondWorkerOutput: string[] = [];
     secondWorker = spawn(process.execPath, [workerEntry], {
       cwd: process.cwd(),
       env: {
         ...workerEnvironment,
         FAKE_PROVIDER_CRASH_AFTER_SIDE_EFFECT: "false",
       },
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    secondWorker.stdout?.on("data", chunk => secondWorkerOutput.push(String(chunk)));
+    secondWorker.stderr?.on("data", chunk => secondWorkerOutput.push(String(chunk)));
     const secondExit = waitForExit(secondWorker);
     await waitFor(async () => {
       const result = await pool.query<{ status: string; attempts: number; provider_confirmation_status: string; provider_confirmation_id: string }>(
