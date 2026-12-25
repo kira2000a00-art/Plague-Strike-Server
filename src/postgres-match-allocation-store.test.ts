@@ -219,7 +219,8 @@ test(
       await t.test("expired allocations are not returned and can be replaced", async () => {
         await pool.query(
           "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
-          "WHERE allocation_request_id = $1",          ["allocation-request-1"],
+          "WHERE allocation_request_id = $1",
+          ["allocation-request-1"],
         );
         assert.equal(await store.findActiveAllocation("psz-account-1"), null);
         assert.deepEqual(await store.createAllocation({
@@ -438,7 +439,8 @@ test(
                 const result = await client.query(sql, values as never);
                 if (sql.includes("pg_advisory_xact_lock(hashtextextended($1, 0))") &&
                     typeof values?.[0] === "string" && values[0].startsWith("deadline-account-")) {
-                  notifyLockAcquired();                  await allocationResume;
+                  notifyLockAcquired();
+                  await allocationResume;
                 }
                 return result;
               },
