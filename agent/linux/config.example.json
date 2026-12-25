@@ -1,6 +1,6 @@
 {
   "apiBaseUrl": "https://api.example.com",
-  "agentCredential": "REPLACE_WITH_ONE_TIME_ENROLLMENT_TOKEN",
+  "agentCredential": "REPLACE_WITH_AGENT_CREDENTIAL_RETURNED_BY_ENROLLMENT",
   "communityServerId": "00000000-0000-4000-8000-000000000000",
   "systemdUnit": "psz-dedicated-server.service",
   "systemctlPath": "/usr/bin/systemctl",
