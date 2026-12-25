@@ -71,7 +71,7 @@ test(
       }
       const store = new PostgresMatchAllocationStore(pool, 30);
       const now = Math.floor(Date.now() / 1000);
-      const serverIds = Array.from({ length: 14 }, () => randomUUID());
+      const serverIds = Array.from({ length: 16 }, () => randomUUID());
       let serverSeed = 0;
       async function seedServer(
         serverInstanceId: string,
@@ -96,6 +96,8 @@ test(
       await seedServer(serverIds[11]!, "ready", 0, "single-build", 16);
       await seedServer(serverIds[12]!, "ready", 0, "guard-build", 16);
       await seedServer(serverIds[13]!, "ready", 0, "drain-race-build", 16);
+      await seedServer(serverIds[14]!, "ready", 0, "batch-expired-owner-build", 16);
+      await seedServer(serverIds[15]!, "ready", 0, "batch-expired-owner-build", 16);
       const matchIds = {
         "batch-match-1": randomUUID(),
         "batch-match-duplicate": randomUUID(),
@@ -506,6 +508,69 @@ test(
         ]);
         assert.equal(attempts.filter(result => result.status === "allocated").length, 1);
         assert.equal(attempts.filter(result => result.status === "no_server_capacity").length, 1);
+      });
+
+      await t.test("formed-match allocation preserves expired reservations owned by an unrecovered active match", async () => {
+        const oldMatchId = randomUUID();
+        const newMatchId = randomUUID();
+        const oldServerId = serverIds[14]!;
+        const oldAccounts = Array.from({ length: 10 }, (_, index) => "batch-expired-owner-" + index);
+        const oldRequests = Array.from({ length: 10 }, (_, index) => "batch-expired-owner-request-" + index);
+        const newAccounts = [oldAccounts[0]!, ...Array.from({ length: 9 }, (_, index) => "batch-expired-retry-" + index)];
+        const newRequests = Array.from({ length: 10 }, (_, index) => "batch-expired-retry-request-" + index);
+
+        await seedCanonicalMatch(oldMatchId, "batch-expired-owner-build", oldAccounts, oldRequests);
+        await pool.query(
+          "UPDATE matchmaking_matches SET status = 'allocated', server_instance_id = $2::uuid, " +
+          "allocated_at = clock_timestamp() " +
+          "WHERE match_id = $1::uuid",
+          [oldMatchId, oldServerId],
+        );
+        await pool.query(
+          "UPDATE server_instances SET status = 'allocated' WHERE server_instance_id = $1::uuid",
+          [oldServerId],
+        );
+        for (let index = 0; index < oldAccounts.length; index += 1) {
+          await pool.query(
+            "INSERT INTO match_allocations " +
+            "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+            "VALUES ($1, $2, $3, $4::uuid, 1, 'allocated', clock_timestamp() - interval '1 second')",
+            [oldRequests[index], oldAccounts[index], oldMatchId, oldServerId],
+          );
+        }
+
+        await seedCanonicalMatch(newMatchId, "batch-expired-owner-build", newAccounts, newRequests);
+        const result = await store.allocateMatch({
+          matchId: newMatchId,
+          region: "europe",
+          buildId: "batch-expired-owner-build",
+          accountIds: newAccounts,
+          allocationRequestIds: newRequests,
+          expiresAtSeconds: now + 120,
+        });
+        assert.deepEqual(result, { status: "allocation_conflict" });
+
+        const oldRoster = await pool.query<{ allocated: number; expired: number }>(
+          "SELECT COUNT(*) FILTER (WHERE status = 'allocated')::int AS allocated, " +
+          "COUNT(*) FILTER (WHERE status = 'expired')::int AS expired " +
+          "FROM match_allocations WHERE match_id = $1::text",
+          [oldMatchId],
+        );
+        assert.deepEqual(oldRoster.rows[0], { allocated: 10, expired: 0 },
+          "batch allocation must not expire one player's reservation from an unrecovered active match");
+        const newRoster = await pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM match_allocations WHERE match_id = $1::text",
+          [newMatchId],
+        );
+        assert.equal(newRoster.rows[0]?.count, 0,
+          "the conflicting batch must roll back without creating a partial roster");
+        const candidateServer = await pool.query<{ status: string }>(
+          "SELECT status FROM server_instances WHERE server_instance_id <> $1::uuid " +
+          "AND build_id = 'batch-expired-owner-build' AND status = 'ready' ORDER BY created_at LIMIT 1",
+          [oldServerId],
+        );
+        assert.equal(candidateServer.rows[0]?.status, "ready",
+          "a failed batch must roll back its temporary server reservation");
       });
 
       await t.test("does not assign an occupied server without a live match reservation", async () => {
