@@ -24,17 +24,18 @@ var (
 func TestEnrollRedeemsPairingCodeAndWritesPrivateConfig(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/community-agent/enroll" {
-			t.Fatalf("unexpected enrollment request: %s %s", r.Method, r.URL.Path)
+			t.Errorf("unexpected enrollment request: %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "" {
-			t.Fatal("enrollment must not send a bearer credential")
+			t.Errorf("enrollment must not send a bearer credential")
 		}
 		var request enrollmentRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
+			t.Errorf("decode enrollment request: %v", err)
+			return
 		}
 		if request.ProtocolVersion != "1" || request.PairingCode != testPairingCode {
-			t.Fatalf("unexpected enrollment body: %#v", request)
+			t.Errorf("unexpected enrollment body: %#v", request)
 		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(enrollmentResponse{
