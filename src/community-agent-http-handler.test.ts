@@ -162,3 +162,115 @@ test("owner server list rejects query parameters after session validation", asyn
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "INVALID_QUERY" });
 });
+
+test("owner can update only their own public listing with CSRF and rate limiting", async () => {
+  const accountId = "owner-account-1";
+  const updates: unknown[] = [];
+  const rateCalls: unknown[] = [];
+  const store = {
+    async consumeRateLimit(input: unknown) { rateCalls.push(input); return true; },
+    async updateOwnerServerListing(input: unknown) { updates.push(input); return true; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    async authenticate() {
+      return { accountId, sessionBindingSecret: "s".repeat(64), transport: "cookie" };
+    },
+    async verifyCsrf(request: Request) {
+      return request.headers.get("x-psz-csrf") === "csrf-token";
+    },
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey() { return "test-client"; },
+  });
+  const listing = {
+    enabled: true,
+    address: "game.example.com",
+    gamePort: 27015,
+    queryPort: 27016,
+    maxPlayers: 32,
+    region: "europe",
+    passwordProtected: false,
+    tags: ["containment", "community"],
+  };
+  const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: {
+      origin: "https://manager.example",
+      cookie: "__Host-psz_session=session",
+      "x-psz-csrf": "csrf-token",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(listing),
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { updated: true });
+  assert.deepEqual(updates, [{
+    accountId,
+    communityServerId: serverId,
+    listing,
+  }]);
+  assert.deepEqual(rateCalls, [{
+    scopeType: "account", scopeValue: accountId, action: "owner_update", maxRequests: 30,
+  }]);
+});
+
+test("owner listing update rejects private addresses and incomplete enabled listings", async () => {
+  let updateCalls = 0;
+  const store = {
+    async consumeRateLimit() { return true; },
+    async updateOwnerServerListing() { updateCalls++; return true; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    async authenticate() {
+      return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
+    },
+    async verifyCsrf() { return true; },
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey() { return "test-client"; },
+  });
+  const base = {
+    enabled: true, address: "127.0.0.1", gamePort: 27015, queryPort: null,
+    maxPlayers: 32, region: "europe", passwordProtected: false, tags: [],
+  };
+  const privateAddress = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    body: JSON.stringify(base),
+  }));
+  assert.equal(privateAddress.status, 400);
+
+  const incomplete = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    body: JSON.stringify({ ...base, address: null }),
+  }));
+  assert.equal(incomplete.status, 400);
+  assert.equal(updateCalls, 0);
+});
+
+test("owner listing update returns not found for servers outside the authenticated account", async () => {
+  const store = {
+    async consumeRateLimit() { return true; },
+    async updateOwnerServerListing() { return false; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    async authenticate() {
+      return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
+    },
+    async verifyCsrf() { return true; },
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey() { return "test-client"; },
+  });
+  const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: false, address: null, gamePort: null, queryPort: null,
+      maxPlayers: null, region: "unknown", passwordProtected: false, tags: [],
+    }),
+  }));
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "COMMUNITY_SERVER_NOT_FOUND" });
+});
