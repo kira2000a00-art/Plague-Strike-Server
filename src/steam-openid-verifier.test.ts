@@ -8,7 +8,7 @@ const challenge = {
   realm: "https://api.plague-strike-zombie.com/",
 };
 const steamId = "76561198000000001";
-const signed = "ns,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle";
+const signed = "op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle";
 const responseNonce = "2026-12-25T01:59:30Zunique-provider-suffix";
 
 function assertion(overrides: Record<string, string> = {}): URLSearchParams {
