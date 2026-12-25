@@ -12,10 +12,13 @@ import (
 )
 
 const (
-	testPairingCode = "pszp_" + "B" + strings.Repeat("B", 42)
-	testAgentToken  = "psza_" + strings.Repeat("A", 43)
-	testServerID    = "123e4567-e89b-42d3-a456-426614174000"
+	testServerID     = "123e4567-e89b-42d3-a456-426614174000"
 	testCredentialID = "123e4567-e89b-42d3-a456-426614174001"
+)
+
+var (
+	testPairingCode = "pszp_" + strings.Repeat("B", 43)
+	testAgentToken  = "psza_" + strings.Repeat("A", 43)
 )
 
 func TestEnrollRedeemsPairingCodeAndWritesPrivateConfig(t *testing.T) {
@@ -36,9 +39,9 @@ func TestEnrollRedeemsPairingCodeAndWritesPrivateConfig(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(enrollmentResponse{
 			CommunityServerID: testServerID,
-			CredentialID: testCredentialID,
-			AgentCredential: testAgentToken,
-			ProtocolVersion: 1,
+			CredentialID:      testCredentialID,
+			AgentCredential:   testAgentToken,
+			ProtocolVersion:   1,
 		})
 	}))
 	defer server.Close()
@@ -90,9 +93,9 @@ func TestEnrollDoesNotOverwriteExistingConfig(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(enrollmentResponse{
 			CommunityServerID: testServerID,
-			CredentialID: testCredentialID,
-			AgentCredential: testAgentToken,
-			ProtocolVersion: 1,
+			CredentialID:      testCredentialID,
+			AgentCredential:   testAgentToken,
+			ProtocolVersion:   1,
 		})
 	}))
 	defer server.Close()
