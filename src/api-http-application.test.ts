@@ -246,5 +246,13 @@ test("routes owner community server listing through the Community Agent handler"
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("access-control-allow-credentials"), "true");
   assert.deepEqual(await response.json(), { servers: [] });
-  assert.deepEqual(calls, ["/v1/community-servers/owned"]);
-});
+  const update = await app(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: { origin: "https://manager.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: false, address: null, gamePort: null, queryPort: null,
+      maxPlayers: null, region: "unknown", passwordProtected: false, tags: [],
+    }),
+  }));
+  assert.equal(update.status, 200);
+  assert.deepEqual(calls, ["/v1/community-servers/owned", `/v1/community-servers/${serverId}/listing`]);
