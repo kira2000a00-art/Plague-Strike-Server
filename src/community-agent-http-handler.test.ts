@@ -107,13 +107,13 @@ test("owner server list requires a cookie-authenticated, CSRF-verified owner ses
     async authenticate() {
       return { accountId, sessionBindingSecret: "s".repeat(64), transport: "cookie" };
     },
-    async verifyCsrf() { return true; },
+    async verifyCsrf(request: Request) { assert.equal(request.headers.get("x-psz-csrf"), "csrf-token"); return true; },
     allowedOrigins: ["https://manager.example"],
     getTrustedClientKey() { return "test-client"; },
   });
   const response = await handler(new Request("https://api.example/v1/community-servers/owned", {
     method: "GET",
-    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session" },
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "x-psz-csrf": "csrf-token" },
   }));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { servers: listed });
@@ -123,7 +123,7 @@ test("owner server list requires a cookie-authenticated, CSRF-verified owner ses
   }]);
 });
 
-test("owner server list rejects missing session and query parameters", async () => {
+test("owner server list rejects missing session", async () => {
   const store = {
     async consumeRateLimit() { return true; },
     async listOwnerServers() { throw new Error("must not query without a valid request"); },
@@ -139,4 +139,26 @@ test("owner server list rejects missing session and query parameters", async () 
     headers: { origin: "https://manager.example" },
   }));
   assert.equal(missing.status, 401);
+});
+
+test("owner server list rejects query parameters after session validation", async () => {
+  const store = {
+    async consumeRateLimit() { return true; },
+    async listOwnerServers() { throw new Error("must not query with unexpected parameters"); },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    async authenticate() {
+      return { accountId: "owner-account-1", sessionBindingSecret: "s".repeat(64), transport: "cookie" };
+    },
+    async verifyCsrf() { return true; },
+    allowedOrigins: ["https://manager.example"],
+    getTrustedClientKey() { return "test-client"; },
+  });
+  const response = await handler(new Request("https://api.example/v1/community-servers/owned?owner=other-account", {
+    method: "GET",
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "x-psz-csrf": "csrf-token" },
+  }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_QUERY" });
 });
