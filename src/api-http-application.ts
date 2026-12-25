@@ -137,7 +137,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname === "/v1/community-servers/owned") {
+    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname === "/v1/community-servers/owned" || /^\\/v1\\/community-servers\\/[0-9a-f-]{36}\\/listing$/i.test(url.pathname)) {
       if (!dependencies.communityAgent) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityAgent(request));
     }
