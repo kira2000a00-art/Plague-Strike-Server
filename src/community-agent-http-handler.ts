@@ -64,26 +64,27 @@ function validPublicServerAddress(value: string): boolean {
   const version = isIP(value);
   if (version === 4) {
     const octets = value.split(".").map(Number);
-    const [a, b] = octets;
-    if (a === undefined || b === undefined) return false;
+    const [a, b, d] = octets;
+    if (a === undefined || b === undefined || d === undefined) return false;
     return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
-      (a === 100 && b !== undefined && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) || (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || b === 0)) ||
-      (a === 198 && b !== undefined && (b === 18 || b === 19 || b === 51)) ||
-      (a === 203 && b === 0));
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 2 || b === 168)) ||
+      (a === 198 && ((b === 18 || b === 19) || (b === 51 && d === 100))) ||
+      (a === 203 && b === 0 && d === 113));
   }
   if (version === 6) {
     const normalized = value.toLowerCase();
     return (normalized.startsWith("2") || normalized.startsWith("3")) &&
-      !normalized.startsWith("2001:db8:") && !normalized.startsWith("2001:10:");
+      !/^2001:0*db8:/i.test(normalized) && !/^2001:0*10:/i.test(normalized);
   }
   if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value)) return false;
   const host = value.toLowerCase();
   return !host.endsWith(".localhost") && !host.endsWith(".local") &&
     !host.endsWith(".internal") && host !== "localhost";
 }
-\nfunction digest(value: string): string {
+
+function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 function bearer(request: Request): string | null {
@@ -157,7 +158,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const route =
-      path === "/v1/community-servers/owned" ? "owner_list" :\n      /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(path) ? "owner_listing_update" :
+      path === "/v1/community-servers/owned" ? "owner_list" :
+      /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(path) ? "owner_listing_update" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
