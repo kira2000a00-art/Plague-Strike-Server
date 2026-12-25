@@ -1,9 +1,8 @@
-import type { PostgresSteamOpenIdChallengeStore } from "./postgres-steam-openid-challenge-store.js";
-
 const STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login";
 const OPENID_NS = "http://specs.openid.net/auth/2.0";
 const STEAM_ID_PATTERN = /^7656119\\d{10}$/;
 const REQUIRED_SIGNED_FIELDS = [
+  "ns",
   "op_endpoint",
   "claimed_id",
   "identity",
@@ -48,6 +47,18 @@ function isExactHttpsUrl(value: string, expected: string): boolean {
 function extractSingleValue(params: URLSearchParams, key: string): string | null {
   const values = params.getAll(key);
   return values.length === 1 ? values[0] ?? null : null;
+}
+
+function isWithinRealm(returnTo: string, realm: string): boolean {
+  try {
+    const target = new URL(returnTo);
+    const base = new URL(realm);
+    return base.protocol === "https:" && target.protocol === "https:" &&
+      target.origin === base.origin && target.pathname.startsWith(base.pathname) &&
+      !base.username && !base.password && !base.search && !base.hash;
+  } catch {
+    return false;
+  }
 }
 
 function parseNonce(value: string, now: number, maxPastAgeMs: number, maxFutureSkewMs: number): Date | null {
@@ -133,7 +144,7 @@ export class SteamOpenIdVerifier {
         endpoint !== STEAM_OPENID_ENDPOINT ||
         !returnTo || returnTo !== challenge.returnTo ||
         !isExactHttpsUrl(returnTo, challenge.returnTo) ||
-        !isExactHttpsUrl(realm, realm) ||
+        !isWithinRealm(returnTo, realm) ||
         !claimedId || claimedId !== identity ||
         !responseNonce || !assocHandle || assocHandle.length > 512 ||
         !signature || signature.length > 1024 ||
