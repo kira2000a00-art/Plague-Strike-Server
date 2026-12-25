@@ -98,13 +98,20 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
 
+    const isSteamOpenIdCallback = request.method === "GET" &&
+      url.pathname === "/v1/auth/steam/openid/callback";
     const origin = request.headers.get("origin");
-    if (origin !== null && !allowedOrigins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+    const trustedSteamCallbackOrigin = isSteamOpenIdCallback && origin === "https://steamcommunity.com";
+    if (origin !== null && !allowedOrigins.has(origin) && !trustedSteamCallbackOrigin) {
+      return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+    }
     if (request.method === "OPTIONS") {
       if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
       return preflightResponse(request, origin);
     }
-    const finish = (response: Response) => origin === null ? response : addCorsHeaders(response, origin);
+    const finish = (response: Response) => origin === null || isSteamOpenIdCallback
+      ? response
+      : addCorsHeaders(response, origin);
 
     if (url.pathname === "/health/ready") {
       if (request.method !== "GET") return finish(json({ error: "METHOD_NOT_ALLOWED" }, 405));
