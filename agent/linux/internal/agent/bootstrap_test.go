@@ -144,3 +144,59 @@ func TestEnrollReportsExpiredPairingCodeWithoutReadingSecretBody(t *testing.T) {
 		t.Fatal("error exposed raw Backend response")
 	}
 }
+
+func TestEnrollRejectsSymlinkedConfigDirectory(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(enrollmentResponse{
+			CommunityServerID: testServerID,
+			CredentialID:      testCredentialID,
+			AgentCredential:   testAgentToken,
+			ProtocolVersion:   1,
+		})
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(link, "config.json")
+	_, err := enrollWithClient(context.Background(), server.URL, testPairingCode, output, server.Client())
+	if err == nil || !strings.Contains(err.Error(), "must not contain symlinks") {
+		t.Fatalf("error = %v, want symlink-directory rejection", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(target, "config.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("config unexpectedly created through symlink: %v", statErr)
+	}
+}
+
+func TestEnrollRejectsWorldWritableConfigDirectory(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(enrollmentResponse{
+			CommunityServerID: testServerID,
+			CredentialID:      testCredentialID,
+			AgentCredential:   testAgentToken,
+			ProtocolVersion:   1,
+		})
+	}))
+	defer server.Close()
+
+	directory := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0777); err != nil {
+		t.Fatal(err)
+	}
+	_, err := enrollWithClient(context.Background(), server.URL, testPairingCode, filepath.Join(directory, "config.json"), server.Client())
+	if err == nil || !strings.Contains(err.Error(), "not group/world writable") {
+		t.Fatalf("error = %v, want writable-directory rejection", err)
+	}
+}
