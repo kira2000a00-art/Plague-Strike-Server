@@ -16,6 +16,9 @@ import { createSessionHttpHandler } from "./session-http-handler.js";
 import { createSteamAuthHttpHandler } from "./steam-auth-http-handler.js";
 import { createSteamAuthService } from "./steam-auth-service.js";
 import { SteamTicketVerifier } from "./steam-ticket-verifier.js";
+import { PostgresSteamOpenIdChallengeStore } from "./postgres-steam-openid-challenge-store.js";
+import { SteamOpenIdVerifier } from "./steam-openid-verifier.js";
+import { createSteamOpenIdHttpHandler } from "./steam-openid-http-handler.js";
 import { OidcIdTokenVerifier } from "./oidc-id-token-verifier.js";
 import { PostgresMobileAuthChallengeStore } from "./postgres-mobile-auth-challenge-store.js";
 import { PostgresOidcAccountStore } from "./postgres-oidc-account-store.js";
@@ -81,6 +84,8 @@ export interface PostgresApiRuntimeConfig {
   cookieName?: string;
   cookieSameSite?: "Strict" | "Lax";
   steamTicketFetcher?: typeof fetch;
+  steamOpenIdManagerOrigin?: string;
+  steamOpenIdFetcher?: typeof fetch;
 }
 
 /**
@@ -118,6 +123,31 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     clientKeyHashPepper: config.steamRateLimitPepper,
     getTrustedClientKey: request => request.headers.get("x-psz-runtime-client-key") ?? "",
   });
+
+  if (config.steamOpenIdManagerOrigin && !origins.includes(config.steamOpenIdManagerOrigin)) {
+    throw new TypeError("STEAM_OPENID_MANAGER_ORIGIN must also be present in ALLOWED_ORIGINS.");
+  }
+  const steamOpenIdChallenges = config.steamOpenIdManagerOrigin
+    ? new PostgresSteamOpenIdChallengeStore(config.pool)
+    : undefined;
+  const steamOpenIdVerifier = steamOpenIdChallenges
+    ? new SteamOpenIdVerifier({
+        nonceStore: steamOpenIdChallenges,
+        ...(config.steamOpenIdFetcher ? { fetcher: config.steamOpenIdFetcher } : {}),
+      })
+    : undefined;
+  const steamOpenIdHandler = steamOpenIdChallenges && steamOpenIdVerifier && config.steamOpenIdManagerOrigin
+    ? createSteamOpenIdHttpHandler({
+        service: steamAuth,
+        challenges: steamOpenIdChallenges,
+        verifier: steamOpenIdVerifier,
+        rateLimit: steamAuthRateLimit,
+        publicOrigin: config.publicOrigin,
+        managerOrigin: config.steamOpenIdManagerOrigin,
+        cookieName,
+        cookieSameSite: config.cookieSameSite,
+      })
+    : undefined;
 
   const sessionRateLimit = new PostgresSessionRateLimiter(config.pool, {
     clientKeyHashPepper: config.sessionRateLimitPepper,
@@ -355,6 +385,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
 
   const application = createApiHttpApplication({
     steamAuth: steamAuthHandler,
+    ...(steamOpenIdHandler ? { steamOpenId: steamOpenIdHandler } : {}),
     ...(mobileAuthAppleHandler ? { mobileAuthApple: mobileAuthAppleHandler } : {}),
     ...(mobileAuthGoogleHandler ? { mobileAuthGoogle: mobileAuthGoogleHandler } : {}),
     sessions: sessionHandler,
@@ -383,6 +414,6 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
     server,
     application,
     services: { sessions, steamAuth, accountLinking, ...(appleMobileAuth ? { appleMobileAuth } : {}), ...(googleMobileAuth ? { googleMobileAuth } : {}), reservationIssuer, reservationGateway, grantVerifier },
-    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore },
+    stores: { sessionStore, admissionStore, allocationStore, matchLifecycleStore, matchmakingTicketStore, platformIdentityStore, dedicatedServerRegistry, providerOperationStore, providerWorkerRegistry, mobileAuthChallenges, oidcAccounts, communityAgentStore, ...(steamOpenIdChallenges ? { steamOpenIdChallenges } : {}) },
   };
 }

@@ -406,3 +406,38 @@ test("Community Agent routes are mounted and reject unauthenticated or malformed
   assert.equal(heartbeat.status, 401);
   assert.deepEqual(await heartbeat.json(), { error: "AGENT_AUTH_REQUIRED" });
 });
+
+
+test("runtime wires Steam OpenID browser login only when the Manager origin is configured", async () => {
+  const sql: string[] = [];
+  const pool = {
+    async query(statement: string) {
+      sql.push(statement);
+      if (statement.includes("steam_auth_rate_limit_buckets")) {
+        return { rows: [{ allowed: true }], rowCount: 1 };
+      }
+      if (statement.includes("INSERT INTO steam_openid_login_challenges")) {
+        return { rows: [{ expires_at: new Date(Date.now() + 5 * 60_000) }], rowCount: 1 };
+      }
+      throw new Error("Unexpected runtime query: " + statement);
+    },
+  } as unknown as Pool;
+  const runtime = await createPostgresApiRuntime({
+    ...config(),
+    pool,
+    allowedOrigins: ["https://game.example", "https://manager.plague-strike-zombie.com"],
+    steamOpenIdManagerOrigin: "https://manager.plague-strike-zombie.com",
+  });
+  const response = await runtime.application(new Request(
+    "https://api.example/v1/auth/steam/openid/start",
+    { headers: {
+      referer: "https://manager.plague-strike-zombie.com/",
+      "sec-fetch-site": "same-site",
+      "x-psz-runtime-client-key": "test-client",
+    } },
+  ));
+  assert.equal(response.status, 302);
+  assert.equal(new URL(response.headers.get("location") ?? "").origin, "https://steamcommunity.com");
+  assert.ok(sql.some(statement => statement.includes("steam_auth_rate_limit_buckets")));
+  assert.ok(sql.some(statement => statement.includes("INSERT INTO steam_openid_login_challenges")));
+});
