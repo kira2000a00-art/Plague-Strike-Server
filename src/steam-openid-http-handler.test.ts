@@ -168,7 +168,6 @@ test("callback rejects duplicate query keys and malformed cookie state", async (
 
 test("rejects invalid origin and cookie configuration", () => {
   assert.throws(() => createSteamOpenIdHttpHandler({
-    ...({} as never),
     publicOrigin: "http://api.example",
     managerOrigin,
     service: { authenticateVerifiedSteamId: async () => ({ status: "invalid_proof" }) },
