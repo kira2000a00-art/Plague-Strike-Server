@@ -4,6 +4,7 @@ import type { SessionHttpHandlerDependencies } from "./session-http-handler.js";
 
 export interface ApiHttpApplicationDependencies {
   steamAuth(request: Request): Promise<Response>;
+  steamOpenId?(request: Request): Promise<Response>;
   mobileAuthApple?(request: Request): Promise<Response>;
   mobileAuthGoogle?(request: Request): Promise<Response>;
   sessions(request: Request): Promise<Response>;
@@ -182,6 +183,10 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.reservationIssue(request));
     }
 
+    if (url.pathname === "/v1/auth/steam/openid/start" || url.pathname === "/v1/auth/steam/openid/callback") {
+      if (!dependencies.steamOpenId) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.steamOpenId(request));
+    }
     if (url.pathname === "/v1/auth/steam") return finish(await dependencies.steamAuth(request));
     if (url.pathname.startsWith("/v1/auth/apple")) {
       if (!dependencies.mobileAuthApple) return finish(json({ error: "NOT_FOUND" }, 404));
