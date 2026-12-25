@@ -252,7 +252,7 @@ export class PostgresServerProcessBootstrapStore {
         [serverInstanceId],
       );
       if (!current || current.status === "terminated" || current.status === "draining" ||
-          termination.rowCount > 0) {
+          termination.rows.length > 0) {
         await client.query("COMMIT");
         return "server_not_active";
       }
