@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
 import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
@@ -59,7 +60,7 @@ function exactKeys(value: Record<string, unknown>, required: string[], optional:
 
 function validPublicServerAddress(value: string): boolean {
   if (value.length < 1 || value.length > 253 || value !== value.trim() ||
-      /[\\s\\u0000-\\u001f\\u007f/@?#]/.test(value)) return false;
+      /[\s\u0000-\u001f\u007f/@?#]/.test(value)) return false;
   const version = isIP(value);
   if (version === 4) {
     const octets = value.split(".").map(Number);
@@ -77,7 +78,7 @@ function validPublicServerAddress(value: string): boolean {
     return (normalized.startsWith("2") || normalized.startsWith("3")) &&
       !normalized.startsWith("2001:db8:") && !normalized.startsWith("2001:10:");
   }
-  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value)) return false;
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value)) return false;
   const host = value.toLowerCase();
   return !host.endsWith(".localhost") && !host.endsWith(".local") &&
     !host.endsWith(".internal") && host !== "localhost";
@@ -156,7 +157,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const route =
-      path === "/v1/community-servers/owned" ? "owner_list" :\n      /^\\/v1\\/community-servers\\/[0-9a-f-]{36}\\/listing$/i.test(path) ? "owner_listing_update" :
+      path === "/v1/community-servers/owned" ? "owner_list" :\n      /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(path) ? "owner_listing_update" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
@@ -184,7 +185,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
         if (url.search !== "") return json({ error: "INVALID_QUERY" }, 400);
-        const match = path.match(/^\\/v1\\/community-servers\\/([0-9a-f-]{36})\\/listing$/i);
+        const match = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/listing$/i);
         const value = await readJson(request);
         const regions = ["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa", "unknown"];
         if (!match || !UUID.test(match[1] ?? "") || !value ||
