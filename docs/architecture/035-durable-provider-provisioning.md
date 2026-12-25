@@ -48,15 +48,17 @@ The fleet caps count non-terminated registered servers and outstanding provision
 ## Provider adapter contract
 
 The provider-neutral adapter must expose:
-- findServerByProvisioningOperationId(operationId, signal): returns the unique matching resource or null;
+- findServerByProvisioningOperationId(operationId, signal): returns a discriminated result, either `{ status: "found", resource }` or `{ status: "authoritatively_absent", absenceConfirmationId }`;
 - createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal }): creates or returns the same resource for repeated use of that key;
 - inspectServer(providerServerId, signal): returns authoritative resource identity, metadata and state.
+
+The adapter must never encode an unknown lookup result as absence. Timeouts, rate limits, eventual-consistency gaps, ambiguous duplicate matches, generic 404/5xx responses and provider lookup failures must reject with a bounded provider error. The worker accepts an absence result only when its confirmation reference is a non-empty bounded identifier, and only then proceeds to mark capacity as possibly occupied and issue create. An invalid or missing absence reference fails closed and cannot trigger create.
 
 Both mechanisms are mandatory for an unattended production adapter:
 - provider-native idempotent create keyed by the stable operation UUID. This is required to protect against overlapping requests when a worker lease expires while an earlier provider request is still in flight;
 - authoritative lookup by the immutable, unique PSZ operation tag/metadata field. This is required to recover resources after a lost response and after the provider's idempotency-key retention window.
 
-The lookup adapter may return null only when it can authoritatively establish that no matching resource exists. Timeouts, rate limits, eventual-consistency gaps and generic 404/5xx responses must be surfaced as retryable/unknown errors, never converted to null. If the provider cannot guarantee both idempotent create and authoritative lookup, it is not safe for unattended provisioning and must not be enabled.
+The lookup adapter must not return `null`: it must return the discriminated `found` or `authoritatively_absent` result defined above. It may return `authoritatively_absent` only when it can authoritatively establish that no matching resource exists and can provide a non-empty confirmation reference matching the worker's bounded identifier format. Timeouts, rate limits, eventual-consistency gaps and generic 404/5xx responses must be surfaced as retryable/unknown errors, never converted to absence. If the provider cannot guarantee both idempotent create and authoritative lookup, it is not safe for unattended provisioning and must not be enabled.
 
 The adapter must reject ambiguous duplicate matches, foreign resources, metadata mismatches and unsupported resource states. It must not treat arbitrary 404/timeout/5xx responses as proof that no resource exists. Provider API errors are reduced to bounded machine-readable codes; raw responses, credentials and secrets are not written to logs or PostgreSQL.
 
