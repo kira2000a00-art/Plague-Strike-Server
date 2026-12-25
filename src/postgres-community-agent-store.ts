@@ -10,6 +10,8 @@ export type CommunityAgentOperation =
   | "server.update" | "server.status.refresh";
 export type CommunityAgentProcessState =
   | "stopped" | "starting" | "running" | "stopping" | "failed" | "unknown";
+export type CommunityServerRegion =
+  | "europe" | "north_america" | "south_america" | "asia" | "oceania" | "middle_east" | "africa" | "unknown";
 
 export interface CommunityAgentHeartbeat {
   protocolVersion: 1;
@@ -529,14 +531,83 @@ export class PostgresCommunityAgentStore {
     }
   }
 
+
+  async listOwnerServers(accountId: string): Promise<Array<{
+    communityServerId: string;
+    name: string;
+    createdAt: string;
+    revokedAt: string | null;
+    agentVersion: string | null;
+    serverProcessState: CommunityAgentProcessState;
+    serverBuild: string | null;
+    currentMap: string | null;
+    currentMode: string | null;
+    playerCount: number | null;
+    lastSeenAt: string | null;
+    heartbeatFresh: boolean;
+    agentCredentialActive: boolean;
+    publicListing: {
+      enabled: boolean; address: string | null; gamePort: number | null; queryPort: number | null;
+      maxPlayers: number | null; region: CommunityServerRegion; passwordProtected: boolean; tags: string[];
+    };
+  }>> {
+    if (!ACCOUNT.test(accountId)) throw new TypeError("Invalid community server owner account.");
+    const result = await this.pool.query<{
+      community_server_id: string; display_name: string; created_at: Date | string;
+      revoked_at: Date | string | null; agent_version: string | null;
+      server_process_state: CommunityAgentProcessState; server_build: string | null;
+      current_map: string | null; current_mode: string | null; player_count: number | null;
+      last_seen_at: Date | string | null; heartbeat_fresh: boolean; agent_credential_active: boolean;
+      is_listed: boolean; public_address: string | null; game_port: number | null; query_port: number | null;
+      max_players: number | null; region: CommunityServerRegion; password_protected: boolean; tags: string[];
+    }>(
+      "SELECT community_server_id::text, display_name, created_at, revoked_at, agent_version, " +
+      "server_process_state, server_build, current_map, current_mode, player_count, last_seen_at, " +
+      "COALESCE(revoked_at IS NULL AND last_seen_at >= clock_timestamp() - INTERVAL '90 seconds', FALSE) AS heartbeat_fresh, " +
+      "EXISTS (SELECT 1 FROM community_agent_credentials AS credential " +
+      "WHERE credential.community_server_id = community_servers.community_server_id AND credential.revoked_at IS NULL) AS agent_credential_active, " +
+      "is_listed, public_address, game_port, query_port, max_players, region, password_protected, tags " +
+      "FROM community_servers WHERE owner_account_id = $1 " +
+      "ORDER BY created_at DESC, community_server_id ASC LIMIT 100",
+      [accountId],
+    );
+    const iso = (value: Date | string | null): string | null =>
+      value === null ? null : new Date(value).toISOString();
+    return result.rows.map(row => ({
+      communityServerId: row.community_server_id,
+      name: row.display_name,
+      createdAt: new Date(row.created_at).toISOString(),
+      revokedAt: iso(row.revoked_at),
+      agentVersion: row.agent_version,
+      serverProcessState: row.server_process_state,
+      serverBuild: row.server_build,
+      currentMap: row.current_map,
+      currentMode: row.current_mode,
+      playerCount: row.player_count,
+      lastSeenAt: iso(row.last_seen_at),
+      heartbeatFresh: row.heartbeat_fresh,
+      agentCredentialActive: row.agent_credential_active,
+      publicListing: {
+        enabled: row.is_listed && row.revoked_at === null,
+        address: row.public_address,
+        gamePort: row.game_port,
+        queryPort: row.query_port,
+        maxPlayers: row.max_players,
+        region: row.region,
+        passwordProtected: row.password_protected,
+        tags: row.tags,
+      },
+    }));
+  }
+
   async consumeRateLimit(input: {
     scopeType: "account" | "client" | "credential";
     scopeValue: string;
-    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+    action: "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_list";
     maxRequests: number;
   }): Promise<boolean> {
     if (!["account", "client", "credential"].includes(input.scopeType) ||
-        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result"].includes(input.action) ||
+        !["pairing_create", "pairing_redeem", "heartbeat", "poll", "ack", "result", "owner_list"].includes(input.action) ||
         typeof input.scopeValue !== "string" || input.scopeValue.length < 1 || input.scopeValue.length > 512 ||
         !Number.isSafeInteger(input.maxRequests) || input.maxRequests < 1 || input.maxRequests > 10000) {
       throw new TypeError("Invalid Community Agent rate-limit request.");
