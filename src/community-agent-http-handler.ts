@@ -173,6 +173,12 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         response.headers.set("allow", "GET");
         return response;
       }
+    } else if (route === "owner_listing_update") {
+      if (request.method !== "PUT") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "PUT");
+        return response;
+      }
     } else if (request.method !== "POST") {
       const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
       response.headers.set("allow", "POST");
