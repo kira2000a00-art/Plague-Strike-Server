@@ -297,3 +297,112 @@ test("heartbeat, poll, acknowledgement and result lock the Agent credential with
   assert.ok(resultLock);
   assert.match(resultLock.sql, /FOR UPDATE OF server, credential/);
 });
+
+test("owner server list is bounded and always scoped by the authenticated account ID", async () => {
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const pool = {
+    async query(sql: string, params: unknown[] = []) {
+      statements.push({ sql, params });
+      return {
+        rows: [{
+          community_server_id: serverId,
+          display_name: "Owned VPS",
+          created_at: new Date("2026-12-25T00:00:00.000Z"),
+          revoked_at: null,
+          agent_version: "1.0.0",
+          server_process_state: "running",
+          server_build: "build-1",
+          current_map: "psz_test",
+          current_mode: "containment",
+          player_count: 3,
+          last_seen_at: new Date("2026-12-25T00:00:10.000Z"),
+          heartbeat_fresh: true,
+          agent_credential_active: true,
+          is_listed: false,
+          public_address: null,
+          game_port: null,
+          query_port: null,
+          max_players: null,
+          region: "unknown",
+          password_protected: false,
+          tags: [],
+        }],
+        rowCount: 1,
+      };
+    },
+    async connect() { throw new Error("Unexpected connection checkout"); },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+
+  const servers = await store.listOwnerServers("owner-account-1");
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0]!.communityServerId, serverId);
+  assert.equal(servers[0]!.name, "Owned VPS");
+  assert.equal(servers[0]!.heartbeatFresh, true);
+  assert.equal(servers[0]!.agentCredentialActive, true);
+  assert.equal(servers[0]!.publicListing.enabled, false);
+  assert.deepEqual(statements[0]!.params, ["owner-account-1"]);
+  assert.match(statements[0]!.sql, /WHERE owner_account_id = \$1/);
+  assert.match(statements[0]!.sql, /LIMIT 100/);
+  await assert.rejects(() => store.listOwnerServers("invalid account id"), /Invalid community server owner account/);
+});
+
+test("owner listing update is account-scoped and writes an audit event atomically", async () => {
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const pool = {
+    async query(sql: string, params: unknown[] = []) {
+      statements.push({ sql, params });
+      return { rows: [{ community_server_id: serverId }], rowCount: 1 };
+    },
+    async connect() { throw new Error("Unexpected connection checkout"); },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+  const listing = {
+    enabled: true,
+    address: "game.example.com",
+    gamePort: 27015,
+    queryPort: 27016,
+    maxPlayers: 32,
+    region: "europe" as const,
+    passwordProtected: false,
+    tags: ["containment"],
+  };
+  const updated = await store.updateOwnerServerListing({
+    accountId: "owner-account-1",
+    communityServerId: serverId,
+    listing,
+  });
+  assert.equal(updated, true);
+  assert.equal(statements.length, 1);
+  assert.deepEqual(statements[0]!.params, [
+    serverId, "owner-account-1", true, "game.example.com", 27015, 27016, 32,
+    "europe", false, ["containment"],
+  ]);
+  assert.match(statements[0]!.sql, /community_server_id = \$1::uuid AND owner_account_id = \$2 AND revoked_at IS NULL/);
+  assert.match(statements[0]!.sql, /INSERT INTO community_server_audit_events/);
+  assert.match(statements[0]!.sql, /community_server\.listing\.updated/);
+});
+
+test("owner listing update validates fields before reaching PostgreSQL", async () => {
+  let queries = 0;
+  const pool = {
+    async query() { queries++; return { rows: [], rowCount: 0 }; },
+    async connect() { throw new Error("Unexpected connection checkout"); },
+  } as unknown as Pool;
+  const store = new PostgresCommunityAgentStore(pool, {
+    rateLimitPepper: "test-pepper-value-that-is-at-least-32-characters",
+  });
+  await assert.rejects(() => store.updateOwnerServerListing({
+    accountId: "owner-account-1",
+    communityServerId: serverId,
+    listing: {
+      enabled: true, address: null, gamePort: null, queryPort: null,
+      maxPlayers: null, region: "unknown", passwordProtected: false, tags: [],
+    },
+  }), /Enabled public listing requires address/);
+  assert.equal(queries, 0);
+});

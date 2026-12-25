@@ -51,7 +51,7 @@ function parseOrigins(values: readonly string[]): Set<string> {
   return result;
 }
 
-const ALLOWED_CORS_METHODS = new Set(["GET", "POST"]);
+const ALLOWED_CORS_METHODS = new Set(["GET", "POST", "PUT"]);
 const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf"]);
 
 function addCorsHeaders(response: Response, origin: string): Response {
@@ -78,7 +78,7 @@ function preflightResponse(request: Request, origin: string): Response {
     headers: {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
-      "Access-Control-Allow-Methods": "GET, POST",
+      "Access-Control-Allow-Methods": "GET, POST, PUT",
       "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF",
       "Access-Control-Max-Age": "600",
       Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
@@ -137,7 +137,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname.startsWith("/v1/community-agent/")) {
+    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname === "/v1/community-servers/owned" || /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(url.pathname)) {
       if (!dependencies.communityAgent) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityAgent(request));
     }
