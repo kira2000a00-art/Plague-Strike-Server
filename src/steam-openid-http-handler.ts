@@ -90,8 +90,9 @@ function sessionCookie(token: string, expiresAt: string, name: string, sameSite:
   return `${name}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; Expires=${expiry.toUTCString()}; Secure; HttpOnly; SameSite=${sameSite}`;
 }
 
-function clearStateCookie(name: string, sameSite: "Strict" | "Lax"): string {
-  return `${name}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=${sameSite}`;
+function clearStateCookie(name: string): string {
+  // Steam returns through a top-level cross-site GET; Lax is required for this one-use cookie.
+  return `${name}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax`;
 }
 
 /** Browser-only Steam OpenID start and callback endpoints. */
@@ -156,13 +157,13 @@ export function createSteamOpenIdHttpHandler(dependencies: SteamOpenIdHttpHandle
           Location: steamUrl.href,
           "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
-          "Set-Cookie": stateCookie(state, 300, stateCookieName, sameSite),
+          "Set-Cookie": stateCookie(state, 300, stateCookieName, "Lax"),
         },
       });
     }
 
     if (url.pathname !== callbackPath) return jsonError(404, "NOT_FOUND");
-    const expiredStateCookie = clearStateCookie(stateCookieName, sameSite);
+    const expiredStateCookie = clearStateCookie(stateCookieName);
     const fail = () => redirect(managerResultUrl(managerOrigin, "failed"), [expiredStateCookie]);
 
     const stateValues = url.searchParams.getAll("state");
