@@ -286,7 +286,7 @@ export class PostgresProviderProvisioningStore {
     }>(
       "SELECT COUNT(*)::int AS dead_letter, " +
       "COUNT(*) FILTER (WHERE resource_may_exist)::int AS resource_may_exist, " +
-      "EXTRACT(EPOCH FROM (clock_timestamp() - MIN(created_at)))::int AS oldest_age_seconds " +
+      "EXTRACT(EPOCH FROM (clock_timestamp() - MIN(updated_at)))::int AS oldest_age_seconds " +
       "FROM provider_provisioning_operations WHERE status = 'dead_letter'",
     );
     const row = result.rows[0];
