@@ -265,7 +265,7 @@ test("owner listing update returns not found for servers outside the authenticat
   });
   const response = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
     method: "PUT",
-    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "x-psz-csrf": "csrf-token", "content-type": "application/json" },
     body: JSON.stringify({
       enabled: false, address: null, gamePort: null, queryPort: null,
       maxPlayers: null, region: "unknown", passwordProtected: false, tags: [],
