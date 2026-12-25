@@ -40,6 +40,10 @@ BEGIN
     ALTER TABLE community_servers ADD CONSTRAINT community_servers_tags_check
       CHECK (cardinality(tags) <= 32 AND array_position(tags, NULL) IS NULL);
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'community_servers_public_listing_required_fields_check') THEN
+    ALTER TABLE community_servers ADD CONSTRAINT community_servers_public_listing_required_fields_check
+      CHECK (NOT is_listed OR (public_address IS NOT NULL AND game_port IS NOT NULL AND max_players IS NOT NULL));
+  END IF;
 END $$;
 
 CREATE INDEX IF NOT EXISTS community_servers_public_listing_idx
