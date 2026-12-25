@@ -241,7 +241,11 @@ test("routes Steam OpenID start and callback only when the runtime configures th
     accountLinks: async () => new Response(),
   });
   assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/start"))).text(), "openid");
-  assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/callback"))).text(), "openid");
+  const steamCallback = await configured(new Request("https://api.example/v1/auth/steam/openid/callback", {
+    headers: { origin: "https://steamcommunity.com" },
+  }));
+  assert.equal(await steamCallback.text(), "openid");
+  assert.equal(steamCallback.headers.get("access-control-allow-origin"), null);
   assert.deepEqual(paths, [
     "/v1/auth/steam/openid/start",
     "/v1/auth/steam/openid/callback",
