@@ -143,3 +143,24 @@ test("provider worker refuses completion without valid provider confirmation", a
   const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
   assert.equal(failure.errorCode, "provider_confirmation_invalid");
 });
+
+test("provider worker enforces its deadline when the adapter ignores AbortSignal", async () => {
+  const mock = storeMock();
+  const result = await processProviderOperationBatch({
+    store: mock.store,
+    provider: {
+      async terminateServer() {
+        // Deliberately never settle and ignore the supplied AbortSignal.
+        return new Promise<never>(() => {});
+      },
+    },
+    workerId: "40000000-0000-4000-8000-000000000004",
+    operationTimeoutMs: 1_000,
+    leaseSeconds: 120,
+  });
+  assert.equal(result.retryScheduled, 1);
+  assert.equal(mock.calls.some(call => call.method === "complete"), false);
+  const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
+  assert.equal(failure.errorCode, "provider_timeout");
+});
+
