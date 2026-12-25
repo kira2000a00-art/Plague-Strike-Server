@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
-import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+import type { CommunityAgentHeartbeat, CommunityServerRegion, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
 const CODE = /^pszp_[A-Za-z0-9_-]{43}$/;
 const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
@@ -222,7 +222,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
             gamePort: value.gamePort as number | null,
             queryPort: value.queryPort as number | null,
             maxPlayers: value.maxPlayers as number | null,
-            region: value.region as typeof regions[number],
+            region: value.region as CommunityServerRegion,
             passwordProtected: value.passwordProtected,
             tags: value.tags as string[],
           },
