@@ -9,7 +9,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_list";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -130,6 +130,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const route =
+      path === "/v1/community-servers/owned" ? "owner_list" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
@@ -137,11 +138,32 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    if (route === "owner_list") {
+      if (request.method !== "GET") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "GET");
+        return response;
+      }
+    } else if (request.method !== "POST") {
+      const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+      response.headers.set("allow", "POST");
+      return response;
+    }
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_list") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        if (url.search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_list", "account", owner.accountId, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const servers = await dependencies.store.listOwnerServers(owner.accountId);
+        return json({ servers }, 200);
+      }
+
       if (route === "pairing_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
