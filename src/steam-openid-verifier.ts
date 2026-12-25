@@ -2,7 +2,7 @@ const STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login";
 const OPENID_NS = "http://specs.openid.net/auth/2.0";
 const STEAM_ID_PATTERN = /^7656119\d{10}$/;
 const REQUIRED_SIGNED_FIELDS = [
-  "ns", "op_endpoint", "claimed_id", "identity", "return_to", "response_nonce", "assoc_handle",
+  "op_endpoint", "claimed_id", "identity", "return_to", "response_nonce", "assoc_handle",
 ] as const;
 
 export interface SteamOpenIdChallengeBinding {
