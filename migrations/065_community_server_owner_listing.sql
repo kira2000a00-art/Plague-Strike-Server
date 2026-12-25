@@ -51,9 +51,12 @@ ALTER TABLE community_agent_rate_limit_buckets
   DROP CONSTRAINT IF EXISTS community_agent_rate_limit_buckets_action_check;
 ALTER TABLE community_agent_rate_limit_buckets
   ADD CONSTRAINT community_agent_rate_limit_buckets_action_check
-  CHECK (action IN ('pairing_create', 'pairing_redeem', 'heartbeat', 'poll', 'ack', 'result', 'owner_list'));
+  CHECK (action IN ('pairing_create', 'pairing_redeem', 'heartbeat', 'poll', 'ack', 'result', 'owner_list', 'owner_update'));
 
 COMMENT ON COLUMN community_servers.is_listed IS
   'Owner-controlled public directory visibility; defaults to hidden.';
 COMMENT ON COLUMN community_servers.public_address IS
   'Public IPv4, IPv6, or DNS hostname advertised by the enrolled community Agent.';
+
+COMMENT ON COLUMN community_servers.public_address IS
+  'Owner-configured public endpoint; never sourced from untrusted Agent heartbeat data.';
