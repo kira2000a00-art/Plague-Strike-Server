@@ -222,3 +222,28 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
 });
+
+
+test("routes Steam OpenID start and callback only when the runtime configures the handler", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/v1/auth/steam/openid/start"))).status, 404);
+  const paths: string[] = [];
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response("ticket-auth"),
+    steamOpenId: async request => {
+      paths.push(new URL(request.url).pathname);
+      return new Response("openid");
+    },
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+  });
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/start"))).text(), "openid");
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/callback"))).text(), "openid");
+  assert.deepEqual(paths, [
+    "/v1/auth/steam/openid/start",
+    "/v1/auth/steam/openid/callback",
+  ]);
+});
