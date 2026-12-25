@@ -48,7 +48,7 @@ function isWithinRealm(returnTo: string, realm: string): boolean {
     const target = new URL(returnTo);
     const base = new URL(realm);
     const pathMatches = target.pathname === base.pathname ||
-      target.pathname.startsWith(base.pathname.endsWith("/") ? base.pathname : \`\${base.pathname}/\`);
+      target.pathname.startsWith(base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`);
     return base.protocol === "https:" && target.protocol === "https:" &&
       target.origin === base.origin && pathMatches &&
       !base.username && !base.password && !base.search && !base.hash;
@@ -117,7 +117,7 @@ export class SteamOpenIdVerifier {
     if (keys.length > 64 || new Set(keys).size !== keys.length ||
         keys.some(key => !key.startsWith("openid."))) return { status: "invalid" };
 
-    const get = (name: string) => extractSingleValue(params, \`openid.\${name}\`);
+    const get = (name: string) => extractSingleValue(params, `openid.${name}`);
     const ns = get("ns");
     const mode = get("mode");
     const endpoint = get("op_endpoint");
