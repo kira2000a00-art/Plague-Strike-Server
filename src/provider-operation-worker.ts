@@ -54,6 +54,30 @@ function safeErrorCode(error: unknown): string {
   return "provider_error";
 }
 
+/** Enforce the operation deadline even if an adapter ignores AbortSignal. */
+function awaitWithAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ProviderOperationError("provider_timeout"));
+  let pending: Promise<T>;
+  try {
+    pending = operation();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(new ProviderOperationError("provider_timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+    if (signal.aborted) onAbort();
+  });
+}
+
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
 export async function processProviderOperationBatch(input: {
   store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail">;
@@ -90,12 +114,15 @@ export async function processProviderOperationBatch(input: {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      const providerResult: unknown = await input.provider.terminateServer({
-        operationId: operation.operationId,
-        serverInstanceId: operation.serverInstanceId,
-        providerServerId: operation.providerServerId,
-        signal: operationSignal,
-      });
+      const providerResult: unknown = await awaitWithAbort(
+        () => input.provider.terminateServer({
+          operationId: operation.operationId,
+          serverInstanceId: operation.serverInstanceId,
+          providerServerId: operation.providerServerId,
+          signal: operationSignal,
+        }),
+        operationSignal,
+      );
       if (operationSignal.aborted) throw new ProviderOperationError("provider_timeout");
       if (!isProviderTerminationConfirmation(providerResult)) {
         throw new ProviderOperationError("provider_confirmation_invalid");
