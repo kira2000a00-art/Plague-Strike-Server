@@ -1,14 +1,8 @@
 const STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login";
 const OPENID_NS = "http://specs.openid.net/auth/2.0";
-const STEAM_ID_PATTERN = /^7656119\\d{10}$/;
+const STEAM_ID_PATTERN = /^7656119\d{10}$/;
 const REQUIRED_SIGNED_FIELDS = [
-  "ns",
-  "op_endpoint",
-  "claimed_id",
-  "identity",
-  "return_to",
-  "response_nonce",
-  "assoc_handle",
+  "ns", "op_endpoint", "claimed_id", "identity", "return_to", "response_nonce", "assoc_handle",
 ] as const;
 
 export interface SteamOpenIdChallengeBinding {
@@ -53,8 +47,10 @@ function isWithinRealm(returnTo: string, realm: string): boolean {
   try {
     const target = new URL(returnTo);
     const base = new URL(realm);
+    const pathMatches = target.pathname === base.pathname ||
+      target.pathname.startsWith(base.pathname.endsWith("/") ? base.pathname : \`\${base.pathname}/\`);
     return base.protocol === "https:" && target.protocol === "https:" &&
-      target.origin === base.origin && (target.pathname === base.pathname || target.pathname.startsWith(base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`)) &&
+      target.origin === base.origin && pathMatches &&
       !base.username && !base.password && !base.search && !base.hash;
   } catch {
     return false;
@@ -62,8 +58,7 @@ function isWithinRealm(returnTo: string, realm: string): boolean {
 }
 
 function parseNonce(value: string, now: number, maxPastAgeMs: number, maxFutureSkewMs: number): Date | null {
-  // OpenID 2.0 nonce begins with an RFC 3339 UTC timestamp and has a unique suffix.
-  const match = /^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z)(.+)$/.exec(value);
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)(.+)$/.exec(value);
   if (!match || value.length > 255) return null;
   const timestamp = Date.parse(match[1] ?? "");
   if (!Number.isFinite(timestamp)) return null;
@@ -76,7 +71,7 @@ function parseNonce(value: string, now: number, maxPastAgeMs: number, maxFutureS
 function parseCheckAuthenticationResponse(body: string): boolean {
   if (body.length > 16 * 1024) return false;
   const fields = new Map<string, string>();
-  for (const line of body.split(/\\r?\\n/)) {
+  for (const line of body.split(/\r?\n/)) {
     if (!line) continue;
     const separator = line.indexOf(":");
     if (separator <= 0) return false;
@@ -88,12 +83,7 @@ function parseCheckAuthenticationResponse(body: string): boolean {
   return fields.get("ns") === OPENID_NS && fields.get("is_valid") === "true";
 }
 
-/**
- * Verifies a Steam OpenID 2.0 assertion with Steam's direct check_authentication
- * endpoint. The caller must supply the exact return_to/realm stored with the
- * one-time browser challenge. No Steam identity is trusted before provider
- * verification succeeds.
- */
+/** Verifies Steam OpenID 2.0 assertions through Steam's check_authentication endpoint. */
 export class SteamOpenIdVerifier {
   private readonly fetcher: typeof fetch;
   private readonly now: () => number;
@@ -127,14 +117,13 @@ export class SteamOpenIdVerifier {
     if (keys.length > 64 || new Set(keys).size !== keys.length ||
         keys.some(key => !key.startsWith("openid."))) return { status: "invalid" };
 
-    const get = (name: string) => extractSingleValue(params, `openid.${name}`);
+    const get = (name: string) => extractSingleValue(params, \`openid.\${name}\`);
     const ns = get("ns");
     const mode = get("mode");
     const endpoint = get("op_endpoint");
     const claimedId = get("claimed_id");
     const identity = get("identity");
     const returnTo = get("return_to");
-    const realm = challenge.realm;
     const responseNonce = get("response_nonce");
     const assocHandle = get("assoc_handle");
     const signed = get("signed");
@@ -144,13 +133,14 @@ export class SteamOpenIdVerifier {
         endpoint !== STEAM_OPENID_ENDPOINT ||
         !returnTo || returnTo !== challenge.returnTo ||
         !isExactHttpsUrl(returnTo, challenge.returnTo) ||
-        !isWithinRealm(returnTo, realm) ||
+        !isWithinRealm(returnTo, challenge.realm) ||
         !claimedId || claimedId !== identity ||
         !responseNonce || !assocHandle || assocHandle.length > 512 ||
-        !signature || signature.length > 1024 ||
-        !signed) return { status: "invalid" };
+        !signature || signature.length > 1024 || !signed) {
+      return { status: "invalid" };
+    }
 
-    const steamMatch = /^https:\\/\\/steamcommunity\\.com\\/openid\\/id\\/(7656119\\d{10})$/.exec(claimedId);
+    const steamMatch = /^https:\/\/steamcommunity\.com\/openid\/id\/(7656119\d{10})$/.exec(claimedId);
     const steamId = steamMatch?.[1];
     if (!steamId || !STEAM_ID_PATTERN.test(steamId)) return { status: "invalid" };
 
@@ -172,10 +162,7 @@ export class SteamOpenIdVerifier {
     try {
       providerResponse = await this.fetcher(STEAM_OPENID_ENDPOINT, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "text/plain",
-        },
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "text/plain" },
         body: verificationBody.toString(),
         redirect: "error",
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -198,8 +185,9 @@ export class SteamOpenIdVerifier {
     }
 
     try {
-      const recorded = await this.options.nonceStore.recordResponseNonce(responseNonce, nonceExpiry);
-      if (!recorded) return { status: "invalid" };
+      if (!await this.options.nonceStore.recordResponseNonce(responseNonce, nonceExpiry)) {
+        return { status: "invalid" };
+      }
     } catch {
       return { status: "unavailable" };
     }
