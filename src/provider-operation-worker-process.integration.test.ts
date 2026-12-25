@@ -83,6 +83,7 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
         process.kill(process.pid, "SIGKILL");
         await new Promise(() => {});
       }
+      return { status: "terminated", confirmationId: "fake-provider:" + operationId };
     }
   };
 }
@@ -175,11 +176,13 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
     });
     const secondExit = waitForExit(secondWorker);
     await waitFor(async () => {
-      const result = await pool.query<{ status: string; attempts: number }>(
-        "SELECT status, attempts FROM provider_operations WHERE operation_id = $1",
+      const result = await pool.query<{ status: string; attempts: number; provider_confirmation_status: string; provider_confirmation_id: string }>(
+        "SELECT status, attempts, provider_confirmation_status, provider_confirmation_id FROM provider_operations WHERE operation_id = $1",
         [operationId],
       );
-      return result.rows[0]?.status === "completed" && result.rows[0]?.attempts === 2;
+      return result.rows[0]?.status === "completed" && result.rows[0]?.attempts === 2 &&
+        result.rows[0]?.provider_confirmation_status === "terminated" &&
+        result.rows[0]?.provider_confirmation_id === "fake-provider:" + operationId;
     }, 10_000, "recovered operation completion");
 
     const calls = (await readFile(callLogPath, "utf8")).trim().split("\n");

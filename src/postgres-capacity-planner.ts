@@ -101,8 +101,18 @@ export class PostgresCapacityPlanner {
         "AND active_match.status IN ('allocated', 'in_progress'))) AS ready_servers, " +
         "(SELECT COUNT(*)::int FROM server_instances WHERE region = $1 AND build_id = $2 " +
         "AND status IN ('provisioning', 'starting') AND max_players >= 10) AS warming_servers, " +
-        "(SELECT COUNT(*)::int FROM server_instances WHERE status <> 'terminated') AS fleet_servers, " +
-        "(SELECT COUNT(*)::int FROM server_instances WHERE region = $1 AND status <> 'terminated') AS region_servers, " +
+        "(SELECT COUNT(*)::int FROM server_instances AS server WHERE server.status <> 'terminated' " +
+        "OR NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed' " +
+        "AND termination.provider_confirmation_status IN ('terminated', 'already_absent') " +
+        "AND termination.provider_confirmation_id IS NOT NULL AND termination.provider_confirmed_at IS NOT NULL)) AS fleet_servers, " +
+        "(SELECT COUNT(*)::int FROM server_instances AS server WHERE server.region = $1 " +
+        "AND (server.status <> 'terminated' OR NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+        "WHERE termination.server_instance_id = server.server_instance_id " +
+        "AND termination.operation_type = 'terminate_server' AND termination.status = 'completed' " +
+        "AND termination.provider_confirmation_status IN ('terminated', 'already_absent') " +
+        "AND termination.provider_confirmation_id IS NOT NULL AND termination.provider_confirmed_at IS NOT NULL))) AS region_servers, " +
         "(SELECT COUNT(*)::int FROM provider_provisioning_operations AS operation " +
         "WHERE (operation.status IN ('pending', 'resource_created', 'registration_pending') " +
         "OR (operation.status = 'dead_letter' AND (operation.provider_server_id IS NOT NULL OR operation.resource_may_exist))) " +

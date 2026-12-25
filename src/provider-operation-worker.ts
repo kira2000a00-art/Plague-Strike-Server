@@ -8,7 +8,23 @@ export interface DedicatedServerProviderAdapter {
     providerServerId: string;
     /** Adapter must enforce its own network timeout and honor this signal. */
     signal: AbortSignal;
-  }): Promise<void>;
+  }): Promise<ProviderTerminationConfirmation>;
+}
+
+export interface ProviderTerminationConfirmation {
+  /** State returned by an authoritative provider resource lookup/action. */
+  status: "terminated" | "already_absent";
+  /** Provider operation or resource-state reference, not a raw response body. */
+  confirmationId: string;
+}
+
+function isProviderTerminationConfirmation(value: unknown): value is ProviderTerminationConfirmation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (candidate.status === "terminated" || candidate.status === "already_absent") &&
+    typeof candidate.confirmationId === "string" &&
+    candidate.confirmationId.length >= 1 && candidate.confirmationId.length <= 256 &&
+    /^[A-Za-z0-9._:/-]+$/.test(candidate.confirmationId);
 }
 
 export class ProviderOperationError extends Error {
@@ -36,6 +52,38 @@ function retryDelay(attempt: number): number {
 function safeErrorCode(error: unknown): string {
   if (error instanceof ProviderOperationError) return error.code;
   return "provider_error";
+}
+
+/** Enforce the operation deadline even if an adapter ignores AbortSignal. */
+function awaitWithAbort<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: Promise<T>;
+  try {
+    pending = operation(controller.signal);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      controller.signal.removeEventListener("abort", onAbort);
+    };
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback();
+    };
+    const onAbort = () => finish(() => reject(new ProviderOperationError("provider_timeout")));
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    pending.then(
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
+    );
+  });
 }
 
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
@@ -68,22 +116,29 @@ export async function processProviderOperationBatch(input: {
   };
 
   await Promise.all(operations.map(async operation => {
-    const operationSignal = AbortSignal.timeout(operationTimeoutMs);
+    let confirmation: ProviderTerminationConfirmation;
     try {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
-      await input.provider.terminateServer({
-        operationId: operation.operationId,
-        serverInstanceId: operation.serverInstanceId,
-        providerServerId: operation.providerServerId,
-        signal: operationSignal,
-      });
+      const providerResult: unknown = await awaitWithAbort(
+        signal => input.provider.terminateServer({
+          operationId: operation.operationId,
+          serverInstanceId: operation.serverInstanceId,
+          providerServerId: operation.providerServerId,
+          signal,
+        }),
+        operationTimeoutMs,
+      );
+      if (!isProviderTerminationConfirmation(providerResult)) {
+        throw new ProviderOperationError("provider_confirmation_invalid");
+      }
+      confirmation = providerResult;
     } catch (error) {
       const failure = await input.store.fail({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
-        errorCode: operationSignal.aborted ? "provider_timeout" : safeErrorCode(error),
+        errorCode: error instanceof ProviderOperationError && error.code === "provider_timeout" ? "provider_timeout" : safeErrorCode(error),
         retryDelaySeconds: retryDelay(operation.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
       }).catch(() => "lease_lost" as const);
@@ -94,14 +149,13 @@ export async function processProviderOperationBatch(input: {
     }
 
     try {
-      if (await input.store.complete(operation.operationId, operation.leaseToken)) {
+      if (await input.store.complete(operation.operationId, operation.leaseToken, confirmation)) {
         result.completed += 1;
       } else {
         result.leaseLost += 1;
       }
     } catch {
-      // Provider may already have completed. Let the lease expire; the same
-      // operation ID will be retried and the adapter must reconcile idempotently.
+      // The provider may have completed. Leave the lease for idempotent reconciliation.
       result.leaseLost += 1;
     }
   }));

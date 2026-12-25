@@ -68,14 +68,26 @@ export class PostgresProviderOperationStore {
     }));
   }
 
-  async complete(operationId: string, leaseToken: string): Promise<boolean> {
-    if (!UUID.test(operationId) || !UUID.test(leaseToken)) throw new TypeError("Invalid provider operation lease.");
+  async complete(
+    operationId: string,
+    leaseToken: string,
+    confirmation: { status: "terminated" | "already_absent"; confirmationId: string },
+  ): Promise<boolean> {
+    if (!UUID.test(operationId) || !UUID.test(leaseToken) ||
+        !confirmation || typeof confirmation !== "object" ||
+        !["terminated", "already_absent"].includes(confirmation.status) ||
+        typeof confirmation.confirmationId !== "string" ||
+        confirmation.confirmationId.length < 1 || confirmation.confirmationId.length > 256 ||
+        !/^[A-Za-z0-9._:/-]+$/.test(confirmation.confirmationId)) {
+      throw new TypeError("Invalid provider termination confirmation.");
+    }
     const result = await this.pool.query(
       "UPDATE provider_operations SET status = 'completed', completed_at = clock_timestamp(), " +
+      "provider_confirmation_status = $3, provider_confirmation_id = $4, provider_confirmed_at = clock_timestamp(), " +
       "worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = NULL, updated_at = clock_timestamp() " +
       "WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid " +
       "AND locked_until > clock_timestamp()",
-      [operationId, leaseToken],
+      [operationId, leaseToken, confirmation.status, confirmation.confirmationId],
     );
     return result.rowCount === 1;
   }

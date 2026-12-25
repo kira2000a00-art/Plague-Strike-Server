@@ -32,3 +32,12 @@ The PostgreSQL integration tests cover:
 - a dead-letter operation that never reached provider create not consuming capacity.
 
 The fake adapter and PostgreSQL tests do not establish the eventual-consistency or idempotency semantics of a real cloud provider.
+
+
+## Termination capacity release
+
+A registered server remains part of global and regional fleet capacity after the local registry changes its status to `terminated`. The capacity planner releases that slot only when the matching `provider_operations` row is `completed` and includes a valid persisted provider confirmation (`terminated` or `already_absent`, confirmation reference, and database confirmation timestamp).
+
+A queued, processing, dead-letter, or legacy completed operation without confirmation does not release capacity. A terminated server with no matching termination operation is also counted conservatively. The same rule applies to both global and regional fleet limits. The integration test verifies that demand cannot create a replacement intent before confirmation and can do so after the confirmation transaction is persisted.
+
+This is accounting evidence, not proof that a real provider adapter is correctly implemented. A real adapter must only return confirmation after an authoritative provider state lookup or equivalent provider guarantee.

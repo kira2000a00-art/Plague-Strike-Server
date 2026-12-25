@@ -57,6 +57,7 @@ test("worker stops claiming on shutdown and waits for the active provider operat
         assert.ok(input.signal instanceof AbortSignal);
         markStarted();
         await providerFinished;
+        return { status: "terminated", confirmationId: "fake-op-123" };
       },
     },
   }).then(() => { workerFinished = true; });
@@ -128,7 +129,7 @@ test("worker reports degraded health on cycle failure and recovers after a succe
       async fail() { return "retry_scheduled" as const; },
       async getSummary() { return summary(); },
     },
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { status: "terminated", confirmationId: "fake-op-123" }; } },
   });
 
   assert.deepEqual(healthStates, [
@@ -149,6 +150,6 @@ test("worker rejects lease settings that cannot cover operation timeout", async 
       async fail() { return "retry_scheduled" as const; },
       async getSummary() { return summary(); },
     },
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { status: "terminated", confirmationId: "unused-test-confirmation" }; } },
   }), /outside safe bounds/);
 });

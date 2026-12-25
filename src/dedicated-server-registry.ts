@@ -90,7 +90,11 @@ async function ensureProviderTerminationOperation(
   client: PoolClient,
   serverInstanceId: string,
   providerServerId: string,
-): Promise<{ operationId: string; status: "pending" | "processing" | "completed" | "dead_letter" }> {
+): Promise<{
+  operationId: string;
+  status: "pending" | "processing" | "completed" | "dead_letter";
+  providerConfirmationStatus: "terminated" | "already_absent" | null;
+}> {
   await client.query(
     "INSERT INTO provider_operations (operation_id, server_instance_id, provider_server_id, operation_type) " +
     "VALUES ($1::uuid, $2::uuid, $3, 'terminate_server') " +
@@ -100,14 +104,19 @@ async function ensureProviderTerminationOperation(
   const operation = await client.query<{
     operation_id: string;
     status: "pending" | "processing" | "completed" | "dead_letter";
+    provider_confirmation_status: "terminated" | "already_absent" | null;
   }>(
-    "SELECT operation_id, status FROM provider_operations " +
+    "SELECT operation_id, status, provider_confirmation_status FROM provider_operations " +
     "WHERE server_instance_id = $1::uuid AND operation_type = 'terminate_server' FOR UPDATE",
     [serverInstanceId],
   );
   const row = operation.rows[0];
   if (!row) throw new Error("Provider termination operation could not be persisted.");
-  return { operationId: row.operation_id, status: row.status };
+  return {
+    operationId: row.operation_id,
+    status: row.status,
+    providerConfirmationStatus: row.provider_confirmation_status,
+  };
 }
 
 function validateProvisionCommand(command: ProvisionDedicatedServerCommand): void {
@@ -585,9 +594,9 @@ export class PostgresDedicatedServerRegistry {
         await cancelPendingServerRegistration(client, server.registration_request_id);
         const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
         await client.query("COMMIT");
-        return operation.status === "completed"
+        return operation.status === "completed" && operation.providerConfirmationStatus !== null
           ? { status: "terminated", operationId: operation.operationId }
-          : operation.status === "dead_letter"
+          : operation.status === "dead_letter" || operation.status === "completed"
             ? { status: "termination_failed", operationId: operation.operationId }
             : { status: "termination_queued", operationId: operation.operationId };
       }
@@ -647,9 +656,9 @@ export class PostgresDedicatedServerRegistry {
       await cancelPendingServerRegistration(client, server.registration_request_id);
       const operation = await ensureProviderTerminationOperation(client, serverInstanceId, server.provider_server_id);
       await client.query("COMMIT");
-      return operation.status === "completed"
+      return operation.status === "completed" && operation.providerConfirmationStatus !== null
         ? { status: "terminated", operationId: operation.operationId }
-        : operation.status === "dead_letter"
+        : operation.status === "dead_letter" || operation.status === "completed"
           ? { status: "termination_failed", operationId: operation.operationId }
           : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {

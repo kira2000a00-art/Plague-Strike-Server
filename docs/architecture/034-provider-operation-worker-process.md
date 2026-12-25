@@ -11,7 +11,8 @@ The worker is provider-neutral. It does not contain cloud credentials, vendor SD
 The configured module must export:
 
 - createDedicatedServerProviderAdapter({ signal }): DedicatedServerProviderAdapter | Promise<DedicatedServerProviderAdapter>
-- the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<void>
+- the returned object must implement terminateServer({ operationId, serverInstanceId, providerServerId, signal }): Promise<ProviderTerminationConfirmation>
+- ProviderTerminationConfirmation is { status: "terminated" | "already_absent"; confirmationId: string }
 
 The worker installs SIGINT/SIGTERM handlers before parsing configuration, importing the adapter or connecting to PostgreSQL. Its factory receives the startup AbortSignal and should stop initialization promptly when aborted. If shutdown is requested during startup, the worker does not begin polling or claiming operations. Any PostgreSQL pool already created is closed before exit.
 
@@ -19,13 +20,14 @@ The adapter module is executable code loaded into the worker process. Its factor
 
 The provider adapter must:
 - use operationId as the provider idempotency key or equivalent reconciliation key;
-- treat an already-absent resource as successfully terminated only after authoritative provider confirmation;
+- return a structured confirmation only after authoritative provider confirmation; an already-absent resource is successful only when a provider lookup confirms absence;
+- never return success merely because a deletion request was accepted or queued;
 - honor AbortSignal and enforce a network timeout;
 - never log provider credentials or raw secret-bearing responses;
 - distinguish retryable provider failures from permanent failures using ProviderOperationError with a safe code;
 - finish within PROVIDER_WORKER_OPERATION_TIMEOUT_MS so the database lease remains valid.
 
-The worker passes a per-operation timeout signal. It does not forcibly kill an adapter that ignores AbortSignal; such an adapter is non-conforming and can hold the worker batch open. Provider calls must not outlive the lease.
+The worker enforces the per-operation deadline by stopping its wait when the timeout signal aborts, even if the adapter ignores AbortSignal. It cannot forcibly terminate JavaScript code or guarantee that an underlying provider request stops; a non-conforming adapter may still complete an external side effect after the worker has scheduled a retry. Adapters must abort network requests promptly, and provider-side idempotency/reconciliation must make a repeated operation safe. The database lease must exceed the configured operation timeout by at least 10 seconds.
 
 ## Environment
 
@@ -44,7 +46,7 @@ Optional:
 - PROVIDER_WORKER_MAX_ATTEMPTS — 1–100, default 12.
 - PROVIDER_WORKER_HEARTBEAT_INTERVAL_MS — 1000–20000, default 10000.
 
-The API and worker must use the same PostgreSQL database and schema migrations 001–017.
+The API and worker must use the same PostgreSQL database with all repository migrations applied.
 
 ## Build and run
 

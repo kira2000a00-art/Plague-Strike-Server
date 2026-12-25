@@ -46,7 +46,7 @@ test("provider worker executes termination and acknowledges the same idempotency
   const result = await processProviderOperationBatch({
     store: mock.store,
     provider: {
-      async terminateServer(input) { providerCalls.push(input); },
+      async terminateServer(input) { providerCalls.push(input); return { status: "terminated", confirmationId: "fake-op-123" }; },
     },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
@@ -58,6 +58,8 @@ test("provider worker executes termination and acknowledges the same idempotency
   assert.equal(providerCall.operationId, operation.operationId);
   assert.equal(providerCall.serverInstanceId, operation.serverInstanceId);
   assert.equal(providerCall.providerServerId, operation.providerServerId);
+  const completeCall = mock.calls.find(call => call.method === "complete");
+  assert.deepEqual(completeCall?.args[2], { status: "terminated", confirmationId: "fake-op-123" });
   assert.ok(providerCall.signal instanceof AbortSignal);
   assert.deepEqual(mock.calls.map(call => call.method), ["claim", "complete"]);
 });
@@ -102,7 +104,7 @@ test("provider worker leaves acknowledgement failures for lease-based recovery",
   });
   const result = await processProviderOperationBatch({
     store: mock.store,
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { status: "terminated", confirmationId: "fake-op-123" }; } },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(result.leaseLost, 1);
@@ -122,8 +124,43 @@ test("provider worker records dead letters and lost leases without claiming comp
   const lost = storeMock({ complete: async () => false });
   const lostResult = await processProviderOperationBatch({
     store: lost.store,
-    provider: { async terminateServer() {} },
+    provider: { async terminateServer() { return { status: "terminated", confirmationId: "fake-op-lost-lease" }; } },
     workerId: "40000000-0000-4000-8000-000000000004",
   });
   assert.equal(lostResult.leaseLost, 1);
 });
+
+
+test("provider worker refuses completion without valid provider confirmation", async () => {
+  const mock = storeMock();
+  const result = await processProviderOperationBatch({
+    store: mock.store,
+    provider: { async terminateServer() { return { status: "accepted", confirmationId: "request-only" } as never; } },
+    workerId: "40000000-0000-4000-8000-000000000004",
+  });
+  assert.equal(result.retryScheduled, 1);
+  assert.equal(mock.calls.some(call => call.method === "complete"), false);
+  const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
+  assert.equal(failure.errorCode, "provider_confirmation_invalid");
+});
+
+test("provider worker enforces its deadline when the adapter ignores AbortSignal", async () => {
+  const mock = storeMock();
+  const result = await processProviderOperationBatch({
+    store: mock.store,
+    provider: {
+      async terminateServer() {
+        // Deliberately never settle and ignore the supplied AbortSignal.
+        return new Promise<never>(() => {});
+      },
+    },
+    workerId: "40000000-0000-4000-8000-000000000004",
+    operationTimeoutMs: 1_000,
+    leaseSeconds: 120,
+  });
+  assert.equal(result.retryScheduled, 1);
+  assert.equal(mock.calls.some(call => call.method === "complete"), false);
+  const failure = mock.calls.find(call => call.method === "fail")?.args[0] as Record<string, unknown>;
+  assert.equal(failure.errorCode, "provider_timeout");
+});
+
