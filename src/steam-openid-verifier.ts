@@ -54,7 +54,7 @@ function isWithinRealm(returnTo: string, realm: string): boolean {
     const target = new URL(returnTo);
     const base = new URL(realm);
     return base.protocol === "https:" && target.protocol === "https:" &&
-      target.origin === base.origin && target.pathname.startsWith(base.pathname) &&
+      target.origin === base.origin && (target.pathname === base.pathname || target.pathname.startsWith(base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`)) &&
       !base.username && !base.password && !base.search && !base.hash;
   } catch {
     return false;
