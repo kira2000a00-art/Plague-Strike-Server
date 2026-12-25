@@ -344,7 +344,9 @@ export class PostgresServerRegistrationStore {
       "WHERE registration.registration_request_id = $1::uuid " +
       "AND registration.server_instance_id = $2::uuid AND registration.status = 'completed' " +
       "AND server.provider_server_id = registration.provider_server_id " +
-      "AND server.process_generation = $3 AND server.status NOT IN ('draining', 'terminated')",
+      "AND server.process_generation = $3 AND server.status NOT IN ('draining', 'terminated') " +
+      "AND NOT EXISTS (SELECT 1 FROM provider_operations AS termination " +
+      "WHERE termination.server_instance_id = server.server_instance_id AND termination.operation_type = 'terminate_server')",
       [input.registrationRequestId, input.serverInstanceId, input.processGeneration],
     );
     const row = result.rows[0];
