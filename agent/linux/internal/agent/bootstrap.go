@@ -21,7 +21,7 @@ import (
 const maxEnrollmentResponseBytes = 64 << 10
 
 var (
-	pairingCodeRE = regexp.MustCompile("^pszp_[A-Za-z0-9_-]{43}$")
+	pairingCodeRE  = regexp.MustCompile("^pszp_[A-Za-z0-9_-]{43}$")
 	credentialIDRE = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 )
 
@@ -131,9 +131,13 @@ func enrollWithClient(ctx context.Context, apiBaseURL, pairingCode, outputPath s
 }
 
 func writeConfigExclusive(path string, config Config) error {
-	directory := filepath.Dir(path)
+	directory := filepath.Clean(filepath.Dir(path))
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
+	}
+	resolvedDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil || resolvedDirectory != directory {
+		return errors.New("config directory path must not contain symlinks")
 	}
 	info, err := os.Lstat(directory)
 	if err != nil {
