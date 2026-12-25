@@ -187,7 +187,9 @@ export function createSteamOpenIdHttpHandler(dependencies: SteamOpenIdHttpHandle
     for (const [key, value] of url.searchParams) {
       if (key.startsWith("openid.")) assertion.append(key, value);
     }
-    const verified = await dependencies.verifier.verify(assertion, challenge);
+    let verified: Awaited<ReturnType<SteamOpenIdVerifier["verify"]>>;
+    try { verified = await dependencies.verifier.verify(assertion, challenge); }
+    catch { return redirect(managerResultUrl(managerOrigin, "failed"), [expiredStateCookie]); }
     if (verified.status !== "verified") return fail();
 
     let consumed: boolean;
