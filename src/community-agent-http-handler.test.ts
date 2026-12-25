@@ -242,7 +242,7 @@ test("owner listing update rejects private addresses and incomplete enabled list
 
   const incomplete = await handler(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
     method: "PUT",
-    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "content-type": "application/json" },
+    headers: { origin: "https://manager.example", cookie: "__Host-psz_session=session", "x-psz-csrf": "csrf-token", "content-type": "application/json" },
     body: JSON.stringify({ ...base, address: null }),
   }));
   assert.equal(incomplete.status, 400);
