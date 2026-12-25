@@ -261,7 +261,13 @@ export class PostgresServerRegistrationStore {
         "SELECT status FROM server_instances WHERE provider_server_id = $1 FOR UPDATE",
         [providerServerId],
       );
-      if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated") {
+      const termination = await client.query(
+        "SELECT 1 FROM provider_operations WHERE server_instance_id = (SELECT server_instance_id FROM server_instances WHERE provider_server_id = $1) " +
+        "AND operation_type = 'terminate_server' LIMIT 1",
+        [providerServerId],
+      );
+      if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated" ||
+          termination.rowCount > 0) {
         await client.query("COMMIT");
         return "server_unavailable";
       }
