@@ -222,3 +222,29 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
 });
+
+test("routes owner community server listing through the Community Agent handler", async () => {
+  const calls: string[] = [];
+  const app = createApiHttpApplication({
+    allowedOrigins: ["https://manager.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    communityAgent: async request => {
+      calls.push(new URL(request.url).pathname);
+      return new Response(JSON.stringify({ servers: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const response = await app(new Request("https://api.example/v1/community-servers/owned", {
+    method: "GET",
+    headers: { origin: "https://manager.example" },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+  assert.deepEqual(await response.json(), { servers: [] });
+  assert.deepEqual(calls, ["/v1/community-servers/owned"]);
+});
