@@ -55,27 +55,39 @@ function safeErrorCode(error: unknown): string {
 }
 
 /** Enforce the operation deadline even if an adapter ignores AbortSignal. */
-function awaitWithAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new ProviderOperationError("provider_timeout"));
+function awaitWithAbort<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<T>;
   try {
-    pending = operation();
+    pending = operationWithSignal(operation, controller.signal);
   } catch (error) {
     return Promise.reject(error);
   }
   return new Promise<T>((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", onAbort);
-    const onAbort = () => {
-      cleanup();
-      reject(new ProviderOperationError("provider_timeout"));
+    let settled = false;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      controller.signal.removeEventListener("abort", onAbort);
     };
-    signal.addEventListener("abort", onAbort, { once: true });
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback();
+    };
+    const onAbort = () => finish(() => reject(new ProviderOperationError("provider_timeout")));
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => controller.abort(), timeoutMs);
     pending.then(
-      value => { cleanup(); resolve(value); },
-      error => { cleanup(); reject(error); },
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
     );
-    if (signal.aborted) onAbort();
   });
+}
+
+function operationWithSignal<T>(operation: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+  return operation(signal);
 }
 
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
@@ -108,22 +120,21 @@ export async function processProviderOperationBatch(input: {
   };
 
   await Promise.all(operations.map(async operation => {
-    const operationSignal = AbortSignal.timeout(operationTimeoutMs);
+    let operationTimedOut = false;
     let confirmation: ProviderTerminationConfirmation;
     try {
       if (operation.operationType !== "terminate_server") {
         throw new ProviderOperationError("unsupported_operation");
       }
       const providerResult: unknown = await awaitWithAbort(
-        () => input.provider.terminateServer({
+        signal => input.provider.terminateServer({
           operationId: operation.operationId,
           serverInstanceId: operation.serverInstanceId,
           providerServerId: operation.providerServerId,
-          signal: operationSignal,
+          signal,
         }),
-        operationSignal,
+        operationTimeoutMs,
       );
-      if (operationSignal.aborted) throw new ProviderOperationError("provider_timeout");
       if (!isProviderTerminationConfirmation(providerResult)) {
         throw new ProviderOperationError("provider_confirmation_invalid");
       }
@@ -132,7 +143,7 @@ export async function processProviderOperationBatch(input: {
       const failure = await input.store.fail({
         operationId: operation.operationId,
         leaseToken: operation.leaseToken,
-        errorCode: operationSignal.aborted ? "provider_timeout" : safeErrorCode(error),
+        errorCode: error instanceof ProviderOperationError && error.code === "provider_timeout" ? "provider_timeout" : safeErrorCode(error),
         retryDelaySeconds: retryDelay(operation.attempt),
         ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
       }).catch(() => "lease_lost" as const);
