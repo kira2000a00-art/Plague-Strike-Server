@@ -27,7 +27,7 @@ The provider adapter must:
 - distinguish retryable provider failures from permanent failures using ProviderOperationError with a safe code;
 - finish within PROVIDER_WORKER_OPERATION_TIMEOUT_MS so the database lease remains valid.
 
-The worker passes a per-operation timeout signal. It does not forcibly kill an adapter that ignores AbortSignal; such an adapter is non-conforming and can hold the worker batch open. Provider calls must not outlive the lease.
+The worker enforces the per-operation deadline by stopping its wait when the timeout signal aborts, even if the adapter ignores AbortSignal. It cannot forcibly terminate JavaScript code or guarantee that an underlying provider request stops; a non-conforming adapter may still complete an external side effect after the worker has scheduled a retry. Adapters must abort network requests promptly, and provider-side idempotency/reconciliation must make a repeated operation safe. The database lease must exceed the configured operation timeout by at least 10 seconds.
 
 ## Environment
 
@@ -46,7 +46,7 @@ Optional:
 - PROVIDER_WORKER_MAX_ATTEMPTS — 1–100, default 12.
 - PROVIDER_WORKER_HEARTBEAT_INTERVAL_MS — 1000–20000, default 10000.
 
-The API and worker must use the same PostgreSQL database and schema migrations 001–017.
+The API and worker must use the same PostgreSQL database with all repository migrations applied.
 
 ## Build and run
 
