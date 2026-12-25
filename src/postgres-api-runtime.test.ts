@@ -35,6 +35,7 @@ function config() {
     matchmakerServiceSecret: secret,
     serverOrchestratorServiceKeyId: "orchestrator-v1",
     serverOrchestratorServiceSecret: secret,
+    serverProcessCredentialRotationEncryptionKey: new Uint8Array(32).fill(8),
     serverHeartbeatMaxAgeSeconds: 30,
     serverProvisioningTimeoutSeconds: 300,
     dedicatedServerServiceKeys: [{

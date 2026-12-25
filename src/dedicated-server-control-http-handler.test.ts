@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
 import { createServiceRequestAuthenticator, createServiceRequestSigner } from "./service-request-auth.js";
@@ -162,7 +163,7 @@ test("orchestrator sweep and lifecycle transitions require exact permissions and
   const sweep = await handler(request("/internal/servers/sweep-stale", {}));
   assert.equal(sweep.status, 200);
   assert.deepEqual(await sweep.json(), { status: "completed", markedOffline: 3 });
-  const rotationCommand = { expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
+  const rotationCommand = { rotationId: randomUUID(), expectedProcessGeneration: 1, admissionCredential: "pszproc_" + "C".repeat(43) };
   const rotated = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", rotationCommand));
   assert.equal(rotated.status, 200);
   assert.deepEqual(await rotated.json(), { status: "credential_rotated", serverInstanceId: serverId, processGeneration: 2, admissionCredential: rotationCommand.admissionCredential });
@@ -202,6 +203,7 @@ test("orchestrator reports safe conflicts for active-server credential rotation"
     provisioningTimeoutSeconds: 300,
   });
   const response = await handler(base.request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    rotationId: randomUUID(),
     expectedProcessGeneration: 2,
     admissionCredential: "pszproc_" + "D".repeat(43),
   }));
@@ -282,6 +284,7 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: "SERVICE_PERMISSION_DENIED" });
   const forbiddenRotation = await handler(request("/internal/servers/" + serverId + "/rotate-admission-credential", {
+    rotationId: randomUUID(),
     expectedProcessGeneration: 1,
     admissionCredential: "pszproc_" + "C".repeat(43),
   }));

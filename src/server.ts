@@ -45,6 +45,7 @@ async function main(): Promise<void> {
       ...(config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret ? {
         serverOrchestratorServiceKeyId: config.serverOrchestratorServiceKeyId,
         serverOrchestratorServiceSecret: config.serverOrchestratorServiceSecret,
+        serverProcessCredentialRotationEncryptionKey: config.serverProcessCredentialRotationEncryptionKey,
       } : {}),
       serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
       serverProvisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,

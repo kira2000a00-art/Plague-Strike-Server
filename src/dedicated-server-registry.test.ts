@@ -11,7 +11,7 @@ const databaseUrl = process.env.DATABASE_URL;
 test("dedicated server registry provisions, authenticates heartbeats and marks stale instances offline", { skip: !databaseUrl }, async () => {
   const pool = new Pool({ connectionString: databaseUrl, max: 4 });
   const providerServerId = `registry-test-${randomUUID()}`;
-  const registry = new PostgresDedicatedServerRegistry(pool);
+  const registry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
   let serverInstanceId: string | undefined;
   let concurrentServerInstanceId: string | undefined;
   try {
@@ -73,6 +73,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     concurrentServerInstanceId = concurrentFirst.serverInstanceId;
 
     const concurrentRotationCommand = {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "W".repeat(43),
     };
@@ -88,6 +89,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       }, "concurrent retries with the same candidate must converge on one generation");
     }
     assert.equal(await registry.rotateAdmissionCredential(concurrentServerInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "X".repeat(43),
     }), "generation_conflict", "a competing candidate must not replace the winner");
@@ -128,6 +130,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     );
 
     const rotationCommand = {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "D".repeat(43),
     };
@@ -138,6 +141,16 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(rotatedCredential.processGeneration, 2);
     assert.deepEqual(await registry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
       "retry after a lost response must return the same credential without advancing generation");
+    const durableRotation = await pool.query<{ admission_credential_ciphertext: string }>(
+      "SELECT admission_credential_ciphertext FROM server_process_credential_rotations WHERE rotation_id = $1::uuid",
+      [rotationCommand.rotationId],
+    );
+    assert.equal(durableRotation.rowCount, 1, "the rotation result must be durably recorded");
+    assert.equal(durableRotation.rows[0]!.admission_credential_ciphertext.includes(rotationCommand.admissionCredential), false,
+      "the raw candidate must not be stored in PostgreSQL");
+    const restartedRegistry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
+    assert.deepEqual(await restartedRegistry.rotateAdmissionCredential(serverInstanceId, rotationCommand), rotatedCredential,
+      "a fresh registry instance must recover the same credential after a lost response");
     assert.match(rotatedCredential.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     const rotatedStored = await pool.query<{ admission_credential_hash: string; process_generation: string; heartbeat_sequence: string }>(
       "SELECT admission_credential_hash, process_generation, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1",
@@ -150,6 +163,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, rotatedCredential.admissionCredential), 2);
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "E".repeat(43),
     }), "generation_conflict", "a different retry candidate must not rotate a second time");
@@ -196,6 +210,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId],
     );
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 2,
       admissionCredential: "pszproc_" + "F".repeat(43),
     }), "busy", "an allocated server must not have its process credential rotated");
@@ -324,6 +339,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId, Math.floor(Date.now() / 1000) + 120],
     );
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 2,
       admissionCredential: "pszproc_" + "G".repeat(43),
     }), "busy", "an offline server with an unexpired allocation must not rotate");
@@ -425,7 +441,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     max: 2,
     options: "-c search_path=" + schema,
   });
-  const registry = new PostgresDedicatedServerRegistry(pool);
+  const registry = new PostgresDedicatedServerRegistry(pool, new Uint8Array(32).fill(9));
   const registrationRequestId = randomUUID();
   const providerServerId = "registry-expired-match-" + randomUUID();
   const heartbeatToken = "pszsrv_" + "W".repeat(43);
@@ -474,6 +490,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     );
 
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Y".repeat(43),
     }), "busy", "an expired allocation must not permit process rotation while its match is still in_progress");
@@ -503,6 +520,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       [matchId],
     );
     const rotated = await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 1,
       admissionCredential: "pszproc_" + "Y".repeat(43),
     });
@@ -526,6 +544,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       [allocatedAllocationId, allocatedMatchId, serverInstanceId],
     );
     assert.equal(await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 2,
       admissionCredential: "pszproc_" + "Z".repeat(43),
     }), "busy", "an expired pre-start allocation must also block process rotation");
@@ -547,6 +566,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       [allocatedMatchId],
     );
     const rotatedAfterAllocationRecovery = await registry.rotateAdmissionCredential(serverInstanceId, {
+      rotationId: randomUUID(),
       expectedProcessGeneration: 2,
       admissionCredential: "pszproc_" + "Z".repeat(43),
     });

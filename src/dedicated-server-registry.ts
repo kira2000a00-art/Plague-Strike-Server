@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
 
 export type DedicatedServerRegion =
   | "europe" | "north_america" | "south_america" | "asia"
@@ -33,6 +34,8 @@ export interface ProvisionedDedicatedServer {
 }
 
 export interface RotateAdmissionCredentialCommand {
+  /** Stable UUID persisted by the orchestrator before the first request. */
+  rotationId: string;
   /** Generation the orchestrator observed before beginning this rotation. */
   expectedProcessGeneration: number;
   /** Generated and retained by the orchestrator so a retry can return the same secret. */
@@ -150,8 +153,11 @@ function validateHeartbeat(token: string, processCredential: string, heartbeat: 
 
 /** PostgreSQL-backed official dedicated-server registry. */
 export class PostgresDedicatedServerRegistry {
-  constructor(private readonly pool: Pool) {
+  private readonly rotationProtector?: ReturnType<typeof createAesGcmReservationTokenProtector>;
+
+  constructor(private readonly pool: Pool, rotationEncryptionKey?: Uint8Array) {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
+    if (rotationEncryptionKey) this.rotationProtector = createAesGcmReservationTokenProtector(rotationEncryptionKey);
   }
 
   /**
@@ -243,14 +249,8 @@ export class PostgresDedicatedServerRegistry {
   }
 
   /**
-   * Rotate only an inactive server process. The orchestrator generates and
-   * retains the candidate secret and supplies the observed generation. A
-   * retry with the same candidate and expected generation returns the same
-   * result without incrementing again; a different candidate conflicts.
-   *
-   * The server must be provisioning or offline, report zero players, have
-   * no unexpired allocations or reservations, and have no unresolved allocated or in-progress
-   * match. An expired lease must be reconciled before this process can be reused.
+   * Rotate an inactive process credential with durable, encrypted recovery.
+   * The orchestrator must persist rotationId and the candidate before sending.
    */
   async rotateAdmissionCredential(
     serverInstanceId: string,
@@ -258,61 +258,74 @@ export class PostgresDedicatedServerRegistry {
   ): Promise<RotatedAdmissionCredential | "not_found" | "terminated" | "busy" | "generation_conflict"> {
     if (typeof serverInstanceId !== "string" || !SERVER_INSTANCE_ID_PATTERN.test(serverInstanceId) ||
         !command || typeof command !== "object" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(command.rotationId) ||
         !Number.isSafeInteger(command.expectedProcessGeneration) ||
         command.expectedProcessGeneration < 0 ||
         typeof command.admissionCredential !== "string" ||
         !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential)) {
       throw new TypeError("Invalid process credential rotation command.");
     }
+    if (!this.rotationProtector) {
+      throw new Error("Durable process credential rotation encryption is not configured.");
+    }
+    const protector = this.rotationProtector;
+    const context = `server-process-credential-rotation:${command.rotationId}:${serverInstanceId}`;
+    const encryptedCandidate = await protector.seal(command.admissionCredential, context);
+    const candidateHash = hashToken(command.admissionCredential);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
-        status: string;
-        process_generation: string;
-        admission_credential_hash: string | null;
-        current_players: number;
+        status: string; process_generation: string; admission_credential_hash: string | null; current_players: number;
       }>(
         "SELECT status, process_generation, admission_credential_hash, current_players " +
         "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
         [serverInstanceId],
       );
       const server = selected.rows[0];
-      if (!server) {
-        await client.query("COMMIT");
-        return "not_found";
-      }
-      if (server.status === "terminated") {
-        await client.query("COMMIT");
-        return "terminated";
-      }
-
+      if (!server) { await client.query("COMMIT"); return "not_found"; }
+      if (server.status === "terminated") { await client.query("COMMIT"); return "terminated"; }
       const currentGeneration = Number(server.process_generation);
-      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
-          currentGeneration >= Number.MAX_SAFE_INTEGER) {
-        throw new Error("Server process generation is invalid or exhausted.");
-      }
-      const candidateHash = hashToken(command.admissionCredential);
 
-      // A lost HTTP response can be retried with a fresh service nonce but
-      // the same candidate secret and expected generation.
-      if (currentGeneration === command.expectedProcessGeneration + 1 &&
-          server.admission_credential_hash === candidateHash) {
+      const prior = await client.query<{
+        server_instance_id: string; expected_process_generation: string;
+        process_generation: string; admission_credential_ciphertext: string;
+      }>(
+        "SELECT server_instance_id, expected_process_generation, process_generation, admission_credential_ciphertext " +
+        "FROM server_process_credential_rotations WHERE rotation_id = $1::uuid",
+        [command.rotationId],
+      );
+      if (prior.rowCount === 1) {
+        const row = prior.rows[0]!;
+        if (row.server_instance_id !== serverInstanceId ||
+            Number(row.expected_process_generation) !== command.expectedProcessGeneration ||
+            Number(row.process_generation) !== currentGeneration) {
+          await client.query("COMMIT");
+          return "generation_conflict";
+        }
+        const recovered = await protector.open(row.admission_credential_ciphertext, context);
+        if (hashToken(recovered) !== candidateHash || server.admission_credential_hash !== candidateHash) {
+          await client.query("COMMIT");
+          return "generation_conflict";
+        }
         await client.query("COMMIT");
-        return {
-          serverInstanceId,
-          admissionCredential: command.admissionCredential,
-          processGeneration: currentGeneration,
-        };
+        return { serverInstanceId, admissionCredential: recovered, processGeneration: Number(row.process_generation) };
       }
 
-      if (currentGeneration !== command.expectedProcessGeneration) {
+      if (!Number.isSafeInteger(currentGeneration) || currentGeneration < 0 ||
+          currentGeneration >= Number.MAX_SAFE_INTEGER ||
+          currentGeneration !== command.expectedProcessGeneration) {
         await client.query("COMMIT");
         return "generation_conflict";
       }
-      // Initial bootstrap can deliver only the generation-1 credential encrypted
-      // in the registration outbox. Rotating before bootstrap completes would
-      // revoke that credential while leaving the bootstrap payload unchanged.
+
+      const competing = await client.query(
+        "SELECT 1 FROM server_process_credential_rotations " +
+        "WHERE server_instance_id = $1::uuid AND expected_process_generation = $2",
+        [serverInstanceId, command.expectedProcessGeneration],
+      );
+      if (competing.rowCount !== 0) { await client.query("COMMIT"); return "generation_conflict"; }
+
       const bootstrap = await client.query<{ managed: boolean; ready: boolean }>(
         "SELECT " +
         "EXISTS (SELECT 1 FROM provider_provisioning_operations WHERE server_instance_id = $1::uuid) AS managed, " +
@@ -321,20 +334,13 @@ export class PostgresDedicatedServerRegistry {
         [serverInstanceId],
       );
       if (bootstrap.rows[0]?.managed === true && bootstrap.rows[0]?.ready !== true) {
-        await client.query("COMMIT");
-        return "busy";
+        await client.query("COMMIT"); return "busy";
       }
-
-      if ((server.status !== "provisioning" && server.status !== "offline") ||
-          server.current_players !== 0) {
-        await client.query("COMMIT");
-        return "busy";
+      if ((server.status !== "provisioning" && server.status !== "offline") || server.current_players !== 0) {
+        await client.query("COMMIT"); return "busy";
       }
-
       const usage = await client.query<{
-        active_allocations: number;
-        active_reservations: number;
-        unresolved_matches: number;
+        active_allocations: number; active_reservations: number; unresolved_matches: number;
       }>(
         "SELECT " +
         "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
@@ -348,8 +354,7 @@ export class PostgresDedicatedServerRegistry {
       const counts = usage.rows[0];
       if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0 ||
           counts.unresolved_matches !== 0) {
-        await client.query("COMMIT");
-        return "busy";
+        await client.query("COMMIT"); return "busy";
       }
 
       const processGeneration = currentGeneration + 1;
@@ -358,6 +363,19 @@ export class PostgresDedicatedServerRegistry {
         "heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
         "WHERE server_instance_id = $1::uuid",
         [serverInstanceId, processGeneration, candidateHash],
+      );
+      // Only the active generation needs recoverable plaintext-equivalent material.
+      // Older generations are revoked, so discard their encrypted recovery records.
+      await client.query(
+        "DELETE FROM server_process_credential_rotations " +
+        "WHERE server_instance_id = $1::uuid AND process_generation < $2",
+        [serverInstanceId, processGeneration],
+      );
+      await client.query(
+        "INSERT INTO server_process_credential_rotations " +
+        "(rotation_id, server_instance_id, expected_process_generation, process_generation, admission_credential_ciphertext) " +
+        "VALUES ($1::uuid, $2::uuid, $3, $4, $5)",
+        [command.rotationId, serverInstanceId, command.expectedProcessGeneration, processGeneration, encryptedCandidate],
       );
       await client.query("COMMIT");
       return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
