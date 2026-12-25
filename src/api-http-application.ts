@@ -51,7 +51,7 @@ function parseOrigins(values: readonly string[]): Set<string> {
   return result;
 }
 
-const ALLOWED_CORS_METHODS = new Set(["GET", "POST"]);
+const ALLOWED_CORS_METHODS = new Set(["GET", "POST", "PUT"]);
 const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf"]);
 
 function addCorsHeaders(response: Response, origin: string): Response {
@@ -78,7 +78,7 @@ function preflightResponse(request: Request, origin: string): Response {
     headers: {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
-      "Access-Control-Allow-Methods": "GET, POST",
+      "Access-Control-Allow-Methods": "GET, POST, PUT",
       "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF",
       "Access-Control-Max-Age": "600",
       Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
