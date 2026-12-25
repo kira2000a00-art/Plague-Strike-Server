@@ -267,7 +267,7 @@ export class PostgresServerRegistrationStore {
         [providerServerId],
       );
       if (server.rows[0]?.status === "draining" || server.rows[0]?.status === "terminated" ||
-          termination.rowCount > 0) {
+          termination.rows.length > 0) {
         await client.query("COMMIT");
         return "server_unavailable";
       }
