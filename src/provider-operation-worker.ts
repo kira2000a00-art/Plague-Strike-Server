@@ -86,7 +86,6 @@ function awaitWithAbort<T>(operation: (signal: AbortSignal) => Promise<T>, timeo
   });
 }
 
-
 /** Executes leased outbox work. No database transaction is held during provider I/O. */
 export async function processProviderOperationBatch(input: {
   store: Pick<PostgresProviderOperationStore, "claim" | "complete" | "fail">;
@@ -117,7 +116,6 @@ export async function processProviderOperationBatch(input: {
   };
 
   await Promise.all(operations.map(async operation => {
-    let operationTimedOut = false;
     let confirmation: ProviderTerminationConfirmation;
     try {
       if (operation.operationType !== "terminate_server") {
