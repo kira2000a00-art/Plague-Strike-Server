@@ -72,7 +72,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err = a.Run(ctx); err != nil {
-		fail("Agent stopped: " + err.Error())
+		fmt.Fprintln(os.Stderr, "Agent stopped:", err)
+		os.Exit(1)
 	}
 }
 
