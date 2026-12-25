@@ -3,6 +3,7 @@ import test from "node:test";
 import { createApiHttpApplication } from "./api-http-application.js";
 
 const binding = "a".repeat(64);
+const serverId = "10000000-0000-4000-8000-000000000001";
 function makeApp() {
   const calls: string[] = [];
   const app = createApiHttpApplication({
