@@ -1023,7 +1023,8 @@ test("provisioning dead-letter operator listing and retry are audited, concurren
     operationId = created.intent.operationId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET status = 'dead_letter', resource_may_exist = TRUE, " +
-      "failure_attempts = 12, attempts = 12, last_error_code = 'provider_timeout' WHERE operation_id = $1::uuid",
+      "failure_attempts = 12, attempts = 12, last_error_code = 'provider_timeout', " +
+      "created_at = clock_timestamp() - interval '2 days', updated_at = clock_timestamp() WHERE operation_id = $1::uuid",
       [operationId],
     );
 
@@ -1031,6 +1032,8 @@ test("provisioning dead-letter operator listing and retry are audited, concurren
     assert.ok(summary.deadLetter >= 1);
     assert.ok(summary.resourceMayExist >= 1);
     assert.ok(typeof summary.oldestAgeSeconds === "number" && summary.oldestAgeSeconds >= 0);
+    assert.ok(summary.oldestAgeSeconds < 60,
+      "dead-letter age must be measured from the latest transition into dead_letter, not operation creation");
     const listed = await provisioning.listDeadLetters(100);
     const listedOperation = listed.find(item => item.operationId === operationId);
     assert.ok(listedOperation);
