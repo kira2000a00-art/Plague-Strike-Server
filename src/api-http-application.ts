@@ -147,7 +147,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.dedicatedServerHeartbeat(request));
     }
 
-    if (url.pathname.startsWith("/internal/servers/") || url.pathname.startsWith("/internal/provider-operations/") || url.pathname.startsWith("/internal/provider-workers/")) {
+    if (url.pathname.startsWith("/internal/servers/") || url.pathname.startsWith("/internal/provider-operations/") || url.pathname.startsWith("/internal/provider-workers/") || url.pathname.startsWith("/internal/provider-provisioning/")) {
       if (!dependencies.dedicatedServerControl) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.dedicatedServerControl(request));
     }

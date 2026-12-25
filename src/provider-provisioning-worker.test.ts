@@ -164,7 +164,7 @@ test("provider provisioning recovers a lost create response and completes regist
       "completed_at = NULL, server_instance_id = NULL WHERE operation_id = $1::uuid",
       [operationId],
     );
-    assert.equal(await provisioning.retryDeadLetter(operationId), "server_unavailable");
+    assert.equal(await provisioning.retryDeadLetter(operationId, "test-operator"), "server_unavailable");
     const terminalRetry = await pool.query<{ status: string; last_error_code: string }>(
       "SELECT status, last_error_code FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
       [operationId],
@@ -172,6 +172,7 @@ test("provider provisioning recovers a lost create response and completes regist
     assert.deepEqual(terminalRetry.rows[0], { status: "dead_letter", last_error_code: "operator_hold" });
   } finally {
     if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operator_audit WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
     }
     if (registrationRequestId) {
@@ -1001,6 +1002,76 @@ test("worker refuses to create when provider lookup lacks a valid authoritative 
     });
   } finally {
     if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
+
+test("provisioning dead-letter operator listing and retry are audited, concurrent-safe, and preserve uncertain capacity", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const idempotencyKey = randomUUID();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const created = await provisioning.createIntent({ idempotencyKey, spec });
+    if (created.status === "conflict") throw new Error("Unexpected provisioning idempotency conflict.");
+    operationId = created.intent.operationId;
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET status = 'dead_letter', resource_may_exist = TRUE, " +
+      "failure_attempts = 12, attempts = 12, last_error_code = 'provider_timeout', " +
+      "created_at = clock_timestamp() - interval '2 days', updated_at = clock_timestamp() WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+
+    const summary = await provisioning.getDeadLetterSummary();
+    assert.ok(summary.deadLetter >= 1);
+    assert.ok(summary.resourceMayExist >= 1);
+    assert.ok(typeof summary.oldestAgeSeconds === "number" && summary.oldestAgeSeconds >= 0);
+    assert.ok(summary.oldestAgeSeconds < 60,
+      "dead-letter age must be measured from the latest transition into dead_letter, not operation creation");
+    const listed = await provisioning.listDeadLetters(100);
+    const listedOperation = listed.find(item => item.operationId === operationId);
+    assert.ok(listedOperation);
+    assert.equal(listedOperation.resourceMayExist, true);
+    assert.equal(listedOperation.lastErrorCode, "provider_timeout");
+    assert.equal("immutableSpec" in listedOperation, false);
+
+    const outcomes = await Promise.all([
+      provisioning.retryDeadLetter(operationId, "operator-alpha"),
+      provisioning.retryDeadLetter(operationId, "operator-beta"),
+    ]);
+    assert.equal(outcomes.filter(value => value === "requeued").length, 1);
+    assert.equal(outcomes.filter(value => value === "not_dead_letter").length, 1);
+
+    const row = await pool.query<{
+      status: string; resource_may_exist: boolean; attempts: number;
+      failure_attempts: number; last_error_code: string | null;
+    }>(
+      "SELECT status, resource_may_exist, attempts, failure_attempts, last_error_code " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1::uuid",
+      [operationId],
+    );
+    assert.deepEqual(row.rows[0], {
+      status: "pending",
+      resource_may_exist: true,
+      attempts: 0,
+      failure_attempts: 0,
+      last_error_code: null,
+    });
+    const audit = await pool.query<{ actor_principal_id: string; outcome: string }>(
+      "SELECT actor_principal_id, outcome FROM provider_provisioning_operator_audit " +
+      "WHERE operation_id = $1::uuid ORDER BY actor_principal_id",
+      [operationId],
+    );
+    assert.deepEqual(audit.rows.map(row => row.outcome).sort(), ["not_dead_letter", "requeued"]);
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operator_audit WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
       await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1::uuid", [operationId]).catch(() => undefined);
     }
     await pool.end();
