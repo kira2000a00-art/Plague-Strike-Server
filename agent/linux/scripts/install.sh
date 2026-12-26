@@ -152,13 +152,18 @@ config_source="$1"
 [[ -x "$binary_source" ]] || fail "Agent binary missing; build it first with go build"
 [[ -f "$unit_source" && -f "$sudoers_source" ]] || fail "systemd or sudoers source file missing"
 
-for command_name in systemctl systemd-analyze visudo runuser install useradd userdel groupadd groupdel getent stat passwd; do
+for command_name in systemctl systemd-analyze visudo runuser install useradd userdel groupadd groupdel getent stat passwd python3; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 if [[ "${PSZ_INSTALL_TEST_MODE:-0}" != "1" ]]; then
   [[ -x /usr/bin/systemctl && -x /usr/bin/sudo ]] || fail "expected /usr/bin/systemctl and /usr/bin/sudo"
 fi
 systemctl cat "$SERVER_UNIT" >/dev/null 2>&1 || fail "install the Dedicated Server unit $SERVER_UNIT before the Agent"
+if [[ "${PSZ_INSTALL_TEST_MODE:-0}" == "1" && "${PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT:-0}" == "1" ]]; then
+  printf 'Skipping Dedicated Server unit preflight only in isolated installer test mode.\n' >&2
+else
+  python3 "${script_dir}/validate-dedicated-server-unit.py" --unit "$SERVER_UNIT" || fail "Dedicated Server unit security preflight failed"
+fi
 if systemctl cat "$AGENT_UNIT" >/dev/null 2>&1; then
   fail "Agent unit $AGENT_UNIT already exists; refusing to modify an existing service"
 fi
