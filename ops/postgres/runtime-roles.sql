@@ -559,7 +559,6 @@ GRANT UPDATE (last_seen_at, stopped_at, health_status, last_error_code)
 
 -- Provider provisioning worker creates and advances registration-outbox work.
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
-GRANT SELECT ON TABLE public.server_registration_lifecycle_identity TO psz_runtime_api;
 GRANT EXECUTE ON FUNCTION public.cancel_pending_server_registration(uuid) TO psz_runtime_api;
 -- The lifecycle view is evaluated with the API role's privileges in CI/runtime.
 -- Grant only its three non-secret source columns; ciphertext and digest columns remain denied.
