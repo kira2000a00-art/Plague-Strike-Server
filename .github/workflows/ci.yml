@@ -79,7 +79,7 @@ jobs:
       - name: Verify Community Agent systemd unit syntax and referenced paths
         run: |
           if ! getent passwd psz-agent >/dev/null; then
-            sudo useradd --system --no-create-home --shell /usr/sbin/nologin psz-agent
+            sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin psz-agent
           fi
           sudo install -d -o root -g root -m 0755 /opt/plague-strike-agent/current
           sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
