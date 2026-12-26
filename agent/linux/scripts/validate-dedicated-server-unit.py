@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 UNIT = "psz-dedicated-server.service"
+MIN_SYSTEMD_VERSION = 249
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
     "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
@@ -294,6 +295,17 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         fail("AmbientCapabilities must be empty; do not grant ambient capabilities")
 
 
+def validate_systemd_version(output: str) -> int:
+    first_line = output.splitlines()[0] if output.splitlines() else ""
+    match = re.match(r"^systemd\\s+(\\d+)(?:\\s|$)", first_line)
+    if not match:
+        fail(f"cannot parse systemd version output: {first_line!r}")
+    version = int(match.group(1))
+    if version < MIN_SYSTEMD_VERSION:
+        fail(f"systemd {MIN_SYSTEMD_VERSION}+ is required; found {version}")
+    return version
+
+
 def systemctl_show_command(unit: str) -> list[str]:
     return [
         "systemctl", "show", "--all", "--no-pager",
@@ -313,6 +325,12 @@ def main() -> int:
             raw = Path(args.properties_file).read_text(encoding="utf-8")
             unit_source = Path(args.unit_source_file).read_text(encoding="utf-8") if args.unit_source_file else ""
         else:
+            version_result = subprocess.run(
+                ["systemctl", "--version"], check=False, text=True, capture_output=True,
+            )
+            if version_result.returncode != 0:
+                fail(f"systemctl --version failed: {version_result.stderr.strip() or version_result.returncode}")
+            validate_systemd_version(version_result.stdout)
             command = systemctl_show_command(args.unit)
             completed = subprocess.run(command, check=False, text=True, capture_output=True)
             if completed.returncode != 0:
