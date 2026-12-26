@@ -26,10 +26,15 @@ export class PostgresExpiredMatchLeaseRecoveryStore {
     validateLimit(limit);
     const result = await this.pool.query<{ count: string }>(
       "SELECT COUNT(*)::text AS count FROM (" +
-      "SELECT match_id FROM matchmaking_matches " +
-      "WHERE (status = 'in_progress' AND lease_expires_at <= clock_timestamp()) " +
-      "OR (status = 'allocated' AND allocation_expires_at <= clock_timestamp()) " +
-      "ORDER BY COALESCE(lease_expires_at, allocation_expires_at), match_id LIMIT $1" +
+      "SELECT match_id FROM (" +
+      "(SELECT match_id, lease_expires_at AS expires_at FROM matchmaking_matches " +
+      "WHERE status = 'in_progress' AND lease_expires_at <= clock_timestamp() " +
+      "ORDER BY lease_expires_at, match_id LIMIT $1) " +
+      "UNION ALL " +
+      "(SELECT match_id, allocation_expires_at AS expires_at FROM matchmaking_matches " +
+      "WHERE status = 'allocated' AND allocation_expires_at <= clock_timestamp() " +
+      "ORDER BY allocation_expires_at, match_id LIMIT $1)" +
+      ") AS candidates ORDER BY expires_at, match_id LIMIT $1" +
       ") AS expired",
       [limit],
     );
