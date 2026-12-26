@@ -170,8 +170,8 @@ test("capacity remains reserved until provider termination confirmation is persi
       buildId,
       gamePort: 27017,
       maxPlayers: 10,
-      heartbeatToken: "pszsrv_" + "C".repeat(43),
-      admissionCredential: "pszproc_" + "D".repeat(43),
+      heartbeatTokenHash: "c".repeat(64),
+      admissionCredentialHash: "d".repeat(64),
     });
     if (typeof registered === "string") throw new Error("Expected capacity fixture server registration.");
     serverInstanceId = registered.serverInstanceId;
