@@ -26,9 +26,10 @@ func(c *Client)Result(ctx context.Context,id,g,state,code,msg string)error{
  x:=map[string]any{"processGeneration":g,"state":state}
  if code!=""{x["resultCode"]=code}
  if msg!=""{x["safeMessage"]=msg}
+ if state!="executing"{return c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,nil)}
  var response struct{ Status string `json:"status"` }
  if err:=c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,&response);err!=nil{return err}
- if response.Status!="accepted"&&response.Status!="duplicate"{return errors.New("invalid command result response")}
- if state=="executing"&&response.Status=="duplicate"{return ErrDuplicateExecutionBoundary}
+ if response.Status=="duplicate"{return ErrDuplicateExecutionBoundary}
+ if response.Status!="accepted"{return errors.New("invalid execution-boundary response")}
  return nil
 }
