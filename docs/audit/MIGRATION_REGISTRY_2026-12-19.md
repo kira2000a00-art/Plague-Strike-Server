@@ -160,3 +160,64 @@ This section records a later read-only comparison of current main, the integrati
 4. Keep PR #69 isolated until its CI failure is diagnosable, its complete chain is reviewed, and the inventory/cosmetic product scope is explicitly accepted.
 5. Inspect each target database's migration ledger and checksums before deciding whether any candidate can be renumbered or adopted.
 6. Do not run migrations against production or operator databases as part of this repository audit.
+
+
+## PR #126 follow-up — production recovery shard lease primitives (2026-12-26)
+
+### PR state and exact CI evidence
+
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/126
+- State observed: open, Draft, mergeable; base branch is test/recovery-shard-fencing-during-reconcile, not main.
+- PR HEAD observed: bdbaef644b8ea4daa97eb344291af9810f42991b.
+- Exact HEAD commit: https://github.com/kira2000a00-art/Plague-Strike-Server/commit/bdbaef644b8ea4daa97eb344291af9810f42991b
+- Push run 51482797779 and pull-request run 51482803624 both completed successfully for the exact HEAD SHA. The PR run's verify and linux-community-agent jobs both succeeded.
+- The PR description is stale: it says commit 83c8bb1303eff1bd4263dc5239ed458ff1eae42e is queued, but the current PR HEAD is later commit bdbaef644b8ea4daa97eb344291af9810f42991b and both exact-HEAD runs are successful. Do not repeat the stale queued-CI statement.
+
+### What the PR actually implements
+
+The PR changes five files: CI workflow, migration 033, one PostgreSQL lease manager, and two lease integration/rollback tests.
+
+Migration 033:
+- Adds a stored generated SMALLINT shard key derived from match_id using hashtextextended and a fixed modulus of 16.
+- Adds a partial index on (recovery_shard_id, recovery_scan_id) for allocated/in_progress matches.
+- Creates 16 ownership rows with owner UUID, monotonically incremented BIGINT ownership_epoch, lease expiry and update time.
+- Creates 16 independent cursor rows.
+
+Lease manager:
+- Claims one free/expired shard with FOR UPDATE SKIP LOCKED.
+- Increments ownership_epoch on every claim.
+- Uses PostgreSQL clock_timestamp() for claim/renew/release expiry checks.
+- Checks owner UUID and epoch on renew/release.
+- withOwnedShard starts a transaction, validates the owner/epoch/unexpired lease, and holds FOR SHARE on the ownership row until the protected callback commits or rolls back. This serializes ownership takeover against a callback already holding the share lock.
+- The follow-up SQL alias for ownership_epoch is present in the current PR source; the current exact HEAD CI is green.
+
+### Critical integration gap — not active recovery fencing
+
+The PR's own description accurately states that it does not:
+- route PostgresExpiredMatchLeaseRecoveryStore.recoverOne through withOwnedShard;
+- replace the existing global candidate cursor with per-shard candidate selection; or
+- add a recovery worker runtime.
+
+The changed-file list confirms that the existing recovery store, maintenance entry point, and worker runtime are not changed by this PR. The current main recovery store still serializes candidate cursor advancement with one global transaction advisory lock and uses the single expired_match_recovery_cursor from migration 032. Therefore the new shard ownership and cursor tables are currently a schema/lease primitive, not an operationally active production recovery architecture.
+
+The PR's benchmark additions are explicitly prototypes. The cursor benchmark assigns disjoint shards to workers; the real-recovery benchmark adds a test-only benchmark_recovery_shard_id and benchmark cursor table, then calls the existing private recoverOne method. Its own output note says this does not prove production ownership, dynamic worker rebalancing, shard-count migration, or production throughput. Do not present benchmark prototype output as proof that production sharding is faster or safe under live worker churn.
+
+### Stack and migration conflicts
+
+- PR #126 is based on test/recovery-shard-fencing-during-reconcile, not main or PR #154's integration base. Its compare-to-main includes a large stacked history; do not merge the branch wholesale into main.
+- The PR adds migration 033_expired_match_recovery_shards.sql, competing with the existing 033 candidates listed above.
+- Its test migration chain includes 065_server_process_credential_rotations.sql (blob SHA 6fd83e4a47bdc144722e091254636a41de48c06c). PR #154 integration uses 065_community_server_owner_listing.sql instead. These are incompatible uses of version 065.
+- Its test migration chain includes 066_expired_match_inspection_indexes.sql (blob SHA 754b7c5b39a6eff254fc894604c358896a2ffa01). This is another candidate for version 066, competing with PR #69 server-registration credential hash and PR #111's alternative expiry indexes. PR #112 proposes the same inspection-index filename/design family; compare exact blobs before treating as duplicate.
+- PR #126's test chain also uses 061_rename_matchmaking_playlist_to_containment.sql. PR #154 integration has a same-purpose migration at 061, but all dependencies in the PR #126 base must be reviewed before transplanting files.
+
+### Operational review findings and unresolved questions
+
+1. Adding a STORED generated column to a populated matchmaking_matches table computes values for existing rows. The migration also creates a normal index in the same transaction. The PR has not supplied a production-sized lock-duration/table-rewrite rehearsal. Before any deployment, measure the operation on a disposable PostgreSQL 19 database with representative table size and write traffic, and define lock timeout/maintenance window or an online backfill alternative.
+2. The fixed shard count of 16 is a schema contract. Changing it later requires data/index/cursor/ownership migration and coordinated worker rollout. The PR itself documents that constraint; no adaptive shard-count mechanism exists.
+3. The hash-based mapping is stable for a given match_id and fixed hash expression/modulus, but distribution and query plans should be measured on representative match identifiers and data volumes.
+4. The global recovery path remains the actual runtime path. Until cursor claims, recovery work, and worker lifecycle are integrated with durable shard ownership, this PR does not reduce global cursor contention in production.
+5. No production database was inspected or migrated. No production deployment occurred.
+
+### Decision
+
+PR #126 is a useful, tested lease/schema prototype with green CI at its current HEAD, but it is not ready to merge into main or PR #154. Keep it Draft and isolated. The next engineering step is not to merge migration 033: first design and test the complete integration of shard-local candidate selection plus recoverOne fencing and worker lease lifecycle on top of the chosen canonical integration base. Then resolve the 033/065/066 migration conflicts and rehearse the migration against representative PostgreSQL 19 data.
