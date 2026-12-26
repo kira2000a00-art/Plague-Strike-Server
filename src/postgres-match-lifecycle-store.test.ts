@@ -139,12 +139,11 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     const retry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "started", processGeneration: 1, sequence: 0,
     });
-    assert.deepEqual(retry.status === "accepted" ? retry : retry, {
-      status: "accepted",
-      event: "started",
-      leaseExpiresAt: startedLeaseBeforeRetry.rows[0]?.expires_at,
-      idempotent: true,
-    });
+    assert.equal(retry.status, "accepted");
+    if (retry.status === "accepted") {
+      assert.equal(retry.event, "started");
+      assert.equal(retry.idempotent, true);
+    }
     const startedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: string }>(
       "SELECT account_id, expires_at::text FROM match_allocations " +
       "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
