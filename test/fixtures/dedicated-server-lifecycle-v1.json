@@ -382,7 +382,7 @@
         "expected": {
           "httpStatus": 200,
           "body": {
-            "status": "renewed",
+            "status": "renew",
             "matchId": "10000000-0000-4000-8000-000000000001",
             "leaseExpiresAt": "2026-12-16T03:01:00.000Z",
             "idempotent": false
