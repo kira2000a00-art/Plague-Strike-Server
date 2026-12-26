@@ -149,6 +149,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const path = url.pathname;
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
+      /^\/v1\/community-agent\/servers\/[0-9a-f-]{36}\/credentials\/revoke$/i.test(path) ? "credential_revoke" :
       /^\/v1\/community-agent\/servers\/[0-9a-f-]{36}\/commands$/i.test(path) ? "owner_command_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
