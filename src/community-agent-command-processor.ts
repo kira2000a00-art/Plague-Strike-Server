@@ -4,10 +4,10 @@ import {
   type CommunityAgentJournalEntry,
 } from "./community-agent-command-journal.js";
 import type { CommunityAgentHttpClient } from "./community-agent-http-client.js";
-import {
+import type {
   SystemdCommunityServerSupervisor,
-  type CommunityServerStatus,
-  type CommunityServerOperation,
+  CommunityServerStatus,
+  CommunityServerOperation,
 } from "./community-agent-systemd-supervisor.js";
 
 export interface CommunityAgentCommandProcessorDependencies {
