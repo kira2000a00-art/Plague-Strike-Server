@@ -219,3 +219,44 @@ test("processor reports unknown restart outcome when MainPID evidence is insuffi
     await rm(root, { recursive: true, force: true });
   }
 });
+
+
+test("processor keeps interrupted command pending when systemd state cannot be verified", async () => {
+  const { root, journal } = await createJournal();
+  try {
+    const item = command("server.stop");
+    await journal.recordReceived(item);
+    await journal.markAccepted(item.commandId);
+    await journal.markRunning(item.commandId, {
+      state: "running",
+      mainPid: 9010,
+      capturedAt: new Date().toISOString(),
+    });
+    const restartedJournal = new CommunityAgentCommandJournal(root);
+    await restartedJournal.initialize();
+    let resultReports = 0;
+    const client: Pick<CommunityAgentHttpClient, "acknowledge" | "reportResult"> = {
+      async acknowledge() { return "accepted"; },
+      async reportResult(input) {
+        if (input.state !== "running") resultReports += 1;
+        return "accepted";
+      },
+    };
+    const supervisor: Pick<SystemdCommunityServerSupervisor, "status" | "execute"> = {
+      async status() { throw new Error("systemd temporarily unavailable"); },
+      async execute() { throw new Error("must not execute during reconciliation"); },
+    };
+    const processor = new CommunityAgentCommandProcessor({
+      journal: restartedJournal,
+      client,
+      supervisor,
+    });
+
+    await assert.rejects(processor.recover(), /SYSTEMD_RECONCILIATION_UNAVAILABLE/);
+    assert.equal((await restartedJournal.get(item.commandId))?.status, "reconciliation_required");
+    assert.equal((await restartedJournal.listUnfinished()).length, 1);
+    assert.equal(resultReports, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
