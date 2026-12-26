@@ -13,6 +13,10 @@ async function createSchema(admin: Pool, prefix: string): Promise<string> {
     'CREATE TABLE "' + schema + '".player_inventory_items (' +
       "item_instance_id UUID PRIMARY KEY, origin TEXT NOT NULL)",
   );
+  await admin.query(
+    'CREATE TABLE "' + schema + '".schema_migrations (' +
+      "version TEXT PRIMARY KEY, name TEXT NOT NULL, checksum CHAR(64) NOT NULL)",
+  );
   return schema;
 }
 
@@ -30,9 +34,12 @@ test(
   { skip: !databaseUrl },
   async () => {
     const admin = new Pool({ connectionString: databaseUrl, max: 2 });
-    const legacySchema = await createSchema(admin, "psz_m056_legacy_");
-    const cleanSchema = await createSchema(admin, "psz_m056_clean_");
+    let legacySchema: string | undefined;
+    let cleanSchema: string | undefined;
     try {
+      legacySchema = await createSchema(admin, "psz_m056_legacy_");
+      cleanSchema = await createSchema(admin, "psz_m056_clean_");
+
       const legacyClient = await admin.connect();
       try {
         const legacyItemId = randomUUID();
@@ -57,6 +64,11 @@ test(
           ["player_inventory_items_purchase_origin_disabled", legacySchema],
         );
         assert.equal(legacyConstraint.rowCount, 0);
+        const legacyLedger = await legacyClient.query(
+          'SELECT version FROM "' + legacySchema + '".schema_migrations WHERE version = $1',
+          ["056"],
+        );
+        assert.equal(legacyLedger.rowCount, 0);
       } finally {
         legacyClient.release();
       }
@@ -65,6 +77,10 @@ test(
       try {
         await cleanClient.query("BEGIN");
         await cleanClient.query(await migrationSql(cleanSchema));
+        await cleanClient.query(
+          'INSERT INTO "' + cleanSchema + '".schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+          ["056", "056_disable_unverified_purchase_inventory_grants.sql", "0".repeat(64)],
+        );
         await cleanClient.query("COMMIT");
         await assert.rejects(
           cleanClient.query(
@@ -73,6 +89,11 @@ test(
           ),
           { code: "23514" },
         );
+        const cleanLedger = await cleanClient.query(
+          'SELECT version FROM "' + cleanSchema + '".schema_migrations WHERE version = $1',
+          ["056"],
+        );
+        assert.equal(cleanLedger.rowCount, 1);
       } catch (error) {
         await cleanClient.query("ROLLBACK").catch(() => undefined);
         throw error;
@@ -80,8 +101,8 @@ test(
         cleanClient.release();
       }
     } finally {
-      await admin.query('DROP SCHEMA "' + legacySchema + '" CASCADE');
-      await admin.query('DROP SCHEMA "' + cleanSchema + '" CASCADE');
+      if (legacySchema) await admin.query('DROP SCHEMA "' + legacySchema + '" CASCADE');
+      if (cleanSchema) await admin.query('DROP SCHEMA "' + cleanSchema + '" CASCADE');
       await admin.end();
     }
   },
