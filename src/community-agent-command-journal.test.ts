@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -34,15 +34,14 @@ test("Community Agent command journal survives restart, deduplicates delivery, a
     assert.equal(received.duplicate, false);
     assert.equal(received.entry.status, "received");
 
+    await first.markAccepted(original.commandId);
+    await first.markRunning(original.commandId);
+
     const restarted = new CommunityAgentCommandJournal(directory);
     await restarted.initialize();
     const duplicate = await restarted.recordReceived({ ...original, parameters: {} });
     assert.equal(duplicate.duplicate, true);
-    assert.equal(duplicate.entry.status, "received");
-
-    await restarted.markAccepted(original.commandId);
-    await restarted.markRunning(original.commandId);
-    await restarted.markReconciliationRequired(original.commandId, "agent_restarted_mid_operation");
+    assert.equal(duplicate.entry.status, "reconciliation_required");
 
     const pending = await restarted.listUnfinished();
     assert.equal(pending.length, 1);
@@ -113,8 +112,8 @@ test("Community Agent journal enforces private directory and record permissions"
     await journal.initialize();
     const entry = await journal.recordReceived(command());
 
-    const directoryStat = await import("node:fs/promises").then(fs => fs.stat(directory));
-    const recordStat = await import("node:fs/promises").then(fs => fs.stat(join(directory, entry.entry.command.commandId + ".json")));
+    const directoryStat = await stat(directory);
+    const recordStat = await stat(join(directory, entry.entry.command.commandId + ".json"));
     assert.equal(directoryStat.mode & 0o777, 0o700);
     assert.equal(recordStat.mode & 0o777, 0o600);
   } finally {
