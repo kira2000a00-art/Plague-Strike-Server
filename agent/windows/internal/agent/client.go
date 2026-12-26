@@ -20,4 +20,15 @@ func(c *Client)Heartbeat(ctx context.Context,h Heartbeat)(time.Time,error){
 }
 func(c *Client)Poll(ctx context.Context,g string)([]Command,error){var x struct{Commands []Command `json:"commands"`};e:=c.post(ctx,"/v1/community-agent/commands/poll",map[string]any{"protocolVersion":1,"processGeneration":g},&x);return x.Commands,e}
 func(c *Client)Ack(ctx context.Context,id,g,state,reason string)error{x:=map[string]any{"processGeneration":g,"state":state};if reason!=""{x["reasonCode"]=reason};return c.post(ctx,"/v1/community-agent/commands/"+id+"/ack",x,nil)}
-func(c *Client)Result(ctx context.Context,id,g,state,code,msg string)error{x:=map[string]any{"processGeneration":g,"state":state};if code!=""{x["resultCode"]=code};if msg!=""{x["safeMessage"]=msg};return c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,nil)}
+var ErrDuplicateExecutionBoundary = errors.New("backend already recorded the execution boundary; automatic execution is unsafe")
+
+func(c *Client)Result(ctx context.Context,id,g,state,code,msg string)error{
+ x:=map[string]any{"processGeneration":g,"state":state}
+ if code!=""{x["resultCode"]=code}
+ if msg!=""{x["safeMessage"]=msg}
+ var response struct{ Status string `json:"status"` }
+ if err:=c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,&response);err!=nil{return err}
+ if response.Status!="accepted"&&response.Status!="duplicate"{return errors.New("invalid command result response")}
+ if state=="executing"&&response.Status=="duplicate"{return ErrDuplicateExecutionBoundary}
+ return nil
+}
