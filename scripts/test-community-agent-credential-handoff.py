@@ -62,6 +62,22 @@ class CredentialHandoffTests(unittest.TestCase):
                 handoff._atomic_replace(b"psza_" + b"p" * 43)
             self.assertEqual(target.read_bytes(), b"psza_" + b"p" * 43)
 
+
+    def test_atomic_replace_rejects_zero_progress_write_and_cleans_temp(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"previous")
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(
+                handoff, "CREDENTIAL_PATH", target
+            ), patch.object(handoff.os, "fchown"), patch.object(
+                handoff.os, "write", return_value=0
+            ):
+                with self.assertRaisesRegex(OSError, "no progress"):
+                    handoff._atomic_replace(b"psza_" + b"z" * 43)
+            self.assertEqual(target.read_bytes(), b"previous")
+            self.assertEqual([p.name for p in directory.iterdir()], ["COMMUNITY_AGENT_TOKEN"])
+
     def test_atomic_replace_interruption_during_write_cleans_temporary_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
