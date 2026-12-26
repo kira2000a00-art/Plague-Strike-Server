@@ -129,11 +129,34 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     assert.equal(afterStart.rows[0]?.allocation_count, 10);
     assert.ok(afterStart.rows[0]!.earliest_expiry.getTime() > Date.now() + 90_000);
 
+    // Model a lost HTTP response after the store has committed: retry the exact
+    // command and prove that the committed lease and sequence are unchanged.
+    const startedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: string }>(
+      "SELECT account_id, expires_at::text FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
     const retry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "started", processGeneration: 1, sequence: 0,
     });
-    assert.equal(retry.status, "accepted");
-    if (retry.status === "accepted") assert.equal(retry.idempotent, true);
+    assert.deepEqual(retry.status === "accepted" ? retry : retry, {
+      status: "accepted",
+      event: "started",
+      leaseExpiresAt: startedLeaseBeforeRetry.rows[0]?.expires_at,
+      idempotent: true,
+    });
+    const startedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: string }>(
+      "SELECT account_id, expires_at::text FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
+    assert.deepEqual(startedLeaseAfterRetry.rows, startedLeaseBeforeRetry.rows,
+      "an exact start retry must not extend or otherwise mutate committed player leases");
+    const startedSequenceAfterRetry = await pool.query<{ lifecycle_sequence: string }>(
+      "SELECT lifecycle_sequence FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(startedSequenceAfterRetry.rows[0]?.lifecycle_sequence, "0");
 
     const renewed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 1,
@@ -144,11 +167,33 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       assert.equal(renewed.idempotent, false);
     }
 
+    // Repeat the exact renewal after commit and verify it is observational only.
+    const renewedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: string }>(
+      "SELECT account_id, expires_at::text FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
     const renewRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 1,
     });
     assert.equal(renewRetry.status, "accepted");
-    if (renewRetry.status === "accepted") assert.equal(renewRetry.idempotent, true);
+    if (renewRetry.status === "accepted") {
+      assert.equal(renewRetry.idempotent, true);
+      assert.equal(renewRetry.event, "renewed");
+      assert.equal(renewRetry.leaseExpiresAt, renewedLeaseBeforeRetry.rows[0]?.expires_at);
+    }
+    const renewedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: string }>(
+      "SELECT account_id, expires_at::text FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
+    assert.deepEqual(renewedLeaseAfterRetry.rows, renewedLeaseBeforeRetry.rows,
+      "an exact renew retry must not extend the committed lease a second time");
+    const renewedSequenceAfterRetry = await pool.query<{ lifecycle_sequence: string }>(
+      "SELECT lifecycle_sequence FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(renewedSequenceAfterRetry.rows[0]?.lifecycle_sequence, "1");
 
     const replay = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 0,
@@ -215,11 +260,27 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     );
     assert.equal(reusableServer.rows[0]?.status, "ready");
 
+    // Completion retry must not repeat allocation release or alter the stored result.
     const completionRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
     });
     assert.deepEqual(completionRetry, {
       status: "accepted", event: "completed", outcome: "team_0_win", idempotent: true,
+    });
+    const completionStateAfterRetry = await pool.query<{
+      status: string; lifecycle_sequence: string; outcome: string;
+      released_count: number; total_count: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, result.outcome, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id AND status = 'released') AS released_count, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id) AS total_count " +
+      "FROM matchmaking_matches AS match JOIN matchmaking_match_results AS result USING (match_id) " +
+      "WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.deepEqual(completionStateAfterRetry.rows[0], {
+      status: "completed", lifecycle_sequence: "2", outcome: "team_0_win",
+      released_count: 10, total_count: 10,
     });
 
     const conflictingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
