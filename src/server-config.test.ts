@@ -253,3 +253,17 @@ test("supports an explicit absolute credential file path and rejects relative pa
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test("enables Steam OpenID only for a configured Manager origin in the exact allowlist", () => {
+  const env = validEnv();
+  env.STEAM_OPENID_MANAGER_ORIGIN = "https://admin.example.test";
+  const parsed = parseServerEnvironment(env);
+  assert.equal(parsed.steamOpenIdManagerOrigin, "https://admin.example.test");
+
+  env.STEAM_OPENID_MANAGER_ORIGIN = "https://unlisted.example.test";
+  assert.throws(() => parseServerEnvironment(env), /must also be present in ALLOWED_ORIGINS/);
+
+  env.STEAM_OPENID_MANAGER_ORIGIN = "http://admin.example.test";
+  assert.throws(() => parseServerEnvironment(env), /exact HTTPS origin/);
+});

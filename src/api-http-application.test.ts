@@ -268,3 +268,32 @@ test("routes owner community server listing through the Community Agent handler"
   assert.equal(update.status, 200);
   assert.deepEqual(calls, ["/v1/community-servers/owned", `/v1/community-servers/${serverId}/listing`]);
 });
+
+
+test("routes Steam OpenID start and callback only when the runtime configures the handler", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/v1/auth/steam/openid/start"))).status, 404);
+  const paths: string[] = [];
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response("ticket-auth"),
+    steamOpenId: async request => {
+      paths.push(new URL(request.url).pathname);
+      return new Response("openid");
+    },
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+  });
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/start"))).text(), "openid");
+  const steamCallback = await configured(new Request("https://api.example/v1/auth/steam/openid/callback", {
+    headers: { origin: "https://steamcommunity.com" },
+  }));
+  assert.equal(await steamCallback.text(), "openid");
+  assert.equal(steamCallback.headers.get("access-control-allow-origin"), null);
+  assert.deepEqual(paths, [
+    "/v1/auth/steam/openid/start",
+    "/v1/auth/steam/openid/callback",
+  ]);
+});
