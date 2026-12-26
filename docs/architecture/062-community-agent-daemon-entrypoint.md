@@ -16,7 +16,7 @@ Status: daemon composition and a hardened unit template are present; host author
 2. Install `community-agent.env.example` as `/etc/plague-strike/community-agent.env` and replace the placeholder API origin with the real HTTPS API origin.
 3. Provision the Agent bearer token as `/etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN` with restrictive root ownership and permissions. The service reads it only through systemd credentials.
 4. Set `PSZ_COMMUNITY_SERVER_UNIT` to the exact dedicated-server unit managed by this Agent.
-5. Configure a least-privilege Polkit authorization for the `psz-agent` account that permits only start/stop/restart of that exact unit. Do not grant unrestricted sudo or wildcard unit management. This repository does not install the Polkit rule because the exact unit name is deployment-specific.
+5. Copy `ops/polkit/50-psz-community-agent.rules.example` to `/etc/polkit-1/rules.d/50-psz-community-agent.rules`. Replace the example unit name with the exact value of `PSZ_COMMUNITY_SERVER_UNIT`. The rule authorizes only `start`, `stop` and `restart` for that exact unit and only for the `psz-agent` account. Never use a wildcard, grant unrestricted sudo, or permit management of the API/Redis/PostgreSQL/SSH/Agent units.
 6. Review the service sandbox and unit authorization on a disposable Linux host before enabling it.
 
 The journal path is `/var/lib/psz-community-agent/commands`; systemd creates the state directory and the journal enforces mode `0700`.
@@ -24,7 +24,7 @@ The journal path is `/var/lib/psz-community-agent/commands`; systemd creates the
 ## Limits and release blockers
 
 - The Agent has not been installed or run on the Oracle test VM or any other live host.
-- The dedicated-server systemd unit and its Polkit policy are not provisioned by this change.
+- The dedicated-server systemd unit is not provisioned by this change. The Polkit rule is an operator-applied example and must be edited to the exact unit name before installation.
 - The process supervisor has only mocked-executor tests; actual permissions, D-Bus/Polkit behavior, systemd output and restart lifecycle require host integration tests.
 - Agent credential enrollment, secure rotation and revocation workflows remain separate work.
 - No production readiness, at-least-once end-to-end delivery, or external side-effect exactly-once guarantee is claimed. The local journal and retry processor reduce loss/duplicate risk but require real Linux integration and failure-injection testing.
