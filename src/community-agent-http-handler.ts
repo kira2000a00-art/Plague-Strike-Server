@@ -220,9 +220,11 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
         const value = await readJson(request);
-        if (!value || !exactKeys(value, ["serverLabel"]) ||
+        if (!value || !exactKeys(value, ["serverLabel"], ["communityServerId"]) ||
             typeof value.serverLabel !== "string" || value.serverLabel.trim().length < 1 ||
-            value.serverLabel.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(value.serverLabel)) {
+            value.serverLabel.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(value.serverLabel) ||
+            (value.communityServerId !== undefined &&
+              (typeof value.communityServerId !== "string" || !UUID.test(value.communityServerId)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const key = clientKey(request);
@@ -231,11 +233,19 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           return json({ error: "RATE_LIMITED" }, 429);
         }
         const challenge = dependencies.store.createPairingCode();
-        await dependencies.store.insertPairingChallenge({
+        const inserted = await dependencies.store.insertPairingChallenge({
           challengeId: challenge.challengeId, codeDigest: challenge.digest,
           accountId: owner.accountId, serverLabel: value.serverLabel.trim(), expiresAt: challenge.expiresAt,
+          ...(typeof value.communityServerId === "string"
+            ? { targetCommunityServerId: value.communityServerId } : {}),
         });
-        return json({ challengeId: challenge.challengeId, pairingCode: challenge.code, expiresAt: challenge.expiresAt }, 201);
+        if (!inserted) return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+        return json({
+          challengeId: challenge.challengeId,
+          pairingCode: challenge.code,
+          expiresAt: challenge.expiresAt,
+          purpose: typeof value.communityServerId === "string" ? "credential_rotation" : "initial_enrollment",
+        }, 201);
       }
 
       if (route === "enroll") {

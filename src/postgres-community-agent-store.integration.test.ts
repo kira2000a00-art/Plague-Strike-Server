@@ -244,3 +244,113 @@ test("PostgreSQL Community Agent credential revocation is owner-scoped, atomic a
       await admin.end();
     }
   });
+
+
+test("PostgreSQL Community Agent pairing rotation replaces credentials atomically without changing server identity",
+  { skip: !databaseUrl }, async () => {
+    const schema = "psz_community_agent_rotation_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 4,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_agent_owner_command_rate_limit.sql",
+        "058_community_agent_credential_revocation.sql",
+        "059_community_agent_credential_rotation.sql",
+      ]) {
+        const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
+        await pool.query(sql);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "x".repeat(32) });
+      const serverId = randomUUID();
+      const oldCredential = store.createAgentToken();
+      await pool.query(
+        "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) " +
+        "VALUES ($1::uuid, 'rotation-owner', 'Existing dedicated server')",
+        [serverId],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [oldCredential.credentialId, serverId, oldCredential.digest],
+      );
+
+      const challenge = store.createPairingCode();
+      assert.equal(await store.insertPairingChallenge({
+        challengeId: challenge.challengeId,
+        codeDigest: challenge.digest,
+        accountId: "not-the-owner",
+        serverLabel: "Existing dedicated server",
+        expiresAt: challenge.expiresAt,
+        targetCommunityServerId: serverId,
+      }), false);
+      assert.equal(await store.insertPairingChallenge({
+        challengeId: challenge.challengeId,
+        codeDigest: challenge.digest,
+        accountId: "rotation-owner",
+        serverLabel: "Existing dedicated server",
+        expiresAt: challenge.expiresAt,
+        targetCommunityServerId: serverId,
+      }), true);
+
+      const replacement = store.createAgentToken();
+      const enrolled = await store.redeemPairingChallenge({
+        codeDigest: challenge.digest,
+        communityServerId: randomUUID(),
+        credentialId: replacement.credentialId,
+        tokenDigest: replacement.digest,
+      });
+      assert.deepEqual(enrolled, {
+        communityServerId: serverId,
+        credentialId: replacement.credentialId,
+        ownerAccountId: "rotation-owner",
+      });
+      assert.equal(await store.authenticateAgent(oldCredential.token), null);
+      assert.deepEqual(await store.authenticateAgent(replacement.token), {
+        communityServerId: serverId,
+        credentialId: replacement.credentialId,
+      });
+      assert.equal(await store.redeemPairingChallenge({
+        codeDigest: challenge.digest,
+        communityServerId: randomUUID(),
+        credentialId: randomUUID(),
+        tokenDigest: "a".repeat(64),
+      }), null);
+
+      const servers = await pool.query(
+        "SELECT community_server_id, display_name FROM community_servers WHERE owner_account_id = 'rotation-owner'",
+      );
+      assert.equal(servers.rowCount, 1);
+      assert.equal(servers.rows[0].community_server_id, serverId);
+      assert.equal(servers.rows[0].display_name, "Existing dedicated server");
+
+      const credentials = await pool.query(
+        "SELECT count(*) FILTER (WHERE revoked_at IS NULL)::integer AS active_count, " +
+        "count(*)::integer AS total_count FROM community_agent_credentials WHERE community_server_id = $1::uuid",
+        [serverId],
+      );
+      assert.deepEqual(credentials.rows[0], { active_count: 1, total_count: 2 });
+
+      const audit = await pool.query(
+        "SELECT event_type, actor_account_id, outcome_code FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid ORDER BY occurred_at",
+        [serverId],
+      );
+      assert.equal(audit.rows.some(row =>
+        row.event_type === "agent.credential_rotated" &&
+        row.actor_account_id === "rotation-owner" &&
+        row.outcome_code === "owner_pairing"), true);
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  });

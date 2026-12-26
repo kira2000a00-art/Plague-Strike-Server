@@ -115,18 +115,33 @@ export class PostgresCommunityAgentStore {
 
   async insertPairingChallenge(input: {
     challengeId: string; codeDigest: string; accountId: string; serverLabel: string; expiresAt: string;
-  }): Promise<void> {
+    targetCommunityServerId?: string;
+  }): Promise<boolean> {
     if (!UUID.test(input.challengeId) || !DIGEST.test(input.codeDigest) ||
         !ACCOUNT.test(input.accountId) || !LABEL.test(input.serverLabel.trim()) ||
-        input.serverLabel.trim().length < 1 || !Number.isFinite(Date.parse(input.expiresAt))) {
+        input.serverLabel.trim().length < 1 || !Number.isFinite(Date.parse(input.expiresAt)) ||
+        (input.targetCommunityServerId !== undefined && !UUID.test(input.targetCommunityServerId))) {
       throw new TypeError("Invalid community Agent pairing challenge.");
     }
-    await this.pool.query(
+    if (input.targetCommunityServerId) {
+      const inserted = await this.pool.query(
+        "INSERT INTO community_agent_pairing_challenges " +
+        "(challenge_id, code_digest, account_id, server_label, expires_at, target_community_server_id) " +
+        "SELECT $1::uuid, decode($2, 'hex'), $3, $4, $5, server.community_server_id " +
+        "FROM community_servers AS server WHERE server.community_server_id = $6::uuid " +
+        "AND server.owner_account_id = $3 AND server.revoked_at IS NULL RETURNING challenge_id",
+        [input.challengeId, input.codeDigest, input.accountId, input.serverLabel.trim(),
+          input.expiresAt, input.targetCommunityServerId],
+      );
+      return inserted.rowCount === 1;
+    }
+    const inserted = await this.pool.query(
       "INSERT INTO community_agent_pairing_challenges " +
       "(challenge_id, code_digest, account_id, server_label, expires_at) " +
-      "VALUES ($1::uuid, decode($2, 'hex'), $3, $4, $5)",
+      "VALUES ($1::uuid, decode($2, 'hex'), $3, $4, $5) RETURNING challenge_id",
       [input.challengeId, input.codeDigest, input.accountId, input.serverLabel.trim(), input.expiresAt],
     );
+    return inserted.rowCount === 1;
   }
 
   async redeemPairingChallenge(input: {
@@ -142,9 +157,10 @@ export class PostgresCommunityAgentStore {
       await client.query("BEGIN");
       open = true;
       const challenge = await client.query<{
-        account_id: string; server_label: string;
+        account_id: string; server_label: string; target_community_server_id: string | null;
       }>(
-        "SELECT account_id, server_label FROM community_agent_pairing_challenges " +
+        "SELECT account_id, server_label, target_community_server_id::text " +
+        "FROM community_agent_pairing_challenges " +
         "WHERE code_digest = decode($1, 'hex') AND consumed_at IS NULL AND revoked_at IS NULL " +
         "AND expires_at > clock_timestamp() FOR UPDATE",
         [input.codeDigest],
@@ -154,14 +170,35 @@ export class PostgresCommunityAgentStore {
         await client.query("ROLLBACK"); open = false;
         return null;
       }
-      await client.query(
-        "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) VALUES ($1::uuid, $2, $3)",
-        [input.communityServerId, row.account_id, row.server_label],
-      );
+
+      const targetServerId = row.target_community_server_id;
+      const communityServerId = targetServerId ?? input.communityServerId;
+      if (targetServerId) {
+        const server = await client.query(
+          "SELECT community_server_id FROM community_servers " +
+          "WHERE community_server_id = $1::uuid AND owner_account_id = $2 AND revoked_at IS NULL FOR UPDATE",
+          [targetServerId, row.account_id],
+        );
+        if (server.rowCount !== 1) {
+          await client.query("ROLLBACK"); open = false;
+          return null;
+        }
+        await client.query(
+          "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
+          "WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
+          [targetServerId],
+        );
+      } else {
+        await client.query(
+          "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) VALUES ($1::uuid, $2, $3)",
+          [communityServerId, row.account_id, row.server_label],
+        );
+      }
+
       await client.query(
         "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
         "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
-        [input.credentialId, input.communityServerId, input.tokenDigest],
+        [input.credentialId, communityServerId, input.tokenDigest],
       );
       const consumed = await client.query(
         "UPDATE community_agent_pairing_challenges SET consumed_at = clock_timestamp() " +
@@ -171,12 +208,14 @@ export class PostgresCommunityAgentStore {
       );
       if (consumed.rowCount !== 1) throw new Error("Pairing challenge redemption lost its lock.");
       await client.query(
-        "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type) " +
-        "VALUES ($1::uuid, $2, 'agent.enrolled')",
-        [input.communityServerId, row.account_id],
+        "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type, outcome_code) " +
+        "VALUES ($1::uuid, $2, $3, $4)",
+        [communityServerId, row.account_id,
+          targetServerId ? "agent.credential_rotated" : "agent.enrolled",
+          targetServerId ? "owner_pairing" : null],
       );
       await client.query("COMMIT"); open = false;
-      return { communityServerId: input.communityServerId, credentialId: input.credentialId, ownerAccountId: row.account_id };
+      return { communityServerId, credentialId: input.credentialId, ownerAccountId: row.account_id };
     } catch (error) {
       if (open) await client.query("ROLLBACK").catch(() => undefined);
       throw error;
