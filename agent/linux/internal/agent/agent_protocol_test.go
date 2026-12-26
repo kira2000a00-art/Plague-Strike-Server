@@ -37,7 +37,10 @@ func TestAgentPollPersistsExecutesAndReportsCommand(t *testing.T){
   case strings.HasSuffix(r.URL.Path,"/ack"):
    ackStates=append(ackStates,body["state"].(string));w.WriteHeader(http.StatusOK)
   case strings.HasSuffix(r.URL.Path,"/result"):
-   resultStates=append(resultStates,body["state"].(string));w.WriteHeader(http.StatusOK)
+   state:=body["state"].(string)
+   resultStates=append(resultStates,state)
+   if state=="executing"{w.Header().Set("Content-Type","application/json");_=json.NewEncoder(w).Encode(map[string]string{"status":"accepted"});return}
+   w.WriteHeader(http.StatusOK)
   default:t.Errorf("unexpected API path %s",r.URL.Path);http.NotFound(w,r)
   }
  }))
@@ -47,7 +50,7 @@ func TestAgentPollPersistsExecutesAndReportsCommand(t *testing.T){
  a:=&Agent{cfg:cfg,client:newClient(cfg),systemd:systemd}
  if e:=a.poll(context.Background());e!=nil{t.Fatal(e)}
  if len(ackStates)!=1||ackStates[0]!="accepted"{t.Fatalf("ack states: %v",ackStates)}
- if len(resultStates)!=2||resultStates[0]!="running"||resultStates[1]!="succeeded"{t.Fatalf("result states: %v",resultStates)}
+ if len(resultStates)!=3||resultStates[0]!="running"||resultStates[1]!="executing"||resultStates[2]!="succeeded"{t.Fatalf("result states: %v",resultStates)}
  if len(systemd.calls)!=1||systemd.calls[0]!="server.restart"{t.Fatalf("systemd calls: %v",systemd.calls)}
  if a.state.Pending!=nil{t.Fatal("pending command was not cleared")}
  if len(heartbeatGenerations)!=1{t.Fatalf("heartbeat generations: %v",heartbeatGenerations)}
@@ -86,6 +89,11 @@ func TestSystemdCommandErrorIsReportedAsExecutionIndeterminate(t *testing.T) {
   switch {
   case strings.HasSuffix(r.URL.Path, "/result"):
    _ = json.NewDecoder(r.Body).Decode(&resultBody)
+   if resultBody["state"] == "executing" {
+    w.Header().Set("Content-Type", "application/json")
+    _ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+    return
+   }
    w.WriteHeader(http.StatusOK)
   case r.URL.Path == "/v1/community-agent/heartbeat":
    w.WriteHeader(http.StatusOK)
