@@ -1,17 +1,20 @@
 # Community VPS Agent Control Plane — Implementation Status
 
-Status: partial Backend implementation committed; not release-ready. This document describes code present in the repository and explicitly separates remaining protocol work.
+Status: partial Backend implementation; not release-ready. This document describes code present in the repository and explicitly separates remaining protocol work.
 
 ## Implemented files
 
 - `migrations/055_community_agent_control_plane.sql`: pairing challenges, community server records, Agent credential digests, durable commands and audit events. The file was moved from the conflicting version 018 to 055 because `018_mobile_identity_providers.sql` already owns version 018.
 - `migrations/056_community_agent_fencing_and_rate_limits.sql`: process-generation history, command delivery-generation binding, and PostgreSQL rate-limit buckets.
+- `migrations/057_community_agent_owner_command_rate_limit.sql`: extends the rate-limit action constraint for authenticated owner command creation.
 - `src/postgres-community-agent-store.ts`: PostgreSQL operations for pairing, one-time enrollment, token authentication, heartbeat updates, command polling, acknowledgements, results, rate limiting and owner command insertion.
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
 - `src/community-agent-http-handler.test.ts`: owner command authentication, enqueue, idempotency conflict, disabled update, request validation, and rate-limit coverage.
-- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage. Run the complete CI suite before treating this implementation as verified.
+- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage.
+
+The PR CI workflow passed type-check, production build, the test suite, systemd checks, PostgreSQL 19 version verification, and the disposable PostgreSQL backup/restore step. This does not establish production load capacity or full end-to-end Agent operation.
 
 ## HTTP routes currently registered
 
@@ -21,7 +24,7 @@ All routes require HTTPS and JSON POST bodies.
 - `POST /v1/community-agent/servers/{communityServerId}/commands`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `idempotencyKey`, `operation`, and optional empty `parameters` object. Supports `server.start`, `server.stop`, `server.restart`, and `server.status.refresh`; returns 202 for a new command, 200 for an exact idempotent retry, 404 for a server not owned by the caller, and 409 for an idempotency conflict. `server.update` remains disabled. Account/client command creation is rate-limited.
 - `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
-- `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
+- `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command immediately.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
 - `POST /v1/community-agent/commands/{commandId}/result`: records running/succeeded/failed state and bounded diagnostic fields.
 
@@ -48,12 +51,11 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 ## Remaining release blockers
 
-1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
+1. Command polling currently responds immediately; bounded long-poll behavior is not implemented.
 2. Agent credential revocation and rotation routes are not implemented.
 3. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
 4. Agent-side command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled; the owner HTTP route currently accepts only empty parameter objects.
 5. The current heartbeat interval is fixed in the handler rather than centrally configurable.
-6. Command polling currently responds immediately; the RFC long-poll behavior is not implemented.
-7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
+6. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
-GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
+No merge or deployment is included in this PR.
