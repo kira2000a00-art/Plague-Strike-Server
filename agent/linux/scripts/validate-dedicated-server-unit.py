@@ -142,8 +142,9 @@ def validate_server_account() -> tuple[int, int]:
         fail("psz-server must use a non-login shell")
     try:
         agent = pwd.getpwnam("psz-agent")
-        if agent.pw_uid == account.pw_uid:
-            fail("psz-server and psz-agent must have distinct UIDs")
+        agent_group = grp.getgrnam("psz-agent")
+        if agent.pw_uid == account.pw_uid or agent_group.gr_gid == group.gr_gid:
+            fail("psz-server and psz-agent must have distinct UIDs and primary groups")
     except KeyError:
         pass
     try:
@@ -170,7 +171,8 @@ def secure_server_directory(raw_path: str, server_uid: int, server_gid: int, *, 
             fail(f"server directory parent does not exist: {current}")
         if stat.S_ISLNK(info.st_mode):
             fail(f"symlink in server directory path: {current}")
-        if info.st_uid != 0 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        sticky_root_directory = stat.S_ISDIR(info.st_mode) and bool(info.st_mode & stat.S_ISVTX) and info.st_uid == 0
+        if info.st_uid != 0 or (info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not sticky_root_directory):
             fail(f"server directory parent must be root-owned and not group/world-writable: {current}")
     try:
         info = os.lstat(path)
@@ -221,8 +223,8 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         directive, command = stripped.split("=", 1)
         if directive not in COMMAND_PROPERTIES or not command.strip():
             continue
-        prefix = command.lstrip()[:2]
-        if prefix.startswith(("+", "!")):
+        prefix_match = re.match(r"^[\\-@:+!]+", command.lstrip())
+        if prefix_match and any(flag in prefix_match.group(0) for flag in ("+", "!")):
             fail(f"{directive} uses a privileged systemd command prefix")
     for name in COMMAND_PROPERTIES:
         for command_path, argv in command_blocks(p[name], name):
