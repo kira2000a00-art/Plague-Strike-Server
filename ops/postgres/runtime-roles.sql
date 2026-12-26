@@ -595,8 +595,10 @@ GRANT UPDATE (
   status, attempts, worker_id, locked_by, locked_until, updated_at,
   server_instance_id, completed_at, last_error_code, available_at
 ) ON TABLE public.server_registration_outbox TO psz_runtime_server_registration_worker;
-GRANT SELECT (server_instance_id, provider_server_id, status)
-  ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
+GRANT SELECT (
+  server_instance_id, provider_server_id, region, build_id, game_port, max_players,
+  heartbeat_token_hash, admission_credential_hash, process_generation, status, registration_request_id
+) ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
 -- PostgreSQL requires UPDATE privilege on at least one column for SELECT ... FOR UPDATE.
 -- The registration replay path only locks the row; it never changes server_instances.
 GRANT UPDATE (updated_at) ON TABLE public.server_instances TO psz_runtime_server_registration_worker;
