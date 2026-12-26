@@ -80,6 +80,7 @@ const roles = [
       provider_provisioning_operator_audit: ["INSERT"],
       server_process_bootstrap_operations: ["SELECT"],
       server_registration_outbox: [],
+      server_registration_lifecycle_identity: ["SELECT"],
     },
   },
   {
@@ -266,7 +267,13 @@ async function main() {
   const tableResult = await admin.query(
     "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
   );
-  const tables = tableResult.rows.map(row => row.tablename);
+  const viewResult = await admin.query(
+    "SELECT viewname AS tablename FROM pg_views WHERE schemaname = 'public' ORDER BY viewname",
+  );
+  const tables = [
+    ...tableResult.rows.map(row => row.tablename),
+    ...viewResult.rows.map(row => row.tablename),
+  ].sort();
   if (!tables.includes("schema_migrations") || !tables.includes("accounts")) {
     fail("The privilege test database is not fully migrated.");
   }
@@ -751,9 +758,7 @@ async function main() {
       }
 
       if (role.login === "psz_ci_api") {
-        const apiReadableColumns = new Set([
-          "registration_request_id", "provider_server_id", "server_instance_id",
-        ]);
+        const apiReadableColumns = new Set();
         for (const column of [
           "registration_request_id", "provider_server_id", "region", "build_id", "game_port",
           "max_players", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
@@ -766,7 +771,7 @@ async function main() {
             [column],
           );
           if (result.rows[0].allowed !== apiReadableColumns.has(column)) {
-            fail("API role has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+            fail("API role must not read server_registration_outbox." + column + ".");
           }
         }
       }
