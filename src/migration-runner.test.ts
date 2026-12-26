@@ -26,7 +26,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
   const pool = new Pool({ connectionString: databaseUrl, max: 2 });
   try {
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
-      .filter(name => /^\\d{3,}_[a-z0-9_]+\\.sql$/.test(name)).sort();
+      .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     const migrations = await Promise.all(names.map(async name => ({
       version: name.slice(0, name.indexOf("_")),
       name,
@@ -42,7 +42,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
 
     const changed = [
       ...migrations.map((migration, index) => index === 0
-        ? { ...migration, sql: migration.sql + "\\n-- intentional checksum test\\n" }
+        ? { ...migration, sql: migration.sql + "\n-- intentional checksum test\n" }
         : migration),
       { version: "999", name: "999_pending_probe.sql", sql: "CREATE TABLE migration_pending_probe (id INTEGER);" },
     ];
