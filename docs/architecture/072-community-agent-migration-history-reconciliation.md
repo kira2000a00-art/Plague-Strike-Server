@@ -1,20 +1,20 @@
 # Community Agent Migration History Reconciliation Audit
 
 Status: source-only branch audit; no migrations were applied and no database was contacted.
-Reviewed date: 2026-12-18.
+Original branch inventory reviewed: 2026-12-18. Canonical integration comparison added: 2026-12-26.
 
 ## 1. Exact migration inventory in reviewed refs
 
 The migration directory was read from GitHub for `main`, `fix/community-agent-owner-api`, `feature/community-agent-control-plane`, `fix/community-agent-auth-rate-limit-order`, and `fix/community-agent-runtime-column-privileges`.
 
-| Version | `main` | `fix/community-agent-owner-api` | `feature/community-agent-control-plane` |
-|---|---|---|---|
-| 054 | present | present | present |
-| 055 | present | present | present |
-| 056 | present | present | present |
+| Version | `main` | `fix/community-agent-owner-api` | `feature/community-agent-control-plane` | `fix/community-agent-auth-rate-limit-order` | `fix/community-agent-runtime-column-privileges` |
+|---|---|---|---|---|---|
+| 054 | present | present | present | present | present |
+| 055 | present | present | present | present | present |
+| 056 | present | present | present | present | present |
 | 057 | absent | absent | present | absent | absent |
 | 058 | absent | absent | present | absent | absent |
-| 059–066 | absent | absent | absent in these reviewed refs | absent | absent |
+| 059–066 | absent | absent | absent | absent | absent |
 | 067 | absent | present | absent | present | present |
 | 068 | absent | present | absent | present | present |
 | 069 | absent | present | absent | present | present |
