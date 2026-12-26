@@ -79,6 +79,8 @@ export class CommunityAgentHttpClient {
   private readonly requestTimeoutMs: number;
   private readonly pollTimeoutMs: number;
   private heartbeatSequence = 0;
+  private heartbeatActive = false;
+  private pollActive = false;
 
   constructor(private readonly config: CommunityAgentHttpClientConfig) {
     let origin: URL;
@@ -135,46 +137,58 @@ export class CommunityAgentHttpClient {
   }
 
   async heartbeat(snapshot: CommunityAgentHeartbeatInput): Promise<{ serverTime: string; nextHeartbeatSeconds: number }> {
-    validateHeartbeat(snapshot);
-    if (this.heartbeatSequence >= Number.MAX_SAFE_INTEGER) {
-      throw new Error("Heartbeat sequence exhausted; create a new process generation.");
+    if (this.heartbeatActive) throw new Error("HEARTBEAT_ALREADY_IN_PROGRESS");
+    this.heartbeatActive = true;
+    try {
+      validateHeartbeat(snapshot);
+      if (this.heartbeatSequence >= Number.MAX_SAFE_INTEGER) {
+        throw new Error("Heartbeat sequence exhausted; create a new process generation.");
+      }
+      // Sequence numbers may skip after a lost response; the backend requires monotonicity, not contiguity.
+      const sequence = ++this.heartbeatSequence;
+      const payload = await this.post("/v1/community-agent/heartbeat", {
+        protocolVersion: 1,
+        agentVersion: snapshot.agentVersion,
+        processGeneration: this.config.processGeneration,
+        sequence,
+        serverProcessState: snapshot.serverProcessState,
+        ...(snapshot.serverBuild === undefined ? {} : { serverBuild: snapshot.serverBuild }),
+        ...(snapshot.currentMap === undefined ? {} : { currentMap: snapshot.currentMap }),
+        ...(snapshot.currentMode === undefined ? {} : { currentMode: snapshot.currentMode }),
+        ...(snapshot.playerCount === undefined ? {} : { playerCount: snapshot.playerCount }),
+        ...(snapshot.telemetry === undefined ? {} : { telemetry: snapshot.telemetry }),
+      });
+      if (payload.accepted !== true || typeof payload.serverTime !== "string" ||
+          !Number.isFinite(Date.parse(payload.serverTime)) ||
+          !Number.isSafeInteger(payload.nextHeartbeatSeconds) || (payload.nextHeartbeatSeconds as number) < 1 ||
+          (payload.nextHeartbeatSeconds as number) > 120) {
+        throw new CommunityAgentHttpError(502, "INVALID_HEARTBEAT_RESPONSE");
+      }
+      return { serverTime: payload.serverTime, nextHeartbeatSeconds: payload.nextHeartbeatSeconds as number };
+    } finally {
+      this.heartbeatActive = false;
     }
-    // Sequence numbers may skip after a lost response; the backend requires monotonicity, not contiguity.
-    const sequence = ++this.heartbeatSequence;
-    const payload = await this.post("/v1/community-agent/heartbeat", {
-      protocolVersion: 1,
-      agentVersion: snapshot.agentVersion,
-      processGeneration: this.config.processGeneration,
-      sequence,
-      serverProcessState: snapshot.serverProcessState,
-      ...(snapshot.serverBuild === undefined ? {} : { serverBuild: snapshot.serverBuild }),
-      ...(snapshot.currentMap === undefined ? {} : { currentMap: snapshot.currentMap }),
-      ...(snapshot.currentMode === undefined ? {} : { currentMode: snapshot.currentMode }),
-      ...(snapshot.playerCount === undefined ? {} : { playerCount: snapshot.playerCount }),
-      ...(snapshot.telemetry === undefined ? {} : { telemetry: snapshot.telemetry }),
-    });
-    if (payload.accepted !== true || typeof payload.serverTime !== "string" ||
-        !Number.isFinite(Date.parse(payload.serverTime)) ||
-        !Number.isSafeInteger(payload.nextHeartbeatSeconds) || (payload.nextHeartbeatSeconds as number) < 1 ||
-        (payload.nextHeartbeatSeconds as number) > 120) {
-      throw new CommunityAgentHttpError(502, "INVALID_HEARTBEAT_RESPONSE");
-    }
-    return { serverTime: payload.serverTime, nextHeartbeatSeconds: payload.nextHeartbeatSeconds as number };
   }
 
   async poll(waitSeconds = 25): Promise<CommunityAgentCommand | null> {
+    if (this.pollActive) throw new Error("POLL_ALREADY_IN_PROGRESS");
     if (!Number.isSafeInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 25) {
       throw new RangeError("Community Agent poll wait must be from 0 to 25 seconds.");
     }
-    const payload = await this.post("/v1/community-agent/commands/poll", {
-      protocolVersion: 1,
-      processGeneration: this.config.processGeneration,
-      waitSeconds,
-    }, this.pollTimeoutMs);
-    if (!Array.isArray(payload.commands) || payload.commands.length > 1) {
-      throw new CommunityAgentHttpError(502, "INVALID_POLL_RESPONSE");
+    this.pollActive = true;
+    try {
+      const payload = await this.post("/v1/community-agent/commands/poll", {
+        protocolVersion: 1,
+        processGeneration: this.config.processGeneration,
+        waitSeconds,
+      }, this.pollTimeoutMs);
+      if (!Array.isArray(payload.commands) || payload.commands.length > 1) {
+        throw new CommunityAgentHttpError(502, "INVALID_POLL_RESPONSE");
+      }
+      return payload.commands.length === 0 ? null : validateCommand(payload.commands[0]);
+    } finally {
+      this.pollActive = false;
     }
-    return payload.commands.length === 0 ? null : validateCommand(payload.commands[0]);
   }
 
   async acknowledge(commandId: string, state: "accepted" | "rejected", reasonCode?: string): Promise<"accepted" | "duplicate"> {
