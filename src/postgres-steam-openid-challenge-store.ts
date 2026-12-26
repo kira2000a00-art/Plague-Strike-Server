@@ -88,16 +88,4 @@ export class PostgresSteamOpenIdChallengeStore {
     return result.rowCount === 1;
   }
 
-  async cleanupExpired(): Promise<{ challenges: number; responseNonces: number }> {
-    const challenges = await this.pool.query(
-      "DELETE FROM steam_openid_login_challenges WHERE expires_at < clock_timestamp() - INTERVAL '1 day'",
-    );
-    const nonces = await this.pool.query(
-      "DELETE FROM steam_openid_response_nonces WHERE expires_at < clock_timestamp()",
-    );
-    return {
-      challenges: challenges.rowCount ?? 0,
-      responseNonces: nonces.rowCount ?? 0,
-    };
-  }
 }
