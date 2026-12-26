@@ -315,8 +315,8 @@ class CredentialHandoffTests(unittest.TestCase):
                 real_fsync(fd)
 
             with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(handoff, "CREDENTIAL_PATH", target), patch.object(
-                handoff.os, "fchown"
-            ), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+                handoff, "_handoff_lock", return_value=nullcontext()
+            ), patch.object(handoff.os, "fchown"), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
                 handoff, "_read_existing_credential", return_value=b"old-token-value"
             ), patch.object(handoff, "_validate_unit"), patch.object(
                 handoff, "_run_systemctl"
