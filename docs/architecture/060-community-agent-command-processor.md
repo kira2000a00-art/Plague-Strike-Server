@@ -12,7 +12,8 @@ Status: journal-first command processor with restart reconciliation; not a conti
 - The final result is persisted locally before it is reported to the backend. A lost result response leaves the record in `listPendingReports()`; retries use the same command ID and result until the backend confirms accepted/duplicate.
 - Startup recovery handles `received`, `accepted`, and `reconciliation_required` entries before new polling.
 - Interrupted `start` and `stop` commands are considered reconciled only when the current state satisfies the requested target. An interrupted `restart` is considered successful only when the saved baseline showed a running process and the current MainPID is different. A running state by itself is not proof of a restart.
-- If reconciliation cannot prove the operation outcome, the processor reports `operation_outcome_unknown` and does not replay the operation.
+- If systemd status cannot be read, the record remains `reconciliation_required` and the daemon retries later; temporary host inspection failures are not converted into terminal command failures.
+- If reconciliation can read state but cannot prove the operation outcome, the processor reports `operation_outcome_unknown` and does not replay the operation.
 
 ## Required daemon loop
 
