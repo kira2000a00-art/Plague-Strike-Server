@@ -496,7 +496,6 @@ GRANT SELECT, UPDATE ON TABLE public.matchmaking_matches TO psz_runtime_api;
 GRANT SELECT ON TABLE public.matchmaking_match_players TO psz_runtime_api;
 GRANT SELECT, INSERT ON TABLE public.matchmaking_match_results TO psz_runtime_api;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.provider_operations TO psz_runtime_api;
-GRANT INSERT ON TABLE public.provider_operation_admin_audit TO psz_runtime_api;
 REVOKE ALL ON TABLE public.provider_worker_instances FROM psz_runtime_api;
 REVOKE ALL (
   worker_id, started_at, last_seen_at, stopped_at, health_status, last_error_code
