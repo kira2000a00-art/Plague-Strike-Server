@@ -292,7 +292,7 @@ PR #118 describes its baseline as the complete production index set from migrati
 - Head branch: `fix/expired-match-inspection-074`.
 - Exact HEAD SHA: `8f5d041f80fe8f801bee457051237d9f7ff72942`.
 - PR state at audit: open, Draft, mergeable true, 3 changed files.
-- Exact push CI run `51879111408` is still in progress at the time of this note; `verify` and `linux-community-agent` jobs are both in progress. Do not mark the head verified until both complete successfully.
+- Exact push CI run `51879111408` completed successfully at HEAD `8f5d041f80fe8f801bee457051237d9f7ff72942`: both `verify` and `linux-community-agent` jobs succeeded. The verify job completed TypeScript type-check, production build, test suite, PostgreSQL 19 validation, and disposable database backup/restore. This is branch CI, not production validation.
 
 ### Scope
 - `src/postgres-expired-match-lease-recovery-store.ts`: changes only `inspectExpired()` to use two bounded top-N expiry branches with a final global limit.
@@ -311,3 +311,15 @@ PR #113's synthetic PostgreSQL 19 benchmark is evidence for the inspection query
 
 ### Safety
 No production database access, migration execution, deployment, paid infrastructure, or merge occurred.
+
+### Post-CI source review
+- Re-fetched all three PR #155 files after CI; their blob SHAs are:
+  - store: `72c76c1f68fa589bf79db557cc679d582c643925`
+  - test: `0e3a449dbeb9858dca079f0b3c4ee8b8e7b079a9`
+  - migration: `ea2eb13a82f5311525c9665881d3c3e3882852ce`
+- Confirmed migration 030 originally created `matchmaking_matches_active_lease_idx` only on `lease_expires_at` for `status='in_progress'`; migration 074 replaces it with the same predicate plus `match_id`, and adds the matching allocated-expiry index.
+- Confirmed the recovery worker's actual `selectExpiredCandidates()` remains unchanged: it filters/orders by `recovery_scan_id` and is supported by migration 032's recovery scan candidate index. The old lease index is not the cursor index.
+- The changed `inspectExpired()` still applies a global final `LIMIT $1`; each branch is independently limited to $1, so the candidate union is bounded by at most 2×limit before the final top-N. Its returned count remains capped at limit.
+- PR #155 compare against PR #154 base remains exactly 7 commits ahead, 0 behind, and exactly 3 changed files. PR #154 base HEAD is still `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- CI passed, but no live PostgreSQL plan/latency benchmark was run on this branch. PR #113's benchmark remains the only performance evidence and is synthetic.
+- Decision remains: retain PR #155 as a tested Draft stacked on PR #154; do not merge until base integration is deliberately handled. No production migration/deployment.
