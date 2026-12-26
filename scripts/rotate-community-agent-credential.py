@@ -59,8 +59,8 @@ def _handoff_lock() -> Iterator[None]:
     fd = os.open(LOCK_PATH, flags, 0o600)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
-            raise HandoffError("handoff lock must be a root-owned regular file")
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise HandoffError("handoff lock must be owned by the effective user")
         if info.st_mode & 0o077:
             raise HandoffError("handoff lock permissions must be 0600 or stricter")
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -86,7 +86,7 @@ def _cleanup_stale_temporary_files() -> int:
                 continue
             if (
                 not stat.S_ISREG(info.st_mode)
-                or info.st_uid != 0
+                or info.st_uid != os.geteuid()
                 or info.st_mode & 0o077
                 or info.st_size > 4096
             ):
@@ -102,7 +102,7 @@ def _cleanup_stale_temporary_files() -> int:
                     not stat.S_ISREG(opened.st_mode)
                     or opened.st_dev != info.st_dev
                     or opened.st_ino != info.st_ino
-                    or opened.st_uid != 0
+                    or opened.st_uid != os.geteuid()
                     or opened.st_mode & 0o077
                     or opened.st_size > 4096
                 ):
