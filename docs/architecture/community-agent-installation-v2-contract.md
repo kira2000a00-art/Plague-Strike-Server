@@ -1300,3 +1300,77 @@ The current service unit already has substantial systemd hardening, but the foll
 For the initial Installation v2 scope, the recommended baseline is **one random 256-bit bearer credential per Installation, HTTPS-only transport, digest-only Backend storage, strict local file permissions, transactional idempotent enrollment, and explicit credential rotation/revocation**. Do not add software-only Ed25519 proof-of-possession without an independent key-protection boundary.
 
 The v2 contract must be revised to reflect this decision before implementation. This assessment does not change v1, source code, SQL, migrations, fixtures, Manager, installer, systemd files, CI, deployment or production resources.
+
+
+## 18. Dedicated Server systemd privilege-boundary audit — 2026-12-26
+
+**Status: repository-source audit; external Dedicated Server unit remains unverified.** This section checks whether the Linux Agent's fixed systemd control permission is safely bounded by the Dedicated Server unit and its executable/configuration files.
+
+### 18.1 Verified facts in the canonical integration branch
+
+Inspected:
+- `agent/linux/scripts/install.sh` (blob `dcbf13c7a41d2580680bf9004d2b217633e93015`)
+- `agent/linux/sudoers/psz-community-agent` (blob `87951fdd8f9c5d6d326655b1bc2784edcf742e26`)
+- `agent/linux/systemd/psz-community-agent.service` (blob `c04de875693a6e4b135f3503524dd02c8aee1eed`)
+- `agent/linux/scripts/test-sudoers-policy.sh` (blob `1b9e63d9b05d83c7c7386e0db0b912af03785f42`)
+- `agent/linux/scripts/test-install-rollback.sh` (blob `7f2ed414fbb78bb96b7f8dade1efba2a1c45de7e`)
+- `agent/linux/scripts/test-install-late-rollback.sh` (blob `72f308ab1bae415317b7f15be6b16eb0cbde92d2`)
+- `agent/linux/README.md` (blob `a9d68271fb374f2b97bcbd7bc626c2f231f25cc2`)
+- `docs/architecture/036-dedicated-server-process-bootstrap.md` (blob `99bf4a63b8da6e4a297f8349beb841efd6ba82c1`)
+- `docs/architecture/050-dedicated-server-lifecycle-agent.md` (blob `6e19236d44758bd63639e0cf2e6db828bdfc4974`).
+
+Confirmed controls:
+- Agent sudoers grants exactly five commands: start, stop, restart, and read-only ActiveState/InvocationID inspection for the literal unit name `psz-dedicated-server.service`. The policy test compares the complete non-comment policy against the exact expected allowlist and rejects wildcard, extra-principal and alternate-unit rules.
+- Agent installer requires `systemctl cat psz-dedicated-server.service` to succeed before installing the Agent. It refuses to overwrite an existing Agent unit, but the Dedicated Server unit is expected to pre-exist.
+- Agent installer does **not** inspect or validate the Dedicated Server unit's `User=`, `Group=`, `ExecStart=`, `ExecStartPre=`, `EnvironmentFile=`, `WorkingDirectory=`, capability settings, writable paths, referenced executable ownership or referenced configuration ownership. Existence is the only check performed.
+- Agent installer installs its own binary root:root 0755, config directory root:root 0755, Agent config psz-agent:psz-agent 0600, state directory psz-agent:psz-agent 0700, sudoers root:root 0440 and Agent unit root:root 0644. Existing config/state directories are rejected if their ownership/mode differs or if they are symlinks.
+- Agent systemd unit runs as `psz-agent`, with `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/psz-community-agent`, `NoNewPrivileges=true`, `PrivateTmp=true`, kernel/control-group protections and `UMask=0077`.
+- Agent README states that it controls one fixed unit and does not accept shell commands, executable paths or unit names from Backend.
+- The repository's lifecycle/bootstrap architecture describes a provider-neutral adapter and fake-provider tests, but explicitly does not include a real provider adapter, a UE Dedicated Server executable, or a deployed host unit.
+- No `psz-dedicated-server.service` unit file or concrete server launch script exists in the inspected repository tree. The Agent unit is present; the server unit is an external host prerequisite.
+
+### 18.2 Security conclusion
+
+The Agent's sudoers command surface is narrow, but the privilege boundary is **not yet proven end-to-end**. The Agent can cause systemd to execute whatever command the pre-existing `psz-dedicated-server.service` defines. If that unit runs as root, references an Agent-writable executable/config/script, loads an Agent-writable EnvironmentFile, or has writable drop-ins, an attacker controlling `psz-agent` may obtain privilege escalation or alter the game server process.
+
+This is a conditional risk, not evidence that the current host is vulnerable. The repository does not contain the external unit or its referenced files, so I cannot confirm their owners, modes, service account, capabilities or runtime behavior.
+
+### 18.3 Required Dedicated Server unit contract before public VPS enrollment
+
+The host installation must provide and validate a root-controlled unit with at least these properties:
+
+- `User=psz-server` and `Group=psz-server` (or another dedicated, non-login, unprivileged server identity distinct from `psz-agent`).
+- No root execution for `ExecStart`, `ExecStartPre`, `ExecStartPost`, `ExecReload` or `ExecStop` game/server commands.
+- Unit file and every systemd drop-in are owned by root and not writable by `psz-agent` or the server account.
+- Executable, scripts, libraries loaded from mutable application paths, configuration and EnvironmentFile are not writable by `psz-agent`; server data directories are writable only where required by `psz-server`.
+- No shell or command path comes from Backend parameters. The current fixed operation allowlist and empty command parameters remain mandatory.
+- Use systemd hardening appropriate to the supported distro/systemd version: `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ProtectKernelTunables=true`, `ProtectKernelModules=true`, `ProtectControlGroups=true`, `LockPersonality=true`, `MemoryDenyWriteExecute=true`, restricted address families, and a narrowly scoped `ReadWritePaths`.
+- Explicitly drop Linux capabilities (`CapabilityBoundingSet=` and `AmbientCapabilities=`) unless a documented game-server requirement needs a specific capability. Do not grant broad capabilities.
+- Avoid writable systemd unit search paths and writable parent directories. Verify all path components and symlinks for the unit, drop-ins, executable, scripts, EnvironmentFile and configuration.
+- Server data/log/save paths must not overlap the Agent config, Agent state, Agent binary, sudoers or systemd directories.
+
+These are proposed minimum acceptance criteria, not a claim that a concrete unit has been deployed or validated.
+
+### 18.4 Installer validation gap and required tests
+
+The current installer checks only that the unit exists. Before public installation, add a separate fail-closed preflight/validator that inspects the effective systemd unit and drop-ins, resolves referenced paths, verifies owner/mode and rejects unsafe service identities and writable paths. It must not silently rewrite an existing unit or modify host service policy.
+
+The validator must reject at least:
+1. Missing unit, masked unit or failed `systemctl show`.
+2. `User=root`, missing/non-dedicated User, or same identity as `psz-agent`.
+3. Any root-executed game/server command.
+4. Unit/drop-in writable by Agent/server/untrusted group.
+5. Executable, script, EnvironmentFile or config writable by Agent or untrusted group.
+6. Symlink substitution or unsafe writable parent directory.
+7. Broad Linux capabilities or missing required hardening policy.
+8. Environment expansion or command configuration that allows an untrusted writable file to influence the root service command.
+
+Tests must use disposable fixtures and mock systemd metadata; they must cover both safe unit acceptance and each rejection case. A real-host rehearsal on supported Linux distributions is still required because mocks cannot prove the actual systemd manager's effective properties.
+
+### 18.5 Current decision
+
+- Keep the exact five-command sudoers allowlist; do not broaden it.
+- Do not declare the Agent-to-server privilege boundary production-ready.
+- Do not enable public VPS enrollment until a root-owned, unprivileged `psz-server` unit and its complete referenced-file graph pass the validator.
+- Treat a root compromise as host compromise; credential revocation cannot restore trust in the host.
+- No runtime code, installer, sudoers, systemd unit, SQL, migration, test, CI, deployment or production host was changed by this documentation audit.
