@@ -177,8 +177,10 @@ func TestEnrollRejectsSymlinkedConfigDirectory(t *testing.T) {
 	}
 }
 
-func TestEnrollRejectsWorldWritableConfigDirectory(t *testing.T) {
+func TestEnrollRejectsWorldWritableConfigDirectoryBeforeRedeemingPairingCode(t *testing.T) {
+	requests := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(enrollmentResponse{
 			CommunityServerID: testServerID,
@@ -199,5 +201,8 @@ func TestEnrollRejectsWorldWritableConfigDirectory(t *testing.T) {
 	_, err := enrollWithClient(context.Background(), server.URL, testPairingCode, filepath.Join(directory, "config.json"), server.Client())
 	if err == nil || !strings.Contains(err.Error(), "not group/world writable") {
 		t.Fatalf("error = %v, want writable-directory rejection", err)
+	}
+	if requests != 0 {
+		t.Fatalf("Backend received %d request(s); unsafe destination must be rejected before consuming pairing code", requests)
 	}
 }
