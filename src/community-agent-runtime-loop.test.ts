@@ -72,6 +72,7 @@ test("runtime loop retries transient heartbeat and polling errors with bounded b
   let heartbeatCalls = 0;
   let pollCalls = 0;
   let recoverCalls = 0;
+  const reportedErrors: string[] = [];
   const loop = new CommunityAgentRuntimeLoop({
     client: {
       async heartbeat() {
@@ -91,12 +92,15 @@ test("runtime loop retries transient heartbeat and polling errors with bounded b
       async processDelivered() { return "completed"; },
     },
     async getHeartbeatSnapshot() { return heartbeat; },
+    onError(loopName, code) { reportedErrors.push(loopName + ":" + code); },
   }, { pollWaitSeconds: 0, retryBaseMs: 100, retryMaxMs: 200 });
 
   await loop.run(controller.signal);
   assert.equal(heartbeatCalls, 2);
   assert.equal(pollCalls, 2);
   assert.equal(recoverCalls, 2);
+  assert.ok(reportedErrors.includes("heartbeat:UNEXPECTED_ERROR"));
+  assert.ok(reportedErrors.includes("command:UNEXPECTED_ERROR"));
 });
 
 test("runtime loop exits immediately for an already-aborted signal", async () => {

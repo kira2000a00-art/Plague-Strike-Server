@@ -10,6 +10,7 @@ const MAX_CREDENTIAL_BYTES = 256;
 
 export interface CommunityAgentRuntimeConfig {
   apiOrigin: string;
+  agentVersion: string;
   agentCredential: string;
   processGeneration: string;
   serverUnitName: string;
@@ -27,6 +28,13 @@ function exactHttpsOrigin(value: string | undefined): string {
     throw new Error("COMMUNITY_AGENT_API_ORIGIN_INVALID");
   }
   return parsed.origin;
+}
+
+function validateAgentVersion(value: string | undefined): string {
+  if (!value || !/^[A-Za-z0-9._+-]{1,64}$/.test(value)) {
+    throw new Error("COMMUNITY_AGENT_VERSION_INVALID");
+  }
+  return value;
 }
 
 function validateUnitName(value: string | undefined): string {
@@ -86,10 +94,12 @@ export async function loadCommunityAgentRuntimeConfig(
   environment: CommunityAgentRuntimeEnvironment = process.env,
 ): Promise<CommunityAgentRuntimeConfig> {
   const apiOrigin = exactHttpsOrigin(environment.PSZ_COMMUNITY_AGENT_API_ORIGIN);
+  const agentVersion = validateAgentVersion(environment.PSZ_COMMUNITY_AGENT_VERSION);
   const serverUnitName = validateUnitName(environment.PSZ_COMMUNITY_SERVER_UNIT);
   const agentCredential = await readCredential(environment.CREDENTIALS_DIRECTORY);
   return {
     apiOrigin,
+    agentVersion,
     agentCredential,
     processGeneration: randomUUID(),
     serverUnitName,

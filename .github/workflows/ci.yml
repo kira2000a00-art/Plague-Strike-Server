@@ -76,6 +76,29 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+      - name: Verify Community Agent systemd unit syntax and referenced paths
+        run: |
+          if ! getent passwd psz-agent >/dev/null; then
+            sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin psz-agent
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike-agent/current
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike/credentials
+          sudo install -o root -g root -m 0640 "$GITHUB_WORKSPACE/ops/systemd/community-agent.env.example" /etc/plague-strike/community-agent.env
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN
+          sudo install -o root -g root -m 0644 "$GITHUB_WORKSPACE/ops/systemd/psz-community-agent.service" /etc/systemd/system/psz-community-agent.service
+          node --check < "$GITHUB_WORKSPACE/ops/polkit/50-psz-community-agent.rules.example"
+          if grep -Fq '*' "$GITHUB_WORKSPACE/ops/polkit/50-psz-community-agent.rules.example"; then
+            echo "Polkit example must not contain wildcard authorization"
+            exit 1
+          fi
+          if sudo systemd-analyze verify /etc/systemd/system/psz-community-agent.service; then
+            echo "Community Agent systemd unit verification passed"
+          else
+            verify_status=$?
+            echo "Community Agent systemd unit verification failed with exit status $verify_status"
+            exit "$verify_status"
+          fi
+
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"

@@ -8,6 +8,7 @@ import { loadCommunityAgentRuntimeConfig } from "./community-agent-runtime-confi
 const token = "psza_" + "A".repeat(43);
 const base = {
   PSZ_COMMUNITY_AGENT_API_ORIGIN: "https://api.example.test",
+  PSZ_COMMUNITY_AGENT_VERSION: "0.1.0",
   PSZ_COMMUNITY_SERVER_UNIT: "psz-community-server@test-01.service",
 };
 
@@ -34,6 +35,7 @@ test("runtime config loads Agent credential only from systemd credential directo
     const second = await loadCommunityAgentRuntimeConfig(environment);
 
     assert.equal(first.apiOrigin, base.PSZ_COMMUNITY_AGENT_API_ORIGIN);
+    assert.equal(first.agentVersion, base.PSZ_COMMUNITY_AGENT_VERSION);
     assert.equal(first.agentCredential, token);
     assert.equal(first.serverUnitName, base.PSZ_COMMUNITY_SERVER_UNIT);
     assert.match(first.processGeneration, /^[0-9a-f-]{36}$/);
@@ -131,6 +133,22 @@ test("runtime config rejects non-HTTPS origins and untrusted server unit names",
       await assert.rejects(
         loadCommunityAgentRuntimeConfig({ ...base, PSZ_COMMUNITY_SERVER_UNIT: serverUnitName, CREDENTIALS_DIRECTORY: directory }),
         /COMMUNITY_SERVER_SYSTEMD_UNIT_INVALID/,
+      );
+    }
+  });
+});
+
+
+test("runtime config requires a safe explicit Agent version", async () => {
+  await withCredentials(async directory => {
+    for (const version of ["", "agent version", "x".repeat(65), "../0.1.0"]) {
+      await assert.rejects(
+        loadCommunityAgentRuntimeConfig({
+          ...base,
+          PSZ_COMMUNITY_AGENT_VERSION: version,
+          CREDENTIALS_DIRECTORY: directory,
+        }),
+        /COMMUNITY_AGENT_VERSION_INVALID/,
       );
     }
   });
