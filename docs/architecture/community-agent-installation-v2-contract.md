@@ -499,3 +499,150 @@ These safeguards are useful and must not be weakened. They do not yet constitute
 The current installer and host controls are deliberately single-server and tightly constrained. Do not generalize them by replacing the fixed unit with a configurable string or a sudoers wildcard. V2 needs an installation-scoped, root-owned child registry plus exact privileged-operation mapping and per-child durable state.
 
 This is a source-level compatibility audit only. No installer, systemd, sudoers, Go runtime or test files were changed. No host installation or VPS was accessed.
+
+
+## 14. Canonical Backend v1 ↔ Go Agent wire-contract parity audit — 2026-12-26
+
+Reviewed the exact canonical integration source:
+- Backend HTTP handler: `src/community-agent-http-handler.ts` (blob `d3e48ce680df3b7d734a9b2715c9483bff6a0d2f`).
+- Backend PostgreSQL store: `src/postgres-community-agent-store.ts` (blob `82e5aa6549db76e706c164c0338e0e73ee769a12`).
+- Go Agent transport/runtime: `agent/linux/internal/agent/agent.go` (blob `07d185834740b4f688a3f08d4ac686dfd98b847e`).
+- Go enrollment bootstrap: `agent/linux/internal/agent/bootstrap.go` (blob `87f29ba858098411eec81d3016b5c5f17c501c00`).
+- Go CLI: `agent/linux/cmd/psz-agent/main.go` (blob `6bfcce03e3a9e556a764b8ddd148174af2ed57a5`).
+- Go example config: `agent/linux/config.example.json` (blob `87cab90448990e83a2c5c8563a88337098f79269`).
+
+This is a static source comparison. No Go tests, Backend tests, live API calls or VPS operations were run as part of this section.
+
+### 14.1 Enrollment
+
+Current v1 request:
+```json
+{ "protocolVersion": "1", "pairingCode": "pszp_<43 base64url characters>" }
+```
+- Manager creates the pairing challenge with `POST /v1/community-agent/pairing-challenges`, request `{ "serverLabel": string }`, authenticated by owner cookie session + Origin + CSRF.
+- Backend returns HTTP 201 with `challengeId`, one-time `pairingCode`, and `expiresAt`.
+- Agent redeems the code directly at `POST /v1/community-agent/enroll`.
+- Backend accepts exactly the two enrollment keys above, creates a server ID, credential ID and random bearer credential, then transactionally consumes the challenge and creates the child server and credential.
+- Backend returns HTTP 201:
+```json
+{
+  "communityServerId": "UUID",
+  "credentialId": "UUID",
+  "agentCredential": "psza_<43 base64url characters>",
+  "protocolVersion": 1
+}
+```
+- Go bootstrap uses a strict JSON decoder with unknown-field rejection, validates both UUIDs, protocol version and token format, and writes the credential to a new mode-0600 config file without printing it.
+
+Result: **request and response shapes are compatible on the canonical PR #154 integration branch**. This is the older server-scoped enrollment contract, not the installation-scoped idempotent v2 contract. The Go bootstrap currently does not generate/persist a client credential or enrollment idempotency key before sending; a lost HTTP 201 response cannot be recovered by retrying the same enrollment tuple.
+
+### 14.2 Heartbeat
+
+Go sends `POST /v1/community-agent/heartbeat` with bearer Agent credential and:
+```json
+{
+  "protocolVersion": 1,
+  "agentVersion": "0.1.0",
+  "processGeneration": "UUID",
+  "sequence": 1,
+  "serverProcessState": "running"
+}
+```
+Backend requires those five fields and permits only these optional top-level fields: `serverBuild`, `currentMap`, `currentMode`, `playerCount`, `telemetry`. The telemetry object permits only `cpuPercent`, `memoryBytes`, and `diskFreeBytes`.
+
+Backend success response is:
+```json
+{
+  "accepted": true,
+  "serverTime": "ISO-8601 timestamp",
+  "nextHeartbeatSeconds": 15,
+  "commandPollAfterSeconds": 0
+}
+```
+Go currently decodes no heartbeat response body. That is compatible because it only relies on the HTTP success status; it does not consume the server timing hints.
+
+Result: **request shape is compatible**. The current Go Agent sends no optional build/map/player/telemetry fields, so those values remain unavailable unless another Agent implementation sends them. Do not represent them as measured by this Go Agent today.
+
+### 14.3 Command poll
+
+Go sends:
+```json
+{ "protocolVersion": 1, "processGeneration": "UUID" }
+```
+Backend also permits optional `lastAcknowledgedSequence`; Go omits it. Backend returns `{ "commands": [] }` or an array containing at most one command with:
+- `commandId`
+- `communityServerId`
+- `operation`
+- `issuedAt`
+- `expiresAt`
+- `idempotencyKey`
+- `parameters`
+- `protocolVersion`
+
+Go's command struct consumes `commandId`, `communityServerId`, `operation`, `expiresAt`, `parameters`, and `protocolVersion`. It ignores the additional `issuedAt` and `idempotencyKey` fields because Go's normal JSON unmarshal does not reject unknown response fields. Neither field is currently used by the Agent runtime.
+
+Result: **structurally compatible with two intentionally unused response fields**. If a later Agent implementation relies on `idempotencyKey` or issue-time semantics, add explicit fields and validation rather than assuming they are currently enforced client-side.
+
+### 14.4 Command acknowledgement
+
+Go sends to `POST /v1/community-agent/commands/{commandId}/ack`:
+```json
+{ "processGeneration": "UUID", "state": "accepted" }
+```
+or:
+```json
+{ "processGeneration": "UUID", "state": "rejected", "reasonCode": "stable_code" }
+```
+Backend requires `processGeneration` and `state`, permits optional `reasonCode`, and accepts only `accepted` or `rejected`. Backend responds with `{ "status": "accepted" }` or `{ "status": "duplicate" }`; Go does not decode this response body.
+
+Result: **request shape is compatible**. Backend 404/409 responses are surfaced to Go as HTTP status only; the Go transport does not decode the Backend `{ "error": "..." }` body.
+
+### 14.5 Command result
+
+Go sends to `POST /v1/community-agent/commands/{commandId}/result`:
+```json
+{ "processGeneration": "UUID", "state": "running" }
+```
+or terminal `succeeded` / `failed`, with optional `resultCode` and `safeMessage`.
+
+Backend requires `processGeneration` and `state`, permits only `resultCode` and `safeMessage` as optional fields, and rejects client-supplied timestamps or any other unknown key. The current Go Agent sends no timestamps.
+
+Result: **request shape is compatible**. PostgreSQL owns transition timestamps. Backend response bodies are not decoded by Go.
+
+### 14.6 Error handling and response validation
+
+- Backend JSON errors use `{ "error": "STABLE_CODE" }`.
+- Go `HTTPStatusError` retains the HTTP status but discards the response body, so it cannot branch on the Backend error code.
+- Go treats any HTTP 404 or 409 from command ACK/result as a terminal command error and discards local pending state after fencing/cleanup. It does not distinguish `COMMAND_NOT_FOUND`, `COMMAND_STATE_CONFLICT`, `STALE_PROCESS_GENERATION`, or other 409 codes.
+- Enrollment bootstrap does inspect HTTP 401 as invalid/expired/used pairing code, but other failures are reported by status code only.
+- The normal Go client does not strictly validate the JSON command response envelope; it uses ordinary `json.Unmarshal`, which ignores unknown fields. It validates the command ID and later checks the command's child ID, protocol version, operation and empty parameters before execution.
+
+These behaviors are not a demonstrated wire incompatibility on the current v1 routes, but they are limitations in machine-readable error handling and response validation. Before expanding v2 operations, define a stable versioned error envelope and explicit retryability/fencing semantics. Do not globally treat every future 409 as equivalent without specifying which conflicts require dropping pending local work.
+
+### 14.7 v1 parity conclusion
+
+| Flow | Backend ↔ Go request/response | Assessment |
+|---|---|---|
+| Pairing challenge (Manager → Backend) | Manager sends `serverLabel`; Backend returns challenge ID/code/expiry | Compatible at source level |
+| Enrollment (Agent → Backend) | String version + pairing code; Backend returns server ID, credential ID, bearer token, numeric version | Compatible at source level; not retry-safe after response loss |
+| Heartbeat | Required fields and optional fields align | Compatible |
+| Poll | Request aligns; response contains two extra fields ignored by Go | Compatible; ignored fields documented |
+| ACK | Request fields and states align | Compatible |
+| Result | Request fields align; timestamps are not sent | Compatible |
+| Errors | Backend error code body is ignored by Go | Partial semantic limitation, not a payload-shape blocker |
+
+The canonical v1 path is internally aligned for its current one-credential-per-child topology. This does **not** validate the older divergent Agent transport branch or prove live deployment compatibility.
+
+### 14.8 v2 implementation constraints derived from this comparison
+
+1. Use separate v2 routes and protocol version; never reinterpret v1 payloads.
+2. Enrollment v2 must use the Installation identity and durable client-generated credential/idempotency tuple specified in the v2 contract. Agent must persist retry material before the first request.
+3. Agent authentication must resolve Installation identity, not one child server identity.
+4. Every child heartbeat, poll, ACK and result must include an explicit child `communityServerId`; Backend must verify installation membership in the same transaction as the child mutation.
+5. Define whether poll returns one command or a bounded batch; include a documented cursor/sequence model if batches are introduced.
+6. Define the exact response schema for commands, including whether `issuedAt` and `idempotencyKey` are required and consumed by the Agent.
+7. Define a versioned error envelope and a table mapping each HTTP status + error code to retry, reconcile, fence, or terminal behavior.
+8. Keep owner Manager calls session-authenticated with Origin + CSRF. Keep Agent calls bearer-authenticated. Never route Agent credentials through the Manager browser.
+9. Add shared JSON golden fixtures consumed by Backend TypeScript tests and Go tests; include unknown fields, malformed UUIDs, numeric bounds, lost enrollment response, replay, duplicate requests, cross-installation child IDs, stale generation, revoked credentials and all documented error mappings.
+
+No runtime code, SQL, migration, Manager UI, Agent installer or deployment was changed by this audit.
