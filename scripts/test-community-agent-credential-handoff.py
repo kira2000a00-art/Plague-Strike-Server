@@ -44,6 +44,49 @@ class CredentialHandoffTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o400)
             self.assertFalse(any(p.name.startswith(".COMMUNITY_AGENT_TOKEN.") for p in directory.iterdir()))
 
+
+    def test_atomic_replace_retries_partial_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            real_write = os.write
+
+            def partial_write(fd: int, data) -> int:
+                return real_write(fd, data[:3])
+
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(
+                handoff, "CREDENTIAL_PATH", target
+            ), patch.object(handoff.os, "fchown"), patch.object(
+                handoff.os, "write", side_effect=partial_write
+            ):
+                handoff._atomic_replace(b"psza_" + b"p" * 43)
+            self.assertEqual(target.read_bytes(), b"psza_" + b"p" * 43)
+
+    def test_atomic_replace_interruption_during_write_cleans_temporary_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"old-token-value")
+            real_write = os.write
+            calls = 0
+
+            def interrupt_after_partial_write(fd: int, data) -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return real_write(fd, data[:4])
+                raise KeyboardInterrupt()
+
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(
+                handoff, "CREDENTIAL_PATH", target
+            ), patch.object(handoff.os, "fchown"), patch.object(
+                handoff.os, "write", side_effect=interrupt_after_partial_write
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    handoff._atomic_replace(b"psza_" + b"q" * 43)
+            self.assertEqual(target.read_bytes(), b"old-token-value")
+            self.assertEqual([p.name for p in directory.iterdir()], ["COMMUNITY_AGENT_TOKEN"])
+
     def test_failed_restart_restores_previous_credential(self) -> None:
         results = [
             subprocess.CompletedProcess([], 1, stdout="", stderr="failed"),
