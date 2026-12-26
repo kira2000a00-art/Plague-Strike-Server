@@ -35,7 +35,8 @@ test("Community Agent command journal survives restart, deduplicates delivery, a
     assert.equal(received.entry.status, "received");
 
     await first.markAccepted(original.commandId);
-    await first.markRunning(original.commandId);
+    const baseline = { state: "running" as const, mainPid: 4321, capturedAt: new Date().toISOString() };
+    await first.markRunning(original.commandId, baseline);
 
     const restarted = new CommunityAgentCommandJournal(directory);
     await restarted.initialize();
@@ -46,6 +47,7 @@ test("Community Agent command journal survives restart, deduplicates delivery, a
     const pending = await restarted.listUnfinished();
     assert.equal(pending.length, 1);
     assert.equal(pending[0]?.status, "reconciliation_required");
+    assert.deepEqual(pending[0]?.executionBaseline, baseline);
 
     const reconciled = await restarted.markCompleted(
       original.commandId, "succeeded", "reconciled_after_restart", "Process state verified after restart.",
@@ -57,6 +59,11 @@ test("Community Agent command journal survives restart, deduplicates delivery, a
       original.commandId, "succeeded", "reconciled_after_restart", "Process state verified after restart.",
     );
     assert.equal(repeated.status, "succeeded");
+    assert.equal((await restarted.listPendingReports()).length, 1);
+    const reported = await restarted.markReported(original.commandId);
+    assert.ok(reported.reportedAt);
+    assert.equal((await restarted.listPendingReports()).length, 0);
+    assert.equal((await restarted.markReported(original.commandId)).reportedAt, reported.reportedAt);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -126,21 +133,42 @@ test("Community Agent journal prunes old terminal records but retains unfinished
   try {
     const journal = new CommunityAgentCommandJournal(root, 60_000);
     await journal.initialize();
-    const completedCommand = command();
+    const rejectedCommand = command();
+    const unreportedCommand = command();
     const unfinishedCommand = command();
-    await journal.recordReceived(completedCommand);
-    await journal.markRejected(completedCommand.commandId, "unsupported_operation");
+    await journal.recordReceived(rejectedCommand);
+    await journal.markRejected(rejectedCommand.commandId, "unsupported_operation");
+    await journal.recordReceived(unreportedCommand);
+    await journal.markAccepted(unreportedCommand.commandId);
+    await journal.markRunning(unreportedCommand.commandId);
+    await journal.markCompleted(unreportedCommand.commandId, "succeeded", "process_started");
     await journal.recordReceived(unfinishedCommand);
 
-    const recordPath = join(root, completedCommand.commandId + ".json");
-    const stored = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
-    stored.updatedAt = new Date(Date.now() - 120_000).toISOString();
-    await writeFile(recordPath, JSON.stringify(stored), { mode: 0o600 });
+    const oldTimestamp = new Date(Date.now() - 120_000).toISOString();
+    const rejectedPath = join(root, rejectedCommand.commandId + ".json");
+    const rejectedRecord = JSON.parse(await readFile(rejectedPath, "utf8")) as Record<string, unknown>;
+    rejectedRecord.updatedAt = oldTimestamp;
+    await writeFile(rejectedPath, JSON.stringify(rejectedRecord), { mode: 0o600 });
+    const unreportedPath = join(root, unreportedCommand.commandId + ".json");
+    const unreportedRecord = JSON.parse(await readFile(unreportedPath, "utf8")) as Record<string, unknown>;
+    unreportedRecord.updatedAt = oldTimestamp;
+    await writeFile(unreportedPath, JSON.stringify(unreportedRecord), { mode: 0o600 });
 
     const restarted = new CommunityAgentCommandJournal(root, 60_000);
     await restarted.initialize();
-    assert.equal(await restarted.get(completedCommand.commandId), null);
+    assert.equal(await restarted.get(rejectedCommand.commandId), null);
+    assert.equal((await restarted.get(unreportedCommand.commandId))?.status, "succeeded");
+    assert.equal((await restarted.listPendingReports()).length, 1);
     assert.equal((await restarted.get(unfinishedCommand.commandId))?.status, "received");
+
+    await restarted.markReported(unreportedCommand.commandId);
+    const reportedRecord = JSON.parse(await readFile(unreportedPath, "utf8")) as Record<string, unknown>;
+    reportedRecord.updatedAt = oldTimestamp;
+    reportedRecord.reportedAt = oldTimestamp;
+    await writeFile(unreportedPath, JSON.stringify(reportedRecord), { mode: 0o600 });
+    const finalRestart = new CommunityAgentCommandJournal(root, 60_000);
+    await finalRestart.initialize();
+    assert.equal(await finalRestart.get(unreportedCommand.commandId), null);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -159,6 +187,38 @@ test("Community Agent journal canonicalizes uppercase UUIDs before writing", asy
     assert.equal(saved.entry.command.commandId, original.commandId.toLowerCase());
     assert.equal((await journal.get(original.commandId.toLowerCase()))?.command.communityServerId,
       original.communityServerId.toLowerCase());
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test("Community Agent journal validates and preserves execution baselines and report acknowledgements", async () => {
+  const root = await mkdtemp(join(tmpdir(), "psz-agent-journal-"));
+  try {
+    const journal = new CommunityAgentCommandJournal(root);
+    await journal.initialize();
+    const original = command({ operation: "server.restart" });
+    await journal.recordReceived(original);
+    await journal.markAccepted(original.commandId);
+    const baseline = { state: "running" as const, mainPid: 5001, capturedAt: new Date().toISOString() };
+    await journal.markRunning(original.commandId, baseline);
+    await assert.rejects(
+      journal.markRunning(original.commandId, { ...baseline, mainPid: 5002 }),
+      /COMMAND_JOURNAL_BASELINE_CONFLICT/,
+    );
+
+    const restarted = new CommunityAgentCommandJournal(root);
+    await restarted.initialize();
+    const entry = await restarted.get(original.commandId);
+    assert.equal(entry?.status, "reconciliation_required");
+    assert.deepEqual(entry?.executionBaseline, baseline);
+    await restarted.markCompleted(original.commandId, "failed", "operation_outcome_unknown");
+    await assert.rejects(
+      restarted.markReported(randomUUID()),
+      /COMMAND_NOT_FOUND/,
+    );
+    assert.equal((await restarted.listPendingReports()).length, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
