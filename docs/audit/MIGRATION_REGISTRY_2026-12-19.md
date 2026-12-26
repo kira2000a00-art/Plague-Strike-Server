@@ -221,3 +221,65 @@ The PR's benchmark additions are explicitly prototypes. The cursor benchmark ass
 ### Decision
 
 PR #126 is a useful, tested lease/schema prototype with green CI at its current HEAD, but it is not ready to merge into main or PR #154. Keep it Draft and isolated. The next engineering step is not to merge migration 033: first design and test the complete integration of shard-local candidate selection plus recoverOne fencing and worker lease lifecycle on top of the chosen canonical integration base. Then resolve the 033/065/066 migration conflicts and rehearse the migration against representative PostgreSQL 19 data.
+
+
+## PR #111 / #112 / #113 / #118 recovery-index review (2026-12-26)
+
+### Current PR states and exact CI
+
+- PR #111 https://github.com/kira2000a00-art/Plague-Strike-Server/pull/111 — open Draft, HEAD 1de78defcaad7e7af99eabe89413484d1f226098. Exact push run 50843638762 succeeded; verify and linux-community-agent succeeded.
+- PR #112 https://github.com/kira2000a00-art/Plague-Strike-Server/pull/112 — open Draft, HEAD a5f0f6ccb6e1ed8a3670c1ebde2f932b912b3442. Exact push run 50844220498 succeeded; verify and linux-community-agent succeeded.
+- PR #113 https://github.com/kira2000a00-art/Plague-Strike-Server/pull/113 — open Draft, HEAD 4d78d58c6c00e7b31481673cab3ec6ea5e347dc9. Exact push run 50844791999 and pull_request run 50844834400 succeeded; verify and linux-community-agent succeeded.
+- PR #118 https://github.com/kira2000a00-art/Plague-Strike-Server/pull/118 — open Draft, HEAD d03760170acf29f2f3783bbec371947bb45a8150. Exact push run 51696848514 and pull_request run 51696853432 succeeded; verify and linux-community-agent succeeded.
+- These are CI results for the stated branch heads, not production deployment or live-database validation.
+
+### These PRs address two distinct query paths
+
+1. PR #112 changes only PostgresExpiredMatchLeaseRecoveryStore.inspectExpired(), the bounded maintenance preview used by src/maintenance.ts before the maintenance run. It does not change claimExpiredCandidates(), selectExpiredCandidates(), recoverOne(), or the actual recovery worker scan.
+2. PR #111 / PR #118 concern selectExpiredCandidates(), the actual recovery candidate query:
+   recovery_scan_id > cursor AND recovery_scan_id <= ceiling AND expired status/lease predicate ORDER BY recovery_scan_id LIMIT n.
+
+Do not treat #111 and #112 as competing implementations of one query. They are separate read paths and can be evaluated independently.
+
+### PR #112 / #113 — bounded inspection preview has positive synthetic evidence
+
+- PR #112 replaces the inspection query's OR + COALESCE top-N scan with two bounded branches: in-progress by (lease_expires_at, match_id), allocated by (allocation_expires_at, match_id), UNION ALL, then a global bounded ordering.
+- Migration candidate 066_expired_match_inspection_indexes.sql adds the matching partial indexes.
+- PR #113 benchmarked 500,000 synthetic rows in disposable PostgreSQL 19. Exact verify CI log shows:
+  - Legacy query/index shape: Seq Scan, 498,000 rows filtered, 3,229 local buffers read, 20.261 ms.
+  - Bounded two-branch query: Merge Append over both partial indexes, 1,000 rows returned to outer limit, 512 local buffer reads + 497 local buffer hits, 1.280 ms.
+  - Arithmetic: 20.261 / 1.280 = 15.8289, approximately 15.8x in this single synthetic CI run.
+- This is evidence for the inspectExpired preview query shape on that synthetic distribution, not a production latency guarantee. It does not show that recovery processing itself became 15.8x faster.
+- The inspection function is invoked by the maintenance CLI as a preview before the maintenance work; it is not the candidate-selection query used by recoverExpired().
+- PR #112's source query is scoped and its test adds a query-shape regression test. The new SQL uses an inner LIMIT on each branch and a final outer LIMIT, preserving the global result cap.
+
+### PR #111 / PR #118 — expiry-leading cursor indexes not adopted
+
+- PR #111 proposes (lease_expires_at, recovery_scan_id) WHERE status='in_progress' and (allocation_expires_at, recovery_scan_id) WHERE status='allocated'.
+- PR #118 compares the exact selectExpiredCandidates query with the migration-032 scan indexes retained on both sides, and tests first-page, middle-of-sweep, empty-queue, and a split-branch rewrite.
+- Exact PR #118 verify CI log (run 51696848514) shows PostgreSQL chose the recovery_scan_id partial candidate index for baseline and alternative exact cursor query. The additional expiry-leading indexes were not selected for the cursor-ordered query.
+- First-page: baseline 6.055 ms; expiry-index alternative 5.778 ms; split-branch rewrite 6.491 ms.
+- Middle sweep: baseline 5.749 ms; expiry-index alternative 5.463 ms; split-branch rewrite 6.099 ms.
+- Empty queue: baseline 15.794 ms; expiry-index alternative 15.098 ms; split-branch rewrite 29.353 ms. The split-branch plan reads 72,009 local hits + 8,213 local reads, versus 36,004 hits + 4,107 reads for baseline.
+- The small first/middle differences are not a demonstrated material gain; empty-queue split rewrite is materially worse in this run. The planner continues to use the scan-id candidate index.
+- Decision: do not adopt PR #111 expiry-leading cursor indexes or the split-branch cursor rewrite based on these results. Keep PR #111 Draft/unmerged.
+
+### Important correction to PR #118's baseline wording
+
+PR #118 describes its baseline as the complete production index set from migrations 032 and 066. The benchmark SQL's baseline indeed creates the two (expiry_timestamp, match_id) indexes from PR #112 migration 066, while its alternative replaces their suffix with recovery_scan_id. However, at this audit point neither main nor PR #154's integration base contains migration 066_expired_match_inspection_indexes.sql. Therefore that baseline is the PR #112 proposed inspection-index set in the stacked benchmark branch, not evidence that those migration-066 indexes are already deployed in the current main/integration line. The negative finding remains valid for the tested exact query plans: the cursor query used the scan-id candidate index and did not use the additional expiry-leading candidate indexes.
+
+### Migration and integration decision
+
+- Both PR #111 and PR #112 use migration version 066 with different filenames and different SQL. They cannot both be applied as written under the migration runner's unique version/checksum contract.
+- PR #112 migration blob SHA: 754b7c5b39a6eff254fc894604c358896a2ffa01.
+- PR #111 migration blob SHA: ab58187cf78ff92717fd815c5d797766580d1a70.
+- PR #154 integration base currently has migration 032 but no migration 066. It can consider the PR #112 inspection optimization as a separate candidate, but only after rebasing/reviewing the actual source changes onto the canonical integration line and resolving the 066 number with the wider registry.
+- Do not transplant PR #111's migration 066. PR #118 is benchmark-only and does not authorize production adoption of its candidate indexes.
+- No production migration, production database query, or deployment was performed.
+
+### Decision summary
+
+- PR #111: reject the expiry-leading cursor-index proposal for now; exact-query benchmark did not demonstrate benefit.
+- PR #112: retain as a potentially useful bounded maintenance-preview optimization; synthetic PostgreSQL 19 evidence is positive, but migration 066 must be renumbered/resolved and the code rebased onto the canonical integration base before adoption.
+- PR #113: keep as benchmark evidence only; do not infer production throughput from its single synthetic run.
+- PR #118: retain as negative benchmark evidence; do not add its candidate cursor indexes or split-branch rewrite.
