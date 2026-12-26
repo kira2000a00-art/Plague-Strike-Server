@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -34,11 +31,25 @@ func main() {
 		if flag.NArg() != 0 {
 			fail("unexpected positional arguments")
 		}
-		fmt.Fprintln(os.Stdout, "Paste the one-time pairing code and press Enter. Do not pass it as a command-line argument.")
-		reader := bufio.NewReader(io.LimitReader(os.Stdin, 256))
-		pairingCode, err := reader.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			fail("could not read pairing code")
+		fmt.Fprintln(os.Stdout, "Enter the one-time pairing code. Interactive input is hidden.")
+		info, err := os.Stdin.Stat()
+		if err != nil {
+			fail("could not inspect pairing-code input")
+		}
+		isTerminal := info.Mode()&os.ModeCharDevice != 0
+		var setEcho func(bool) error
+		if isTerminal {
+			setEcho, err = terminalEchoController(os.Stdin)
+			if err != nil {
+				fail("could not safely configure hidden terminal input")
+			}
+		}
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+		pairingCode, readErr := readPairingCode(os.Stdin, isTerminal, setEcho, signals)
+		signal.Stop(signals)
+		if readErr != nil {
+			fail("could not read pairing code: " + readErr.Error())
 		}
 		pairingCode = strings.TrimSpace(pairingCode)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
