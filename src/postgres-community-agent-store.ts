@@ -115,18 +115,33 @@ export class PostgresCommunityAgentStore {
 
   async insertPairingChallenge(input: {
     challengeId: string; codeDigest: string; accountId: string; serverLabel: string; expiresAt: string;
-  }): Promise<void> {
+    targetCommunityServerId?: string;
+  }): Promise<boolean> {
     if (!UUID.test(input.challengeId) || !DIGEST.test(input.codeDigest) ||
         !ACCOUNT.test(input.accountId) || !LABEL.test(input.serverLabel.trim()) ||
-        input.serverLabel.trim().length < 1 || !Number.isFinite(Date.parse(input.expiresAt))) {
+        input.serverLabel.trim().length < 1 || !Number.isFinite(Date.parse(input.expiresAt)) ||
+        (input.targetCommunityServerId !== undefined && !UUID.test(input.targetCommunityServerId))) {
       throw new TypeError("Invalid community Agent pairing challenge.");
     }
-    await this.pool.query(
+    if (input.targetCommunityServerId) {
+      const inserted = await this.pool.query(
+        "INSERT INTO community_agent_pairing_challenges " +
+        "(challenge_id, code_digest, account_id, server_label, expires_at, target_community_server_id) " +
+        "SELECT $1::uuid, decode($2, 'hex'), $3, $4, $5, server.community_server_id " +
+        "FROM community_servers AS server WHERE server.community_server_id = $6::uuid " +
+        "AND server.owner_account_id = $3 AND server.revoked_at IS NULL RETURNING challenge_id",
+        [input.challengeId, input.codeDigest, input.accountId, input.serverLabel.trim(),
+          input.expiresAt, input.targetCommunityServerId],
+      );
+      return inserted.rowCount === 1;
+    }
+    const inserted = await this.pool.query(
       "INSERT INTO community_agent_pairing_challenges " +
       "(challenge_id, code_digest, account_id, server_label, expires_at) " +
-      "VALUES ($1::uuid, decode($2, 'hex'), $3, $4, $5)",
+      "VALUES ($1::uuid, decode($2, 'hex'), $3, $4, $5) RETURNING challenge_id",
       [input.challengeId, input.codeDigest, input.accountId, input.serverLabel.trim(), input.expiresAt],
     );
+    return inserted.rowCount === 1;
   }
 
   async redeemPairingChallenge(input: {
