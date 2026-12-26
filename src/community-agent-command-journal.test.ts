@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -116,6 +116,49 @@ test("Community Agent journal enforces private directory and record permissions"
     const recordStat = await stat(join(directory, entry.entry.command.commandId + ".json"));
     assert.equal(directoryStat.mode & 0o777, 0o700);
     assert.equal(recordStat.mode & 0o777, 0o600);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Community Agent journal prunes old terminal records but retains unfinished commands", async () => {
+  const root = await mkdtemp(join(tmpdir(), "psz-agent-journal-"));
+  try {
+    const journal = new CommunityAgentCommandJournal(root, 60_000);
+    await journal.initialize();
+    const completedCommand = command();
+    const unfinishedCommand = command();
+    await journal.recordReceived(completedCommand);
+    await journal.markRejected(completedCommand.commandId, "unsupported_operation");
+    await journal.recordReceived(unfinishedCommand);
+
+    const recordPath = join(root, completedCommand.commandId + ".json");
+    const stored = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
+    stored.updatedAt = new Date(Date.now() - 120_000).toISOString();
+    await writeFile(recordPath, JSON.stringify(stored) + "\\n", { mode: 0o600 });
+
+    const restarted = new CommunityAgentCommandJournal(root, 60_000);
+    await restarted.initialize();
+    assert.equal(await restarted.get(completedCommand.commandId), null);
+    assert.equal((await restarted.get(unfinishedCommand.commandId))?.status, "received");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Community Agent journal canonicalizes uppercase UUIDs before writing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "psz-agent-journal-"));
+  try {
+    const journal = new CommunityAgentCommandJournal(root);
+    await journal.initialize();
+    const original = command({
+      commandId: randomUUID().toUpperCase(),
+      communityServerId: randomUUID().toUpperCase(),
+    });
+    const saved = await journal.recordReceived(original);
+    assert.equal(saved.entry.command.commandId, original.commandId.toLowerCase());
+    assert.equal((await journal.get(original.commandId.toLowerCase()))?.command.communityServerId,
+      original.communityServerId.toLowerCase());
   } finally {
     await rm(root, { recursive: true, force: true });
   }
