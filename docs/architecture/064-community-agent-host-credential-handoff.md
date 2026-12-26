@@ -69,7 +69,7 @@ A successful exit confirms only that systemd reports the Agent unit active after
 
 ## Disposable systemd integration harness
 
-scripts/test-community-agent-systemd-integration.sh exercises the real systemd manager and the real helper without contacting the backend. It uses synthetic credentials and a temporary fixture unit. It verifies:
+scripts/test-community-agent-systemd-integration.sh exercises the real systemd manager and the real helper without contacting the backend. The standalone Agent release package includes this harness at `ops/scripts/test-community-agent-systemd-integration.sh` alongside the credential helper, so the disposable-host test can be run from the unpacked release package. It uses synthetic credentials and a temporary fixture unit. It verifies:
 
 - systemd loads the configured source through LoadCredential;
 - successful replacement restarts the fixture and the process confirms the loaded credential digest;
