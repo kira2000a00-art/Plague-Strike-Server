@@ -389,3 +389,18 @@ No production database access, migration execution, deployment, paid infrastruct
 - Do not cherry-pick PR #144's direct update over the canonical completion flow. Keep PR #144 open Draft pending broader cleanup; no merge/close action taken.
 - PR #145 builds on an older matchmaking branch and proposes a conflicting migration 057; its playlist migration is superseded by canonical migration 061. See the preceding PR #145 section.
 
+
+
+## Follow-up — matchmaking lease-expiry test coverage PR #157 (2026-12-26)
+
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/157
+- Base: `integration/backend-full-with-steam-openid`, exact base SHA `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- Head branch: `test/matchmaking-expired-lease-takeover`; exact HEAD `aad129e7036ccd865d4ae716d93dc03d94d19257`.
+- State at this audit: open Draft, mergeable true, 3 commits ahead, 0 behind; 2 changed files.
+- Adds 46 lines to `src/postgres-matchmaking-match-store.test.ts`: after worker A's `locked_until` expires while `allocation_expires_at` remains in the future, worker B reclaims the same match with attempt incremented and a different lease token. A stale failure callback from worker A must return `lease_lost`; worker B explicitly fails the match for test cleanup.
+- The test queries both expiry predicates before takeover, distinguishing worker-lease expiry from match allocation-window expiry.
+- Adds `integration/backend-full-with-steam-openid` to the CI workflow's pull-request base-branch filter. Previously the workflow omitted this canonical integration base; push runs were only selected by configured branch-name filters. This makes PR validation target the integration line explicitly.
+- No runtime source or migration changed.
+- Exact PR workflow run `51921881100` was queued at the time of this registry update. Do not mark PR #157 verified until both required jobs pass at exact HEAD.
+- PR #143's original test-only branch run `50929752264` succeeded, but that run is not a substitute for testing the ported change on the canonical integration base.
+- No merge, production migration, or deployment.
