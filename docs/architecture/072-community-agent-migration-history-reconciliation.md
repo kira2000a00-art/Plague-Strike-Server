@@ -103,7 +103,7 @@ Consequences:
 2. Feature-branch migrations 057 and 058 cannot be copied into canonical history under those numbers. They collide with already-used canonical versions and have different SQL/checksums. Their required semantics must be assessed independently; command-delivery lease behavior is already implemented in canonical Store logic using `last_transition_at` and `deliveryLeaseSeconds`, so do not port migration 058 as a duplicate.
 3. Owner-API migration 067 is not currently needed by canonical integration routes: canonical migration 065 adds `owner_list` and `owner_update`; the current integration does not expose the separate `owner_command` / credential revoke / rotate routes from that branch.
 4. Owner-API migrations 068 and 069 are not portable as written: their rotation/enrollment idempotency is keyed to `community_server_id`, and they preserve the old one-credential-per-child model. Re-design these records at Installation scope with the parent schema.
-5. The next unused integer in the inspected canonical directory is 066, but this is **not authorization to allocate 066**. Before assigning any new number, inspect every supported deployment's read-only `schema_migrations` ledger and all release/tag migration sets. Preserve exact historical SQL and checksums for every applied version.
+5. The canonical integration directory has no migration 066, but PR #69's separate, unmerged `feat/cosmetic-catalog-foundation-stacked` branch contains `066_server_registration_admission_credential_hash.sql`. Therefore 066 is already claimed by a competing migration proposal in repository history and must not be allocated to Community Agent v2 without an explicit cross-branch/version reconciliation. Before assigning any new number, inspect every supported deployment's read-only `schema_migrations` ledger and all release/tag migration sets. Preserve exact historical SQL and checksums for every applied version.
 
 This correction supersedes any reading of the earlier branch-only inventory as a canonical integration migration list. No target database was queried.
 
@@ -126,3 +126,20 @@ The reviewed branch set therefore confirms two separate histories:
 
 This inventory is broader than the initial five-ref snapshot, but it still does not prove which migrations were applied to any Render or other deployment database. Git branch content cannot substitute for a read-only `schema_migrations` ledger from each supported environment.
 
+
+
+## 12. PR #69 migration range and additional version collision (2026-12-26)
+
+PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) is still open and Draft. Its reviewed head is `490556fed297b49f65cff2239f13e5ba73bf28db`; its changed-file list includes migrations 046–066.
+
+Important findings:
+
+- PR #69 carries the cosmetic/inventory chain 046–065. The current canonical integration line has no 046–053 prerequisites, while migration 054 is shared with the canonical line. As recorded in the legacy baseline runbook, canonical 054 is therefore an orphaned partial inventory feature in this integration snapshot; it does not prove that the full inventory domain is integrated or deployable.
+- PR #69's 055–065 files belong to the inventory feature chain and collide by version with canonical Community Agent, account-retention, server-maintenance, provider-operation, and owner-listing migrations. Do not copy these SQL files into the canonical line by numeric filename.
+- PR #69 also contains `066_server_registration_admission_credential_hash.sql`, which adds a nullable credential-hash column and a format check to `server_registration_outbox`. This is a distinct proposal from the planned Community Agent installation schema. Although 066 is absent from the current canonical integration directory, it is not globally unused in the repository's active PR history.
+- PR #69's 066 is not evidence that it has been applied anywhere: the PR is unmerged, and no target deployment ledger was available. It is nevertheless a hard branch-level allocation conflict that must be resolved before assigning 066 to another feature.
+- PR #69's own validation history contains repeated CI failures and pre-runner failures; its PR description explicitly does not claim a passing current-head validation. Do not treat its migration chain as verified or production-ready.
+
+Updated migration-number rule: **no version from 046–066 is available for Community Agent v2 allocation based solely on the canonical integration directory.** First reconcile the competing PR histories, exact SQL checksums, release tags, and every supported target database ledger. If PR #69 is abandoned, close it or explicitly supersede its migration proposal before reusing any contested number; do not infer abandonment from age or Draft status.
+
+This is a static GitHub branch/PR audit. No SQL was run against PR #69's migrations, no migration was applied, and no database state was inferred from the branch contents.
