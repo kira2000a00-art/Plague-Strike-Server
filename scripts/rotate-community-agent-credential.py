@@ -60,9 +60,17 @@ def _read_existing_credential() -> bytes:
             raise HandoffError("existing credential must be a root-owned regular file")
         if info.st_mode & 0o077:
             raise HandoffError("existing credential must not be accessible by group/other")
-        data = os.read(fd, 4097)
-        if len(data) > 4096:
+        chunks: list[bytes] = []
+        total = 0
+        while total <= 4096:
+            chunk = os.read(fd, min(1024, 4097 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > 4096:
             raise HandoffError("existing credential has an invalid size")
+        data = b"".join(chunks)
         if not TOKEN_RE.fullmatch(data):
             raise HandoffError("existing credential has an invalid format")
         return data
@@ -98,6 +106,8 @@ def _atomic_replace(data: bytes) -> None:
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("credential write returned no progress")
             view = view[written:]
         os.fsync(fd)
         os.close(fd)
