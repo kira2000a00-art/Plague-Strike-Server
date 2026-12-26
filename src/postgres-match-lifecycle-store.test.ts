@@ -489,6 +489,55 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       [drainingMatchId],
     );
     assert.equal(drainingAllocations.rows[0]?.count, 10);
+
+    // Rotate the server credential after all matches have completed. The
+    // previous credential must no longer resolve the server, and the new
+    // credential paired with the old process generation must be rejected.
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline', current_players = 0 " +
+      "WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    const rotatedProcessCredential = "pszproc_" + "C".repeat(43);
+    const rotated = await registry.rotateAdmissionCredential(serverId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: rotatedProcessCredential,
+    });
+    assert.deepEqual(rotated, {
+      serverInstanceId: serverId,
+      admissionCredential: rotatedProcessCredential,
+      processGeneration: 2,
+    });
+
+    const oldCredentialLifecycle = await store.recordLifecycleEvent(
+      heartbeatToken, processCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 6,
+      },
+    );
+    assert.deepEqual(oldCredentialLifecycle, { status: "server_not_found" });
+
+    const staleGenerationLifecycle = await store.recordLifecycleEvent(
+      heartbeatToken, rotatedProcessCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 6,
+      },
+    );
+    assert.deepEqual(staleGenerationLifecycle, { status: "stale_process" });
+
+    const afterCredentialRotation = await pool.query<{
+      process_generation: string; status: string; lifecycle_sequence: string;
+      released_allocations: number;
+    }>(
+      "SELECT server.process_generation, match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'released') AS released_allocations " +
+      "FROM server_instances AS server CROSS JOIN matchmaking_matches AS match " +
+      "WHERE server.server_instance_id = $1::uuid AND match.match_id = $2::uuid",
+      [serverId, matchId],
+    );
+    assert.deepEqual(afterCredentialRotation.rows[0], {
+      process_generation: "2", status: "completed", lifecycle_sequence: "4",
+      released_allocations: 10,
+    });
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
