@@ -531,7 +531,7 @@ GRANT UPDATE (last_seen_at, stopped_at, health_status, last_error_code)
 
 -- Provider provisioning worker creates and advances registration-outbox work.
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_provisioning_worker;
-GRANT SELECT (registration_request_id, provider_server_id, region, build_id, game_port, max_players, status)
+GRANT SELECT (registration_request_id, provider_server_id, region, build_id, game_port, max_players, status, server_instance_id)
   ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
 GRANT INSERT (
   registration_request_id, provider_server_id, region, build_id, game_port, max_players,
