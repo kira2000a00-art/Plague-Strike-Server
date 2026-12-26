@@ -37,8 +37,10 @@ def _run_systemctl(*args: str) -> subprocess.CompletedProcess[str]:
             timeout=COMMAND_TIMEOUT_SECONDS,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"},
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HandoffError(f"systemctl {args[0]} could not be completed") from exc
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["systemctl", *args], 124, stdout="", stderr="")
+    except OSError:
+        return subprocess.CompletedProcess(["systemctl", *args], 127, stdout="", stderr="")
 
 
 def _read_existing_credential() -> bytes:
