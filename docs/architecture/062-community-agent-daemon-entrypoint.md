@@ -29,3 +29,14 @@ The journal path is `/var/lib/psz-community-agent/commands`; systemd creates the
 - Agent credential enrollment, secure rotation and revocation workflows remain separate work.
 - No production readiness, at-least-once end-to-end delivery, or external side-effect exactly-once guarantee is claimed. The local journal and retry processor reduce loss/duplicate risk but require real Linux integration and failure-injection testing.
 - No merge, deployment, Oracle VM modification or paid resource creation is included.
+
+## Standalone release package
+
+- Run `npm ci`, then `npm run package:community-agent`.
+- The script builds TypeScript and creates `artifacts/psz-community-agent-0.1.0.tar.gz` plus a SHA-256 file. Generated artifacts are ignored by Git.
+- The archive contains only the daemon's JavaScript modules, a minimal ESM `package.json`, the systemd unit, non-secret environment example, Polkit example and this README. It does not contain `node_modules`, API credentials, pairing codes or database secrets.
+- The package script checks every included JavaScript file with Node and rejects runtime imports of backend-only `pg`/`jose` dependencies. The daemon uses Node.js 22 and Node built-ins; no npm runtime dependency installation is required on the host.
+- On a host, verify the archive with `sha256sum --check`, extract it into a versioned release directory under `/opt/plague-strike-agent/releases/`, then point `/opt/plague-strike-agent/current` at that release. Keep the release directory root-owned and non-writable by `psz-agent`.
+- Install the packaged service file under `/etc/systemd/system/`, configure the non-secret environment file and token credential, edit/install the exact-unit Polkit rule, then run `systemctl daemon-reload` and enable the service only after reviewing all settings.
+
+The archive is a build artifact, not a deployment. This repository has not copied it to the Oracle test VM or started the service there.

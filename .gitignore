@@ -9,3 +9,4 @@ coverage/
 *.dump.sha256
 backups/
 .DS_Store
+artifacts/

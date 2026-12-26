@@ -121,6 +121,14 @@ jobs:
       - name: Build production JavaScript
         run: npm run build
 
+      - name: Package standalone Community Agent release
+        run: |
+          npm run package:community-agent
+          archive="artifacts/psz-community-agent-0.1.0.tar.gz"
+          test -s "$archive"
+          (cd artifacts && sha256sum --check "$(basename "$archive").sha256")
+          tar -tzf "$archive" | grep -F "psz-community-agent/dist/community-agent-daemon-main.js"
+          tar -tzf "$archive" | grep -F "psz-community-agent/ops/systemd/psz-community-agent.service"
       - name: Run tests
         run: npm test
 
