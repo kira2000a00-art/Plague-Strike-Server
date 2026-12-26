@@ -19,8 +19,8 @@ export interface ClaimedServerRegistration {
   buildId: string;
   gamePort: number;
   maxPlayers: number;
-  heartbeatToken: string;
-  admissionCredential: string;
+  heartbeatTokenHash: string;
+  admissionCredentialHash: string;
   attempt: number;
   leaseToken: string;
 }
@@ -59,11 +59,16 @@ function retryBounds(limit: number, leaseSeconds: number): void {
 
 /** Durable orchestrator queue. Registration secrets are AES-256-GCM encrypted at rest. */
 export class PostgresServerRegistrationStore {
-  private readonly protector: ReservationTokenProtector;
+  private readonly protector?: ReservationTokenProtector;
 
-  constructor(private readonly pool: Pool, encryptionKey: Uint8Array) {
+  constructor(private readonly pool: Pool, encryptionKey?: Uint8Array) {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
-    this.protector = createAesGcmReservationTokenProtector(encryptionKey);
+    if (encryptionKey) this.protector = createAesGcmReservationTokenProtector(encryptionKey);
+  }
+
+  private requireProtector(): ReservationTokenProtector {
+    if (!this.protector) throw new Error("This registration-store operation requires the encryption key.");
+    return this.protector;
   }
 
   async enqueue(input: ServerRegistrationInput): Promise<
@@ -71,28 +76,33 @@ export class PostgresServerRegistrationStore {
   > {
     validateInput(input);
     const registrationRequestId = randomUUID();
+    const protector = this.requireProtector();
+    const heartbeatToken = "pszsrv_" + randomBytes(32).toString("base64url");
+    const admissionCredential = "pszproc_" + randomBytes(32).toString("base64url");
+    const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
     const command: ProvisionDedicatedServerCommand = {
       ...input,
       registrationRequestId,
-      heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
-      admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+      heartbeatTokenHash: heartbeatHash,
+      admissionCredentialHash: admissionHash,
     };
-    const heartbeatCiphertext = await this.protector.seal(
-      command.heartbeatToken, `server-registration:${registrationRequestId}:heartbeat`,
+    const heartbeatCiphertext = await protector.seal(
+      heartbeatToken, `server-registration:${registrationRequestId}:heartbeat`,
     );
-    const admissionCiphertext = await this.protector.seal(
-      command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
+    const admissionCiphertext = await protector.seal(
+      admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
         "INSERT INTO server_registration_outbox " +
-        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) " +
+        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext, heartbeat_token_hash, admission_credential_hash) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) " +
         "ON CONFLICT (provider_server_id) DO NOTHING RETURNING registration_request_id",
         [registrationRequestId, input.providerServerId, input.region, input.buildId, input.gamePort,
-          input.maxPlayers, heartbeatCiphertext, admissionCiphertext],
+          input.maxPlayers, heartbeatCiphertext, admissionCiphertext, heartbeatHash, admissionHash],
       );
       if (inserted.rowCount === 1) {
         await client.query("COMMIT");
@@ -101,10 +111,10 @@ export class PostgresServerRegistrationStore {
       const existing = await client.query<{
         registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
         build_id: string; game_port: number; max_players: number;
-        heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+        heartbeat_token_hash: string | null; admission_credential_hash: string | null;
       }>(
         "SELECT registration_request_id, provider_server_id, region, build_id, game_port, max_players, " +
-        "heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox " +
+        "heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox " +
         "WHERE provider_server_id = $1 FOR UPDATE",
         [input.providerServerId],
       );
@@ -114,6 +124,9 @@ export class PostgresServerRegistrationStore {
         await client.query("COMMIT");
         return { status: "conflict" };
       }
+      if (!row.heartbeat_token_hash || !row.admission_credential_hash) {
+        throw new Error("Existing registration requires the trusted secret-hash backfill before it can be replayed.");
+      }
       const recovered: ProvisionDedicatedServerCommand = {
         registrationRequestId: row.registration_request_id,
         providerServerId: row.provider_server_id,
@@ -121,12 +134,8 @@ export class PostgresServerRegistrationStore {
         buildId: row.build_id,
         gamePort: row.game_port,
         maxPlayers: row.max_players,
-        heartbeatToken: await this.protector.open(
-          row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-        ),
-        admissionCredential: await this.protector.open(
-          row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-        ),
+        heartbeatTokenHash: row.heartbeat_token_hash,
+        admissionCredentialHash: row.admission_credential_hash,
       };
       await client.query("COMMIT");
       return { status: "existing", command: recovered };
@@ -146,12 +155,13 @@ export class PostgresServerRegistrationStore {
     retryBounds(limit, leaseSeconds);
     const result = await this.pool.query<{
       registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
-      build_id: string; game_port: number; max_players: number; heartbeat_token_ciphertext: string;
-      admission_credential_ciphertext: string; attempts: number; locked_by: string;
+      build_id: string; game_port: number; max_players: number; heartbeat_token_hash: string | null;
+      admission_credential_hash: string | null; attempts: number; locked_by: string;
     }>(
       "WITH candidates AS (" +
       " SELECT registration_request_id FROM server_registration_outbox " +
-      " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
+      " WHERE heartbeat_token_hash IS NOT NULL AND admission_credential_hash IS NOT NULL " +
+      " AND ((status = 'pending' AND available_at <= clock_timestamp()) " +
       " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
       " AND ($4::uuid IS NULL OR registration_request_id = $4::uuid) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
@@ -160,25 +170,21 @@ export class PostgresServerRegistrationStore {
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
       " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
       " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
-      " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
+      " item.max_players, item.heartbeat_token_hash, item.admission_credential_hash, item.attempts, item.locked_by",
       [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
     );
-    return Promise.all(result.rows.map(async row => ({
+    return result.rows.map(row => ({
       registrationRequestId: row.registration_request_id,
       providerServerId: row.provider_server_id,
       region: row.region,
       buildId: row.build_id,
       gamePort: row.game_port,
       maxPlayers: row.max_players,
-      heartbeatToken: await this.protector.open(
-        row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-      ),
-      admissionCredential: await this.protector.open(
-        row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-      ),
+      heartbeatTokenHash: row.heartbeat_token_hash ?? "",
+      admissionCredentialHash: row.admission_credential_hash ?? "",
       attempt: row.attempts,
       leaseToken: row.locked_by,
-    })));
+    }));
   }
 
   async complete(registrationRequestId: string, leaseToken: string, serverInstanceId: string): Promise<boolean> {
@@ -308,6 +314,76 @@ export class PostgresServerRegistrationStore {
    * registration has completed and only for the exact active server generation.
    * Never expose this result through an HTTP response or log it.
    */
+  /**
+   * One-time, resumable backfill for rows created before both digest columns
+   * were populated. Run only from a trusted maintenance process with the
+   * encryption key and a role allowed to read ciphertext and update hashes.
+   * Existing non-null digests are verified, never silently overwritten.
+   */
+  async backfillSecretHashes(batchSize = 100): Promise<number> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 500) {
+      throw new TypeError("Secret hash backfill batch size must be from 1 to 500.");
+    }
+    const client = await this.pool.connect();
+    let releaseError: Error | undefined;
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{
+        registration_request_id: string;
+        heartbeat_token_ciphertext: string;
+        admission_credential_ciphertext: string;
+        heartbeat_token_hash: string | null;
+        admission_credential_hash: string | null;
+      }>(
+        "SELECT registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext, " +
+        "heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox " +
+        "WHERE heartbeat_token_hash IS NULL OR admission_credential_hash IS NULL " +
+        "ORDER BY created_at, registration_request_id LIMIT $1 FOR UPDATE SKIP LOCKED",
+        [batchSize],
+      );
+      for (const row of selected.rows) {
+        const protector = this.requireProtector();
+        const heartbeatToken = await protector.open(
+          row.heartbeat_token_ciphertext,
+          `server-registration:${row.registration_request_id}:heartbeat`,
+        );
+        const admissionCredential = await protector.open(
+          row.admission_credential_ciphertext,
+          `server-registration:${row.registration_request_id}:admission`,
+        );
+        const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+        const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
+        if ((row.heartbeat_token_hash !== null && row.heartbeat_token_hash !== heartbeatHash) ||
+            (row.admission_credential_hash !== null && row.admission_credential_hash !== admissionHash)) {
+          throw new Error("Existing server registration secret digest does not match decrypted ciphertext.");
+        }
+        const updated = await client.query(
+          "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3 " +
+          "WHERE registration_request_id = $1::uuid " +
+          "AND (heartbeat_token_hash IS NULL OR heartbeat_token_hash = $2) " +
+          "AND (admission_credential_hash IS NULL OR admission_credential_hash = $3)",
+          [row.registration_request_id, heartbeatHash, admissionHash],
+        );
+        if (updated.rowCount !== 1) {
+          throw new Error("Server registration secret digest backfill lost its row lock.");
+        }
+      }
+      await client.query("COMMIT");
+      return selected.rowCount ?? 0;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Registration digest backfill rollback failed.");
+      }
+      throw error;
+    } finally {
+      client.release(releaseError);
+    }
+  }
+
   async getBootstrapMaterial(input: {
     registrationRequestId: string;
     serverInstanceId: string;
@@ -323,16 +399,23 @@ export class PostgresServerRegistrationStore {
         !Number.isSafeInteger(input.processGeneration) || input.processGeneration < 1) {
       throw new TypeError("Invalid process bootstrap material request.");
     }
+    const protector = this.requireProtector();
     const result = await this.pool.query<{
       provider_server_id: string;
       server_instance_id: string;
       process_generation: string;
-      admission_credential_hash: string | null;
+      heartbeat_token_hash: string | null;
+      server_heartbeat_token_hash: string | null;
+      outbox_admission_credential_hash: string | null;
+      server_admission_credential_hash: string | null;
       heartbeat_token_ciphertext: string;
       admission_credential_ciphertext: string;
     }>(
       "SELECT registration.provider_server_id, server.server_instance_id, server.process_generation, " +
-      "server.admission_credential_hash, registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
+      "registration.heartbeat_token_hash, server.heartbeat_token_hash AS server_heartbeat_token_hash, " +
+      "registration.admission_credential_hash AS outbox_admission_credential_hash, " +
+      "server.admission_credential_hash AS server_admission_credential_hash, " +
+      "registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
       "FROM server_registration_outbox AS registration " +
       "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
       "WHERE registration.registration_request_id = $1::uuid " +
@@ -343,15 +426,20 @@ export class PostgresServerRegistrationStore {
     );
     const row = result.rows[0];
     if (!row) return null;
-    const heartbeatToken = await this.protector.open(
+    const heartbeatToken = await protector.open(
       row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
     );
-    const admissionCredential = await this.protector.open(
+    const admissionCredential = await protector.open(
       row.admission_credential_ciphertext, `server-registration:${input.registrationRequestId}:admission`,
     );
     // The encrypted outbox is the initial generation-1 payload. Never deliver
     // it if the registry now expects a different credential digest.
-    if (!row.admission_credential_hash || createHash("sha256").update(admissionCredential, "utf8").digest("hex") !== row.admission_credential_hash) {
+    const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
+    if (!row.heartbeat_token_hash || heartbeatHash !== row.heartbeat_token_hash ||
+        heartbeatHash !== row.server_heartbeat_token_hash ||
+        !row.outbox_admission_credential_hash || admissionHash !== row.outbox_admission_credential_hash ||
+        !row.server_admission_credential_hash || admissionHash !== row.server_admission_credential_hash) {
       return null;
     }
     return {

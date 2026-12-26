@@ -104,7 +104,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     provider: AccountLinkProvider;
     providerSubject: string;
     usableLoginProviders: Array<"steam" | "apple" | "google">;
-  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }> {
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" | "steam_inventory_present" }> {
     if (!Array.isArray(input.usableLoginProviders) ||
         input.usableLoginProviders.length === 0 ||
         new Set(input.usableLoginProviders).size !== input.usableLoginProviders.length ||
@@ -115,6 +115,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     }
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       transactionOpen = true;
@@ -133,9 +134,12 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "challenge_invalid" };
       }
 
+      // The account-scoped advisory transaction lock above serializes all
+      // identity mutations for this account. Avoid FOR UPDATE here because
+      // the API role intentionally has no UPDATE privilege on identity rows.
       const identity = await client.query<{ provider_subject: string }>(
         "SELECT provider_subject FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 FOR UPDATE",
+        "WHERE account_id = $1 AND provider = $2",
         [input.accountId, input.provider],
       );
       const row = identity.rows[0];
@@ -186,11 +190,26 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       return { status: "unlinked" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Account identity unlink rollback failed.");
+        }
+      }
+      const code = error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+      // PZ001 is the database contract for a protected Steam identity.
+      // Do not couple this mapping to the trigger's human-readable message.
+      if (!releaseError && code === "PZ001") {
+        return { status: "steam_inventory_present" };
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 

@@ -70,8 +70,8 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       buildId: registrationLease.buildId,
       gamePort: registrationLease.gamePort,
       maxPlayers: registrationLease.maxPlayers,
-      heartbeatToken: registrationLease.heartbeatToken,
-      admissionCredential: registrationLease.admissionCredential,
+      heartbeatTokenHash: registrationLease.heartbeatTokenHash,
+      admissionCredentialHash: registrationLease.admissionCredentialHash,
     });
     if (typeof provisioned === "string") throw new Error("Unexpected registration conflict.");
     serverInstanceId = provisioned.serverInstanceId;
@@ -249,9 +249,15 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
     });
     assert.equal(delivered.secretsDelivered, 1);
+    const bootstrapMaterial = await registrations.getBootstrapMaterial({
+      registrationRequestId: requestId,
+      serverInstanceId,
+      processGeneration: 1,
+    });
+    assert.ok(bootstrapMaterial);
     const expectedCredentials = {
-      heartbeatToken: registrationLease.heartbeatToken,
-      admissionCredential: registrationLease.admissionCredential,
+      heartbeatToken: bootstrapMaterial.heartbeatToken,
+      admissionCredential: bootstrapMaterial.admissionCredential,
     };
     assert.deepEqual(provider.getDeliveredCredentials(serverInstanceId, 1), expectedCredentials);
     await pool.query(

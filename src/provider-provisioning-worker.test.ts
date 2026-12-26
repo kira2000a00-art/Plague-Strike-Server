@@ -133,8 +133,8 @@ test("provider provisioning recovers a lost create response and completes regist
       buildId: registration.buildId,
       gamePort: registration.gamePort,
       maxPlayers: registration.maxPlayers,
-      heartbeatToken: registration.heartbeatToken,
-      admissionCredential: registration.admissionCredential,
+      heartbeatTokenHash: registration.heartbeatTokenHash,
+      admissionCredentialHash: registration.admissionCredentialHash,
     });
     if (typeof provisioned === "string") throw new Error("Unexpected registration conflict.");
     serverInstanceId = provisioned.serverInstanceId;

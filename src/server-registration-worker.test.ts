@@ -9,8 +9,8 @@ const registration = {
   buildId: "psz-test",
   gamePort: 27015,
   maxPlayers: 16,
-  heartbeatToken: "pszsrv_" + "H".repeat(43),
-  admissionCredential: "pszproc_" + "A".repeat(43),
+  heartbeatTokenHash: "a".repeat(64),
+  admissionCredentialHash: "b".repeat(64),
   attempt: 1,
   leaseToken: "40000000-0000-4000-8000-000000000004",
 };
@@ -27,15 +27,17 @@ function fakeStore() {
   };
 }
 
-test("registration worker sends the exact stable request and records the returned server identity", async () => {
+test("registration worker sends only stable secret digests and records server identity", async () => {
   const { store, calls } = fakeStore();
   const serverId = "50000000-0000-4000-8000-000000000005";
   const result = await processServerRegistrationBatch({
     store,
     api: { async registerServer(command) {
       assert.equal(command.registrationRequestId, registration.registrationRequestId);
-      assert.equal(command.heartbeatToken, registration.heartbeatToken);
-      assert.equal(command.admissionCredential, registration.admissionCredential);
+      assert.equal(command.heartbeatTokenHash, registration.heartbeatTokenHash);
+      assert.equal(command.admissionCredentialHash, registration.admissionCredentialHash);
+      assert.equal("heartbeatToken" in command, false);
+      assert.equal("admissionCredential" in command, false);
       return serverId;
     } },
     workerId: "60000000-0000-4000-8000-000000000006",

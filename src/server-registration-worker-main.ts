@@ -6,6 +6,7 @@ import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-regis
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
 import { createServerRegistrationHttpApi } from "./server-registration-http-api.js";
 import { runServerRegistrationWorker } from "./server-registration-worker-runtime.js";
+import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -19,12 +20,6 @@ function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: nu
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) throw new Error(`${name} is outside safe bounds.`);
   return parsed;
 }
-function parseEncryptionKey(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) throw new Error("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64 must be a canonical Base64 32-byte key.");
-  const decoded = Buffer.from(value, "base64");
-  if (decoded.length !== 32 || decoded.toString("base64") !== value) throw new Error("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64 must be a canonical Base64 32-byte key.");
-  return new Uint8Array(decoded);
-}
 function exactHttpsOrigin(value: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new Error("SERVER_REGISTRATION_API_ORIGIN must be a valid HTTPS origin."); }
@@ -35,18 +30,17 @@ function exactHttpsOrigin(value: string): string {
 }
 
 async function main(): Promise<void> {
-  const databaseUrl = required(process.env, "DATABASE_URL");
+  const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
   const database = new URL(databaseUrl);
   if (database.protocol !== "postgres:" && database.protocol !== "postgresql:") throw new Error("DATABASE_URL must be a PostgreSQL URL.");
   const sslValue = required(process.env, "DATABASE_SSL").toLowerCase();
   if (sslValue !== "true" && sslValue !== "false") throw new Error("DATABASE_SSL must be true or false.");
   const ca = process.env.DATABASE_SSL_CA?.trim();
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-  const keyId = required(process.env, "SERVER_ORCHESTRATOR_SERVICE_KEY_ID");
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID is invalid.");
-  const secret = required(process.env, "SERVER_ORCHESTRATOR_SERVICE_SECRET");
-  if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 bytes.");
-  const encryptionKey = parseEncryptionKey(required(process.env, "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
+  const keyId = required(process.env, "SERVER_REGISTRATION_SERVICE_KEY_ID");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new Error("SERVER_REGISTRATION_SERVICE_KEY_ID is invalid.");
+  const secret = requiredCredentialOrEnvironment(process.env, "SERVER_REGISTRATION_SERVICE_SECRET");
+  if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("SERVER_REGISTRATION_SERVICE_SECRET must contain at least 32 bytes.");
   const apiOrigin = exactHttpsOrigin(required(process.env, "SERVER_REGISTRATION_API_ORIGIN"));
   const pool = new Pool({
     connectionString: databaseUrl, max: integer(process.env, "SERVER_REGISTRATION_PG_POOL_MAX", 5, 1, 30),
@@ -60,7 +54,7 @@ async function main(): Promise<void> {
   try {
     await pool.query("SELECT 1");
     await runServerRegistrationWorker({
-      store: new PostgresServerRegistrationStore(pool, encryptionKey),
+      store: new PostgresServerRegistrationStore(pool),
       api: createServerRegistrationHttpApi({ apiOrigin, keyId, secret }),
       workerRegistry: new PostgresProviderWorkerRegistry(pool),
       config: {

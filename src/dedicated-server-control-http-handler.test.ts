@@ -12,8 +12,8 @@ const registration = {
   buildId: "psz-0.1.0",
   gamePort: 7777,
   maxPlayers: 16,
-  heartbeatToken: "pszsrv_" + "H".repeat(43),
-  admissionCredential: "pszproc_" + "A".repeat(43),
+  heartbeatTokenHash: "a".repeat(64),
+  admissionCredentialHash: "b".repeat(64),
 };
 
 function setup(options: { permissions?: string[]; registrationConflict?: boolean } = {}) {
@@ -45,7 +45,7 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
       if (options.registrationConflict) return "registration_conflict" as const;
       const input = command as typeof registration;
       const replay = calls.filter(call => call.method === "provision").length > 1;
-      return { serverInstanceId: serverId, heartbeatToken: input.heartbeatToken, admissionCredential: input.admissionCredential, processGeneration: 1, status: "provisioning" as const, registration: replay ? "replayed" as const : "created" as const };
+      return { serverInstanceId: serverId, processGeneration: 1, status: "provisioning" as const, registration: replay ? "replayed" as const : "created" as const };
     },
     async rotateAdmissionCredential(id: string, command: unknown) {
       calls.push({ method: "rotateAdmissionCredential", args: [id, command] });
@@ -132,15 +132,15 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
   return { handler, request, calls, authenticator };
 }
 
-test("orchestrator registers a provider-created server and receives its heartbeat credential once", async () => {
+test("orchestrator registers a provider-created server using digests and returns metadata only", async () => {
   const { handler, request, calls } = setup();
   const response = await handler(request("/internal/servers/register", registration));
   assert.equal(response.status, 201);
   const result = await response.json() as Record<string, unknown>;
   assert.equal(result.serverInstanceId, serverId);
   assert.equal(result.status, "provisioning");
-  assert.equal(result.heartbeatToken, registration.heartbeatToken);
-  assert.equal(result.admissionCredential, registration.admissionCredential);
+  assert.equal("heartbeatToken" in result, false);
+  assert.equal("admissionCredential" in result, false);
   assert.equal(result.processGeneration, 1);
   const retry = await handler(request("/internal/servers/register", registration));
   assert.equal(retry.status, 200);

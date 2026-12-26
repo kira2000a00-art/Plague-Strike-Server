@@ -12,6 +12,7 @@
     "dev": "tsx src/server.ts",
     "migrate": "tsx src/migrate.ts",
     "migrate:build": "node dist/migrate.js",
+    "backfill:server-registration-secret-hashes": "tsx src/backfill-server-registration-secret-hashes.ts",
     "maintenance": "tsx src/maintenance.ts",
     "worker:provider-operations": "node dist/provider-operation-worker-main.js",
     "worker:server-registration": "node dist/server-registration-worker-main.js",
@@ -19,6 +20,7 @@
     "worker:matchmaking": "node dist/matchmaking-worker-main.js",
     "worker:provider-provisioning": "node dist/provider-provisioning-worker-main.js",
     "verify:deployment": "node scripts/verify-provider-worker-deployment.mjs",
+    "verify:postgres-roles": "node scripts/verify-postgres-runtime-roles.mjs",
     "test:deployment": "sudo -n bash scripts/test-api-release-switch.sh && sudo -n bash scripts/test-provider-provisioning-worker-release-switch.sh"
   },
   "devDependencies": {

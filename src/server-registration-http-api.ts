@@ -100,8 +100,8 @@ export function createServerRegistrationHttpApi(config: {
           result.processGeneration !== 1 ||
           typeof result.status !== "string" ||
           !["provisioning", "starting", "ready", "allocated", "in_match", "draining", "unhealthy", "offline"].includes(result.status) ||
-          result.heartbeatToken !== command.heartbeatToken ||
-          result.admissionCredential !== command.admissionCredential) {
+          Object.prototype.hasOwnProperty.call(result, "heartbeatToken") ||
+          Object.prototype.hasOwnProperty.call(result, "admissionCredential")) {
         throw new ServerRegistrationError("registration_response_mismatch", false);
       }
       return result.serverInstanceId;

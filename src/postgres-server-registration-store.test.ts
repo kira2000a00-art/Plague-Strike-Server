@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -32,20 +32,54 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const first = await store.enqueue(input);
     assert.equal(first.status, "queued");
     registrationRequestId = first.command.registrationRequestId;
-    assert.match(first.command.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
-    assert.match(first.command.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.match(first.command.heartbeatTokenHash, /^[0-9a-f]{64}$/);
+    assert.match(first.command.admissionCredentialHash, /^[0-9a-f]{64}$/);
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      heartbeat_token_hash: string | null; admission_credential_hash: string | null;
     }>(
-      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox WHERE registration_request_id = $1",
+      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext, heartbeat_token_hash, admission_credential_hash " +
+      "FROM server_registration_outbox WHERE registration_request_id = $1",
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
-    assert.notEqual(persisted.rows[0]?.heartbeat_token_ciphertext, first.command.heartbeatToken);
-    assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
-    assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
-    assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
+    assert.notEqual(persisted.rows[0]?.heartbeat_token_ciphertext, first.command.heartbeatTokenHash);
+    assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredentialHash);
+    const heartbeatHash = first.command.heartbeatTokenHash;
+    const admissionHash = first.command.admissionCredentialHash;
+    assert.equal(persisted.rows[0]?.heartbeat_token_hash, heartbeatHash);
+    assert.equal(persisted.rows[0]?.admission_credential_hash, admissionHash);
+
+    // Exercise the resumable application-level path used for pre-096 rows.
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = NULL, admission_credential_hash = NULL " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    assert.equal(await store.backfillSecretHashes(10), 1);
+    const backfilled = await pool.query<{ heartbeat_token_hash: string; admission_credential_hash: string }>(
+      "SELECT heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    assert.deepEqual(backfilled.rows[0], {
+      heartbeat_token_hash: heartbeatHash,
+      admission_credential_hash: admissionHash,
+    });
+
+    // A partially populated but incorrect digest must stop the backfill rather
+    // than be silently overwritten with a newly computed value.
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = NULL, admission_credential_hash = $2 " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, "0".repeat(64)],
+    );
+    await assert.rejects(store.backfillSecretHashes(10), /digest does not match/);
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3 " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, heartbeatHash, admissionHash],
+    );
 
     const repeated = await store.enqueue(input);
     assert.equal(repeated.status, "existing");
@@ -65,8 +99,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const claimed = claimA[0] ?? claimB[0];
     assert.ok(claimed);
     assert.equal(claimed.registrationRequestId, registrationRequestId);
-    assert.equal(claimed.heartbeatToken, first.command.heartbeatToken);
-    assert.equal(claimed.admissionCredential, first.command.admissionCredential);
+    assert.equal(claimed.heartbeatTokenHash, first.command.heartbeatTokenHash);
+    assert.equal(claimed.admissionCredentialHash, first.command.admissionCredentialHash);
 
     const failed = await store.fail({
       registrationRequestId: claimed.registrationRequestId,
@@ -90,6 +124,34 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     });
     if (typeof provisioned === "string") throw new Error("Unexpected server registration conflict.");
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), true);
+    const completedBootstrapMaterial = await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    });
+    assert.ok(completedBootstrapMaterial);
+    assert.match(completedBootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(completedBootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    await pool.query(
+      "UPDATE server_instances SET heartbeat_token_hash = $2 WHERE server_instance_id = $1::uuid",
+      [provisioned.serverInstanceId, "0".repeat(64)],
+    );
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    }), null, "bootstrap must reject a heartbeat digest that differs from the registered server row");
+    await pool.query(
+      "UPDATE server_instances SET heartbeat_token_hash = $2 WHERE server_instance_id = $1::uuid",
+      [provisioned.serverInstanceId, first.command.heartbeatTokenHash],
+    );
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, "0".repeat(64)],
+    );
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    }), null, "bootstrap must reject an outbox admission digest that differs from its ciphertext");
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, first.command.admissionCredentialHash],
+    );
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
@@ -462,13 +524,12 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       serverInstanceId: bootstrapServer.serverInstanceId,
       processGeneration: 1,
     });
-    assert.deepEqual(bootstrapMaterial, {
-      providerServerId: bootstrapInput.providerServerId,
-      serverInstanceId: bootstrapServer.serverInstanceId,
-      processGeneration: 1,
-      heartbeatToken: bootstrapQueued.command.heartbeatToken,
-      admissionCredential: bootstrapQueued.command.admissionCredential,
-    });
+    assert.ok(bootstrapMaterial);
+    assert.equal(bootstrapMaterial.providerServerId, bootstrapInput.providerServerId);
+    assert.equal(bootstrapMaterial.serverInstanceId, bootstrapServer.serverInstanceId);
+    assert.equal(bootstrapMaterial.processGeneration, 1);
+    assert.match(bootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(bootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     await pool.query(
       "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
       [bootstrapServer.serverInstanceId],

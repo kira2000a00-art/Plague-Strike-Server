@@ -10,14 +10,14 @@ const command = {
   buildId: "psz-test",
   gamePort: 27015,
   maxPlayers: 16,
-  heartbeatToken: "pszsrv_" + "H".repeat(43),
-  admissionCredential: "pszproc_" + "A".repeat(43),
+  heartbeatTokenHash: "a".repeat(64),
+  admissionCredentialHash: "b".repeat(64),
 };
 const serverId = "50000000-0000-4000-8000-000000000005";
 const secret = "service-secret-that-is-at-least-thirty-two-bytes";
 const keyId = "orchestrator-test";
 
-test("HTTP registration adapter signs the exact request and validates recovered credentials", async () => {
+test("HTTP registration adapter signs digest-only registration and accepts metadata-only response", async () => {
   const authenticator = createServiceRequestAuthenticator({
     keys: { [keyId]: { secret, principalId: "test-orchestrator", permissions: ["server:register"] } },
     nonceStore: { async claim() { return true; } },
@@ -47,31 +47,28 @@ test("HTTP registration adapter signs the exact request and validates recovered 
         serverInstanceId: serverId,
         processGeneration: 1,
         status: "provisioning",
-        heartbeatToken: command.heartbeatToken,
-        admissionCredential: command.admissionCredential,
       }, { status: 201, headers: { "cache-control": "no-store" } });
     },
   });
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
 });
 
-test("HTTP registration adapter accepts the same credentials when the server has already advanced to ready", async () => {
+test("HTTP registration adapter accepts metadata-only response when the server has advanced to ready", async () => {
   const api = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test", keyId, secret,
     fetcher: async () => Response.json({
       serverInstanceId: serverId, processGeneration: 1, status: "ready",
-      heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential,
     }, { status: 200, headers: { "cache-control": "no-store" } }),
   });
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
 });
 
-test("HTTP registration adapter rejects credential mismatch and classifies conflict as permanent", async () => {
+test("HTTP registration adapter rejects secret-bearing response and classifies conflict as permanent", async () => {
   const mismatch = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test", keyId, secret,
     fetcher: async () => Response.json({
       serverInstanceId: serverId, processGeneration: 1, status: "provisioning",
-      heartbeatToken: "pszsrv_" + "X".repeat(43), admissionCredential: command.admissionCredential,
+      heartbeatToken: "pszsrv_" + "X".repeat(43),
     }, { status: 200, headers: { "cache-control": "no-store" } }),
   });
   await assert.rejects(
