@@ -525,7 +525,7 @@ export class PostgresDedicatedServerRegistry {
       const bootstrap = await client.query<{ pending: boolean }>(
         "SELECT EXISTS (" +
         " SELECT 1 FROM provider_provisioning_operations AS provisioning " +
-        " JOIN server_registration_outbox AS registration " +
+        " JOIN server_registration_lifecycle_identity AS registration " +
         " ON registration.registration_request_id = provisioning.registration_request_id " +
         " AND registration.provider_server_id = provisioning.provider_server_id " +
         " JOIN server_instances AS managed_server " +
