@@ -29,6 +29,7 @@ systemctl show --property=Version --value >/dev/null 2>&1 || fail "systemd syste
 
 created_plague_dir=0
 created_credential_dir=0
+created_credential=0
 created_unit=0
 cleanup() {
   if [[ "$created_unit" -eq 1 ]]; then
@@ -37,7 +38,8 @@ cleanup() {
     rm -f "$UNIT_PATH"
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
-  if [[ "$created_credential_dir" -eq 1 ]]; then rm -f "$CREDENTIAL_PATH"; fi
+  if [[ "$created_credential" -eq 1 ]]; then rm -f "$CREDENTIAL_PATH"; fi
+  if [[ "$created_credential_dir" -eq 1 ]]; then rm -f "$LOCK_PATH"; fi
   if [[ "$created_credential_dir" -eq 1 ]]; then
     # The helper intentionally retains its flock inode; remove it only when
     # this harness created the containing credential directory.
@@ -87,6 +89,7 @@ UNITFILE
 
 hash_token() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
 
+created_credential=1
 printf '%s' "$TOKEN_OLD" > "$CREDENTIAL_PATH"
 chown root:root "$CREDENTIAL_PATH"
 chmod 0400 "$CREDENTIAL_PATH"
