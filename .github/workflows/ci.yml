@@ -195,6 +195,8 @@ jobs:
           bash -n agent/linux/scripts/test-directory-guard.sh
           bash -n agent/linux/scripts/test-sudoers-policy.sh
           python3 -m py_compile agent/linux/scripts/validate-dedicated-server-unit.py agent/linux/scripts/test-validate-dedicated-server-unit.py
+          if ! getent group psz-server >/dev/null; then sudo groupadd --system psz-server; fi
+          if ! getent passwd psz-server >/dev/null; then sudo useradd --system --gid psz-server --no-create-home --shell /usr/sbin/nologin psz-server; fi
           sudo python3 agent/linux/scripts/test-validate-dedicated-server-unit.py
           bash agent/linux/scripts/test-account-guard.sh
           sudo bash agent/linux/scripts/test-directory-guard.sh
