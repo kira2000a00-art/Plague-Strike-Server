@@ -133,9 +133,12 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "challenge_invalid" };
       }
 
+      // The account-scoped advisory transaction lock above serializes all
+      // identity mutations for this account. Avoid FOR UPDATE here because
+      // the API role intentionally has no UPDATE privilege on identity rows.
       const identity = await client.query<{ provider_subject: string }>(
         "SELECT provider_subject FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 FOR UPDATE",
+        "WHERE account_id = $1 AND provider = $2",
         [input.accountId, input.provider],
       );
       const row = identity.rows[0];
