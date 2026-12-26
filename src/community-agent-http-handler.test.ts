@@ -160,3 +160,60 @@ test("heartbeat rejects malformed optional fields instead of silently dropping t
     assert.equal(heartbeatCalls, 0, "invalid payload must not reach the store");
   }
 });
+
+
+test("community Agent ACK returns the persisted accepted or rejected state", async () => {
+  for (const state of ["accepted", "rejected"] as const) {
+    const calls: Record<string, unknown>[] = [];
+    const store = {
+      async authenticateAgent() {
+        return { communityServerId: serverId, credentialId: "20000000-0000-4000-8000-000000000002" };
+      },
+      async consumeRateLimit() { return true; },
+      async acknowledgeCommand(input: Record<string, unknown>) {
+        calls.push(input);
+        return "updated" as const;
+      },
+    } as unknown as PostgresCommunityAgentStore;
+    const handler = createCommunityAgentHttpHandler({
+      store, async authenticate() { return null; }, async verifyCsrf() { return false; },
+      allowedOrigins: ["https://owner.example"], getTrustedClientKey() { return "test-client"; },
+    });
+    const response = await handler(new Request(`https://api.example/v1/community-agent/commands/${commandId}/ack`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        processGeneration: generation,
+        state,
+        ...(state === "rejected" ? { reasonCode: "unsupported_operation" } : {}),
+      }),
+    }));
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: state });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.accepted, state === "accepted");
+  }
+});
+
+test("community Agent ACK preserves duplicate as a distinct response state", async () => {
+  const store = {
+    async authenticateAgent() {
+      return { communityServerId: serverId, credentialId: "20000000-0000-4000-8000-000000000002" };
+    },
+    async consumeRateLimit() { return true; },
+    async acknowledgeCommand() { return "duplicate" as const; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store, async authenticate() { return null; }, async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example"], getTrustedClientKey() { return "test-client"; },
+  });
+  const response = await handler(new Request(`https://api.example/v1/community-agent/commands/${commandId}/ack`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+    body: JSON.stringify({ processGeneration: generation, state: "rejected", reasonCode: "unsupported_operation" }),
+  }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: "duplicate" });
+});
