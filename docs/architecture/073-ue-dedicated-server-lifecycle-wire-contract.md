@@ -157,20 +157,29 @@ Sequence state is process-local in the current TypeScript client. A process rest
 
 ## 6. Cross-language fixture and test requirements
 
-Before UE implementation, add shared fixture files consumed by both TypeScript tests and UE automation tests. Fixtures must cover:
+Before UE implementation, separate deterministic HTTP contract vectors from transport/runtime tests. The shared JSON fixtures are consumed by TypeScript handler tests and UE request/response serialization tests; they do not, by themselves, exercise TLS, sockets, timers, process restart, or a live Backend.
 
-1. Valid heartbeat request and accepted response.
-2. Each allowed heartbeat status and player-count boundaries.
-3. Unknown heartbeat key, malformed JSON, invalid UTF-8, oversized body, wrong content type.
-4. Heartbeat duplicate/stale sequence and stale process generation.
-5. Valid `started`, `renew`, and `completed` requests and responses.
-6. Exact idempotent retry of each lifecycle event after simulated response loss following commit.
-7. Same sequence with changed event or outcome; lower sequence; wrong match/server; wrong process generation.
-8. Every documented 4xx/5xx response and bounded/invalid response body.
-9. Timeout, TLS failure, redirect response, control-plane outage and recovery.
-10. Process restart with rotated credential and incremented generation.
+### Shared HTTP contract vectors
 
-The fixtures must use non-secret deterministic test values only. Keep field names, enum values, HTTP status codes and error codes byte-for-byte consistent across languages.
+The current shared-fixture PR (#161) contains 38 deterministic handler vectors: 18 heartbeat and 20 match-lifecycle cases. They cover valid requests/responses, schema and authentication rejection, malformed/invalid UTF-8/oversized bodies, origin/media/method rejection, registry/store errors, lifecycle outcomes, and selected replay/stale-process results.
+
+The shared vectors must use non-secret deterministic values only. Keep field names, enum values, HTTP status codes and error codes byte-for-byte consistent across languages.
+
+### UE adapter transport and runtime tests
+
+These require UE-side automation or a dedicated transport test harness; do not claim they are covered by the current JSON handler vectors:
+
+1. TLS certificate-chain and hostname validation failures.
+2. Redirect rejection and exact API-origin enforcement.
+3. Connect/request timeout, connection reset, partial response, invalid/oversized response body.
+4. Control-plane outage and recovery without fabricated heartbeat or lease success.
+5. Process restart, credential rotation, and incremented process generation.
+6. Ambiguous lifecycle response followed by retry of the exact same event tuple.
+7. Heartbeat ambiguity followed by a later sequence, not replay of the same sequence.
+
+### PostgreSQL integration boundary
+
+Backend store-level idempotency and post-COMMIT acknowledgement-loss behavior require PostgreSQL integration tests. PR #162 adds a real PostgreSQL store + HTTP-handler test that injects a lost acknowledgement after COMMIT; it does not simulate a real TCP disconnect. Keep that limitation explicit until a network-level test exists.
 
 ## 7. Source references and limitations
 
