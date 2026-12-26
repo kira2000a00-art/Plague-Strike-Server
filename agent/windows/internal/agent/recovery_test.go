@@ -1468,3 +1468,82 @@ func TestHeartbeatPendingRejectsInvalidStaleSequenceHints(t *testing.T) {
 		})
 	}
 }
+
+
+func TestDuplicateExecutingBoundaryAfterStaleStateRestoreIsIndeterminateWithoutReplay(t *testing.T) {
+	const serverID = "123e4567-e89b-42d3-a456-426614174090"
+	const commandID = "123e4567-e89b-42d3-a456-426614174091"
+	const generation = "123e4567-e89b-42d3-a456-426614174092"
+
+	var resultStates []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode result: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			state, _ := payload["state"].(string)
+			resultStates = append(resultStates, state)
+			w.Header().Set("Content-Type", "application/json")
+			if state == "executing" {
+				// Backend already committed this boundary before the Agent
+				// restored an older local journal snapshot.
+				_, _ = w.Write([]byte(`{"status":"duplicate"}`))
+				return
+			}
+			if state == "execution_indeterminate" {
+				_, _ = w.Write([]byte(`{"status":"accepted"}`))
+				return
+			}
+			t.Errorf("unexpected result state %q", state)
+			w.WriteHeader(http.StatusConflict)
+		case r.URL.Path == "/v1/community-agent/heartbeat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
+		default:
+			t.Errorf("unexpected API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	controller := &recoveryController{}
+	now := time.Now()
+	a := &Agent{
+		cfg: Config{
+			APIBaseURL: api.URL, AgentCredential: "test-token",
+			CommunityServerID: serverID,
+			StatePath: filepath.Join(t.TempDir(), "state", "state.json"),
+		},
+		client: &Client{base: api.URL, token: "test-token", http: api.Client()},
+		controller: controller,
+		clock: serverClock{serverTime: now, receivedAt: now},
+		state: State{
+			Generation: generation, ProcessID: 42, ProcessCreationTime: 200,
+			Pending: &Pending{
+				Command: Command{
+					CommandID: commandID, CommunityServerID: serverID,
+					Operation: "server.restart", ProtocolVersion: 1,
+					ExpiresAt: now.Add(time.Minute),
+				},
+				Generation: generation, Phase: "running",
+			},
+		},
+	}
+
+	if err := a.process(context.Background()); err != nil {
+		t.Fatalf("recover stale running journal: %v", err)
+	}
+	if controller.startCalls != 0 || controller.stopCalls != 0 {
+		t.Fatalf("duplicate execution boundary replayed SCM operation: start=%d stop=%d", controller.startCalls, controller.stopCalls)
+	}
+	if len(resultStates) != 2 || resultStates[0] != "executing" || resultStates[1] != "execution_indeterminate" {
+		t.Fatalf("result states = %v, want [executing execution_indeterminate]", resultStates)
+	}
+	if a.state.Pending != nil || !a.state.done(commandID) {
+		t.Fatal("indeterminate command was not finalized in the local journal")
+	}
+}
