@@ -341,7 +341,7 @@ test("PostgreSQL Community Agent pairing rotation replaces credentials atomicall
 
       const audit = await pool.query(
         "SELECT event_type, actor_account_id, outcome_code FROM community_server_audit_events " +
-        "WHERE community_server_id = $1::uuid ORDER BY created_at",
+        "WHERE community_server_id = $1::uuid ORDER BY occurred_at",
         [serverId],
       );
       assert.equal(audit.rows.some(row =>
