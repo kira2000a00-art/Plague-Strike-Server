@@ -98,7 +98,18 @@ type PendingCommand struct{Command Command `json:"command"`;Generation string `j
 func(c *Client)heartbeat(ctx context.Context,h Heartbeat)error{return c.post(ctx,"/v1/community-agent/heartbeat",h,nil)}
 func(c *Client)poll(ctx context.Context,g string)([]Command,error){var x struct{Commands []Command `json:"commands"`};e:=c.post(ctx,"/v1/community-agent/commands/poll",map[string]any{"protocolVersion":1,"processGeneration":g},&x);return x.Commands,e}
 func(c *Client)ack(ctx context.Context,id,g,state,reason string)error{x:=map[string]any{"processGeneration":g,"state":state};if reason!=""{x["reasonCode"]=reason};return c.post(ctx,"/v1/community-agent/commands/"+id+"/ack",x,nil)}
-func(c *Client)result(ctx context.Context,id,g,state,code,msg string)error{x:=map[string]any{"processGeneration":g,"state":state};if code!=""{x["resultCode"]=code};if msg!=""{x["safeMessage"]=msg};return c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,nil)}
+var ErrDuplicateExecutionBoundary = errors.New("backend already recorded the execution boundary; automatic execution is unsafe")
+func(c *Client)result(ctx context.Context,id,g,state,code,msg string)error{
+ x:=map[string]any{"processGeneration":g,"state":state}
+ if code!=""{x["resultCode"]=code}
+ if msg!=""{x["safeMessage"]=msg}
+ if state!="executing"{return c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,nil)}
+ var response struct{Status string `json:"status"`}
+ if e:=c.post(ctx,"/v1/community-agent/commands/"+id+"/result",x,&response);e!=nil{return e}
+ if response.Status=="duplicate"{return ErrDuplicateExecutionBoundary}
+ if response.Status!="accepted"{return errors.New("invalid execution-boundary response")}
+ return nil
+}
 
 type Systemd struct{cfg Config}
 func(s Systemd)run(ctx context.Context,args ...string)(string,error){a:=append([]string{"-n",s.cfg.SystemctlPath},args...);cmd:=exec.CommandContext(ctx,s.cfg.SudoPath,a...);out,e:=cmd.Output();if e!=nil{return "",errors.New("systemd operation failed")};return strings.TrimSpace(string(out)),nil}
@@ -170,7 +181,7 @@ func(a *Agent)processPending(ctx context.Context)error{
   p.Phase="running";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
  if p.Phase=="running"{
-  p.Phase="executing";if e:=a.save();e!=nil{return e}
+  p.Phase="executing";if e:=a.save();e!=nil{return e};if e:=a.client.result(ctx,c.CommandID,g,"executing","","");e!=nil{if errors.Is(e,ErrDuplicateExecutionBoundary){p.Phase="failed";p.ErrorCode="execution_indeterminate";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)};return e}
   if c.Operation!="server.status.refresh"{if e:=a.systemd.execute(ctx,c.Operation);e!=nil{p.Phase="failed";p.ErrorCode="execution_indeterminate";if saveErr:=a.save();saveErr!=nil{return saveErr};return a.processPending(ctx)}}
   p.Phase="executed";if e:=a.save();e!=nil{return e};return a.processPending(ctx)
  }
