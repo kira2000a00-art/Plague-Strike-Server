@@ -73,15 +73,17 @@ function parseStatus(output: string): CommunityServerStatus {
     if (separator <= 0) throw new Error("SYSTEMD_STATUS_INVALID");
     const key = line.slice(0, separator);
     const value = line.slice(separator + 1);
-    if (!["ActiveState", "SubState", "MainPID", "ExecMainStatus"].includes(key) || values.has(key)) {
+    if (!["LoadState", "ActiveState", "SubState", "MainPID", "ExecMainStatus"].includes(key) || values.has(key)) {
       throw new Error("SYSTEMD_STATUS_INVALID");
     }
     values.set(key, value);
   }
+  const loadState = values.get("LoadState");
   const activeState = values.get("ActiveState");
   const subState = values.get("SubState");
   const pidText = values.get("MainPID");
   const exitText = values.get("ExecMainStatus");
+  if (loadState !== "loaded") throw new Error("SYSTEMD_UNIT_NOT_LOADED");
   if (!activeState || !subState || pidText === undefined || exitText === undefined ||
       !/^\d+$/.test(pidText) || !/^\d+$/.test(exitText) ||
       !/^[A-Za-z0-9_.:-]{1,64}$/.test(subState)) {
@@ -144,6 +146,7 @@ export class SystemdCommunityServerSupervisor {
     const result = await this.run([
       "--no-pager",
       "show",
+      "--property=LoadState",
       "--property=ActiveState",
       "--property=SubState",
       "--property=MainPID",
