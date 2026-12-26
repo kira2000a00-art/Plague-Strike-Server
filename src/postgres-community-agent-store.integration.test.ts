@@ -166,3 +166,81 @@ test("PostgreSQL Community Agent command delivery lease reclaims lost deliveries
       await admin.end();
     }
   });
+
+
+test("PostgreSQL Community Agent credential revocation is owner-scoped, atomic and idempotent",
+  { skip: !databaseUrl }, async () => {
+    const schema = "psz_community_agent_revoke_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 4,
+      options: "-c search_path=" + schema,
+    });
+
+    try {
+      for (const migrationName of [
+        "055_community_agent_control_plane.sql",
+        "056_community_agent_fencing_and_rate_limits.sql",
+        "057_community_agent_owner_command_rate_limit.sql",
+        "058_community_agent_credential_revocation.sql",
+      ]) {
+        const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
+        await pool.query(sql);
+      }
+
+      const store = new PostgresCommunityAgentStore(pool, { rateLimitPepper: "x".repeat(32) });
+      const serverId = randomUUID();
+      const credential = store.createAgentToken();
+      await pool.query(
+        "INSERT INTO community_servers (community_server_id, owner_account_id, display_name) " +
+        "VALUES ($1::uuid, 'credential-owner', 'Credential revocation integration test')",
+        [serverId],
+      );
+      await pool.query(
+        "INSERT INTO community_agent_credentials (credential_id, community_server_id, token_digest) " +
+        "VALUES ($1::uuid, $2::uuid, decode($3, 'hex'))",
+        [credential.credentialId, serverId, credential.digest],
+      );
+
+      assert.deepEqual(await store.authenticateAgent(credential.token), {
+        communityServerId: serverId,
+        credentialId: credential.credentialId,
+      });
+      assert.equal(await store.revokeAgentCredential({
+        accountId: "wrong-owner",
+        communityServerId: serverId,
+      }), "not_found");
+      assert.deepEqual(await store.authenticateAgent(credential.token), {
+        communityServerId: serverId,
+        credentialId: credential.credentialId,
+      });
+
+      assert.equal(await store.revokeAgentCredential({
+        accountId: "credential-owner",
+        communityServerId: serverId,
+      }), "revoked");
+      assert.equal(await store.authenticateAgent(credential.token), null);
+      assert.equal(await store.revokeAgentCredential({
+        accountId: "credential-owner",
+        communityServerId: serverId,
+      }), "already_revoked");
+
+      const audit = await pool.query(
+        "SELECT event_type, actor_account_id, outcome_code FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid",
+        [serverId],
+      );
+      assert.equal(audit.rowCount, 1);
+      assert.deepEqual(audit.rows[0], {
+        event_type: "agent.credential_revoked",
+        actor_account_id: "credential-owner",
+        outcome_code: "owner_request",
+      });
+    } finally {
+      await pool.end();
+      await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+      await admin.end();
+    }
+  });
