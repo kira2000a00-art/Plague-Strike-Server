@@ -79,8 +79,11 @@ Apply migrations as a separate controlled release step using the migration-owner
 1. build and test the exact release commit;
 2. run `npm run migrate -- status` against the intended database;
 3. inspect `npm run migrate -- plan`;
-4. apply pending migrations only under an approved change window and backup/recovery procedure;
-5. confirm migration status is clean.
+4. verify that every previously applied migration has a recorded version, name and matching SHA-256 checksum;
+5. apply pending migrations only under an approved change window and backup/recovery procedure;
+6. confirm migration status is clean.
+
+**Legacy-schema baseline rule:** if public database relations already exist but `schema_migrations` has no recorded migration rows, the runner now fails closed. It will not label the database as entirely pending and will not replay migrations against an existing schema. Do not create baseline rows by guessing or by marking every migration applied. First inspect the actual schema and historical deployment records, map the database to the exact migration files that produced it, verify each migration's effects and checksum, and prepare a separately reviewed baseline/adoption procedure. Until that evidence exists, do not run `migrate up` on that database.
 
 The systemd unit does not run migrations automatically. Do not put migration-owner credentials in the API environment file or API credential directory.
 
@@ -114,7 +117,7 @@ sudo install -o root -g root -m 0644 ops/systemd/psz-api.service /etc/systemd/sy
 sudo systemctl daemon-reload
 ```
 
-The base unit requires all ten credential source files to exist. If an optional credential is needed, add it through a reviewed systemd drop-in and keep the source file root-owned. Do not start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
+The base unit requires all eleven credential source files to exist. If an optional credential is needed, add it through a reviewed systemd drop-in and keep the source file root-owned. Do not start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
 
 ## Service behavior
 
