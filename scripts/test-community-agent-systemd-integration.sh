@@ -58,7 +58,7 @@ Description=Disposable Plague-Strike-Zombie Community Agent credential integrati
 Type=simple
 LoadCredential=COMMUNITY_AGENT_TOKEN:$CREDENTIAL_PATH
 Environment=EXPECTED_CREDENTIAL_SHA256=$expected_hash
-ExecStart=/usr/bin/python3 -c 'import hashlib,os,sys,time; p=os.path.join(os.environ["CREDENTIALS_DIRECTORY"],"COMMUNITY_AGENT_TOKEN"); actual=hashlib.sha256(open(p,"rb").read()).hexdigest(); sys.exit(1) if actual != os.environ["EXPECTED_CREDENTIAL_SHA256"] else time.sleep(3600)'
+ExecStart=/usr/bin/python3 -c "import hashlib,os,sys,time; p=os.path.join(os.environ['CREDENTIALS_DIRECTORY'],'COMMUNITY_AGENT_TOKEN'); actual=hashlib.sha256(open(p,'rb').read()).hexdigest(); sys.exit(1) if actual != os.environ['EXPECTED_CREDENTIAL_SHA256'] else time.sleep(3600)"
 UNITFILE
   chmod 0644 "$UNIT_PATH"
   systemctl daemon-reload
