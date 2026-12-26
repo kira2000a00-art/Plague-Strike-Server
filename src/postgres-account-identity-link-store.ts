@@ -203,7 +203,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       const code = error && typeof error === "object" && "code" in error
         ? String((error as { code?: unknown }).code)
         : "";
-      if (!releaseError && code === "P0001" &&
+      if (!releaseError && code === "PZ001" &&
           message === "Steam identity cannot be deleted while Steam-authoritative inventory exists for the account.") {
         return { status: "steam_inventory_present" };
       }
