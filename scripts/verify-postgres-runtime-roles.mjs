@@ -1561,20 +1561,18 @@ async function main() {
 
       if (role.login === "psz_ci_registration") {
         if (!registrationRequestId) fail("Registration request fixture was not created by the provisioning role.");
-        const registrationStore = new PostgresServerRegistrationStore(pool, registrationEncryptionKey);
+        const registrationStore = new PostgresServerRegistrationStore(pool);
         const claimed = await registrationStore.claim({
           workerId: createUuid(),
           registrationRequestId,
           leaseSeconds: 120,
         });
-        if (claimed.length !== 1) fail("Server-registration role could not claim and decrypt its registration request.");
+        if (claimed.length !== 1) fail("Server-registration role could not claim its digest-only registration request.");
 
         const registry = new PostgresDedicatedServerRegistry(pool);
         const provisioned = await registry.provision(claimed[0]);
         if (provisioned === "registration_conflict") fail("Server-registration role could not create its server instance.");
         serverInstanceId = provisioned.serverInstanceId;
-        heartbeatToken = provisioned.heartbeatToken;
-        admissionCredential = provisioned.admissionCredential;
         if (!(await registrationStore.complete(registrationRequestId, claimed[0].leaseToken, serverInstanceId))) {
           fail("Server-registration role could not complete the durable registration.");
         }
@@ -1603,6 +1601,15 @@ async function main() {
         } finally {
           await provisioningPool.end();
         }
+
+        const bootstrapMaterial = await registrationStore.getBootstrapMaterial({
+          registrationRequestId,
+          serverInstanceId,
+          processGeneration: 1,
+        });
+        if (!bootstrapMaterial) fail("Bootstrap role could not retrieve verified credentials after digest-only registration.");
+        heartbeatToken = bootstrapMaterial.heartbeatToken;
+        admissionCredential = bootstrapMaterial.admissionCredential;
 
         const bootstrapStore = new PostgresServerProcessBootstrapStore(pool);
         const enqueued = await bootstrapStore.enqueueCompletedProvisioning(10);
