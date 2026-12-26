@@ -673,10 +673,16 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         if (formationTimeout) clearTimeout(formationTimeout);
         releaseAssignedLookup();
       }
+      const raceAccountStateDuringEnqueue = await pool.query<{ waiting: number; matched: number }>(
+        "SELECT COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting, " +
+        "COUNT(*) FILTER (WHERE status = 'matched')::int AS matched " +
+        "FROM matchmaking_tickets WHERE account_id = $1",
+        [raceAccount],
+      );
+      assert.deepEqual(raceAccountStateDuringEnqueue.rows[0], { waiting: 1, matched: 0 },
+        "formation must not consume the account whose enqueue transaction still owns the lock");
       const enqueueRaceResult = await enqueuePromise;
       assert.equal(enqueueRaceResult.status, "already_queued");
-      assert.equal(raceFormedWhileEnqueueInFlight, 0,
-        "formation skips the account whose enqueue transaction still owns the lock");
       const raceFormed = await matches.formReadyMatches();
       assert.equal(raceFormed, 1);
       const raceAccountState = await pool.query<{ waiting: number; matched: number }>(
