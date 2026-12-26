@@ -95,6 +95,8 @@ chmod 0400 "$CREDENTIAL_PATH"
 write_fixture_unit "$(hash_token "$TOKEN_OLD")"
 systemctl start "$UNIT"
 systemctl is-active --quiet "$UNIT" || fail "fixture unit did not start with the initial credential"
+actual_load_credential="$(systemctl show --property=LoadCredential --value "$UNIT")"
+[[ "$actual_load_credential" == "COMMUNITY_AGENT_TOKEN:$CREDENTIAL_PATH" ]] || fail "systemd reported unexpected LoadCredential value: $actual_load_credential"
 
 printf '%s\n' "$TOKEN_NEW" | python3 "$HELPER" --unit "$UNIT"
 [[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "helper did not install the replacement credential"
