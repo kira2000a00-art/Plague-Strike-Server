@@ -357,8 +357,8 @@ export class PostgresServerRegistrationStore {
           throw new Error("Existing server registration secret digest does not match decrypted ciphertext.");
         }
         const updated = await client.query(
-          "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3, " +
-          "updated_at = clock_timestamp() WHERE registration_request_id = $1::uuid " +
+          "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3 " +
+          "WHERE registration_request_id = $1::uuid " +
           "AND (heartbeat_token_hash IS NULL OR heartbeat_token_hash = $2) " +
           "AND (admission_credential_hash IS NULL OR admission_credential_hash = $3)",
           [row.registration_request_id, heartbeatHash, admissionHash],
