@@ -130,6 +130,17 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.ok(completedBootstrapMaterial);
     assert.match(completedBootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
     assert.match(completedBootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    await pool.query(
+      "UPDATE server_instances SET heartbeat_token_hash = $2 WHERE server_instance_id = $1::uuid",
+      [provisioned.serverInstanceId, "0".repeat(64)],
+    );
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    }), null, "bootstrap must reject a heartbeat digest that differs from the registered server row");
+    await pool.query(
+      "UPDATE server_instances SET heartbeat_token_hash = $2 WHERE server_instance_id = $1::uuid",
+      [provisioned.serverInstanceId, first.command.heartbeatTokenHash],
+    );
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
