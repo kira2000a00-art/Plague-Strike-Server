@@ -67,6 +67,39 @@ For each database under review:
 
 A baseline adoption procedure, if eventually required, must be a separate reviewed change with explicit evidence, exact migration versions and checksums, backup/restore proof, and a tested rollback/recovery plan. This runbook intentionally does not provide an automatic baseline-writing command.
 
+
+## Historical numbering and parallel change proposals
+
+Repository and pull-request history now explains several of the apparent gaps. The following are **proposed changes on separate, unmerged branches**, not migrations present in this release and not evidence that any target database applied them.
+
+### Versions 033–045
+
+- **033 is contested by several independent proposals:** PR [#32](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/32) proposes a matchmaking-roster lookup index; PR [#40](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/40) includes allocation/capacity-planner indexes (033–035); PR [#126](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/126) proposes recovery-shard lease tables; PR [#71](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/71) proposed the Containment playlist rename but was closed as a Draft. These are different SQL changes and cannot share one migration version.
+- **036–037:** PR [#46](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/46) proposes provider metadata scrubbing; PR [#51](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/51) proposes provisioning rate limits.
+- **038–041:** PRs [#55](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/55) and [#59](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/59) contain provider provisioning recovery/audit changes. PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) carries a stacked branch with migration files 038–041 as well.
+- **042–045:** PRs [#63](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/63), [#64](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/64), [#65](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/65) and [#66](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/66) are the staged idempotency and match-formation work. The cosmetic-catalog stack in PR #69 also contains 042–045.
+
+### Versions 046–066 and direct collisions
+
+PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) carries a long cosmetic/inventory branch with migration files 046–066. That branch is stacked on a separate parent chain and is not integrated into the current release branch. It directly conflicts with migrations already selected by the current integration line:
+
+- Version **055** is Community Agent control-plane schema in the current integration line, but inventory provenance immutability in PR #69.
+- Version **056** is Community Agent fencing/rate limits in the current integration line, but inventory purchase-origin restrictions in PR #69.
+- Version **057** is Community Agent pairing retention in the current integration line, but Steam inventory unlink protection in PR #69; PR [#145](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/145) separately proposes Containment playlist migration 057.
+- Versions **058–064** also have different inventory proposals in PR #69 versus account-challenge retention, server maintenance and provider-operation changes in the current integration line.
+- Version **065** is owner-scoped Community Server listing in PR [#147](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/147) and the current combined PR #154; it is Steam-inventory validation in PR #69; it is server-process credential rotation in the expired-match performance branches PRs #111/#112.
+- Version **066** is server-registration credential-hash work in PR #69, but expired-match inspection indexes in PRs [#111](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/111) and [#112](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/112). Those two PRs themselves propose different filenames for the same version.
+
+The exact file lists were inspected from the PR head trees. These collisions demonstrate that the gaps are partly a consequence of parallel, stacked development branches assigning versions independently. They are not a safe sequence to combine mechanically.
+
+### Versions 067–072
+
+The PR searches performed for this audit did not identify a migration file or specific proposal for versions 067–072. This is a bounded search result, not proof that no private branch, deleted commit, backup, or database ever used those versions. Keep their historical status **unresolved** until the full Git history and deployment records are checked.
+
+### Integration rule
+
+Do not cherry-pick or merge a migration-bearing PR solely because its number fills a gap. Before integrating any such branch, rebase it onto the selected integration line, assign a unique version to each accepted migration, inspect its SQL and dependencies, update all tests/fixtures/docs that refer to the version, and verify the final complete migration directory has unique numeric prefixes. Never rename or edit a migration that may already have been applied to a real database; if there is any chance it was applied, preserve its original filename/checksum and create a new forward migration instead.
+
 ## Current status
 
 - No target production database has been inspected through this runbook.
