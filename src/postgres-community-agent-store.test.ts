@@ -12,7 +12,7 @@ function createStore(currentGeneration = generation) {
   const statements: Array<{ sql: string; values?: unknown[] }> = [];
   const client = {
     async query(sql: string, values?: unknown[]) {
-      const normalized = sql.replace(/\\s+/g, " ").trim();
+      const normalized = sql.replace(/\s+/g, " ").trim();
       statements.push({ sql: normalized, values });
       if (normalized.startsWith("SELECT server.process_generation")) {
         return { rowCount: 1, rows: [{ process_generation: currentGeneration }] };
