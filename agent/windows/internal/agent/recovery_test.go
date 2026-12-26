@@ -988,7 +988,7 @@ func TestLostRunningResponseRetriesIdempotentlyBeforeSCMMutation(t *testing.T) {
 			}
 			if state == "executing" && backendStatus == "running" {
 				backendStatus = "executing"
-				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
 				return
 			}
 			if state == "succeeded" && backendStatus == "executing" {
