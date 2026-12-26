@@ -8,6 +8,23 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
+const MAX_POLL_WAIT_SECONDS = 25;
+const POLL_INTERVAL_MS = 1000;
+
+function waitForPollTick(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = (elapsed: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(elapsed);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(true), POLL_INTERVAL_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 type AgentIdentity = { communityServerId: string; credentialId: string };
 type RateAction = "pairing_create" | "pairing_redeem" | "command_create" | "heartbeat" | "poll" | "ack" | "result";
 
@@ -267,16 +284,29 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (route === "poll") {
         if (!(await rateLimit("poll", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
         const value = await readJson(request);
-        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"], ["lastAcknowledgedSequence"]) ||
+        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"],
+          ["lastAcknowledgedSequence", "waitSeconds"]) ||
             value.protocolVersion !== 1 ||
             typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
             (value.lastAcknowledgedSequence !== undefined &&
-              (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
+              (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0)) ||
+            (value.waitSeconds !== undefined &&
+              (!Number.isSafeInteger(value.waitSeconds) || (value.waitSeconds as number) < 0 ||
+               (value.waitSeconds as number) > MAX_POLL_WAIT_SECONDS))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
-        const command = await dependencies.store.pollCommand(identity, value.processGeneration);
-        if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
-        return json({ commands: command ? [command] : [] }, 200);
+        const waitSeconds = (value.waitSeconds as number | undefined) ?? 0;
+        const deadline = Date.now() + waitSeconds * 1000;
+        while (true) {
+          if (request.signal.aborted) return json({ commands: [] }, 200);
+          const command = await dependencies.store.pollCommand(identity, value.processGeneration);
+          if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
+          if (command) return json({ commands: [command] }, 200);
+          if (waitSeconds === 0 || Date.now() >= deadline || request.signal.aborted) {
+            return json({ commands: [] }, 200);
+          }
+          if (!(await waitForPollTick(request.signal))) return json({ commands: [] }, 200);
+        }
       }
 
       const commandId = path.match(/\/commands\/([0-9a-f-]{36})\/(ack|result)$/i)?.[1];
