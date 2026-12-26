@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import { requiredCredentialOrEnvironment } from "./systemd-credential.js";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -26,7 +27,7 @@ function parseEncryptionKey(value: string): Uint8Array {
  * not print, return, or transmit plaintext credentials.
  */
 async function main(): Promise<void> {
-  const databaseUrl = required("DATABASE_URL");
+  const databaseUrl = requiredCredentialOrEnvironment(process.env, "DATABASE_URL");
   const parsed = new URL(databaseUrl);
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
     throw new Error("DATABASE_URL must use PostgreSQL.");
@@ -37,7 +38,7 @@ async function main(): Promise<void> {
   }
   const ca = process.env.DATABASE_SSL_CA?.trim();
   if (ca && sslRaw !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-  const key = parseEncryptionKey(required("SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
+  const key = parseEncryptionKey(requiredCredentialOrEnvironment(process.env, "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
   const pool = new Pool({
     connectionString: databaseUrl,
     max: 2,
