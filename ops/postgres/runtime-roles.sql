@@ -605,9 +605,11 @@ GRANT UPDATE (updated_at) ON TABLE public.server_instances TO psz_runtime_server
 -- Process bootstrap worker advances bootstrap state after registration.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.server_process_bootstrap_operations TO psz_runtime_process_bootstrap_worker;
 GRANT SELECT ON TABLE public.provider_provisioning_operations TO psz_runtime_process_bootstrap_worker;
-GRANT SELECT (registration_request_id, provider_server_id, server_instance_id, status,
-  heartbeat_token_ciphertext, admission_credential_ciphertext)
-  ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
+GRANT SELECT (
+  registration_request_id, provider_server_id, server_instance_id, status,
+  heartbeat_token_ciphertext, admission_credential_ciphertext,
+  heartbeat_token_hash, admission_credential_hash
+) ON TABLE public.server_registration_outbox TO psz_runtime_process_bootstrap_worker;
 GRANT SELECT (
   server_instance_id, status, last_heartbeat_at, process_generation,
   heartbeat_token_hash, admission_credential_hash
