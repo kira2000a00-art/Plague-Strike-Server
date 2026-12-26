@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, chmod, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -18,7 +18,7 @@ async function withCredentials(
   const root = await mkdtemp(join(tmpdir(), "psz-agent-runtime-config-"));
   try {
     const directory = join(root, "credentials");
-    await import("node:fs/promises").then(fs => fs.mkdir(directory, { mode: 0o700 }));
+    await mkdir(directory, { mode: 0o700 });
     await writeFile(join(directory, "COMMUNITY_AGENT_TOKEN"), credential, { mode: 0o400 });
     await chmod(directory, 0o700);
     await callback(directory);
@@ -61,7 +61,7 @@ test("runtime config rejects missing, symlinked, writable and malformed credenti
   const root = await mkdtemp(join(tmpdir(), "psz-agent-runtime-config-"));
   try {
     const real = join(root, "real");
-    await import("node:fs/promises").then(fs => fs.mkdir(real, { mode: 0o700 }));
+    await mkdir(real, { mode: 0o700 });
     await writeFile(join(real, "COMMUNITY_AGENT_TOKEN"), token, { mode: 0o400 });
 
     const link = join(root, "link");
@@ -98,7 +98,7 @@ test("runtime config rejects credential symlinks and unsafe credential file mode
     );
 
     await rm(join(directory, "COMMUNITY_AGENT_TOKEN"));
-    await writeFile(join(directory, "COMMUNITY_AGENT_TOKEN"), token, { mode: 0o420 });
+    await writeFile(join(directory, "COMMUNITY_AGENT_TOKEN"), token, { mode: 0o620 });
     await assert.rejects(
       loadCommunityAgentRuntimeConfig({ ...base, CREDENTIALS_DIRECTORY: directory }),
       /COMMUNITY_AGENT_CREDENTIAL_UNSAFE/,
