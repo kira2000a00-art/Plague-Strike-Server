@@ -10,7 +10,7 @@ BEGIN
     RETURNS void
     LANGUAGE sql
     SECURITY DEFINER
-    SET search_path = pg_catalog
+    SET search_path = pg_catalog, public
     AS $function$
       UPDATE %I.server_registration_outbox
       SET status = 'dead_letter',
