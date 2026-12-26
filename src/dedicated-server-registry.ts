@@ -522,7 +522,7 @@ export class PostgresDedicatedServerRegistry {
       const bootstrap = await client.query<{ pending: boolean }>(
         "SELECT EXISTS (" +
         " SELECT 1 FROM provider_provisioning_operations AS provisioning " +
-        " JOIN server_registration_lifecycle_identity AS registration " +
+        " JOIN server_registration_outbox AS registration " +
         " ON registration.registration_request_id = provisioning.registration_request_id " +
         " AND registration.provider_server_id = provisioning.provider_server_id " +
         " JOIN server_instances AS managed_server " +
@@ -619,7 +619,7 @@ export class PostgresDedicatedServerRegistry {
         "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
         "AND status IN ('allocated', 'in_progress')) AS unresolved_matches, " +
         "EXISTS (SELECT 1 FROM provider_provisioning_operations AS provisioning " +
-        "JOIN server_registration_lifecycle_identity AS registration " +
+        "JOIN server_registration_outbox AS registration " +
         "ON registration.registration_request_id = provisioning.registration_request_id " +
         "AND registration.provider_server_id = provisioning.provider_server_id " +
         "JOIN server_instances AS managed_server ON managed_server.server_instance_id = $1::uuid " +
