@@ -16,6 +16,12 @@ export type CommunityAgentJournalStatus =
   | "rejected"
   | "reconciliation_required";
 
+export interface CommunityAgentExecutionBaseline {
+  state: "stopped" | "starting" | "running" | "stopping" | "failed" | "unknown";
+  mainPid: number;
+  capturedAt: string;
+}
+
 export interface CommunityAgentJournalEntry {
   command: CommunityAgentCommand;
   status: CommunityAgentJournalStatus;
@@ -23,6 +29,8 @@ export interface CommunityAgentJournalEntry {
   updatedAt: string;
   resultCode?: string;
   safeMessage?: string;
+  executionBaseline?: CommunityAgentExecutionBaseline;
+  reportedAt?: string;
 }
 
 function canonical(value: unknown): string {
@@ -136,7 +144,8 @@ export class CommunityAgentCommandJournal {
             safeMessage: "Agent restarted while the command was in progress.",
             updatedAt: new Date().toISOString(),
           });
-        } else if (entry && ["succeeded", "failed", "rejected"].includes(entry.status) &&
+        } else if (entry && (entry.status === "rejected" ||
+            ((entry.status === "succeeded" || entry.status === "failed") && entry.reportedAt !== undefined)) &&
             Date.parse(entry.updatedAt) < terminalCutoff) {
           await unlink(this.recordPath(commandId));
           removedTerminalRecord = true;
@@ -218,6 +227,23 @@ export class CommunityAgentCommandJournal {
     });
   }
 
+  async listPendingReports(): Promise<CommunityAgentJournalEntry[]> {
+    this.ensureInitialized();
+    return this.exclusive(async () => {
+      const names = await readdir(this.directory);
+      const entries: CommunityAgentJournalEntry[] = [];
+      for (const name of names.filter(item => item.endsWith(".json")).sort()) {
+        const commandId = name.slice(0, -5);
+        if (!UUID.test(commandId)) throw new Error("Unexpected file in Community Agent journal directory.");
+        const entry = await this.readRecord(commandId);
+        if (entry && (entry.status === "succeeded" || entry.status === "failed") && entry.reportedAt === undefined) {
+          entries.push(entry);
+        }
+      }
+      return entries.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    });
+  }
+
   async get(commandId: string): Promise<CommunityAgentJournalEntry | null> {
     this.ensureInitialized();
     return this.exclusive(() => this.readRecord(commandId));
@@ -245,6 +271,7 @@ export class CommunityAgentCommandJournal {
     next: CommunityAgentJournalStatus,
     resultCode?: string,
     safeMessage?: string,
+    executionBaseline?: CommunityAgentExecutionBaseline,
   ): Promise<CommunityAgentJournalEntry> {
     this.ensureInitialized();
     return this.exclusive(async () => {
@@ -260,7 +287,11 @@ export class CommunityAgentCommandJournal {
         rejected: [],
       };
       if (current.status === next && current.resultCode === resultCode && current.safeMessage === safeMessage) {
-        return current;
+        if (next !== "running" || executionBaseline === undefined ||
+            (current.executionBaseline !== undefined && canonical(current.executionBaseline) === canonical(executionBaseline))) {
+          return current;
+        }
+        if (current.executionBaseline !== undefined) throw new Error("COMMAND_JOURNAL_BASELINE_CONFLICT");
       }
       if (!allowed[current.status].includes(next)) {
         throw new Error("COMMAND_JOURNAL_TRANSITION_CONFLICT");
@@ -271,6 +302,7 @@ export class CommunityAgentCommandJournal {
         updatedAt: new Date().toISOString(),
         ...(resultCode === undefined ? {} : { resultCode }),
         ...(safeMessage === undefined ? {} : { safeMessage }),
+        ...(executionBaseline === undefined ? {} : { executionBaseline }),
       };
       await this.writeRecord(updated);
       return updated;
@@ -286,8 +318,30 @@ export class CommunityAgentCommandJournal {
     return this.transition(commandId, "rejected", reasonCode);
   }
 
-  markRunning(commandId: string): Promise<CommunityAgentJournalEntry> {
-    return this.transition(commandId, "running");
+  markRunning(commandId: string, executionBaseline?: CommunityAgentExecutionBaseline): Promise<CommunityAgentJournalEntry> {
+    if (executionBaseline !== undefined &&
+        (!executionBaseline || !["stopped", "starting", "running", "stopping", "failed", "unknown"].includes(executionBaseline.state) ||
+         !Number.isSafeInteger(executionBaseline.mainPid) || executionBaseline.mainPid < 0 ||
+         typeof executionBaseline.capturedAt !== "string" || !Number.isFinite(Date.parse(executionBaseline.capturedAt)))) {
+      throw new TypeError("Invalid Community Agent execution baseline.");
+    }
+    return this.transition(commandId, "running", undefined, undefined, executionBaseline);
+  }
+
+  async markReported(commandId: string): Promise<CommunityAgentJournalEntry> {
+    this.ensureInitialized();
+    return this.exclusive(async () => {
+      const current = await this.readRecord(commandId);
+      if (!current) throw new Error("COMMAND_NOT_FOUND");
+      if (current.status !== "succeeded" && current.status !== "failed") {
+        throw new Error("COMMAND_REPORT_STATE_CONFLICT");
+      }
+      if (current.reportedAt !== undefined) return current;
+      const reportedAt = new Date().toISOString();
+      const updated = { ...current, reportedAt, updatedAt: reportedAt };
+      await this.writeRecord(updated);
+      return updated;
+    });
   }
 
   markReconciliationRequired(commandId: string, reasonCode: string): Promise<CommunityAgentJournalEntry> {
