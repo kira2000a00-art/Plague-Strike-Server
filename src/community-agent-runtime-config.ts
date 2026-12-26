@@ -48,20 +48,20 @@ async function readCredential(directoryValue: string | undefined): Promise<strin
   let directoryInfo;
   try { directoryInfo = await lstat(directoryValue); }
   catch { throw new Error("SYSTEMD_CREDENTIAL_DIRECTORY_UNAVAILABLE"); }
-  if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || (directoryInfo.mode & 0o022) !== 0) {
+  if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || (directoryInfo.mode & 0o077) !== 0) {
     throw new Error("SYSTEMD_CREDENTIAL_DIRECTORY_UNSAFE");
   }
 
   const path = join(directoryValue, CREDENTIAL_NAME);
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
     throw new Error("COMMUNITY_AGENT_CREDENTIAL_UNAVAILABLE");
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.isSymbolicLink() || (info.mode & 0o022) !== 0 ||
+    if (!info.isFile() || info.isSymbolicLink() || (info.mode & 0o077) !== 0 ||
         info.size < 1 || info.size > MAX_CREDENTIAL_BYTES) {
       throw new Error("COMMUNITY_AGENT_CREDENTIAL_UNSAFE");
     }
