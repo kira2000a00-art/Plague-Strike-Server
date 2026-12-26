@@ -124,6 +124,9 @@ export class PostgresServerRegistrationStore {
         await client.query("COMMIT");
         return { status: "conflict" };
       }
+      if (!row.heartbeat_token_hash || !row.admission_credential_hash) {
+        throw new Error("Existing registration requires the trusted secret-hash backfill before it can be replayed.");
+      }
       const recovered: ProvisionDedicatedServerCommand = {
         registrationRequestId: row.registration_request_id,
         providerServerId: row.provider_server_id,
@@ -131,8 +134,8 @@ export class PostgresServerRegistrationStore {
         buildId: row.build_id,
         gamePort: row.game_port,
         maxPlayers: row.max_players,
-        heartbeatTokenHash: row.heartbeat_token_hash ?? "",
-        admissionCredentialHash: row.admission_credential_hash ?? "",
+        heartbeatTokenHash: row.heartbeat_token_hash,
+        admissionCredentialHash: row.admission_credential_hash,
       };
       await client.query("COMMIT");
       return { status: "existing", command: recovered };
