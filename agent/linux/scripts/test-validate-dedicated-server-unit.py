@@ -128,6 +128,14 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, result.stderr)
 
+    def test_systemd_version_contract(self) -> None:
+        self.assertEqual(_validator.validate_systemd_version("systemd 249 (249.11-0ubuntu3)\\n+PAM"), 249)
+        self.assertEqual(_validator.validate_systemd_version("systemd 255 (255.4)\\n+PAM"), 255)
+        with self.assertRaises(_validator.ValidationError):
+            _validator.validate_systemd_version("systemd 248 (248.3)")
+        with self.assertRaises(_validator.ValidationError):
+            _validator.validate_systemd_version("not systemd")
+
     def test_systemctl_show_requests_empty_properties(self) -> None:
         command = _validator.systemctl_show_command("psz-dedicated-server.service")
         self.assertEqual(command[0:3], ["systemctl", "show", "--all"])
