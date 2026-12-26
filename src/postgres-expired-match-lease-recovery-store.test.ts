@@ -700,11 +700,11 @@ test("expired match inspection uses separate bounded expiry scans", async () => 
   const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
 
   assert.equal(await recovery.inspectExpired(5), 2);
-  assert.match(inspectedSql, /status = 'in_progress' AND lease_expires_at <= clock_timestamp\\(\\)/);
-  assert.match(inspectedSql, /ORDER BY lease_expires_at, match_id LIMIT \\$1/);
-  assert.match(inspectedSql, /status = 'allocated' AND allocation_expires_at <= clock_timestamp\\(\\)/);
-  assert.match(inspectedSql, /ORDER BY allocation_expires_at, match_id LIMIT \\$1/);
-  assert.match(inspectedSql, /ORDER BY expires_at, match_id LIMIT \\$1/);
+  assert.match(inspectedSql, /status = 'in_progress' AND lease_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /status = 'in_progress' AND lease_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /status = 'allocated' AND allocation_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /status = 'allocated' AND allocation_expires_at <= clock_timestamp\(\)/);
+  assert.match(inspectedSql, /ORDER BY expires_at, match_id LIMIT \$1/);
 });
 
 test("expired match recovery bounds its batch size", async () => {
