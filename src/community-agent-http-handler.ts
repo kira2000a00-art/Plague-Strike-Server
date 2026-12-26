@@ -165,7 +165,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (route === "credential_revoke") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
-        const serverId = path.match(/^\\/v1\\/community-agent\\/servers\\/([0-9a-f-]{36})\\/credentials\\/revoke$/i)?.[1];
+        const serverId = path.match(/^\/v1\/community-agent\/servers\/([0-9a-f-]{36})\/credentials\/revoke$/i)?.[1];
         if (!serverId || !UUID.test(serverId)) return json({ error: "INVALID_SERVER_ID" }, 400);
         const value = await readJson(request);
         if (!value || !exactKeys(value, [])) return json({ error: "INVALID_REQUEST_BODY" }, 400);
