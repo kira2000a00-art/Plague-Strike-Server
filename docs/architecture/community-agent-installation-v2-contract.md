@@ -1068,3 +1068,151 @@ Before implementation is considered complete, add shared fixture files consumed 
 Tests must assert exact serialized bytes where cryptographic signatures or digests depend on canonicalization. Do not duplicate hand-written expected JSON independently in TypeScript and Go; the fixture is the shared source.
 
 No runtime code, SQL, migrations, Manager UI, Agent installer, CI configuration, deployment or production resource was changed by this proposal.
+
+
+## 16. Installation v2 cryptographic profile proposal — 2026-12-26
+
+**Status: reviewed proposal; cryptographic profile is not frozen and no implementation is implied.** This section narrows the choices from §15 using the existing v1 implementation and published algorithm specifications. It does not change v1 credentials or routes.
+
+### 16.1 Existing v1 baseline observed in source
+
+On the canonical integration branch:
+- Backend creates pairing codes and Agent bearer tokens from 32 random bytes, encoded as unpadded Base64URL after the `pszp_` / `psza_` prefix.
+- Backend stores SHA-256 digests rather than plaintext pairing codes or bearer tokens.
+- The Go enrollment command receives a v1 pairing code, posts it to the Backend, then writes the returned Agent credential into a protected config file. It does not persist a client-generated idempotency tuple before the HTTP request.
+- Go config installation uses a temporary file, mode `0600`, file sync, create-if-absent hard link and directory sync. This is a useful foundation, but the v2 identity must be durable before the first network request.
+
+This baseline is a source-code observation, not a statement about deployed secrets or production storage.
+
+### 16.2 Proposed algorithm suite
+
+| Purpose | Proposed choice | Encoding |
+|---|---|---|
+| Enrollment proof | Ed25519, PureEdDSA | 32-byte public key; 64-byte signature |
+| Agent bearer credential | CSPRNG-generated 256-bit random secret | 32 bytes, unpadded Base64URL, prefixed `pszi_` |
+| Pairing code | CSPRNG-generated 256-bit random secret | Preserve one-time-code pattern; v2 prefix `pszv_` |
+| Secret lookup digest | SHA-256 over the exact ASCII credential token including prefix | 32-byte digest stored as PostgreSQL `bytea` |
+| Request/proof digest | SHA-256 over UTF-8 RFC 8785 JCS canonical JSON bytes | 32-byte digest |
+| Public-key and signature transport | Unpadded Base64URL | Strict canonical decoder; reject padding and alternate encodings |
+
+Do not use a password KDF for a uniformly random 256-bit bearer token. The token is not a human password; the security property comes from high entropy and a one-way digest lookup. Do not use HKDF to derive the bearer token from the Ed25519 key or vice versa. They are independent random credentials with different purposes.
+
+Ed25519 is specified in RFC 8032; RFC 8785 defines deterministic JSON canonicalization for repeatable cryptographic operations. Both RFCs are informational publications, not Internet Standards Track specifications. Implementations must use vetted platform cryptographic libraries rather than custom curve or hash code.
+
+### 16.3 Exact enrollment proof object
+
+The Agent generates the following independently using the operating system CSPRNG:
+- `credentialId`: UUID.
+- `idempotencyKey`: UUID.
+- `credentialSecret`: 32 random bytes, encoded as `pszi_<43 base64url chars>`.
+- Ed25519 private seed: 32 random bytes; public key: 32 bytes derived by the Ed25519 library.
+
+The Agent must durably persist the complete retry tuple, private seed, public key, exact pairing code, and canonical request body before sending the first HTTP request. The pairing code and bearer secret must never be written to logs, shell history, telemetry or error messages. Avoid command-line arguments for long-lived secrets; use a protected input channel.
+
+The signed proof payload is the following exact object (no additional fields):
+```json
+{
+  "protocolVersion": 2,
+  "challengeId": "UUID",
+  "idempotencyKey": "UUID",
+  "credentialId": "UUID",
+  "pairingCodeDigest": "<lowercase hex SHA-256 of exact ASCII pairingCode>",
+  "credentialSecretDigest": "<lowercase hex SHA-256 of exact ASCII credentialSecret>",
+  "publicKey": "<canonical unpadded base64url of 32 raw public-key bytes>"
+}
+```
+
+Signature input bytes are:
+1. UTF-8 bytes of the exact domain-separation prefix `Plague-Strike-Zombie/CommunityAgent/Enrollment/v2\0`.
+2. Followed by UTF-8 bytes of the RFC 8785 JCS serialization of the proof payload above.
+
+The Agent signs those bytes with PureEd25519 (not Ed25519ph and not an application-defined prehash mode). Backend verifies the 64-byte signature against the submitted 32-byte public key. The signature is transported as canonical unpadded Base64URL.
+
+The enrollment request's idempotency digest is SHA-256 over RFC 8785 JCS serialization of the complete request object, including the proof. The proof payload itself excludes the signature to avoid recursive signing. JCS input is restricted to the exact fields above, valid Unicode strings, UUID strings and the integer protocol version; do not put floating-point values in signed objects.
+
+### 16.4 Enrollment transaction and retry contract
+
+Backend must execute these steps in one PostgreSQL transaction with a documented lock order:
+
+1. Validate request size, strict JSON shape, canonical encodings, field formats and protocol version before acquiring database locks.
+2. Resolve the challenge by challenge ID and pairing-code digest, including consumed challenges for idempotent replay lookup. Do not reveal the owning Installation.
+3. Compute the canonical full-request digest.
+4. Look up the idempotency key. If a record exists and its request digest matches, return the recorded Installation ID, credential ID and enrollment result without creating another credential. This replay path must work after the original challenge has been consumed or expired, provided the Installation remains active and the idempotency record is retained.
+5. If the key exists with a different digest, return `409 IDEMPOTENCY_KEY_REUSED`. Do not mutate the challenge or credential state.
+6. For a new key, require a valid, unexpired, unconsumed, unrevoked challenge; verify the Ed25519 proof; require the Installation to be eligible for enrollment.
+7. Insert the Installation credential row containing credential ID, Installation ID, bearer-secret digest, Ed25519 public key, creation time and revocation state. Never store plaintext bearer secret or private seed.
+8. Insert the idempotency record containing key, canonical request digest, challenge ID, Installation ID, credential ID, result status and creation time. Do not store pairing code, bearer secret, private seed or signature as a reusable secret.
+9. Consume the challenge and append the audit event.
+10. Commit, then return the response. Any failure before commit rolls back credential creation, idempotency record and challenge consumption together.
+
+The idempotency key must have a database-enforced uniqueness constraint. The transaction must handle two concurrent identical requests so that exactly one creates the credential and the other receives the stored result. Concurrent requests using the same key but different bodies must produce one winner and one conflict, never two credentials.
+
+**Retention rule:** keep the idempotency result for at least the full supported Agent recovery window. During the initial v2 rollout, do not delete idempotency rows while the Installation remains active; retain a non-secret tombstone after revocation for the same audit-retention period as the Installation. A shorter retention period requires an explicit retry-window decision and tests proving that expiry cannot create a second credential from a consumed challenge.
+
+### 16.5 Agent durable persistence state machine
+
+Proposed local states:
+- `prepared`: secret, key pair, challenge, idempotency key, request digest and exact retry body have been written and fsynced; no network request sent yet.
+- `request_in_flight`: request may have reached Backend; durable state remains sufficient to replay the exact request.
+- `enrolled`: response IDs verified and committed to local state; challenge code and enrollment retry body can be securely erased after the enrolled state is durably committed.
+- `recovery_required`: local state is incomplete, tampered, or inconsistent; do not silently generate a new credential or a new idempotency key.
+
+Persistence requirements:
+- Use a root-owned directory and restrictive permissions appropriate to the final installer threat model; reject symlinks and unexpected ownership.
+- Write a temporary file with mode `0600`, fsync the file, atomically install without overwriting an existing identity, then fsync the containing directory.
+- Keep the private seed and bearer secret out of diagnostic output and support bundles.
+- Do not erase the retry tuple on network timeout, connection reset, HTTP 5xx or malformed response. Retry the exact canonical request with the same key and same body.
+- After a confirmed idempotent success, atomically persist Installation ID and credential ID before removing the one-time pairing code and request material.
+- If the response is lost after Backend commit, the next retry returns the same logical enrollment result; it must not create a second credential.
+
+A local rollback must never replace an existing Installation identity or reset child process generations and command journals.
+
+### 16.6 Runtime proof-of-possession decision
+
+The current §15 proposal uses the bearer credential for runtime Agent authentication and Ed25519 proof for enrollment. This is **not equivalent** to per-request proof-of-possession: theft of the bearer secret alone would still allow runtime impersonation.
+
+Two valid design directions remain:
+
+- **Bearer-only runtime:** simpler transport and fewer replay-state requirements. Requires strict host permissions, secret isolation, rotation/revocation, TLS and monitoring. Treat bearer theft as full Installation credential compromise.
+- **Signed runtime requests:** each request includes a signature over method, canonical path/query, timestamp, unique request nonce, body digest, Installation/child identity and process generation. Backend needs bounded clock skew and durable replay prevention, plus shared signing fixtures and concurrency tests. This increases implementation and database complexity but prevents a stolen bearer token alone from authorizing requests when the private key remains protected.
+
+Do not claim the second option is implemented by merely storing an Ed25519 public key. Do not add custom nonce or timestamp logic until its replay window, persistence, concurrent request ordering and clock-skew behavior are fully specified.
+
+**Recommendation for the next threat-model review:** keep the two options open until the Agent host threat model decides whether bearer and private key have meaningfully separate protection boundaries. If both are readable by the same compromised process/account, per-request signatures add little protection against that compromise.
+
+### 16.7 Rotation and revocation requirements
+
+- Credential rotation creates a new credential ID, bearer secret and Ed25519 key pair. The new credential must be durably installed and confirmed before the old credential is revoked.
+- A short, explicitly bounded overlap may allow both credentials during rotation; Backend must identify which credential authenticated each request and audit the transition.
+- Revocation is an atomic Backend fence: after its commit, new requests using the revoked credential must fail. In-flight child mutations must either commit before the fence or fail after it according to a single documented lock order.
+- Lost rotation responses must use their own idempotency key and stored result, following the same replay discipline as enrollment.
+- Do not rotate or revoke by overwriting a credential row in a way that makes audit history ambiguous. Preserve credential IDs and lifecycle timestamps.
+- Installation revoke fences all credentials and all child operations. Child removal does not revoke the Installation credential or sibling children.
+
+### 16.8 Cross-language cryptographic verification matrix
+
+Backend TypeScript and Go must consume the same fixture files and verify identical bytes:
+- RFC 8032 Ed25519 known-answer vectors (valid and invalid signatures).
+- 32-byte public key, 32-byte private seed and 64-byte signature lengths.
+- RFC 8785 canonical JSON examples, including property order, escaped strings and Unicode.
+- Domain-separation prefix mismatch.
+- One-byte mutation in every signed field.
+- Wrong pairing-code digest, credential-secret digest, public key, challenge ID, idempotency key and protocol version.
+- Non-canonical Base64URL (padding, invalid alphabet, wrong length and alternate encodings).
+- Same idempotency key + same canonical request digest under concurrent requests.
+- Same key + changed request digest.
+- Backend commit followed by simulated lost HTTP response and exact retry.
+- Agent crash at every persistence/network boundary, followed by recovery without generating a second identity.
+- Credential rotation, overlap expiry, old-key rejection and Installation revoke fencing.
+
+The RFC 8032 test vectors validate the Ed25519 primitive; they do not replace the project-specific proof, canonicalization, persistence and transaction tests.
+
+### 16.9 Sources and scope
+
+- RFC 8032, *Edwards-Curve Digital Signature Algorithm (EdDSA)*: https://www.rfc-editor.org/rfc/rfc8032.html
+- RFC 8785, *JSON Canonicalization Scheme (JCS)*: https://www.rfc-editor.org/rfc/rfc8785.html
+- RFC 5869, *HMAC-based Extract-and-Expand Key Derivation Function (HKDF)*: https://www.rfc-editor.org/rfc/rfc5869.html
+
+HKDF is documented here as a standard-purpose KDF, but the proposed enrollment design does not need it because it generates independent random credentials and signing keys rather than deriving one from another.
+
+No runtime code, SQL, migrations, shared fixture files, Agent installer, Manager UI, CI configuration, deployment or production resource was changed by this cryptographic proposal.
