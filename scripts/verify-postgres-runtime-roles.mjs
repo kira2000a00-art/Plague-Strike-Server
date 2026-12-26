@@ -82,7 +82,7 @@ const roles = [
       provider_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_worker_instances: [],
       provider_provisioning_operations: ["SELECT", "UPDATE"],
-      provider_provisioning_admin_audit: ["INSERT"],
+      provider_provisioning_operator_audit: ["INSERT"],
       server_process_bootstrap_operations: ["SELECT"],
       server_registration_outbox: [],
     },
@@ -1019,12 +1019,12 @@ async function main() {
           "$1-$2-$3-$4-$5",
         );
         await pool.query(
-          "INSERT INTO provider_provisioning_admin_audit (operation_id, actor_principal_id, action, outcome) " +
+          "INSERT INTO provider_provisioning_operator_audit (operation_id, actor_principal_id, action, outcome) " +
           "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found')",
           [provisionOperationId],
         );
         const auditRows = await admin.query(
-          "SELECT count(*)::int AS provisioning_rows FROM provider_provisioning_admin_audit WHERE operation_id = $1::uuid",
+          "SELECT count(*)::int AS provisioning_rows FROM provider_provisioning_operator_audit WHERE operation_id = $1::uuid",
           [provisionOperationId],
         );
         if (auditRows.rows[0]?.provisioning_rows !== 1) {
