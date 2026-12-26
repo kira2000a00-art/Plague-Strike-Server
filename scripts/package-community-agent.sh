@@ -47,6 +47,8 @@ cp "$ROOT/scripts/rotate-community-agent-credential.py" "$PACKAGE_DIR/ops/script
 python3 -c 'import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_text(), sys.argv[1], "exec")' "$PACKAGE_DIR/ops/scripts/rotate-community-agent-credential.py"
 chmod 0755 "$PACKAGE_DIR/ops/scripts/rotate-community-agent-credential.py"
 cp "$ROOT/docs/architecture/062-community-agent-daemon-entrypoint.md" "$PACKAGE_DIR/README.md"
+cp "$ROOT/docs/architecture/064-community-agent-host-credential-handoff.md" "$PACKAGE_DIR/CREDENTIAL-HANDOFF.md"
+python3 "$ROOT/scripts/test-community-agent-credential-handoff.py"
 
 VERSION="$(node -e 'const fs=require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version)' "$ROOT/package.json")"
 cat > "$PACKAGE_DIR/package.json" <<'JSON'
