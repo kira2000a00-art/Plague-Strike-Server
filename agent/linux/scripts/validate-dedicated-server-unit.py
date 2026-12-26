@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 UNIT = "psz-dedicated-server.service"
-MIN_SYSTEMD_VERSION = 249
+MIN_SYSTEMD_VERSION = 242  # RestrictSUIDSGID= was added in systemd 242.
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
     "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
