@@ -207,6 +207,38 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       }
     }
 
+    // Revocation must fence both acknowledgements and result reports.
+    const revokedCommandId = randomUUID();
+    await pool.query(
+      "INSERT INTO community_server_commands " +
+      "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+      "created_at, expires_at, delivered_at, delivered_process_generation) " +
+      "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', 'delivered', " +
+      "clock_timestamp() - INTERVAL '1 minute', clock_timestamp() + INTERVAL '5 minutes', " +
+      "clock_timestamp(), $5::uuid)",
+      [revokedCommandId, communityServerId, "migration-test-owner", "revoked-credential", processGeneration],
+    );
+    await pool.query(
+      "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() WHERE credential_id = $1::uuid",
+      [credentialId],
+    );
+    const revokedAck = await store.acknowledgeCommand({
+      identity: { communityServerId, credentialId }, processGeneration,
+      commandId: revokedCommandId, accepted: true,
+    });
+    const revokedResult = await store.reportCommandResult({
+      identity: { communityServerId, credentialId }, processGeneration,
+      commandId: revokedCommandId, state: "succeeded", resultCode: "completed",
+    });
+    assert.equal(revokedAck, "not_found");
+    assert.equal(revokedResult, "not_found");
+    const revokedState = await pool.query<{ status: string }>(
+      "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+      [revokedCommandId],
+    );
+    assert.equal(revokedState.rows[0]?.status, "delivered");
+    await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [revokedCommandId]);
+
     } finally {
       await pool.query("DELETE FROM community_agent_credentials WHERE credential_id = $1::uuid", [credentialId]);
       await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
