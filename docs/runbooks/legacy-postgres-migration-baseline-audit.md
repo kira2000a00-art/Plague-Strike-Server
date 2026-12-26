@@ -93,6 +93,17 @@ PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) carrie
 
 The exact file lists were inspected from the PR head trees. These collisions demonstrate that the gaps are partly a consequence of parallel, stacked development branches assigning versions independently. They are not a safe sequence to combine mechanically.
 
+
+
+### Expired-match index proposals in PRs #111 and #112
+
+Both PRs replace the existing `matchmaking_matches_active_lease_idx` created by migration 030, and both add two partial expiry indexes. Their proposed second key differs:
+
+- PR [#111](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/111) uses `recovery_scan_id` after each expiry timestamp.
+- PR [#112](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/112) uses `match_id` after each expiry timestamp.
+
+The current recovery store has two distinct query shapes: the inspection query filters expired in-progress/allocated matches and orders by `COALESCE(lease_expires_at, allocation_expires_at), match_id`; the bounded cursor claim query filters the same states within a `recovery_scan_id` window and orders by `recovery_scan_id`. Neither proposal has been shown by the repository evidence reviewed here to be optimal for both paths. Do not choose one by filename or index-column intuition. Before adopting either, preserve the existing index until its other consumers are checked, then compare both candidate designs against both real query shapes using representative disposable PostgreSQL 19 data and `EXPLAIN (ANALYZE, BUFFERS)`. The benchmark must include write overhead and index size, not only read latency.
+
 ### Versions 067–072
 
 The PR searches performed for this audit did not identify a migration file or specific proposal for versions 067–072. This is a bounded search result, not proof that no private branch, deleted commit, backup, or database ever used those versions. Keep their historical status **unresolved** until the full Git history and deployment records are checked.
