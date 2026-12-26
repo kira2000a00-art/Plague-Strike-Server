@@ -158,6 +158,11 @@ test(
         ),
         { code: "23514" },
       );
+      // Restore the link before testing the independent provider-item uniqueness constraint.
+      await pool.query(
+        "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
+        "VALUES ('steam', '76561198000000002', 'account-b')",
+      );
 
       // Import wins the account-row lock first: unlink must wait, then observe the new item.
       const importFirstClient = await pool.connect();
