@@ -119,7 +119,7 @@ config="${tmp}/config.json"
 echo '{}' > "$config"
 
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"
 installer_status=$?
 set -e
 if [[ "$installer_status" -eq 0 ]]; then
@@ -157,7 +157,7 @@ echo "Late installer rollback test passed (systemd-analyze exit 42)."
 # deliberately fails at enable --now after all files and the account exist.
 : > "$state"
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=0 FAIL_ENABLE=1 FAIL_DISABLE=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$preserve_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/preserve.log" 2>&1
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=0 FAIL_ENABLE=1 FAIL_DISABLE=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$preserve_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/preserve.log" 2>&1
 preserve_status=$?
 set -e
 if [[ "$preserve_status" -eq 0 ]]; then
@@ -188,7 +188,7 @@ echo "Late installer rollback preservation test passed (systemctl disable failur
 # If removing the installer-created account fails, its group must be retained.
 : > "$state"
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_USERDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/userdel.log" 2>&1
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_USERDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/userdel.log" 2>&1
 userdel_status=$?
 set -e
 if [[ "$userdel_status" -eq 0 ]]; then
@@ -217,7 +217,7 @@ echo "Late installer rollback account-preservation test passed (userdel failure)
 # If daemon-reload fails during rollback, report that systemd may need a manual reload.
 : > "$state"
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=0 FAIL_ENABLE=1 FAIL_DAEMON_RELOAD=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/daemon-reload.log" 2>&1
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=0 FAIL_ENABLE=1 FAIL_DAEMON_RELOAD=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/daemon-reload.log" 2>&1
 daemon_reload_status=$?
 set -e
 if [[ "$daemon_reload_status" -eq 0 ]]; then
@@ -243,7 +243,7 @@ echo "Late installer rollback daemon-reload warning test passed."
 # If user removal succeeds but group removal fails, retain the group and warn.
 : > "$state"
 set +e
-PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_GROUPDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/groupdel.log" 2>&1
+PATH="${mock_bin}:$PATH" TEST_STATE="$state" FAIL_SYSTEMD_VERIFY=1 FAIL_GROUPDEL=1 PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config" >"${tmp}/groupdel.log" 2>&1
 groupdel_status=$?
 set -e
 if [[ "$groupdel_status" -eq 0 ]]; then
