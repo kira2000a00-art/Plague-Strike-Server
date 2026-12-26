@@ -1,0 +1,15 @@
+// Replace the unit name below with the exact value of
+// PSZ_COMMUNITY_SERVER_UNIT in /etc/plague-strike/community-agent.env.
+// Do not use a wildcard or template prefix.
+const pszCommunityServerUnit = "psz-community-server@instance.service";
+
+polkit.addRule(function(action, subject) {
+    if (subject.user === "psz-agent" &&
+        action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === pszCommunityServerUnit) {
+        const verb = action.lookup("verb");
+        if (verb === "start" || verb === "stop" || verb === "restart") {
+            return polkit.Result.YES;
+        }
+    }
+});
