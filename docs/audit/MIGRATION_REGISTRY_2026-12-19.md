@@ -106,3 +106,57 @@ Consequently, version reuse, renaming, or editing an already-applied migration i
 The audit branch adds `scripts/check-migration-versions.mjs`, exposed as `npm run check:migrations` and invoked by `.github/workflows/ci.yml`. It fails CI if a SQL migration has an invalid filename or if two migration files claim the same numeric version. This catches collisions when conflicting candidate migrations are proposed together.
 
 This check validates repository filenames only. It does **not** establish which migrations were applied to any external database, validate SQL semantics, or make renumbering safe for an existing database. Those require database-history inspection and migration-specific review.
+
+
+## Follow-up audit — 2026-12-26
+
+This section records a later read-only comparison of current main, the integration line used by PR #154, and the relevant open/closed PR branches. It supplements rather than rewrites the 2026-12-19 snapshot above.
+
+### Current refs and verification
+
+- Current main commit observed during this follow-up: 04da1c6a6df0c30056512924701aff6dd377946d.
+- Current main migration directory contains 35 files: 001–032, 054, 055, and 056.
+- The integration branch integration/backend-pr95-plus-directory-containment contains 45 migration files: 001–032, 054–065, and 073. Its files 054, 055, and 056 have the same Git blob SHAs as current main.
+- PR #154 remains open and Draft at HEAD 5e755babdf9d2e81a929f55716534a72a0987fcc. Actions run [#51877146898](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/51877146898) completed successfully for that exact SHA; both verify and linux-community-agent succeeded. This is CI evidence only, not a production deployment or database migration.
+- PR #69 remains open and Draft at HEAD 490556fed297b49f65cff2239f13e5ba73bf28db. Its latest discovered pull-request run [#50115681389](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/50115681389) failed. GitHub returned BlobNotFound when its job log was requested, and the job-step endpoint returned no steps; the failure cause is therefore not established.
+- No external PostgreSQL database was inspected. The applied migration ledger on every deployed or operator-managed database remains unknown.
+
+### Updated version conflict register
+
+| Version | Current integration/main use | Other candidate(s) | Assessment |
+|---|---|---|---|
+| 033 | No file in current main or PR #154 integration line | PR #32 roster lookup; PR #74 playlist rename; PR #63 allocation failure outcomes; PR #126 recovery shard leases | Four competing candidates. PR #126 adds a fourth claimant. Do not choose a version by availability alone. |
+| 054 | 054_player_inventory_transition_cardinality.sql in main and integration; blob SHA 75bac0472ca871b7ceccafa921cfc5e6aabcfaec | PR #69 same filename, blob SHA d14a39b2bd6968a3500dfee8169c597f8dc2168a | Same SQL behavior in the inspected bodies, but a comment differs and therefore the file checksum differs. Keep the main/integration file unchanged; the PR #69 copy is not checksum-identical. |
+| 055 | 055_community_agent_control_plane.sql | PR #69 inventory identity immutability; PR #73 Containment catalog and hero picks | Three different purposes claim 055. PR #73 is closed Draft and not merged. Its trigger still allows mutation-wars as well as containment, which conflicts with the current Containment-only direction and needs correction before reuse. |
+| 056 | 056_community_agent_fencing_and_rate_limits.sql | PR #69 disable-unverified-purchase inventory grants | Version collision across unrelated subsystems. |
+| 057 | Integration: 057_community_agent_pairing_retention.sql | PR #69 Steam inventory unlink guard; PR #145 Containment playlist migration | Three different purposes claim 057. The playlist rename is already present in the integration line as migration 061, so PR #145's migration is an alternative proposal, not an additional step to apply. |
+| 058 | Integration: account identity link challenge retention | PR #69 inventory event versioning | Version collision. |
+| 059 | Integration: mobile and unlink challenge retention | PR #69 restrict inventory worker insert authority | Version collision. |
+| 060 | Integration: server instance maintenance indexes | PR #69 lock active cosmetic category | Version collision. |
+| 061 | Integration: rename matchmaking playlist to Containment | PR #69 restrict Steam inventory lifecycle mutation | Version collision. Keep the existing integration migration's purpose and number intact. |
+| 062 | Integration: provider resource may-exist capacity marker | PR #69 guard Steam identity deletion with inventory | Version collision. |
+| 063 | Integration: provider termination confirmation | PR #69 require Steam identity for provider inventory | Version collision. |
+| 064 | Integration: provider provisioning operator audit | PR #69 secure inventory integrity trigger functions | Version collision. |
+| 065 | Integration/PR #147/PR #154: Community Server owner listing; blob SHA 6e2807ad08164bf599017ee3294d6fc5b9bfa1af | PR #69 validate existing Steam inventory identity | PR #147 and PR #154 carry the same owner-listing migration blob; they are not competing versions with each other. PR #69's 065 is a different migration and conflicts. |
+| 066 | No migration 066 in current main or PR #154 integration tree | PR #69 server-registration admission credential hash; PR #111 expired-match recovery expiry indexes; PR #112 expired-match inspection indexes | Three competing 066 candidates. PR #111 and #112 are alternative index designs, not additive migrations. Neither has been validated with representative PostgreSQL 19 EXPLAIN (ANALYZE, BUFFERS) measurements. |
+| 067–069 | Not present in current main or PR #154 integration tree | Community Agent branches fix/community-agent-owner-api, fix/community-agent-runtime-column-privileges, and fix/community-agent-auth-rate-limit-order | All three branches contain identical blobs for 067, 068, and 069. This removes file-content disagreement among those three branches, but does not prove their broader code, grants, and tests are interchangeable or compatible with current main. |
+| 073 | PR #154: Steam OpenID login challenges | No competing migration identified in the inspected candidate set | Present on the PR #154 integration line; exact PR #154 HEAD CI succeeded. |
+
+### Additional branch-level findings
+
+- PR #69's branch contains the complete proposed cosmetic/inventory chain 046–065 plus migration 066. Current integration has only migration 054 from that chain, and its blob differs from the PR #69 version. Do not cherry-pick the chain or migration 054 in isolation.
+- The PR #69 migration 066 is a server-registration credential-hash change, not a cosmetic/inventory migration. Review it independently from the inventory feature.
+- PR #111 and PR #112 both replace the active lease index with two expiry indexes. PR #111 uses recovery_scan_id as the second key; PR #112 uses match_id. They target different observed query orderings. No performance winner is established without representative data and measured plans.
+- PR #126's migration 033 adds fixed recovery-shard ownership and cursor tables. It conflicts numerically with other 033 candidates and needs its complete worker/runtime design reviewed as a unit.
+- PR #145's playlist migration uses version 057, but the integration line already implements the same playlist rename in version 061. Do not apply both.
+- The three Community Agent branches containing 067–069 are heavily divergent from current main (the inspected comparisons showed 75–120 commits ahead and 6 behind). Their migration files have identical blob SHAs across the three branches, but this is not a safe basis for merging the branches wholesale.
+- The audit branch itself is divergent from current main (9 commits ahead and 4 behind at the time of comparison). Its filename collision script is not present in current main's package.json; the audit branch should be rebased and reviewed separately before that guard is adopted.
+
+### Safe next steps
+
+1. Keep the current main/integration migration files immutable.
+2. Treat the integration line's existing 057–065 sequence as the current candidate sequence for that integration branch, not as proof of production application.
+3. Resolve the 033 and 066 competing designs by reviewing complete dependent code and tests; do not pick by migration number.
+4. Keep PR #69 isolated until its CI failure is diagnosable, its complete chain is reviewed, and the inventory/cosmetic product scope is explicitly accepted.
+5. Inspect each target database's migration ledger and checksums before deciding whether any candidate can be renumbered or adopted.
+6. Do not run migrations against production or operator databases as part of this repository audit.
