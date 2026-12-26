@@ -7,6 +7,7 @@ import { CommunityAgentHttpClient } from "./community-agent-http-client.js";
 import {
   SystemdCommunityServerSupervisor,
   type CommunityServerStatus,
+  type CommunityServerOperation,
 } from "./community-agent-systemd-supervisor.js";
 
 export interface CommunityAgentCommandProcessorDependencies {
@@ -21,6 +22,11 @@ export type CommunityAgentCommandProcessOutcome =
   | "awaiting_retry"
   | "already_terminal"
   | "already_running";
+
+function isSupportedOperation(operation: CommunityAgentCommand["operation"]): operation is CommunityServerOperation {
+  return operation === "server.start" || operation === "server.stop" ||
+    operation === "server.restart" || operation === "server.status.refresh";
+}
 
 function expectedState(operation: CommunityAgentCommand["operation"]): CommunityServerStatus["state"] | null {
   if (operation === "server.start" || operation === "server.restart") return "running";
@@ -83,6 +89,18 @@ export class CommunityAgentCommandProcessor {
 
   private async executeAccepted(entry: CommunityAgentJournalEntry): Promise<CommunityAgentCommandProcessOutcome> {
     const commandId = entry.command.commandId;
+
+    if (!isSupportedOperation(entry.command.operation)) {
+      await this.dependencies.journal.markCompleted(
+        commandId,
+        "failed",
+        "unsupported_operation",
+        "The received command operation is not supported by this Agent version.",
+      );
+      const failed = await this.dependencies.journal.get(commandId);
+      if (failed) await this.reportAndMark(failed);
+      return "completed";
+    }
 
     // Confirm the backend's running transition before any local side effect.
     await this.dependencies.client.reportResult({ commandId, state: "running" });
