@@ -38,7 +38,7 @@ Approved target model:
 1. **Agent installation** — one logical installation of the Agent on one VPS/host environment. Has a random UUID `installationId`, generated once and persisted locally. It is not derived from MAC address, hostname, CPU serial, disk serial, IP address or cloud provider metadata.
 2. **Installation credential** — Agent-generated random 256-bit bearer secret. Backend stores only its SHA-256 digest; the credential authenticates one Installation over validated HTTPS.
 3. **Managed server instance** — one game-server process/configuration supervised by an installation. Each instance has its own `communityServerId`, owner-visible label, heartbeat/process generation and command lifecycle.
-4. **Owner account** — authorization remains attached to Backend session and server ownership. An installation ID or public key never transfers ownership.
+4. **Owner account** — authorization remains attached to Backend session and server ownership. An installation ID or bearer credential never transfers ownership.
 
 This topology allows one VPS Agent to supervise multiple game-server instances without pretending that every server process is a separate physical installation. The user has approved this as the target architecture. It is not implemented behavior.
 
@@ -59,15 +59,15 @@ This topology allows one VPS Agent to supervise multiple game-server instances w
 
 ## 5. Snapshot and clone limitation
 
-A software identity stored on disk is copied by a full-disk snapshot or image clone. If both clones contain the same private key and installation UUID, cryptography alone cannot distinguish them as separate machines.
+A software identity stored on disk is copied by a full-disk snapshot or image clone. If both clones contain the same bearer credential and installation UUID, the Backend cannot distinguish them as separate machines from those copied software identities alone.
 
 Required operational rule:
-- golden images must not contain an enrolled installation identity or private key;
+- golden images must not contain an enrolled installation identity or bearer credential;
 - a cloned/restored image must run an explicit first-boot identity reset before it is allowed to contact the Backend as the original installation;
 - restoring the original VPS disk may preserve identity, but concurrently starting both original and clone must be treated as a duplicate-installation incident;
 - owner-visible revoke/re-enroll recovery must exist.
 
-Do not claim perfect physical-VPS duplicate prevention. Without a trusted hardware root or provider attestation, Backend can enforce unique logical installation identity and detect conflicting activity, but cannot prove that one private key is present on only one physical machine.
+Do not claim perfect physical-VPS duplicate prevention. Without a trusted hardware root or provider attestation, Backend can enforce unique logical installation identity and detect conflicting activity, but cannot prove that one bearer credential is present on only one physical machine.
 
 ## 6. Schema direction (not a migration)
 

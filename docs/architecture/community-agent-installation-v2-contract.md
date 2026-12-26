@@ -1164,7 +1164,7 @@ RFC 8785 canonicalization fixtures and project-specific digest, persistence and 
 - - RFC 8785, *JSON Canonicalization Scheme (JCS)*: https://www.rfc-editor.org/rfc/rfc8785.html
 - RFC 5869, *HMAC-based Extract-and-Expand Key Derivation Function (HKDF)*: https://www.rfc-editor.org/rfc/rfc5869.html
 
-HKDF is documented here as a standard-purpose KDF, but the proposed enrollment design does not need it because it generates independent random credentials and signing keys rather than deriving one from another.
+HKDF is documented here as a standard-purpose KDF, but the proposed enrollment design does not need it because it generates independent random credentials rather than deriving one from another.
 
 No runtime code, SQL, migrations, shared fixture files, Agent installer, Manager UI, CI configuration, deployment or production resource was changed by this cryptographic proposal.
 
