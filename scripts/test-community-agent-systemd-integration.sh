@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Destructive-path guard: this test writes only synthetic credentials and a
+# temporary systemd unit, and refuses to run without an explicit disposable-VM marker.
+MARKER=/etc/psz-community-agent-integration-test
+EXPECTED_MARKER='PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES'
+CREDENTIAL_DIR=/etc/plague-strike/credentials
+CREDENTIAL_PATH="$CREDENTIAL_DIR/COMMUNITY_AGENT_TOKEN"
+UNIT=psz-community-agent-integration-test.service
+UNIT_PATH="/etc/systemd/system/$UNIT"
+HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rotate-community-agent-credential.py"
+
+fail() { echo "integration test: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || fail "run as root inside a disposable Linux VM"
+[[ -f "$MARKER" ]] || fail "missing explicit disposable-VM marker: $MARKER"
+grep -Fxq "$EXPECTED_MARKER" "$MARKER" || fail "disposable-VM marker content does not match"
+command -v systemctl >/dev/null || fail "systemctl is unavailable"
+command -v python3 >/dev/null || fail "python3 is unavailable"
+systemctl show --property=Version --value >/dev/null 2>&1 || fail "systemd system manager is unavailable"
+[[ ! -e "$UNIT_PATH" && ! -L "$UNIT_PATH" ]] || fail "$UNIT already exists; refusing to overwrite it"
+[[ ! -e "$CREDENTIAL_PATH" && ! -L "$CREDENTIAL_PATH" ]] || fail "credential path already exists; refusing to overwrite it"
+
+created_plague_dir=0
+created_credential_dir=0
+if [[ ! -d /etc/plague-strike ]]; then
+  install -d -o root -g root -m 0755 /etc/plague-strike
+  created_plague_dir=1
+fi
+if [[ ! -d "$CREDENTIAL_DIR" ]]; then
+  install -d -o root -g root -m 0750 "$CREDENTIAL_DIR"
+  created_credential_dir=1
+fi
+[[ "$(stat -c '%u' "$CREDENTIAL_DIR")" == 0 ]] || fail "credential directory is not root-owned"
+dir_mode="$(stat -c '%a' "$CREDENTIAL_DIR")"
+(( (8#$dir_mode & 0022) == 0 )) || fail "credential directory is group/world writable"
+
+cleanup() {
+  systemctl stop "$UNIT" >/dev/null 2>&1 || true
+  systemctl disable "$UNIT" >/dev/null 2>&1 || true
+  rm -f "$UNIT_PATH" "$CREDENTIAL_PATH"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ "$created_credential_dir" -eq 1 ]]; then rmdir "$CREDENTIAL_DIR" 2>/dev/null || true; fi
+  if [[ "$created_plague_dir" -eq 1 ]]; then rmdir /etc/plague-strike 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+
+TOKEN_OLD="psza_$(printf 'a%.0s' {1..43})"
+TOKEN_NEW="psza_$(printf 'b%.0s' {1..43})"
+TOKEN_REJECTED="psza_$(printf 'c%.0s' {1..43})"
+
+write_fixture_unit() {
+  local expected_hash="$1"
+  cat > "$UNIT_PATH" <<UNITFILE
+[Unit]
+Description=Disposable Plague-Strike-Zombie Community Agent credential integration fixture
+[Service]
+Type=simple
+LoadCredential=COMMUNITY_AGENT_TOKEN:$CREDENTIAL_PATH
+Environment=EXPECTED_CREDENTIAL_SHA256=$expected_hash
+ExecStart=/usr/bin/python3 -c 'import hashlib,os,sys; p=os.path.join(os.environ["CREDENTIALS_DIRECTORY"],"COMMUNITY_AGENT_TOKEN"); sys.exit(0 if hashlib.sha256(open(p,"rb").read()).hexdigest()==os.environ["EXPECTED_CREDENTIAL_SHA256"] else 1)'
+UNITFILE
+  chmod 0644 "$UNIT_PATH"
+  systemctl daemon-reload
+}
+
+hash_token() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
+
+printf '%s' "$TOKEN_OLD" > "$CREDENTIAL_PATH"
+chown root:root "$CREDENTIAL_PATH"
+chmod 0400 "$CREDENTIAL_PATH"
+write_fixture_unit "$(hash_token "$TOKEN_OLD")"
+systemctl start "$UNIT"
+systemctl is-active --quiet "$UNIT" || fail "fixture unit did not start with the initial credential"
+
+printf '%s\n' "$TOKEN_NEW" | python3 "$HELPER" --unit "$UNIT"
+[[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "helper did not install the replacement credential"
+systemctl is-active --quiet "$UNIT" || fail "fixture unit is not active after credential reload"
+
+# Force the fixture service to reject TOKEN_REJECTED. The helper must restore
+# TOKEN_NEW even though the rollback restart also fails against this fixture hash.
+write_fixture_unit "$(hash_token "$TOKEN_REJECTED")"
+set +e
+printf '%s\n' "$TOKEN_REJECTED" | python3 "$HELPER" --unit "$UNIT"
+handoff_status=$?
+set -e
+[[ "$handoff_status" -ne 0 ]] || fail "helper unexpectedly accepted the deliberately rejected credential"
+[[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "failed restart did not restore the prior credential"
+
+# Restore the fixture's expected digest and prove systemd can load the restored value.
+write_fixture_unit "$(hash_token "$TOKEN_NEW")"
+systemctl restart "$UNIT"
+systemctl is-active --quiet "$UNIT" || fail "fixture unit did not recover with the restored credential"
+
+echo "PASS: systemd LoadCredential reload, successful rotation, failed-start rollback, and recovery"
