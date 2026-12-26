@@ -13,7 +13,10 @@ HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rotate-community-agent-cre
 
 fail() { echo "integration test: $*" >&2; exit 1; }
 [[ "$EUID" -eq 0 ]] || fail "run as root inside a disposable Linux VM"
-[[ -f "$MARKER" ]] || fail "missing explicit disposable-VM marker: $MARKER"
+[[ -f "$MARKER" && ! -L "$MARKER" ]] || fail "missing regular disposable-VM marker: $MARKER"
+[[ "$(stat -c '%u' "$MARKER")" == 0 ]] || fail "disposable-VM marker must be root-owned"
+marker_mode="$(stat -c '%a' "$MARKER")"
+(( (8#$marker_mode & 0077) == 0 )) || fail "disposable-VM marker must not be accessible by group/other"
 grep -Fxq "$EXPECTED_MARKER" "$MARKER" || fail "disposable-VM marker content does not match"
 command -v systemctl >/dev/null || fail "systemctl is unavailable"
 command -v python3 >/dev/null || fail "python3 is unavailable"
@@ -33,10 +36,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ -L /etc/plague-strike ]]; then fail "/etc/plague-strike must not be a symlink"; fi
 if [[ ! -d /etc/plague-strike ]]; then
   install -d -o root -g root -m 0755 /etc/plague-strike
   created_plague_dir=1
 fi
+[[ "$(stat -c '%u' /etc/plague-strike)" == 0 ]] || fail "/etc/plague-strike must be root-owned"
+parent_mode="$(stat -c '%a' /etc/plague-strike)"
+(( (8#$parent_mode & 0022) == 0 )) || fail "/etc/plague-strike must not be group/world writable"
+[[ ! -L "$CREDENTIAL_DIR" ]] || fail "credential directory must not be a symlink"
 if [[ ! -d "$CREDENTIAL_DIR" ]]; then
   install -d -o root -g root -m 0750 "$CREDENTIAL_DIR"
   created_credential_dir=1
