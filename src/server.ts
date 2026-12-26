@@ -11,6 +11,11 @@ async function main(): Promise<void> {
     max: config.poolMax,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
+    statement_timeout: config.pgStatementTimeoutMs,
+    lock_timeout: config.pgLockTimeoutMs,
+    idle_in_transaction_session_timeout: config.pgIdleInTransactionTimeoutMs,
+    options: "-c transaction_timeout=" + config.pgTransactionTimeoutMs,
+    application_name: "psz-api",
     ssl: config.databaseSsl
       ? { rejectUnauthorized: true, ...(config.databaseSslCa ? { ca: config.databaseSslCa } : {}) }
       : false,
@@ -26,7 +31,11 @@ async function main(): Promise<void> {
       steamPublisherApiKey: config.steamPublisherApiKey,
       steamAppId: config.steamAppId,
       ...(config.appleIdTokenAudience ? { appleIdTokenAudience: config.appleIdTokenAudience } : {}),
+      ...(config.appleIdTokenTrustedAudiences ? { appleIdTokenTrustedAudiences: config.appleIdTokenTrustedAudiences } : {}),
+      ...(config.appleIdTokenAuthorizedParties ? { appleIdTokenAuthorizedParties: config.appleIdTokenAuthorizedParties } : {}),
       ...(config.googleIdTokenAudience ? { googleIdTokenAudience: config.googleIdTokenAudience } : {}),
+      ...(config.googleIdTokenTrustedAudiences ? { googleIdTokenTrustedAudiences: config.googleIdTokenTrustedAudiences } : {}),
+      ...(config.googleIdTokenAuthorizedParties ? { googleIdTokenAuthorizedParties: config.googleIdTokenAuthorizedParties } : {}),
       sessionBindingPepper: config.sessionBindingPepper,
       csrfSecret: config.csrfSecret,
       steamRateLimitPepper: config.steamRateLimitPepper,
@@ -44,6 +53,10 @@ async function main(): Promise<void> {
       ...(config.serverOrchestratorServiceKeyId && config.serverOrchestratorServiceSecret ? {
         serverOrchestratorServiceKeyId: config.serverOrchestratorServiceKeyId,
         serverOrchestratorServiceSecret: config.serverOrchestratorServiceSecret,
+      } : {}),
+      ...(config.serverRegistrationServiceKeyId && config.serverRegistrationServiceSecret ? {
+        serverRegistrationServiceKeyId: config.serverRegistrationServiceKeyId,
+        serverRegistrationServiceSecret: config.serverRegistrationServiceSecret,
       } : {}),
       serverHeartbeatMaxAgeSeconds: config.serverHeartbeatMaxAgeSeconds,
       serverProvisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,

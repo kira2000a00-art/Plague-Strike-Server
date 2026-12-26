@@ -67,6 +67,7 @@ export async function runServerRegistrationWorker(input: {
           store: input.store, api: input.api, workerId: input.config.workerId,
           limit: input.config.batchSize, leaseSeconds: input.config.leaseSeconds,
           operationTimeoutMs: input.config.operationTimeoutMs, maxAttempts: input.config.maxAttempts,
+          signal: input.signal,
         });
         failures = 0;
         if (batch.claimed > 0) log({ event: "server_registration_worker_batch", workerId: input.config.workerId, ...batch });

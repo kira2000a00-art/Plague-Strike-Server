@@ -296,6 +296,21 @@ test(
         providerSubject: "76561198000000001",
       }), { status: "identity_conflict" });
 
+      const consumedConflictChallenge = await pool.query(
+        "SELECT consumed_at IS NOT NULL AS consumed FROM account_identity_link_challenges " +
+        "WHERE challenge_id = $1",
+        [conflictChallengeId],
+      );
+      assert.equal(consumedConflictChallenge.rows[0]?.consumed, true);
+      assert.deepEqual(await store.completeLink({
+        challengeId: conflictChallengeId,
+        tokenHash: conflictTokenHash,
+        accountId: "psz-account-2",
+        sessionBindingHash: sessionHash,
+        provider: "steam",
+        providerSubject: "76561198000000001",
+      }), { status: "challenge_invalid" });
+
       const conflictAudit = await pool.query(
         "SELECT count(*)::int AS count FROM account_identity_audit_events " +
         "WHERE challenge_id = $1",
@@ -440,4 +455,65 @@ test("account identity store attempts rollback when BEGIN outcome is uncertain",
   }), error => error === beginError);
   assert.equal(rollbackCalls, 1);
   assert.equal(releasedWith, undefined);
+});
+
+
+// A Steam-owned inventory projection must keep the verified Steam identity linked.
+test("Steam unlink is blocked and its challenge consumed while Steam-owned inventory exists", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql.includes("pg_advisory_xact_lock")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.startsWith("SELECT challenge_id FROM account_identity_unlink_challenges")) {
+        return { rows: [{ challenge_id: "challenge-1" }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT provider_subject FROM account_platform_identities")) {
+        return { rows: [{ provider_subject: "76561198000000001" }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT count(*)::int AS identity_count")) {
+        return { rows: [{ identity_count: 2 }], rowCount: 1 };
+      }
+      if (sql === "SAVEPOINT steam_identity_unlink") {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.startsWith("DELETE FROM account_platform_identities")) {
+        const error = new Error("Steam identity cannot be deleted while Steam-owned inventory exists.");
+        Object.assign(error, { code: "PZ001" });
+        throw error;
+      }
+      if (sql === "ROLLBACK TO SAVEPOINT steam_identity_unlink" ||
+          sql === "RELEASE SAVEPOINT steam_identity_unlink") {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.startsWith("UPDATE account_identity_unlink_challenges")) {
+        return { rows: [], rowCount: 1 };
+      }
+      throw new Error("Unexpected SQL in Steam inventory unlink test: " + sql);
+    },
+    release: () => {},
+  };
+  const store = new PostgresAccountIdentityLinkStore({
+    connect: async () => client,
+  } as unknown as Pool);
+
+  const result = await store.completeUnlink({
+    challengeId: randomUUID(),
+    tokenHash: Buffer.alloc(32),
+    accountId: "psz-account-1",
+    sessionBindingHash: "a".repeat(64),
+    provider: "steam",
+    providerSubject: "76561198000000001",
+    usableLoginProviders: ["steam", "apple"],
+  });
+
+  assert.deepEqual(result, { status: "steam_inventory_present" });
+  assert.equal(statements.some(sql => sql.startsWith("DELETE FROM account_platform_identities")), true);
+  assert.equal(statements.includes("ROLLBACK TO SAVEPOINT steam_identity_unlink"), true);
+  assert.equal(statements.includes("RELEASE SAVEPOINT steam_identity_unlink"), true);
+  assert.equal(statements.some(sql => sql.startsWith("INSERT INTO account_identity_audit_events")), false);
+  assert.equal(statements.some(sql => sql.startsWith("UPDATE account_identity_unlink_challenges")), true);
+  assert.equal(statements[statements.length - 1], "COMMIT");
 });

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { createAesGcmReservationTokenProtector } from "./reservation-token-protector.js";
 import type { ReservationTokenProtector } from "./reservation-token-protector.js";
-import type { DedicatedServerRegion, ProvisionDedicatedServerCommand } from "./dedicated-server-registry.js";
+import type { DedicatedServerRegion } from "./dedicated-server-registry.js";
 
 export interface ServerRegistrationInput {
   providerServerId: string;
@@ -67,11 +67,11 @@ export class PostgresServerRegistrationStore {
   }
 
   async enqueue(input: ServerRegistrationInput): Promise<
-    { status: "queued" | "existing"; command: ProvisionDedicatedServerCommand } | { status: "conflict" }
+    { status: "queued" | "existing"; registrationRequestId: string } | { status: "conflict" }
   > {
     validateInput(input);
     const registrationRequestId = randomUUID();
-    const command: ProvisionDedicatedServerCommand = {
+    const command = {
       ...input,
       registrationRequestId,
       heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
@@ -83,29 +83,31 @@ export class PostgresServerRegistrationStore {
     const admissionCiphertext = await this.protector.seal(
       command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
+    const admissionCredentialHash = createHash("sha256")
+      .update(command.admissionCredential, "utf8")
+      .digest("hex");
     const client = await this.pool.connect();
     let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
         "INSERT INTO server_registration_outbox " +
-        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) " +
+        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext, admission_credential_hash) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9) " +
         "ON CONFLICT (provider_server_id) DO NOTHING RETURNING registration_request_id",
         [registrationRequestId, input.providerServerId, input.region, input.buildId, input.gamePort,
-          input.maxPlayers, heartbeatCiphertext, admissionCiphertext],
+          input.maxPlayers, heartbeatCiphertext, admissionCiphertext, admissionCredentialHash],
       );
       if (inserted.rowCount === 1) {
         await client.query("COMMIT");
-        return { status: "queued", command };
+        return { status: "queued", registrationRequestId };
       }
       const existing = await client.query<{
-        registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
+        registration_request_id: string; region: DedicatedServerRegion;
         build_id: string; game_port: number; max_players: number;
-        heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
       }>(
-        "SELECT registration_request_id, provider_server_id, region, build_id, game_port, max_players, " +
-        "heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox " +
+        "SELECT registration_request_id, region, build_id, game_port, max_players " +
+        "FROM server_registration_outbox " +
         "WHERE provider_server_id = $1 FOR UPDATE",
         [input.providerServerId],
       );
@@ -115,22 +117,8 @@ export class PostgresServerRegistrationStore {
         await client.query("COMMIT");
         return { status: "conflict" };
       }
-      const recovered: ProvisionDedicatedServerCommand = {
-        registrationRequestId: row.registration_request_id,
-        providerServerId: row.provider_server_id,
-        region: row.region,
-        buildId: row.build_id,
-        gamePort: row.game_port,
-        maxPlayers: row.max_players,
-        heartbeatToken: await this.protector.open(
-          row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-        ),
-        admissionCredential: await this.protector.open(
-          row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-        ),
-      };
       await client.query("COMMIT");
-      return { status: "existing", command: recovered };
+      return { status: "existing", registrationRequestId: row.registration_request_id };
     } catch (error) {
       await client.query("ROLLBACK").catch(rollbackError => {
         releaseError = rollbackError instanceof Error
@@ -143,12 +131,29 @@ export class PostgresServerRegistrationStore {
     }
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; registrationRequestId?: string }): Promise<ClaimedServerRegistration[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; registrationRequestId?: string; maxAttempts?: number }): Promise<ClaimedServerRegistration[]> {
     const limit = options.limit ?? 10;
     const leaseSeconds = options.leaseSeconds ?? 120;
+    const maxAttempts = options.maxAttempts ?? 12;
     if (!UUID.test(options.workerId)) throw new TypeError("workerId must be a UUID.");
     if (options.registrationRequestId !== undefined && !UUID.test(options.registrationRequestId)) throw new TypeError("Invalid registration request ID.");
     retryBounds(limit, leaseSeconds);
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts must be from 1 to 100.");
+    }
+    // A worker can disappear after claiming a row and before calling fail().
+    // Quarantine an exhausted expired lease on the next poll instead of
+    // reclaiming it forever. Attempts counts claims, including crashed workers.
+    await this.pool.query(
+      "UPDATE server_registration_outbox SET status = 'dead_letter', " +
+      " worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      " last_error_code = 'registration_lease_expired', updated_at = clock_timestamp() " +
+      "WHERE ((status = 'processing' AND locked_until <= clock_timestamp()) OR " +
+      " (status = 'pending' AND available_at <= clock_timestamp())) " +
+      " AND attempts >= $1 " +
+      " AND ($2::uuid IS NULL OR registration_request_id = $2::uuid)",
+      [maxAttempts, options.registrationRequestId ?? null],
+    );
     const result = await this.pool.query<{
       registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
       build_id: string; game_port: number; max_players: number; heartbeat_token_ciphertext: string;
@@ -158,6 +163,7 @@ export class PostgresServerRegistrationStore {
       " SELECT registration_request_id FROM server_registration_outbox " +
       " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
       " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
+      " AND attempts < $5 " +
       " AND ($4::uuid IS NULL OR registration_request_id = $4::uuid) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
@@ -166,7 +172,7 @@ export class PostgresServerRegistrationStore {
       " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
       " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
       " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
-      [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
+      [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null, maxAttempts],
     );
     return Promise.all(result.rows.map(async row => ({
       registrationRequestId: row.registration_request_id,

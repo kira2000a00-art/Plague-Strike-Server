@@ -59,3 +59,71 @@ test("permanent registration conflicts are dead-lettered instead of retried", as
   assert.equal(failure.retryable, false);
   assert.equal(failure.errorCode, "registration_conflict");
 });
+
+
+test("worker shutdown aborts in-flight registration and releases the lease for retry", async () => {
+  const { store: baseStore, calls } = fakeStore();
+  const store = {
+    ...baseStore,
+    async fail(args: unknown) {
+      calls.push({ method: "fail", args: [args] });
+      return "retry_scheduled" as const;
+    },
+  };
+  const controller = new AbortController();
+  const resultPromise = processServerRegistrationBatch({
+    store,
+    workerId: "60000000-0000-4000-8000-000000000006",
+    signal: controller.signal,
+    api: {
+      registerServer(_command, signal) {
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          queueMicrotask(() => controller.abort(new Error("worker is shutting down")));
+        });
+      },
+    },
+  });
+
+  const result = await resultPromise;
+  assert.equal(result.claimed, 1);
+  assert.equal(result.retryScheduled, 1);
+  const failure = calls.find(call => call.method === "fail")?.args[0] as {
+    retryable: boolean;
+    errorCode: string;
+  };
+  assert.equal(failure.retryable, true);
+  assert.equal(failure.errorCode, "registration_worker_shutdown");
+});
+
+test("shutdown remains retryable even if the API reports a permanent error during cancellation", async () => {
+  const { store: baseStore, calls } = fakeStore();
+  const store = {
+    ...baseStore,
+    async fail(args: unknown) {
+      calls.push({ method: "fail", args: [args] });
+      return "retry_scheduled" as const;
+    },
+  };
+  const controller = new AbortController();
+  const result = await processServerRegistrationBatch({
+    store,
+    workerId: "60000000-0000-4000-8000-000000000006",
+    signal: controller.signal,
+    api: {
+      async registerServer() {
+        controller.abort(new Error("worker is shutting down"));
+        throw new ServerRegistrationError("registration_conflict", false);
+      },
+    },
+  });
+
+  assert.equal(result.retryScheduled, 1);
+  assert.equal(result.deadLettered, 0);
+  const failure = calls.find(call => call.method === "fail")?.args[0] as {
+    retryable: boolean;
+    errorCode: string;
+  };
+  assert.equal(failure.retryable, true);
+  assert.equal(failure.errorCode, "registration_worker_shutdown");
+});

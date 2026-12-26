@@ -46,14 +46,24 @@ export async function processMatchmakingBatch(input: {
 
   await Promise.all(matches.map(async (match: ClaimedMatchmakingMatch) => {
     try {
-      const allocation = await input.allocator.allocateMatch({
+      const allocationCommand = {
         matchId: match.matchId,
+        leaseToken: match.leaseToken,
         region: match.region,
         buildId: match.buildId,
         accountIds: match.players.map(player => player.accountId),
         allocationRequestIds: match.players.map(player => player.allocationRequestId),
         expiresAtSeconds: match.allocationExpiresAtSeconds,
-      });
+      };
+      let allocation: Awaited<ReturnType<typeof input.allocator.allocateMatch>>;
+      try {
+        allocation = await input.allocator.allocateMatch(allocationCommand);
+      } catch {
+        // The allocator may have committed all reservations while its COMMIT
+        // acknowledgement was lost. Retry the identical lease-bound command
+        // before deciding to fail/requeue the match.
+        allocation = await input.allocator.allocateMatch(allocationCommand);
+      }
       if (allocation.status === "allocated") {
         let completed: boolean;
         try {

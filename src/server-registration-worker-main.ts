@@ -43,10 +43,10 @@ async function main(): Promise<void> {
   if (sslValue !== "true" && sslValue !== "false") throw new Error("DATABASE_SSL must be true or false.");
   const ca = process.env.DATABASE_SSL_CA?.trim();
   if (ca && sslValue !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-  const keyId = required(process.env, "SERVER_ORCHESTRATOR_SERVICE_KEY_ID");
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new Error("SERVER_ORCHESTRATOR_SERVICE_KEY_ID is invalid.");
-  const secret = requiredCredentialOrEnvironment(process.env, "SERVER_ORCHESTRATOR_SERVICE_SECRET");
-  if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 bytes.");
+  const keyId = required(process.env, "SERVER_REGISTRATION_SERVICE_KEY_ID");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new Error("SERVER_REGISTRATION_SERVICE_KEY_ID is invalid.");
+  const secret = requiredCredentialOrEnvironment(process.env, "SERVER_REGISTRATION_SERVICE_SECRET");
+  if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("SERVER_REGISTRATION_SERVICE_SECRET must contain at least 32 bytes.");
   const encryptionKey = parseEncryptionKey(requiredCredentialOrEnvironment(process.env, "SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64"));
   const apiOrigin = exactHttpsOrigin(required(process.env, "SERVER_REGISTRATION_API_ORIGIN"));
   const pool = new Pool({

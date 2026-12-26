@@ -20,7 +20,11 @@ export interface ServerEnvironment {
   steamPublisherApiKey: string;
   steamAppId: number;
   appleIdTokenAudience?: string;
+  appleIdTokenTrustedAudiences?: string[];
+  appleIdTokenAuthorizedParties?: string[];
   googleIdTokenAudience?: string;
+  googleIdTokenTrustedAudiences?: string[];
+  googleIdTokenAuthorizedParties?: string[];
   sessionBindingPepper: string;
   csrfSecret: string;
   steamRateLimitPepper: string;
@@ -37,10 +41,16 @@ export interface ServerEnvironment {
   matchmakerServiceSecret: string;
   serverOrchestratorServiceKeyId?: string;
   serverOrchestratorServiceSecret?: string;
+  serverRegistrationServiceKeyId?: string;
+  serverRegistrationServiceSecret?: string;
   serverHeartbeatMaxAgeSeconds: number;
   serverProvisioningTimeoutSeconds: number;
   dedicatedServerServiceKeys: DedicatedServerServiceKey[];
   poolMax: number;
+  pgStatementTimeoutMs: number;
+  pgLockTimeoutMs: number;
+  pgIdleInTransactionTimeoutMs: number;
+  pgTransactionTimeoutMs: number;
 }
 
 function optionalValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -86,6 +96,18 @@ function positiveInteger(value: string, name: string, min: number, max: number):
     throw new Error(`${name} must be between ${min} and ${max}.`);
   }
   return parsed;
+}
+
+function optionalClientIdList(env: NodeJS.ProcessEnv, name: string): string[] | undefined {
+  const raw = optionalValue(env, name);
+  if (raw === undefined) return undefined;
+  const values = raw.split(",").map(value => value.trim());
+  if (values.length === 0 || values.length > 10 ||
+      values.some(value => value.length === 0 || value.length > 512 || /\s/.test(value)) ||
+      new Set(values).size !== values.length) {
+    throw new Error(`${name} must be a comma-separated list of 1 to 10 unique client IDs without whitespace.`);
+  }
+  return values;
 }
 
 function secret(env: NodeJS.ProcessEnv, name: string): string {
@@ -142,6 +164,22 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const appleIdTokenAudience = optionalValue(env, "APPLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
   const googleIdTokenAudience = optionalValue(env, "GOOGLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
+  const appleIdTokenTrustedAudiences = optionalClientIdList(env, "APPLE_ID_TOKEN_TRUSTED_AUDIENCES");
+  const appleIdTokenAuthorizedParties = optionalClientIdList(env, "APPLE_ID_TOKEN_AUTHORIZED_PARTIES");
+  const googleIdTokenTrustedAudiences = optionalClientIdList(env, "GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES");
+  const googleIdTokenAuthorizedParties = optionalClientIdList(env, "GOOGLE_ID_TOKEN_AUTHORIZED_PARTIES");
+  if ((appleIdTokenTrustedAudiences || appleIdTokenAuthorizedParties) && !appleIdTokenAudience) {
+    throw new Error("Apple OIDC audience/authorized-party lists require APPLE_ID_TOKEN_AUDIENCE.");
+  }
+  if ((googleIdTokenTrustedAudiences || googleIdTokenAuthorizedParties) && !googleIdTokenAudience) {
+    throw new Error("Google OIDC audience/authorized-party lists require GOOGLE_ID_TOKEN_AUDIENCE.");
+  }
+  if (appleIdTokenTrustedAudiences && !appleIdTokenTrustedAudiences.includes(appleIdTokenAudience!)) {
+    throw new Error("APPLE_ID_TOKEN_TRUSTED_AUDIENCES must include APPLE_ID_TOKEN_AUDIENCE.");
+  }
+  if (googleIdTokenTrustedAudiences && !googleIdTokenTrustedAudiences.includes(googleIdTokenAudience!)) {
+    throw new Error("GOOGLE_ID_TOKEN_TRUSTED_AUDIENCES must include GOOGLE_ID_TOKEN_AUDIENCE.");
+  }
   for (const [name, value] of [
     ["APPLE_ID_TOKEN_AUDIENCE", appleIdTokenAudience],
     ["GOOGLE_ID_TOKEN_AUDIENCE", googleIdTokenAudience],
@@ -152,6 +190,29 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   }
   const port = positiveInteger(env.PORT?.trim() || "8080", "PORT", 1, 65535);
   const poolMax = positiveInteger(env.PG_POOL_MAX?.trim() || "10", "PG_POOL_MAX", 1, 100);
+  const pgStatementTimeoutMs = positiveInteger(
+    env.API_PG_STATEMENT_TIMEOUT_MS?.trim() || "15000",
+    "API_PG_STATEMENT_TIMEOUT_MS", 1_000, 60_000,
+  );
+  const pgLockTimeoutMs = positiveInteger(
+    env.API_PG_LOCK_TIMEOUT_MS?.trim() || "5000",
+    "API_PG_LOCK_TIMEOUT_MS", 100, 30_000,
+  );
+  const pgIdleInTransactionTimeoutMs = positiveInteger(
+    env.API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS?.trim() || "30000",
+    "API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS", 1_000, 120_000,
+  );
+  const pgTransactionTimeoutMs = positiveInteger(
+    env.API_PG_TRANSACTION_TIMEOUT_MS?.trim() || "45000",
+    "API_PG_TRANSACTION_TIMEOUT_MS", 5_000, 180_000,
+  );
+  if (pgLockTimeoutMs >= pgStatementTimeoutMs) {
+    throw new Error("API_PG_LOCK_TIMEOUT_MS must be lower than API_PG_STATEMENT_TIMEOUT_MS.");
+  }
+  if (pgTransactionTimeoutMs <= pgStatementTimeoutMs ||
+      pgTransactionTimeoutMs <= pgIdleInTransactionTimeoutMs) {
+    throw new Error("API_PG_TRANSACTION_TIMEOUT_MS must exceed statement and idle-in-transaction timeouts.");
+  }
   const grantPrivateKeyPem = required(env, "ADMISSION_GRANT_PRIVATE_KEY_PEM").replace(/\\n/g, "\n");
   if (!grantPrivateKeyPem.includes("-----BEGIN PRIVATE KEY-----") ||
       !grantPrivateKeyPem.includes("-----END PRIVATE KEY-----")) {
@@ -179,6 +240,20 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
   if (orchestratorSecretRaw && Buffer.byteLength(orchestratorSecretRaw, "utf8") < 32) {
     throw new Error("SERVER_ORCHESTRATOR_SERVICE_SECRET must contain at least 32 UTF-8 bytes.");
   }
+  const registrationKeyIdRaw = optionalValue(env, "SERVER_REGISTRATION_SERVICE_KEY_ID")?.trim();
+  const registrationSecretRaw = optionalValue(env, "SERVER_REGISTRATION_SERVICE_SECRET")?.trim();
+  if (Boolean(registrationKeyIdRaw) !== Boolean(registrationSecretRaw)) {
+    throw new Error("SERVER_REGISTRATION_SERVICE_KEY_ID and SERVER_REGISTRATION_SERVICE_SECRET must be configured together.");
+  }
+  if (registrationKeyIdRaw && !/^[A-Za-z0-9._-]{1,64}$/.test(registrationKeyIdRaw)) {
+    throw new Error("SERVER_REGISTRATION_SERVICE_KEY_ID has an invalid format.");
+  }
+  if (registrationKeyIdRaw && [matchmakerServiceKeyId, orchestratorKeyIdRaw].includes(registrationKeyIdRaw)) {
+    throw new Error("Server registration, orchestrator, and matchmaker service key IDs must be unique.");
+  }
+  if (registrationSecretRaw && Buffer.byteLength(registrationSecretRaw, "utf8") < 32) {
+    throw new Error("SERVER_REGISTRATION_SERVICE_SECRET must contain at least 32 UTF-8 bytes.");
+  }
   let dedicatedServerServiceKeys: DedicatedServerServiceKey[] = [];
   const dedicatedKeysRaw = optionalValue(env, "DEDICATED_SERVER_SERVICE_KEYS_JSON")?.trim();
   if (dedicatedKeysRaw) {
@@ -188,7 +263,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     if (!Array.isArray(parsed) || parsed.length > 256) {
       throw new Error("DEDICATED_SERVER_SERVICE_KEYS_JSON must be an array with at most 256 entries.");
     }
-    const seenKeyIds = new Set<string>([matchmakerServiceKeyId, ...(orchestratorKeyIdRaw ? [orchestratorKeyIdRaw] : [])]);
+    const seenKeyIds = new Set<string>([matchmakerServiceKeyId, ...(orchestratorKeyIdRaw ? [orchestratorKeyIdRaw] : []), ...(registrationKeyIdRaw ? [registrationKeyIdRaw] : [])]);
     dedicatedServerServiceKeys = parsed.map((entry, index) => {
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
         throw new Error(`DEDICATED_SERVER_SERVICE_KEYS_JSON[${index}] must be an object.`);
@@ -221,7 +296,11 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
     steamAppId,
     ...(appleIdTokenAudience ? { appleIdTokenAudience } : {}),
+    ...(appleIdTokenTrustedAudiences ? { appleIdTokenTrustedAudiences } : {}),
+    ...(appleIdTokenAuthorizedParties ? { appleIdTokenAuthorizedParties } : {}),
     ...(googleIdTokenAudience ? { googleIdTokenAudience } : {}),
+    ...(googleIdTokenTrustedAudiences ? { googleIdTokenTrustedAudiences } : {}),
+    ...(googleIdTokenAuthorizedParties ? { googleIdTokenAuthorizedParties } : {}),
     sessionBindingPepper: secret(env, "SESSION_BINDING_PEPPER"),
     csrfSecret: secret(env, "CSRF_SECRET"),
     steamRateLimitPepper: secret(env, "STEAM_RATE_LIMIT_PEPPER"),
@@ -249,6 +328,10 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
       serverOrchestratorServiceKeyId: orchestratorKeyIdRaw,
       serverOrchestratorServiceSecret: orchestratorSecretRaw,
     } : {}),
+    ...(registrationKeyIdRaw && registrationSecretRaw ? {
+      serverRegistrationServiceKeyId: registrationKeyIdRaw,
+      serverRegistrationServiceSecret: registrationSecretRaw,
+    } : {}),
     serverHeartbeatMaxAgeSeconds: positiveInteger(
       env.SERVER_HEARTBEAT_MAX_AGE_SECONDS?.trim() || "30",
       "SERVER_HEARTBEAT_MAX_AGE_SECONDS", 5, 3600,
@@ -259,5 +342,9 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     ),
     dedicatedServerServiceKeys,
     poolMax,
+    pgStatementTimeoutMs,
+    pgLockTimeoutMs,
+    pgIdleInTransactionTimeoutMs,
+    pgTransactionTimeoutMs,
   };
 }

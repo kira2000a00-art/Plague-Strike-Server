@@ -17,6 +17,8 @@ export interface SteamServerListRequest {
   filter?: string;
   /** Maximum response count requested from Valve. */
   limit?: number;
+  /** Abort an upstream request that does not complete within this many milliseconds. */
+  timeoutMs?: number;
 }
 
 export class SteamApiError extends Error {
@@ -63,6 +65,15 @@ export async function fetchSteamServerList(
     );
   }
 
+  const timeoutMs = request.timeoutMs ?? 5_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 15_000) {
+    throw new SteamApiError(
+      "Steam server-list timeout must be from 1000 to 15000 milliseconds.",
+      null,
+      false,
+    );
+  }
+
   const url = new URL(STEAM_SERVER_LIST_ENDPOINT);
   url.searchParams.set("key", apiKey);
 
@@ -80,6 +91,8 @@ export async function fetchSteamServerList(
     response = await fetchImpl(url.toString(), {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new SteamApiError(

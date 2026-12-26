@@ -2,3 +2,4 @@
 # Enable only when the trusted server-registration worker is deployed.
 [Service]
 LoadCredential=SERVER_ORCHESTRATOR_SERVICE_SECRET:/etc/plague-strike/credentials/shared/SERVER_ORCHESTRATOR_SERVICE_SECRET
+LoadCredential=SERVER_REGISTRATION_SERVICE_SECRET:/etc/plague-strike/credentials/shared/SERVER_REGISTRATION_SERVICE_SECRET

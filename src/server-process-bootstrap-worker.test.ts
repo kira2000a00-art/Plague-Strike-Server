@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import type { DedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import { FakeDedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -22,6 +23,75 @@ async function migrate(pool: Pool): Promise<void> {
   })));
   await runMigrations(pool, migrations, "up");
 }
+
+test("graceful bootstrap shutdown defers the operation without consuming retry attempts", async () => {
+  const operationId = randomUUID();
+  const controller = new AbortController();
+  let enteredProvider!: () => void;
+  const providerEntered = new Promise<void>(resolve => { enteredProvider = resolve; });
+  let deferCalls = 0;
+  let failCalls = 0;
+  const operation = {
+    operationId,
+    provisioningOperationId: randomUUID(),
+    registrationRequestId: randomUUID(),
+    serverInstanceId: randomUUID(),
+    providerServerId: "provider-server-test",
+    processGeneration: 1,
+    phase: "pending" as const,
+    secretDeliveryReceipt: null,
+    startReceipt: null,
+    attempt: 1,
+    leaseToken: randomUUID(),
+  };
+  const bootstrap = {
+    claim: async () => [operation],
+    defer: async () => { deferCalls += 1; return true; },
+    fail: async () => { failCalls += 1; return "dead_letter" as const; },
+  } as unknown as PostgresServerProcessBootstrapStore;
+  const registrations = {
+    getBootstrapMaterial: async () => ({
+      providerServerId: operation.providerServerId,
+      heartbeatToken: "pszsrv_" + "A".repeat(43),
+      admissionCredential: "pszproc_" + "B".repeat(43),
+    }),
+  } as unknown as PostgresServerRegistrationStore;
+  let releaseProvider!: () => void;
+  let lateProviderCall: Promise<{ receiptId: string; processGeneration: number }> | undefined;
+  const provider = {
+    deliverProcessCredentials: () => {
+      enteredProvider();
+      // Simulate an SDK call that ignores AbortSignal and completes after shutdown.
+      lateProviderCall = new Promise(resolve => {
+        releaseProvider = () => resolve({ receiptId: "late-secret-receipt", processGeneration: 1 });
+      });
+      return lateProviderCall;
+    },
+  } as unknown as DedicatedServerProcessBootstrapProvider;
+
+  const batch = processServerProcessBootstrapBatch({
+    bootstrap,
+    registrations,
+    provider,
+    workerId: randomUUID(),
+    operationId,
+    limit: 1,
+    leaseSeconds: 15,
+    operationTimeoutMs: 1_000,
+    maxAttempts: 1,
+    signal: controller.signal,
+  });
+  await providerEntered;
+  controller.abort();
+  const result = await batch;
+
+  assert.equal(result.deferred, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(deferCalls, 1);
+  assert.equal(failCalls, 0, "shutdown must not consume the retry budget");
+  releaseProvider();
+  await lateProviderCall;
+});
 
 async function makeAvailable(pool: Pool, operationId: string): Promise<void> {
   await pool.query(
@@ -54,7 +124,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       maxPlayers: 16,
     });
     assert.equal(enqueued.status, "queued");
-    const requestId = enqueued.command.registrationRequestId;
+    const requestId = enqueued.registrationRequestId;
     assert.ok(requestId);
 
     const registrationLease = (await registrations.claim({

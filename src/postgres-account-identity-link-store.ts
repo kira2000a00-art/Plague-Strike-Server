@@ -104,7 +104,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     provider: AccountLinkProvider;
     providerSubject: string;
     usableLoginProviders: Array<"steam" | "apple" | "google">;
-  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }> {
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" | "steam_inventory_present" }> {
     if (!Array.isArray(input.usableLoginProviders) ||
         input.usableLoginProviders.length === 0 ||
         new Set(input.usableLoginProviders).size !== input.usableLoginProviders.length ||
@@ -136,7 +136,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
 
       const identity = await client.query<{ provider_subject: string }>(
         "SELECT provider_subject FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 FOR UPDATE",
+        "WHERE account_id = $1 AND provider = $2",
         [input.accountId, input.provider],
       );
       const row = identity.rows[0];
@@ -165,12 +165,36 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "last_identity" };
       }
 
-      const removed = await client.query(
-        "DELETE FROM account_platform_identities " +
-        "WHERE account_id = $1 AND provider = $2 AND provider_subject = $3",
-        [input.accountId, input.provider, input.providerSubject],
-      );
-      if (removed.rowCount !== 1) throw new Error("Identity changed during unlink transaction.");
+      // The database DELETE trigger performs the Steam-inventory check while
+      // holding the identity row lock, then locks the canonical account row.
+      // Use a savepoint so the trigger's dedicated PZ001 conflict can consume the challenge
+      // without aborting the surrounding unlink transaction.
+      if (input.provider === "steam") await client.query("SAVEPOINT steam_identity_unlink");
+      let removedRowCount = 0;
+      try {
+        const removed = await client.query(
+          "DELETE FROM account_platform_identities " +
+          "WHERE account_id = $1 AND provider = $2 AND provider_subject = $3",
+          [input.accountId, input.provider, input.providerSubject],
+        );
+        removedRowCount = removed.rowCount ?? 0;
+      } catch (error) {
+        const sqlState = typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+        if (input.provider !== "steam" || sqlState !== "PZ001") throw error;
+        await client.query("ROLLBACK TO SAVEPOINT steam_identity_unlink");
+        await client.query("RELEASE SAVEPOINT steam_identity_unlink");
+        await client.query(
+          "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
+          [input.challengeId],
+        );
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "steam_inventory_present" };
+      }
+      if (input.provider === "steam") await client.query("RELEASE SAVEPOINT steam_identity_unlink");
+      if (removedRowCount !== 1) throw new Error("Identity changed during unlink transaction.");
 
       await client.query(
         "UPDATE account_identity_unlink_challenges SET consumed_at = clock_timestamp() WHERE challenge_id = $1",
@@ -232,6 +256,10 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
         return { status: "challenge_invalid" };
       }
 
+      // Keep the challenge transaction alive if the identity INSERT hits a
+      // uniqueness constraint. A terminal conflict must still consume the
+      // one-time challenge, without leaving a partially inserted identity.
+      await client.query("SAVEPOINT account_identity_link_insert");
       try {
         await client.query(
           "INSERT INTO account_platform_identities (provider, provider_subject, account_id) " +
@@ -239,13 +267,22 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
           [input.provider, input.providerSubject, input.accountId],
         );
       } catch (error) {
-        if (isUniqueViolation(error)) {
-          await client.query("ROLLBACK");
-          transactionOpen = false;
-          return { status: "identity_conflict" };
+        if (!isUniqueViolation(error)) throw error;
+        await client.query("ROLLBACK TO SAVEPOINT account_identity_link_insert");
+        await client.query("RELEASE SAVEPOINT account_identity_link_insert");
+        const consumed = await client.query(
+          "UPDATE account_identity_link_challenges SET consumed_at = clock_timestamp() " +
+          "WHERE challenge_id = $1 AND consumed_at IS NULL",
+          [input.challengeId],
+        );
+        if (consumed.rowCount !== 1) {
+          throw new Error("Identity-link challenge could not be consumed after conflict.");
         }
-        throw error;
+        await client.query("COMMIT");
+        transactionOpen = false;
+        return { status: "identity_conflict" };
       }
+      await client.query("RELEASE SAVEPOINT account_identity_link_insert");
 
       await client.query(
         "UPDATE account_identity_link_challenges SET consumed_at = clock_timestamp() " +

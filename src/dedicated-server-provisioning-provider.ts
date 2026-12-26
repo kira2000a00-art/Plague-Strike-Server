@@ -36,6 +36,10 @@ export class ProviderProvisioningError extends Error {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function sameSpec(left: ProvisioningSpec, right: ProvisioningSpec): boolean {
   return left.region === right.region && left.buildId === right.buildId &&
     left.gamePort === right.gamePort && left.maxPlayers === right.maxPlayers &&
@@ -52,12 +56,18 @@ export class FakeDedicatedServerProvisioningProvider implements DedicatedServerP
 
   async findServerByProvisioningOperationId(operationId: string, signal: AbortSignal): Promise<ProviderOperationLookup> {
     if (signal.aborted) throw new ProviderProvisioningError("provider_timeout");
-    const id = this.operationIndex.get(operationId);
-    if (!id) return { status: "confirmed_absent" };
-    const resource = this.resources.get(id);
-    if (!resource) return { status: "indeterminate" };
-    if (this.duplicateLookupResults) return { status: "indeterminate" };
-    return { status: "found", resource: structuredClone(resource) };
+    // Match the operation tag independently of ownership metadata. A resource with
+    // a tampered/foreign owner tag is still a collision and must not be hidden.
+    const matches = [...this.resources.values()].filter(
+      resource => resource.metadata.psz_operation_id === operationId,
+    );
+    if (matches.length > 1 || this.duplicateLookupResults) return { status: "indeterminate" };
+    if (matches.length === 0) {
+      return this.operationIndex.has(operationId)
+        ? { status: "indeterminate" }
+        : { status: "confirmed_absent" };
+    }
+    return { status: "found", resource: structuredClone(matches[0]!) };
   }
 
   async createServer(input: {
@@ -123,12 +133,16 @@ export function validateProviderResource(input: {
   operationId: string;
   spec: ProvisioningSpec;
 }): void {
-  const { resource, operationId, spec } = input;
-  if (!resource || typeof resource.providerServerId !== "string" ||
+  const resource: unknown = input.resource;
+  if (!isRecord(resource) ||
+      typeof resource.providerServerId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,128}$/.test(resource.providerServerId) ||
-      resource.metadata?.psz_operation_id !== operationId ||
-      resource.metadata?.psz_managed_by !== "plague-strike" ||
-      !sameSpec(resource.spec, spec) ||
+      !isRecord(resource.metadata) ||
+      resource.metadata.psz_operation_id !== input.operationId ||
+      resource.metadata.psz_managed_by !== "plague-strike" ||
+      !isRecord(resource.spec) ||
+      !sameSpec(resource.spec as unknown as ProvisioningSpec, input.spec) ||
+      typeof resource.state !== "string" ||
       !["creating", "running", "stopped"].includes(resource.state)) {
     throw new ProviderProvisioningError("provider_resource_mismatch", false);
   }

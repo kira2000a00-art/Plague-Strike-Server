@@ -20,6 +20,8 @@ For a consistent expired match, one transaction:
 
 The transaction is idempotent under retries and concurrent maintenance invocations. A candidate completed by the server before recovery obtains the advisory lock is skipped after the state recheck.
 
+The matchmaking worker also performs bounded inline cleanup for expired `allocation_pending` matches while claiming work. That path uses the same match-advisory-lock then server-row lock order, expires allocations and matched tickets, cancels every still-reserved admission grant and clears its protected token before considering the server reusable. Terminal allocation failure performs the same reservation invalidation. Independently, admission-grant consumption checks the exact account/match/server/process-generation allocation under the server-row lock and refuses redemption unless that allocation is still `allocated` and unexpired. This prevents a previously issued but not-yet-expired token from being redeemed after its match allocation has expired or been released.
+
 ## Bounded candidate scanning
 
 Migration 032 adds a monotonic identity-backed `recovery_scan_id` to each match and a singleton persistent cursor. A short claim transaction takes a dedicated global advisory lock, reads and advances the cursor within a fixed `scan_ceiling_id` high-water mark, and commits a bounded keyset page before the per-match recovery transactions begin. This serializes page claims across API/maintenance processes without holding a global lock while individual matches are reconciled.

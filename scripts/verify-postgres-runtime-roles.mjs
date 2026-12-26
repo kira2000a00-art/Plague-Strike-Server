@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
+import { PostgresPlayerInventoryStore } from "../dist/postgres-player-inventory-store.js";
+import { createInventoryCommandHttpServer } from "../dist/inventory-command-http-server.js";
+import { createPlayerInventoryCommandGateway } from "../dist/player-inventory-command-gateway.js";
+import { createServiceRequestAuthenticator, createServiceRequestSigner } from "../dist/service-request-auth.js";
 import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
@@ -42,6 +47,7 @@ const groups = [
   "psz_runtime_provisioning_worker",
   "psz_runtime_server_registration_worker",
   "psz_runtime_process_bootstrap_worker",
+  "psz_runtime_inventory_worker",
   "psz_runtime_maintenance",
 ];
 
@@ -51,6 +57,8 @@ const roles = [
     group: "psz_runtime_api",
     allow: {
       accounts: ["INSERT"],
+      cosmetic_categories: ["SELECT"],
+      cosmetic_definitions: ["SELECT"],
       account_platform_identities: ["SELECT", "INSERT", "DELETE"],
       account_identity_link_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       account_identity_unlink_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -62,9 +70,9 @@ const roles = [
       steam_auth_rate_limit_buckets: ["SELECT", "INSERT", "UPDATE"],
       mobile_auth_challenges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
       service_request_nonces: ["SELECT", "INSERT", "UPDATE"],
-      server_instances: ["SELECT", "INSERT", "UPDATE"],
-      match_allocations: ["SELECT", "INSERT", "UPDATE"],
-      admission_reservations: ["SELECT", "INSERT", "UPDATE"],
+      server_instances: [],
+      match_allocations: [],
+      admission_reservations: [],
       consumed_admission_grants: ["INSERT"],
       matchmaking_tickets: ["SELECT", "INSERT", "UPDATE"],
       matchmaking_matches: ["SELECT", "UPDATE"],
@@ -72,11 +80,11 @@ const roles = [
       matchmaking_match_results: ["SELECT", "INSERT"],
       provider_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_operation_admin_audit: ["INSERT"],
-      provider_worker_instances: ["SELECT"],
+      provider_worker_instances: [],
       provider_provisioning_operations: ["SELECT", "UPDATE"],
       provider_provisioning_admin_audit: ["INSERT"],
       server_process_bootstrap_operations: ["SELECT"],
-      server_registration_outbox: ["SELECT"],
+      server_registration_outbox: [],
     },
   },
   {
@@ -89,7 +97,7 @@ const roles = [
       matchmaking_match_claim_requests: ["SELECT", "INSERT", "DELETE"],
       matchmaking_match_allocation_failures: ["SELECT", "INSERT"],
       match_allocations: ["SELECT", "INSERT", "UPDATE"],
-      server_instances: ["SELECT", "UPDATE"],
+      server_instances: [],
       provider_provisioning_operations: ["SELECT", "INSERT"],
     },
   },
@@ -97,8 +105,8 @@ const roles = [
     login: "psz_ci_provider_ops",
     group: "psz_runtime_provider_operation_worker",
     allow: {
-      provider_operations: ["SELECT", "UPDATE"],
-      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
+      provider_operations: [],
+      provider_worker_instances: [],
     },
   },
   {
@@ -106,17 +114,16 @@ const roles = [
     group: "psz_runtime_provisioning_worker",
     allow: {
       provider_provisioning_operations: ["SELECT", "UPDATE"],
-      server_registration_outbox: ["SELECT", "INSERT", "UPDATE"],
+      server_registration_outbox: [],
     },
   },
   {
     login: "psz_ci_registration",
     group: "psz_runtime_server_registration_worker",
     allow: {
-      server_registration_outbox: ["SELECT", "UPDATE"],
-      server_instances: ["SELECT", "INSERT", "UPDATE"],
-      provider_provisioning_operations: ["SELECT"],
-      provider_worker_instances: ["SELECT", "INSERT", "UPDATE"],
+      server_registration_outbox: [],
+      server_instances: [],
+      provider_worker_instances: [],
     },
   },
   {
@@ -125,8 +132,16 @@ const roles = [
     allow: {
       server_process_bootstrap_operations: ["SELECT", "INSERT", "UPDATE"],
       provider_provisioning_operations: ["SELECT"],
-      server_registration_outbox: ["SELECT"],
-      server_instances: ["SELECT"],
+      server_registration_outbox: [],
+      server_instances: [],
+    },
+  },
+  {
+    login: "psz_ci_inventory",
+    group: "psz_runtime_inventory_worker",
+    allow: {
+      service_request_nonces: [],
+      // The grant-only worker has no SELECT/UPDATE access to owned item projections.
     },
   },
   {
@@ -141,7 +156,7 @@ const roles = [
       account_identity_unlink_challenges: ["SELECT", "DELETE"],
       mobile_auth_challenges: ["SELECT", "DELETE"],
       account_sessions: ["SELECT", "DELETE"],
-      server_instances: ["SELECT", "UPDATE"],
+      server_instances: [],
       matchmaking_matches: ["SELECT", "UPDATE"],
       matchmaking_match_players: ["SELECT"],
       matchmaking_tickets: ["SELECT", "UPDATE"],
@@ -165,6 +180,19 @@ function createUuid() {
 
 function fail(message) {
   throw new Error(message);
+}
+
+async function hasColumnOrTablePrivilege(client, tableName, columnName, privilege) {
+  const result = privilege === "DELETE"
+    ? await client.query(
+      "SELECT has_table_privilege(current_user, $1, $2) AS allowed",
+      ["public." + tableName, privilege],
+    )
+    : await client.query(
+      "SELECT has_column_privilege(current_user, $1, $2, $3) AS allowed",
+      ["public." + tableName, columnName, privilege],
+    );
+  return result.rows[0]?.allowed === true;
 }
 
 function createRolePool(login, max = 1) {
@@ -204,6 +232,7 @@ async function main() {
     [cleanupProbePrincipal, cleanupProbeNonce],
   );
 
+  let inventoryTestAccountId = null;
   let provisioningIntent = null;
   let providerTerminationOperationId = null;
   let provisioningOperationId = null;
@@ -244,6 +273,15 @@ async function main() {
   if (!tables.includes("schema_migrations") || !tables.includes("accounts")) {
     fail("The privilege test database is not fully migrated.");
   }
+
+  // Seed a deterministic active catalog definition in the disposable CI database.
+  // Migration 046 creates category dictionaries but intentionally ships no live items.
+  await admin.query(
+    "INSERT INTO cosmetic_definitions " +
+    "(cosmetic_id, category, display_name, presentation_key, is_active) " +
+    "VALUES ('ci_inventory_role_probe', 'character_outfit', 'CI Inventory Role Probe', 'ci/inventory-role-probe', TRUE) " +
+    "ON CONFLICT (cosmetic_id) DO UPDATE SET is_active = TRUE",
+  );
 
   const ownerResult = await admin.query(
     "SELECT count(*)::int AS count FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
@@ -332,17 +370,497 @@ async function main() {
         fail(role.login + " inherits unexpected roles: " + unexpectedMemberships.join(", "));
       }
 
+      for (const column of ["principal_id", "nonce", "expires_at", "created_at"]) {
+        const select = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        const expectedSelect = role.login === "psz_ci_inventory"
+          ? column !== "created_at"
+          : (role.allow.service_request_nonces ?? []).includes("SELECT");
+        if (select.rows[0].allowed !== expectedSelect) {
+          fail(role.login + " has unexpected SELECT privilege on service_request_nonces." + column + ".");
+        }
+
+        const insert = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expectedInsert = role.login === "psz_ci_inventory"
+          ? column !== "created_at"
+          : (role.allow.service_request_nonces ?? []).includes("INSERT");
+        if (insert.rows[0].allowed !== expectedInsert) {
+          fail(role.login + " has unexpected INSERT privilege on service_request_nonces." + column + ".");
+        }
+      }
+
+      const serverInstanceColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "current_players", "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash",
+        "created_at", "updated_at", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const serverInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "current_players", "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash",
+        "created_at", "updated_at", "process_generation", "admission_credential_hash", "registration_request_id",
+      ];
+      const serverInstanceInsertColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const serverInstanceUpdateColumns = [
+        "status", "heartbeat_sequence", "last_heartbeat_at", "heartbeat_token_hash", "updated_at",
+        "current_players", "process_generation", "admission_credential_hash", "admission_credential_issued_at",
+      ];
+      const bootstrapServerInstanceSelectColumns = [
+        "server_instance_id", "status", "last_heartbeat_at", "process_generation",
+      ];
+      const matchmakingServerInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "max_players",
+        "current_players", "status", "last_heartbeat_at", "process_generation",
+      ];
+      const matchmakingServerInstanceUpdateColumns = ["status", "updated_at"];
+      const maintenanceServerInstanceSelectColumns = [
+        "server_instance_id", "status", "last_heartbeat_at", "created_at", "process_generation",
+      ];
+      const maintenanceServerInstanceUpdateColumns = ["status", "updated_at"];
+      const registrationServerInstanceSelectColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "admission_credential_hash", "process_generation", "status", "registration_request_id",
+      ];
+      const registrationServerInstanceInsertColumns = [
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "process_generation", "admission_credential_hash",
+        "admission_credential_issued_at", "registration_request_id",
+      ];
+      const registrationServerInstanceUpdateColumns = ["updated_at"];
+      for (const column of serverInstanceColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const allowed = await hasColumnOrTablePrivilege(pool, "server_instances", column, privilege);
+          const expected = (role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && serverInstanceSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && serverInstanceInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && serverInstanceUpdateColumns.includes(column))
+          )) || (role.login === "psz_ci_bootstrap" &&
+            privilege === "SELECT" && bootstrapServerInstanceSelectColumns.includes(column)) ||
+            (role.login === "psz_ci_matchmaking" && (
+              (privilege === "SELECT" && matchmakingServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && matchmakingServerInstanceUpdateColumns.includes(column))
+            )) || (role.login === "psz_ci_maintenance" && (
+              (privilege === "SELECT" && maintenanceServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && maintenanceServerInstanceUpdateColumns.includes(column))
+            )) || (role.login === "psz_ci_registration" && (
+              (privilege === "SELECT" && registrationServerInstanceSelectColumns.includes(column)) ||
+              (privilege === "INSERT" && registrationServerInstanceInsertColumns.includes(column)) ||
+              (privilege === "UPDATE" && registrationServerInstanceUpdateColumns.includes(column))
+            )) || (role.allow.server_instances ?? []).includes(privilege);
+          if (allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
+          }
+        }
+      }
+
+      const providerWorkerInstanceColumns = [
+        "worker_id", "started_at", "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      const providerWorkerInstanceSelectColumns = role.login === "psz_ci_api"
+        ? ["last_seen_at", "stopped_at"]
+        : (role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration")
+          ? ["worker_id", "stopped_at"]
+          : [];
+      const providerWorkerInstanceInsertColumns = [
+        "worker_id", "started_at", "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      const providerWorkerInstanceUpdateColumns = [
+        "last_seen_at", "stopped_at", "health_status", "last_error_code",
+      ];
+      for (const column of providerWorkerInstanceColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const allowed = await hasColumnOrTablePrivilege(pool, "provider_worker_instances", column, privilege);
+          const isWorker = role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration";
+          const expected =
+            (privilege === "SELECT" && providerWorkerInstanceSelectColumns.includes(column)) ||
+            (isWorker && privilege === "INSERT" && providerWorkerInstanceInsertColumns.includes(column)) ||
+            (isWorker && privilege === "UPDATE" && providerWorkerInstanceUpdateColumns.includes(column));
+          if (allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on provider_worker_instances." + column + ".");
+          }
+        }
+      }
+
+      const providerOperationSelectColumns = [
+        "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
+        "attempts", "available_at", "locked_by", "locked_until", "created_at", "failure_attempts",
+      ];
+      const providerOperationUpdateColumns = [
+        "status", "attempts", "available_at", "worker_id", "locked_by", "locked_until",
+        "last_error_code", "updated_at", "completed_at", "failure_attempts",
+      ];
+      const providerOperationColumns = [
+        "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
+        "attempts", "available_at", "worker_id", "locked_by", "locked_until", "last_error_code",
+        "created_at", "updated_at", "completed_at", "manual_retry_count", "failure_attempts",
+      ];
+      for (const column of providerOperationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const allowed = await hasColumnOrTablePrivilege(pool, "provider_operations", column, privilege);
+          const expected = role.login === "psz_ci_api"
+            ? ["SELECT", "INSERT", "UPDATE"].includes(privilege)
+            : role.login === "psz_ci_provider_ops" && (
+              (privilege === "SELECT" && providerOperationSelectColumns.includes(column)) ||
+              (privilege === "UPDATE" && providerOperationUpdateColumns.includes(column))
+            );
+          if (allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on provider_operations." + column + ".");
+          }
+        }
+      }
+
+      const matchAllocationColumns = [
+        "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "status", "expires_at", "created_at",
+      ];
+      const matchAllocationSelectColumns = matchAllocationColumns;
+      const matchAllocationInsertColumns = [
+        "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "expires_at",
+      ];
+      const matchAllocationUpdateColumns = ["status", "expires_at"];
+      for (const column of matchAllocationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const allowed = await hasColumnOrTablePrivilege(pool, "match_allocations", column, privilege);
+          const expected = (role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && matchAllocationSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && matchAllocationInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && matchAllocationUpdateColumns.includes(column))
+          )) || (role.allow.match_allocations ?? []).includes(privilege);
+          if (allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on match_allocations." + column + ".");
+          }
+        }
+      }
+
+      const admissionReservationColumns = [
+        "reservation_id", "account_id", "match_id", "server_instance_id", "status", "expires_at",
+        "created_at", "consumed_at", "allocation_request_id", "server_process_generation",
+        "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationSelectColumns = [
+        "reservation_id", "account_id", "match_id", "server_instance_id", "status", "expires_at",
+        "allocation_request_id", "server_process_generation", "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationInsertColumns = [
+        "reservation_id", "allocation_request_id", "account_id", "match_id", "server_instance_id",
+        "server_process_generation", "expires_at", "issuance_fingerprint", "protected_grant_token",
+      ];
+      const admissionReservationUpdateColumns = ["status", "consumed_at", "protected_grant_token"];
+      for (const column of admissionReservationColumns) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+          const allowed = await hasColumnOrTablePrivilege(pool, "admission_reservations", column, privilege);
+          const expected = (role.login === "psz_ci_api" && (
+            (privilege === "SELECT" && admissionReservationSelectColumns.includes(column)) ||
+            (privilege === "INSERT" && admissionReservationInsertColumns.includes(column)) ||
+            (privilege === "UPDATE" && admissionReservationUpdateColumns.includes(column))
+          )) || (role.login === "psz_ci_maintenance" &&
+            (privilege === "SELECT" || privilege === "UPDATE"));
+          if (allowed !== expected) {
+            fail(role.login + " has unexpected " + privilege + " privilege on admission_reservations." + column + ".");
+          }
+        }
+      }
+
+      const nonceExpiryUpdate = await pool.query(
+        "SELECT has_column_privilege(current_user, 'public.service_request_nonces', 'expires_at', 'UPDATE') AS allowed",
+      );
+      if (nonceExpiryUpdate.rows[0].allowed !== (role.login === "psz_ci_inventory" || role.login === "psz_ci_api")) {
+        fail(role.login + " has unexpected UPDATE privilege on service_request_nonces.expires_at.");
+      }
+      for (const column of ["principal_id", "nonce", "created_at"]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.service_request_nonces', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        const expectedColumnUpdate = role.login === "psz_ci_api";
+        if (result.rows[0].allowed !== expectedColumnUpdate) {
+          fail(role.login + " has unexpected UPDATE on service_request_nonces." + column + ".");
+        }
+      }
+
+      for (const column of [
+        "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
+        "origin", "state", "provider_item_instance_id", "provider_item_definition_id",
+        "grant_idempotency_key", "version", "created_at", "updated_at",
+      ]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        if (result.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected UPDATE privilege on player_inventory_items." + column + ".");
+        }
+      }
+
+      const inventoryColumns = [
+        "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
+        "origin", "state", "provider_item_instance_id", "provider_item_definition_id",
+        "grant_idempotency_key", "version", "created_at", "updated_at",
+      ];
+      for (const column of inventoryColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (result.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_items." + column + ".");
+        }
+      }
+
+      const cosmeticDefinitionColumns = [
+        "cosmetic_id", "category", "display_name", "description", "presentation_key",
+        "steam_market_eligible", "is_active", "created_at", "updated_at",
+      ];
+      for (const column of cosmeticDefinitionColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.cosmetic_definitions', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (role.login === "psz_ci_inventory" && result.rows[0].allowed !== false) {
+          fail("Inventory worker has unexpected SELECT privilege on cosmetic_definitions." + column + ".");
+        }
+      }
+
+      const inventoryEventColumns = [
+        "event_id", "item_instance_id", "account_id", "event_type", "actor_kind", "actor_id",
+        "reason_code", "idempotency_key", "from_state", "to_state", "occurred_at", "item_version",
+      ];
+      const inventoryEventInsertColumns = [
+        "event_id", "item_instance_id", "account_id", "event_type", "actor_kind", "actor_id",
+        "reason_code", "idempotency_key", "to_state", "item_version",
+      ];
+      for (const column of inventoryEventColumns) {
+        const select = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_events', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        if (select.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_events." + column + ".");
+        }
+        const insert = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_events', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expectedInsert = role.login === "psz_ci_inventory" &&
+          inventoryEventInsertColumns.includes(column);
+        if (insert.rows[0].allowed !== expectedInsert) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_events." + column + ".");
+        }
+      }
+
+      const inventoryOperationSelectColumns = [
+        "idempotency_key", "request_payload", "result_item_instance_id",
+      ];
+      const inventoryOperationInsertColumns = [
+        "operation_id", "idempotency_key", "operation_type", "request_payload",
+        "result_item_instance_id", "actor_kind", "actor_id", "reason_code",
+      ];
+      const inventoryOperationColumns = [
+        ...inventoryOperationSelectColumns,
+        "operation_type", "actor_kind", "actor_id", "reason_code", "created_at",
+      ];
+      for (const column of new Set(inventoryOperationColumns)) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_operations', $1, 'SELECT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" &&
+          inventoryOperationSelectColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected SELECT privilege on player_inventory_operations." + column + ".");
+        }
+      }
+      const inventoryOperationAllColumns = [
+        "operation_id", "idempotency_key", "operation_type", "request_payload",
+        "result_item_instance_id", "actor_kind", "actor_id", "reason_code", "created_at",
+      ];
+      for (const column of inventoryOperationAllColumns) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_operations', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" &&
+          inventoryOperationInsertColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_operations." + column + ".");
+        }
+      }
+
+      const inventoryInsertColumns = [
+        "item_instance_id", "account_id", "cosmetic_id", "origin", "grant_idempotency_key",
+      ];
+      for (const column of [
+        ...inventoryInsertColumns,
+        "ownership_authority", "provider_item_instance_id", "provider_item_definition_id",
+        "state", "version", "created_at", "updated_at",
+      ]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'INSERT') AS allowed",
+          [column],
+        );
+        const expected = role.login === "psz_ci_inventory" && inventoryInsertColumns.includes(column);
+        if (result.rows[0].allowed !== expected) {
+          fail(role.login + " has unexpected INSERT privilege on player_inventory_items." + column + ".");
+        }
+      }
+      if (role.login === "psz_ci_inventory") {
+        await expectPermissionDenied(
+          pool,
+          "INSERT INTO public.player_inventory_items " +
+          "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, " +
+          "provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+          "VALUES ('" + createUuid() + "', 'missing-account', 'missing-cosmetic', 'steam', " +
+          "'steam_import', 'steam-instance-probe', 'steam-definition-probe', 'steam:role-probe')",
+          "Inventory worker direct Steam-authority insert",
+        );
+      }
+      for (const column of [
+        "item_instance_id", "account_id", "cosmetic_id", "ownership_authority",
+        "origin", "provider_item_instance_id", "provider_item_definition_id",
+        "grant_idempotency_key", "created_at",
+      ]) {
+        const result = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.player_inventory_items', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        if (result.rows[0].allowed) {
+          fail(role.login + " can rewrite immutable player_inventory_items." + column + ".");
+        }
+      }
+
       const accountIdColumnSelect = await pool.query(
         "SELECT has_column_privilege(current_user, 'public.accounts', 'account_id', 'SELECT') AS allowed",
       );
       if (accountIdColumnSelect.rows[0].allowed !== (role.login === "psz_ci_api")) {
         fail(role.login + " has unexpected SELECT privilege on accounts.account_id.");
       }
-      const identityRowLockPrivilege = await pool.query(
-        "SELECT has_column_privilege(current_user, 'public.account_platform_identities', 'provider_subject', 'UPDATE') AS allowed",
-      );
-      if (identityRowLockPrivilege.rows[0].allowed !== (role.login === "psz_ci_api")) {
-        fail(role.login + " has unexpected column UPDATE privilege for identity row locking.");
+      for (const column of ["provider", "provider_subject", "account_id", "linked_at"]) {
+        const identityUpdatePrivilege = await pool.query(
+          "SELECT has_column_privilege(current_user, 'public.account_platform_identities', $1, 'UPDATE') AS allowed",
+          [column],
+        );
+        if (identityUpdatePrivilege.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected UPDATE privilege on account_platform_identities." + column + ".");
+        }
+      }
+
+      if (role.login === "psz_ci_api") {
+        for (const column of [
+          "registration_request_id", "provider_server_id", "region", "build_id", "game_port",
+          "max_players", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "admission_credential_hash", "status", "attempts", "available_at", "worker_id",
+          "locked_by", "locked_until", "server_instance_id", "last_error_code",
+          "created_at", "updated_at", "completed_at",
+        ]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
+            [column],
+          );
+          if (result.rows[0].allowed !== false) {
+            fail("API role must not read server_registration_outbox." + column + ".");
+          }
+        }
+      }
+
+      if (role.login === "psz_ci_provisioning") {
+        const readableRegistrationColumns = new Set([
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "status", "server_instance_id",
+        ]);
+        const insertableRegistrationColumns = new Set([
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "heartbeat_token_ciphertext",
+          "admission_credential_ciphertext", "admission_credential_hash",
+        ]);
+        const registrationColumns = [
+          "registration_request_id", "provider_server_id", "region", "build_id",
+          "game_port", "max_players", "heartbeat_token_ciphertext",
+          "admission_credential_ciphertext", "admission_credential_hash", "status",
+          "attempts", "available_at", "worker_id", "locked_by", "locked_until",
+          "server_instance_id", "last_error_code", "created_at", "updated_at", "completed_at",
+        ];
+        for (const column of registrationColumns) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS can_read, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'INSERT') AS can_insert, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'UPDATE') AS can_update",
+            [column],
+          );
+          if (result.rows[0].can_read !== readableRegistrationColumns.has(column) ||
+              result.rows[0].can_insert !== insertableRegistrationColumns.has(column) ||
+              result.rows[0].can_update !== false) {
+            fail("Provisioning worker has unexpected column privileges on server_registration_outbox." + column + ".");
+          }
+        }
+        await expectPermissionDenied(
+          pool,
+          "UPDATE public.server_registration_outbox SET status = 'pending' WHERE FALSE",
+          "Provisioning worker outbox UPDATE",
+        );
+        await expectPermissionDenied(
+          pool,
+          "INSERT INTO public.server_registration_outbox (status) VALUES ('pending')",
+          "Provisioning worker outbox status INSERT",
+        );
+      }
+
+      if (role.login === "psz_ci_registration") {
+        const readableColumns = new Set([
+          "registration_request_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext", "status", "attempts",
+          "available_at", "locked_until", "created_at", "locked_by",
+        ]);
+        const writableColumns = new Set([
+          "status", "attempts", "worker_id", "locked_by", "locked_until", "updated_at",
+          "server_instance_id", "completed_at", "last_error_code", "available_at",
+        ]);
+        const columns = [
+          "registration_request_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext", "status", "attempts",
+          "available_at", "locked_until", "created_at", "locked_by", "worker_id",
+          "updated_at", "server_instance_id", "completed_at", "last_error_code",
+        ];
+        for (const column of columns) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS can_read, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'UPDATE') AS can_update",
+            [column],
+          );
+          if (result.rows[0].can_read !== readableColumns.has(column) ||
+              result.rows[0].can_update !== writableColumns.has(column)) {
+            fail("Registration worker has unexpected column privileges on server_registration_outbox." + column + ".");
+          }
+        }
+      }
+
+      if (role.login === "psz_ci_bootstrap") {
+        const readableRegistrationColumns = new Set([
+          "registration_request_id", "provider_server_id", "server_instance_id", "status",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+        ]);
+        for (const column of [
+          "registration_request_id", "provider_server_id", "server_instance_id", "status",
+          "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "region", "build_id", "game_port", "max_players", "attempts",
+        ]) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
+            [column],
+          );
+          if (result.rows[0].allowed !== readableRegistrationColumns.has(column)) {
+            fail("Bootstrap worker has unexpected SELECT privilege on server_registration_outbox." + column + ".");
+          }
+        }
       }
 
       for (const table of tables) {
@@ -367,6 +885,78 @@ async function main() {
       );
       if (functionPrivilege.rows[0].allowed) {
         fail(role.login + " unexpectedly has EXECUTE on a new migration-owned function.");
+      }
+
+      const inventoryLockFunctionPrivilege = await pool.query(
+        "SELECT has_function_privilege(current_user, 'public.psz_inventory_lock_active_cosmetic_definition(text)', 'EXECUTE') AS allowed",
+      );
+      if (inventoryLockFunctionPrivilege.rows[0].allowed !== (role.login === "psz_ci_inventory")) {
+        fail(role.login + " has unexpected EXECUTE privilege on the inventory catalog lock function.");
+      }
+
+      const catalogLockDefinition = await pool.query(
+        "SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner " +
+        "FROM pg_proc WHERE oid = 'public.psz_inventory_lock_active_cosmetic_definition(text)'::regprocedure",
+      );
+      const catalogLockConfig = catalogLockDefinition.rows[0]?.proconfig ?? [];
+      if (catalogLockDefinition.rows[0]?.prosecdef !== true ||
+          !catalogLockConfig.includes("search_path=pg_catalog, public") ||
+          catalogLockDefinition.rows[0]?.owner !== "psz_migrator") {
+        fail("Inventory catalog lock must be owned by psz_migrator and SECURITY DEFINER with a fixed search_path.");
+      }
+
+      for (const functionSignature of [
+        "public.psz_account_has_steam_inventory(text)",
+        "public.reject_steam_identity_delete_with_inventory()",
+        "public.require_linked_steam_identity_for_inventory()",
+        "public.reject_steam_inventory_lifecycle_mutation()",
+        "public.reject_player_inventory_identity_mutation()",
+        "public.reject_player_inventory_ledger_mutation()",
+        "public.require_player_inventory_state_event()",
+        "public.require_player_inventory_operation_consistency()",
+        "public.require_player_inventory_event_version()",
+      ]) {
+        const privilege = await pool.query(
+          "SELECT has_function_privilege(current_user, $1, 'EXECUTE') AS allowed",
+          [functionSignature],
+        );
+        if (privilege.rows[0].allowed !== false) {
+          fail(role.login + " has unexpected EXECUTE privilege on trigger-only function " + functionSignature + ".");
+        }
+        if ([
+          "public.psz_account_has_steam_inventory(text)",
+          "public.reject_steam_identity_delete_with_inventory()",
+          "public.require_linked_steam_identity_for_inventory()",
+          "public.require_player_inventory_state_event()",
+          "public.require_player_inventory_operation_consistency()",
+          "public.require_player_inventory_event_version()",
+        ].includes(functionSignature)) {
+          const definition = await pool.query(
+            "SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner " +
+            "FROM pg_proc WHERE oid = $1::regprocedure",
+            [functionSignature],
+          );
+          const config = definition.rows[0]?.proconfig ?? [];
+          if (definition.rows[0]?.prosecdef !== true ||
+              !config.includes("search_path=pg_catalog, public") ||
+              definition.rows[0]?.owner !== "psz_migrator") {
+            fail("Privileged inventory function " + functionSignature +
+              " must be owned by psz_migrator and SECURITY DEFINER with a fixed search_path.");
+          }
+        }
+      }
+
+      const publicFunctions = await pool.query(
+        "SELECT p.oid = 'public.psz_inventory_lock_active_cosmetic_definition(text)'::regprocedure AS is_catalog_lock, " +
+        "has_function_privilege(current_user, p.oid, 'EXECUTE') AS allowed " +
+        "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace " +
+        "WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p', 'a', 'w')",
+      );
+      for (const fn of publicFunctions.rows) {
+        const expected = role.login === "psz_ci_inventory" && fn.is_catalog_lock === true;
+        if (fn.allowed !== expected) {
+          fail(role.login + " has unexpected EXECUTE privilege on a public-schema function.");
+        }
       }
 
       const sequences = await pool.query(
@@ -430,6 +1020,7 @@ async function main() {
           steamId,
         });
         if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
+        inventoryTestAccountId = account.accountId;
 
         // Exercise link/unlink transactions using the restricted API login.
         const identityStore = new PostgresAccountIdentityLinkStore(pool);
@@ -455,6 +1046,81 @@ async function main() {
         if (linked.status !== "linked") fail("API role could not complete an account identity link.");
         if (!(await identityStore.listLinkedIdentities(accountId)).some(identity => identity.provider === "google")) {
           fail("API role could not list a newly linked identity.");
+        }
+
+        // Seed a valid provider-owned Steam inventory tuple as the database owner.
+        const steamInventoryItemId = createUuid();
+        const steamInventoryKey = "ci:api-steam-inventory:" + steamInventoryItemId;
+        const steamInventoryClient = await admin.connect();
+        try {
+          await steamInventoryClient.query("BEGIN");
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_operations " +
+            "(operation_id, idempotency_key, operation_type, request_payload, result_item_instance_id, actor_kind, actor_id, reason_code) " +
+            "VALUES ($1::uuid, $2, 'grant', $3::jsonb, $4::uuid, 'provider', 'steam-reconciler', 'provider_import')",
+            [createUuid(), steamInventoryKey, JSON.stringify({
+              operationType: "grant",
+              accountId,
+              cosmeticId: "ci_inventory_role_probe",
+              origin: "steam_import",
+              actorKind: "provider",
+              actorId: "steam-reconciler",
+              reasonCode: "provider_import",
+            }), steamInventoryItemId],
+          );
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_items " +
+            "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, provider_item_instance_id, provider_item_definition_id, grant_idempotency_key) " +
+            "VALUES ($1::uuid, $2, 'ci_inventory_role_probe', 'steam', 'steam_import', $3, 'steam-def-ci', $4)",
+            [steamInventoryItemId, accountId, "steam-instance-ci:" + steamInventoryItemId, steamInventoryKey],
+          );
+          await steamInventoryClient.query(
+            "INSERT INTO player_inventory_events " +
+            "(event_id, item_instance_id, account_id, event_type, actor_kind, actor_id, reason_code, idempotency_key, item_version, to_state) " +
+            "VALUES ($1::uuid, $2::uuid, $3, 'granted', 'provider', 'steam-reconciler', 'provider_import', $4, 1, 'available')",
+            [createUuid(), steamInventoryItemId, accountId, steamInventoryKey],
+          );
+          await steamInventoryClient.query("COMMIT");
+        } catch (error) {
+          await steamInventoryClient.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          steamInventoryClient.release();
+        }
+        const steamUnlinkChallengeId = createUuid();
+        const steamUnlinkTokenHash = randomBytes(32);
+        await identityStore.createUnlinkChallenge({
+          challengeId: steamUnlinkChallengeId,
+          tokenHash: steamUnlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "steam",
+          expiresAt: new Date(Date.now() + 5 * 60_000),
+        });
+        const steamUnlink = await identityStore.completeUnlink({
+          challengeId: steamUnlinkChallengeId,
+          tokenHash: steamUnlinkTokenHash,
+          accountId,
+          sessionBindingHash,
+          provider: "steam",
+          providerSubject: steamId,
+          usableLoginProviders: ["steam", "google"],
+        });
+        if (steamUnlink.status !== "steam_inventory_present") {
+          fail("API role did not block Steam unlink while Steam-owned inventory existed.");
+        }
+        let directSteamDeleteBlocked = false;
+        try {
+          await pool.query(
+            "DELETE FROM account_platform_identities WHERE provider = 'steam' AND provider_subject = $1 AND account_id = $2",
+            [steamId, accountId],
+          );
+        } catch (error) {
+          directSteamDeleteBlocked =
+            typeof error === "object" && error !== null && "code" in error && error.code === "PZ001";
+        }
+        if (!directSteamDeleteBlocked) {
+          fail("Database trigger did not block direct API-role deletion of a Steam identity with owned inventory.");
         }
 
         const unlinkChallengeId = createUuid();
@@ -634,23 +1300,33 @@ async function main() {
         }
         const match = claimedMatches[0];
         const allocationStore = new PostgresMatchAllocationStore(pool, 30);
-        const allocation = await allocationStore.allocateMatch({
+        const allocationCommand = {
           matchId: match.matchId,
+          leaseToken: match.leaseToken,
           region: match.region,
           buildId: match.buildId,
           accountIds: match.players.map(player => player.accountId),
           allocationRequestIds: match.players.map(player => player.allocationRequestId),
           expiresAtSeconds: match.allocationExpiresAtSeconds,
-        });
-        if (allocation.status !== "allocated") fail("Matchmaking worker could not atomically allocate the full match to a ready server.");
-        if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
-          fail("Matchmaking worker could not complete the allocation with its live lease.");
-        }
+        };
 
-        // Exercise reservation creation and one-time grant redemption through
-        // the restricted API role, against the real allocation created above.
+        // Exercise the authenticated API allocation path with the restricted
+        // API login, then verify the matchmaking worker's exact retry remains safe.
         const apiPool = createRolePool("psz_ci_api", 2);
         try {
+          const apiAllocationStore = new PostgresMatchAllocationStore(apiPool, 30);
+          const allocation = await apiAllocationStore.allocateMatch(allocationCommand);
+          if (allocation.status !== "allocated") fail("API role could not atomically allocate the full match to a ready server.");
+          const workerRetry = await allocationStore.allocateMatch(allocationCommand);
+          if (workerRetry.status !== "allocated" || workerRetry.serverInstanceId !== allocation.serverInstanceId) {
+            fail("Matchmaking worker could not safely recover the API allocation as an exact retry.");
+          }
+          if (!(await matchStore.completeAllocation(match.matchId, match.leaseToken, allocation.serverInstanceId))) {
+            fail("Matchmaking worker could not complete the allocation with its live lease.");
+          }
+
+          // Exercise reservation creation and one-time grant redemption through
+          // the same restricted API login, against the real allocation above.
           const api = new PostgresAdmissionStore(apiPool);
           const player = match.players[0];
           const allocationRequestId = player.allocationRequestId;
@@ -823,7 +1499,7 @@ async function main() {
           maxPlayers: 10,
         });
         if (registration.status !== "queued") fail("Provisioning worker role could not enqueue server registration.");
-        registrationRequestId = registration.command.registrationRequestId;
+        registrationRequestId = registration.registrationRequestId;
         if (!(await store.recordRegistration({
           operationId: provisioningOperationId,
           leaseToken: secondClaim[0].leaseToken,
@@ -952,6 +1628,175 @@ async function main() {
           operationId: bootstrapOperation.operationId,
           leaseToken: finalClaim[0].leaseToken,
         }))) fail("Process-bootstrap worker could not mark the exact live process generation ready.");
+      }
+
+      if (role.login === "psz_ci_inventory") {
+        if (!inventoryTestAccountId) fail("API role did not create the inventory worker account fixture.");
+        const cosmetic = await admin.query(
+          "SELECT cosmetic_id FROM cosmetic_definitions WHERE is_active = TRUE ORDER BY cosmetic_id LIMIT 1",
+        );
+        if (!cosmetic.rowCount) fail("No active cosmetic definition exists for the inventory worker probe.");
+        const lockProbe = await pool.query(
+          "SELECT public.psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
+          [cosmetic.rows[0].cosmetic_id],
+        );
+        if (lockProbe.rows[0]?.is_active !== true) {
+          fail("Dedicated inventory role could not execute the catalog activation lock function.");
+        }
+        const nonceStore = new PostgresServiceRequestNonceStore(pool);
+        const inventoryNonce = createUuid();
+        const inventoryNonceExpiry = Math.floor(Date.now() / 1000) + 60;
+        if (!(await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry))) {
+          fail("Dedicated inventory role could not claim an HMAC request nonce.");
+        }
+        if (await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry)) {
+          fail("Dedicated inventory role accepted a replayed HMAC request nonce.");
+        }
+        const inventoryStore = new PostgresPlayerInventoryStore(pool);
+        const itemKey = "ci:inventory-role:" + createUuid();
+        const grant = await inventoryStore.grant({
+          idempotencyKey: itemKey,
+          accountId: inventoryTestAccountId,
+          cosmeticId: cosmetic.rows[0].cosmetic_id,
+          origin: "compensation",
+          actorKind: "system",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (grant.status !== "granted" && grant.status !== "replayed") {
+          fail("Dedicated inventory role could not grant a PSZ-owned item: " + grant.status);
+        }
+        const grantReplay = await inventoryStore.grant({
+          idempotencyKey: itemKey,
+          accountId: inventoryTestAccountId,
+          cosmeticId: cosmetic.rows[0].cosmetic_id,
+          origin: "compensation",
+          actorKind: "system",
+          actorId: "ci-inventory-role",
+          reasonCode: "ci_role_probe",
+        });
+        if (grantReplay.status !== "replayed" || grantReplay.itemInstanceId !== grant.itemInstanceId) {
+          fail("Dedicated inventory role could not read an exact grant replay from the immutable operation ledger.");
+        }
+
+        await expectPermissionDenied(
+          pool,
+          "UPDATE public.player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
+          "WHERE item_instance_id = '" + grant.itemInstanceId + "'::uuid",
+          "Grant-only inventory worker lifecycle update",
+        );
+
+
+
+        // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> command gateway -> inventory store path
+        // while connected as the restricted inventory runtime login.
+        const workerSecret = randomBytes(32).toString("hex");
+        const readerSecret = randomBytes(32).toString("hex");
+        const workerSigner = createServiceRequestSigner({ keyId: "ci-inventory-worker", secret: workerSecret });
+        const readerSigner = createServiceRequestSigner({ keyId: "ci-inventory-reader", secret: readerSecret });
+        const authenticator = createServiceRequestAuthenticator({
+          keys: {
+            "ci-inventory-worker": {
+              secret: workerSecret,
+              principalId: "ci-inventory-worker",
+              permissions: ["inventory:command", "inventory:grant:reward"],
+            },
+            "ci-inventory-reader": {
+              secret: readerSecret,
+              principalId: "ci-inventory-reader",
+              permissions: ["inventory:command"],
+            },
+          },
+          nonceStore,
+        });
+        const gateway = createPlayerInventoryCommandGateway({
+          authenticator,
+          store: inventoryStore,
+          principalPolicies: {
+            "ci-inventory-worker": {
+              actorKind: "system",
+              grantOrigins: ["reward"],
+              canRevoke: false,
+            },
+          },
+        });
+        const commandServer = createInventoryCommandHttpServer({ gateway });
+        commandServer.listen(0, "127.0.0.1");
+        await once(commandServer, "listening");
+        try {
+          const address = commandServer.address();
+          if (!address || typeof address === "string") fail("Inventory command HTTP server did not bind a TCP address.");
+          const endpoint = "http://127.0.0.1:" + address.port + "/internal/inventory/commands";
+          const commandKey = "ci:inventory:http:" + createUuid();
+          const commandBody = JSON.stringify({
+            operation: "grant",
+            idempotencyKey: commandKey,
+            accountId: inventoryTestAccountId,
+            cosmeticId: cosmetic.rows[0].cosmetic_id,
+            origin: "reward",
+            reasonCode: "ci_http_worker",
+          });
+          const signed = workerSigner.sign({
+            method: "POST",
+            path: "/internal/inventory/commands",
+            body: commandBody,
+          });
+          const headers = {
+            "content-type": "application/json",
+            "x-psz-service-key-id": signed.keyId,
+            "x-psz-service-timestamp": signed.timestamp,
+            "x-psz-service-nonce": signed.nonce,
+            "x-psz-service-signature": signed.signature,
+          };
+          const response = await fetch(endpoint, { method: "POST", headers, body: commandBody });
+          if (response.status !== 200) fail("Signed inventory HTTP grant failed with status " + response.status + ".");
+          const responseBody = await response.json();
+          if (responseBody?.status !== "granted" || typeof responseBody.itemInstanceId !== "string") {
+            fail("Signed inventory HTTP grant returned an invalid result.");
+          }
+          const replay = await fetch(endpoint, { method: "POST", headers, body: commandBody });
+          if (replay.status !== 409) fail("Inventory HTTP worker did not reject a replayed nonce.");
+
+          const readerBody = JSON.stringify({
+            operation: "grant",
+            idempotencyKey: "ci:inventory:reader:" + createUuid(),
+            accountId: inventoryTestAccountId,
+            cosmeticId: cosmetic.rows[0].cosmetic_id,
+            origin: "reward",
+            reasonCode: "ci_reader_denied",
+          });
+          const readerSigned = readerSigner.sign({
+            method: "POST",
+            path: "/internal/inventory/commands",
+            body: readerBody,
+          });
+          const denied = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-psz-service-key-id": readerSigned.keyId,
+              "x-psz-service-timestamp": readerSigned.timestamp,
+              "x-psz-service-nonce": readerSigned.nonce,
+              "x-psz-service-signature": readerSigned.signature,
+            },
+            body: readerBody,
+          });
+          if (denied.status !== 403) fail("Inventory HTTP worker did not deny a principal without an explicit policy.");
+
+          const cleanup = await new PostgresPlayerInventoryStore(admin).revoke({
+            idempotencyKey: commandKey + ":cleanup",
+            itemInstanceId: responseBody.itemInstanceId,
+            accountId: inventoryTestAccountId,
+            actorKind: "admin",
+            actorId: "ci-inventory-http-cleanup",
+            reasonCode: "ci_http_cleanup",
+          });
+          if (cleanup.status !== "revoked" && cleanup.status !== "replayed") {
+            fail("Inventory HTTP integration fixture could not be cleaned up.");
+          }
+        } finally {
+          await new Promise(resolveClose => commandServer.close(() => resolveClose()));
+        }
       }
 
       if (role.login === "psz_ci_maintenance") {

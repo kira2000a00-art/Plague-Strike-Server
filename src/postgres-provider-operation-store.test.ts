@@ -79,6 +79,30 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     assert.equal(await operations.complete(recoverOperationId, originalLease.leaseToken), false);
     assert.equal(await operations.complete(recoverOperationId, recoveredLease.leaseToken), true);
 
+    // A worker that repeatedly crashes after claim must not bypass maxAttempts.
+    const crashOperationId = await enqueueTermination("crash-limit");
+    const crashLease = (await operations.claim({
+      workerId: workerA, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    })).find(item => item.operationId === crashOperationId);
+    assert.ok(crashLease);
+    await pool.query(
+      "UPDATE provider_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [crashOperationId],
+    );
+    const afterCrashLimit = await operations.claim({
+      workerId: workerB, limit: 1, leaseSeconds: 30, maxAttempts: 1,
+    });
+    assert.equal(afterCrashLimit.some(item => item.operationId === crashOperationId), false,
+      "an expired lease at the retry limit must be quarantined instead of reclaimed");
+    const crashStatus = await pool.query<{ status: string; failure_attempts: number; last_error_code: string; locked_by: string | null }>(
+      "SELECT status, failure_attempts, last_error_code, locked_by FROM provider_operations WHERE operation_id = $1",
+      [crashOperationId],
+    );
+    assert.deepEqual(crashStatus.rows[0], {
+      status: "dead_letter", failure_attempts: 1,
+      last_error_code: "provider_attempt_limit_reached", locked_by: null,
+    });
+
     const deadLetterOperationId = await enqueueTermination("dead-letter");
     const deadLetterLease = (await operations.claim({
       workerId: workerA, limit: 1, leaseSeconds: 30,
@@ -102,14 +126,14 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       failure_attempts: 1,
       last_error_code: "provider_timeout",
     });
-    assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+    assert.deepEqual(await registry.markTerminated(serverIds[3]!), {
       status: "termination_failed",
       operationId: deadLetterOperationId,
     });
     const actor = "server-orchestrator";
     for (let manualRetry = 1; manualRetry <= 3; manualRetry += 1) {
       assert.equal(await operations.retryDeadLetter(deadLetterOperationId, actor), "requeued");
-      assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+      assert.deepEqual(await registry.markTerminated(serverIds[3]!), {
         status: "termination_queued",
         operationId: deadLetterOperationId,
       });
@@ -145,7 +169,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       pending: 0,
       processing: 0,
       completed: 2,
-      deadLetter: 1,
+      deadLetter: 2,
       expiredLeases: 0,
       oldestPendingAgeSeconds: null,
     });
@@ -159,4 +183,27 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
     }
     await pool.end();
   }
+});
+
+test("provider dead-letter retry destroys its connection when rollback fails", async () => {
+  const operationError = new Error("simulated provider operation query failure");
+  const rollbackError = new Error("simulated provider rollback failure");
+  let releasedWith: Error | undefined;
+  const client = {
+    async query(sql: string) {
+      if (sql === "BEGIN") return { rows: [], rowCount: 0 };
+      if (sql === "ROLLBACK") throw rollbackError;
+      throw operationError;
+    },
+    release(error?: Error) { releasedWith = error; },
+  };
+  const store = new PostgresProviderOperationStore({
+    connect: async () => client,
+  } as unknown as Pool);
+
+  await assert.rejects(
+    store.retryDeadLetter(randomUUID(), "ci-operator"),
+    error => error === operationError,
+  );
+  assert.equal(releasedWith, rollbackError);
 });

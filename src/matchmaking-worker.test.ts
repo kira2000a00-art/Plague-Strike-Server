@@ -36,10 +36,11 @@ function harness(allocation: { status: "allocated"; serverInstanceId: string } |
   };
   const allocator = {
     allocateMatch: async (command: {
-      matchId: string; accountIds: string[]; allocationRequestIds: string[]; expiresAtSeconds: number;
+      matchId: string; leaseToken: string; accountIds: string[]; allocationRequestIds: string[]; expiresAtSeconds: number;
     }) => {
       calls.push("allocate");
       assert.equal(command.matchId, match.matchId);
+      assert.equal(command.leaseToken, match.leaseToken);
       assert.equal(command.accountIds.length, 10);
       assert.equal(command.allocationRequestIds.length, 10);
       assert.equal(command.expiresAtSeconds, match.allocationExpiresAtSeconds);
@@ -74,6 +75,24 @@ test("retries an uncertain claim with the exact same request ID", async () => {
   assert.equal(result.claimed, 1);
   assert.equal(requestIds.length, 2);
   assert.equal(requestIds[0], requestIds[1]);
+});
+
+test("recovers a committed allocation when its first COMMIT acknowledgement is lost", async () => {
+  const h = harness();
+  const original = h.allocator.allocateMatch;
+  let first = true;
+  h.allocator.allocateMatch = async command => {
+    if (first) {
+      first = false;
+      h.calls.push("allocate-ack-lost");
+      throw new Error("simulated lost allocation COMMIT acknowledgement");
+    }
+    return original(command);
+  };
+  const result = await processMatchmakingBatch({ ...h, workerId: "worker-1" });
+  assert.equal(result.allocated, 1);
+  assert.equal(result.leaseLost, 0);
+  assert.deepEqual(h.calls, ["form", "claim", "allocate-ack-lost", "allocate", "complete"]);
 });
 
 test("recovers committed match completion when the first acknowledgement is lost", async () => {

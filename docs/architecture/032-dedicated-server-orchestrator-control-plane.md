@@ -4,16 +4,18 @@
 
 This is a private control-plane adapter for a trusted hosting orchestrator. It records and manages Dedicated Server instances after an external provider has created them. It does not call a cloud API, create VMs, build images, install Unreal Server binaries, assign public IPs, or terminate provider resources.
 
-The route is opt-in. It is composed only when both SERVER_ORCHESTRATOR_SERVICE_KEY_ID and SERVER_ORCHESTRATOR_SERVICE_SECRET are present. The two values are optional as a pair for backward-compatible deployment; if one is supplied without the other, configuration fails. The secret must contain at least 32 UTF-8 bytes and the key ID must be unique from the matchmaker key.
+The control routes are opt-in. The orchestrator key pair and registration-worker key pair are each optional as a pair; supplying only one member of either pair fails configuration. Each secret must contain at least 32 UTF-8 bytes, and all service key IDs must be unique. The registration endpoint is composed when either the orchestrator or registration-worker pair is configured. Configure SERVER_REGISTRATION_SERVICE_KEY_ID and SERVER_REGISTRATION_SERVICE_SECRET on the API and registration worker with the same dedicated registration credential; do not share the orchestrator credential.
 
-The orchestrator principal receives only:
-- server:register
+The server-orchestrator principal receives only:
 - server:maintenance
 - server:drain
 - server:terminate
 - server:credential:rotate
 
-It has a distinct identity from the matchmaker (reservation:issue, match:allocate) and every Dedicated Server process credential (admission workload identity). Orchestrator and matchmaker calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
+The server-registration-worker principal is a separate HMAC identity and receives only:
+- server:register
+
+The matchmaker remains separate (reservation:issue, match:allocate), as do every Dedicated Server process credential (admission workload identity). The registration worker must use SERVER_REGISTRATION_SERVICE_KEY_ID and SERVER_REGISTRATION_SERVICE_SECRET; it must never receive the orchestrator secret. Orchestrator and matchmaker calls use the existing HMAC-SHA-256 method/path/body/timestamp/nonce authentication and PostgreSQL replay store. Browser Origin headers are rejected.
 
 ## Endpoints
 
@@ -53,7 +55,7 @@ Transient network, timeout, 429 and 5xx failures use bounded exponential retry; 
 The worker requires:
 - `DATABASE_URL`, `DATABASE_SSL`, and optional `DATABASE_SSL_CA`;
 - `SERVER_REGISTRATION_API_ORIGIN` (exact HTTPS origin);
-- `SERVER_ORCHESTRATOR_SERVICE_KEY_ID` and `SERVER_ORCHESTRATOR_SERVICE_SECRET`;
+- `SERVER_REGISTRATION_SERVICE_KEY_ID` and `SERVER_REGISTRATION_SERVICE_SECRET` (a dedicated HMAC key with only `server:register`);
 - `SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64` (canonical Base64 for a dedicated 32-byte key);
 - optional `SERVER_REGISTRATION_PG_POOL_MAX`, `SERVER_REGISTRATION_POLL_INTERVAL_MS`, `SERVER_REGISTRATION_BATCH_SIZE`, `SERVER_REGISTRATION_LEASE_SECONDS`, `SERVER_REGISTRATION_TIMEOUT_MS`, and `SERVER_REGISTRATION_MAX_ATTEMPTS`.
 
@@ -162,7 +164,7 @@ The CLI reports stale instance counts and marks stale provisioning/starting/read
 ## Deployment requirements not yet completed
 
 - Select and integrate a hosting provider API and implement provider create/terminate adapters with provider-side idempotency/reconciliation.
-- Store the orchestrator HMAC key, each returned heartbeat token, and each orchestrator-retained process admission credential in a secret manager.
+- Store the orchestrator HMAC key and the separate registration-worker HMAC key in a secret manager; store each returned heartbeat token and process admission credential separately.
 - Provision Dedicated Server images/builds and securely inject server identity, heartbeat token and the active process admission credential.
 - Deploy and supervise `worker:server-registration` with the dedicated encryption key; configure alerting and operator handling for dead-letter registrations.
 - Configure external scheduling, retry policy, alerting and reconciliation for provider/database partial failures.

@@ -12,15 +12,22 @@ The route rejects browser Origin headers, non-JSON requests, malformed/oversized
 
 ## Request
 
-The authenticated matchmaker submits a roster that it has already formed:
+The authenticated matchmaker submits the current UUID match ID, its current UUID lease token, and the ten-player roster it has already formed:
 
 ```json
 {
-  "matchId": "match-1001",
+  "matchId": "11111111-1111-4111-8111-111111111111",
+  "leaseToken": "22222222-2222-4222-8222-222222222222",
   "region": "europe",
   "buildId": "psz-0.1.0",
-  "accountIds": ["psz-account-1", "psz-account-2"],
-  "allocationRequestIds": ["allocation-1", "allocation-2"],
+  "accountIds": [
+    "psz-account-1", "psz-account-2", "psz-account-3", "psz-account-4", "psz-account-5",
+    "psz-account-6", "psz-account-7", "psz-account-8", "psz-account-9", "psz-account-10"
+  ],
+  "allocationRequestIds": [
+    "allocation-1", "allocation-2", "allocation-3", "allocation-4", "allocation-5",
+    "allocation-6", "allocation-7", "allocation-8", "allocation-9", "allocation-10"
+  ],
   "expiresAtSeconds": 1790000000
 }
 ```
@@ -35,14 +42,14 @@ The API does not accept a server ID from the request. It selects one healthy rea
 - `401/403`: missing/invalid service authentication or insufficient permission.
 - `503 ALLOCATION_UNAVAILABLE`: storage failure; internal database details are not returned.
 
-Exact retries with the same match ID, complete roster, request IDs, expiry, and a still-live server assignment return the original assignment. Changed payloads, stale server heartbeat, or expired assignments fail closed.
+Exact retries with the same match ID, current lease token, authoritative roster, request IDs, expiry, and a still-live server assignment return the original assignment. Changed payloads, mismatched database roster, lost/expired lease, stale server heartbeat, or expired assignments fail closed.
 
 ## Security and scope
 
 - The request must originate from a trusted matchmaker; account IDs and match IDs are not accepted from game clients.
 - HMAC covers the exact HTTP method, request path, timestamp, nonce, and raw request-body digest.
 - PostgreSQL nonce storage prevents HTTP request replay.
-- The store serializes match and account locks, then locks a candidate server row with `FOR UPDATE SKIP LOCKED`.
+- The store locks the matchmaking row and verifies `allocation_pending`, the exact current lease token, unexpired lease and allocation window, region, build, and expiry. It compares all ten account/request-ID pairs with `matchmaking_match_players` before allocating. The match row remains locked through commit, fencing concurrent lease replacement/failure. It then serializes account locks and locks a candidate server row with `FOR UPDATE SKIP LOCKED`.
 - The complete roster is inserted in one transaction. A failed insert rolls back the server status transition.
 - Capacity is conservative: current connected players plus unexpired player allocations must fit within `max_players`.
 

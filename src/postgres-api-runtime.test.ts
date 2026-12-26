@@ -34,6 +34,8 @@ function config() {
     matchmakerServiceSecret: secret,
     serverOrchestratorServiceKeyId: "orchestrator-v1",
     serverOrchestratorServiceSecret: secret,
+    serverRegistrationServiceKeyId: "registration-v1",
+    serverRegistrationServiceSecret: "registration-worker-secret-that-is-distinct",
     serverHeartbeatMaxAgeSeconds: 30,
     serverProvisioningTimeoutSeconds: 300,
     dedicatedServerServiceKeys: [{
@@ -73,10 +75,14 @@ test("orchestrator routes stay disabled without the separate key pair", async ()
   const {
     serverOrchestratorServiceKeyId: ignoredKeyId,
     serverOrchestratorServiceSecret: ignoredSecret,
+    serverRegistrationServiceKeyId: ignoredRegistrationKeyId,
+    serverRegistrationServiceSecret: ignoredRegistrationSecret,
     ...withoutOrchestrator
   } = config();
   void ignoredKeyId;
   void ignoredSecret;
+  void ignoredRegistrationKeyId;
+  void ignoredRegistrationSecret;
   const runtime = await createPostgresApiRuntime(withoutOrchestrator);
   const response = await runtime.application(new Request("https://api.example/internal/servers/register", {
     method: "POST",
@@ -94,6 +100,75 @@ test("orchestrator routes stay disabled without the separate key pair", async ()
     ...withoutOrchestrator,
     serverOrchestratorServiceKeyId: "orchestrator-v1",
   }));
+});
+
+test("registration worker HMAC key is limited to registration and cannot terminate servers", async () => {
+  const pool = {
+    async query(sql: string) {
+      if (sql.includes("INSERT INTO service_request_nonces")) return { rows: [{ nonce: "claimed" }], rowCount: 1 };
+      throw new Error("Unexpected SQL: " + sql);
+    },
+  } as unknown as Pool;
+  const runtime = await createPostgresApiRuntime({ ...config(), pool });
+  const signer = createServiceRequestSigner({
+    keyId: "registration-v1",
+    secret: "registration-worker-secret-that-is-distinct",
+    createNonce: (() => { let n = 0; return () => "registration-worker-nonce-" + String(++n).padStart(8, "0"); })(),
+  });
+  const registrationPath = "/internal/servers/register";
+  const registrationBody = "{}";
+  const registrationSignature = signer.sign({ method: "POST", path: registrationPath, body: registrationBody });
+  const registration = await runtime.application(new Request("https://api.example" + registrationPath, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": registrationSignature.keyId,
+      "x-psz-service-timestamp": registrationSignature.timestamp,
+      "x-psz-service-nonce": registrationSignature.nonce,
+      "x-psz-service-signature": registrationSignature.signature,
+    },
+    body: registrationBody,
+  }));
+  assert.equal(registration.status, 400, "registration principal authenticates before body validation");
+
+  const terminatePath = "/internal/servers/10000000-0000-4000-8000-000000000001/terminate";
+  const terminateBody = "{}";
+  const terminateSignature = signer.sign({ method: "POST", path: terminatePath, body: terminateBody });
+  const terminate = await runtime.application(new Request("https://api.example" + terminatePath, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": terminateSignature.keyId,
+      "x-psz-service-timestamp": terminateSignature.timestamp,
+      "x-psz-service-nonce": terminateSignature.nonce,
+      "x-psz-service-signature": terminateSignature.signature,
+    },
+    body: terminateBody,
+  }));
+  assert.equal(terminate.status, 403);
+  assert.deepEqual(await terminate.json(), { error: "SERVICE_PERMISSION_DENIED" });
+
+  const orchestratorSigner = createServiceRequestSigner({
+    keyId: "orchestrator-v1",
+    secret,
+    createNonce: () => "orchestrator-registration-denied-nonce",
+  });
+  const orchestratorSignature = orchestratorSigner.sign({
+    method: "POST", path: registrationPath, body: registrationBody,
+  });
+  const orchestratorRegistration = await runtime.application(new Request("https://api.example" + registrationPath, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-psz-service-key-id": orchestratorSignature.keyId,
+      "x-psz-service-timestamp": orchestratorSignature.timestamp,
+      "x-psz-service-nonce": orchestratorSignature.nonce,
+      "x-psz-service-signature": orchestratorSignature.signature,
+    },
+    body: registrationBody,
+  }));
+  assert.equal(orchestratorRegistration.status, 403);
+  assert.deepEqual(await orchestratorRegistration.json(), { error: "SERVICE_PERMISSION_DENIED" });
 });
 
 test("runtime registers the private reservation endpoint and rejects unauthenticated callers", async () => {
@@ -278,8 +353,11 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
         async query(sql: string) {
           sqlCalls.push(sql);
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
-          if (sql.includes("SELECT process_generation, status FROM server_instances")) {
-            return { rows: [{ process_generation: "1", status: "allocated" }], rowCount: 1 };
+          if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) {
+            return { rows: [{ process_generation: "1", status: "allocated", heartbeat_fresh: true }], rowCount: 1 };
+          }
+          if (sql.includes("FROM match_allocations")) {
+            return { rows: [{ "?column?": 1 }], rowCount: 1 };
           }
           if (sql.includes("UPDATE admission_reservations")) {
             return { rows: [{ reservation_id: "reservation-runtime-1" }], rowCount: 1 };

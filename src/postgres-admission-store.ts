@@ -149,13 +149,19 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
 
       // Lock the authoritative server row first. Credential rotation takes the
       // same lock, so a stale process cannot race a successful redemption.
-      const server = await client.query<{ process_generation: string; status: string }>(
-        "SELECT process_generation, status FROM server_instances " +
-        "WHERE server_instance_id::text = $1 FOR UPDATE",
-        [command.serverInstanceId],
+      const server = await client.query<{
+        process_generation: string;
+        status: string;
+        heartbeat_fresh: boolean;
+      }>(
+        "SELECT process_generation, status, " +
+        "(last_heartbeat_at > clock_timestamp() - ($2 * INTERVAL '1 second')) AS heartbeat_fresh " +
+        "FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE",
+        [command.serverInstanceId, this.serverHeartbeatMaxAgeSeconds],
       );
       const serverRow = server.rows[0];
-      if (!serverRow || serverRow.status === "terminated") {
+      if (!serverRow || !["allocated", "in_match", "draining"].includes(serverRow.status) ||
+          serverRow.heartbeat_fresh !== true) {
         await client.query("ROLLBACK");
         transactionOpen = false;
         return { status: "reservation_mismatch" };
@@ -199,6 +205,18 @@ export class PostgresAdmissionStore implements AdmissionStore, ReservationCreati
         }
         if (row.status === "consumed") return { status: "already_consumed" };
         if (row.status === "reserved" && row.is_expired) return { status: "reservation_expired" };
+        return { status: "reservation_mismatch" };
+      }
+
+      const activeAllocation = await client.query(
+        "SELECT 1 FROM match_allocations WHERE account_id = $1 AND match_id = $2 " +
+        "AND server_instance_id = $3 AND server_process_generation = $4 " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()",
+        [command.accountId, command.matchId, command.serverInstanceId, command.serverProcessGeneration],
+      );
+      if (activeAllocation.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
         return { status: "reservation_mismatch" };
       }
 

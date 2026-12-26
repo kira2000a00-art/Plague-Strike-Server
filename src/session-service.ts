@@ -116,10 +116,18 @@ export function createSessionAuthenticator(input: {
   return async (request: Request) => {
     const authorization = request.headers.get("authorization");
     const cookieHeader = request.headers.get("cookie");
-    const cookieValue = cookieHeader?.split(";").map(v => v.trim()).find(v => v.startsWith(input.cookieName + "="));
+    const cookieMatches = cookieHeader === null
+      ? []
+      : cookieHeader.split(";").map(value => value.trim())
+        .filter(value => value.startsWith(input.cookieName + "="));
+    // A duplicated session cookie is ambiguous. Reject it rather than
+    // authenticating whichever value happens to appear first in the header.
+    if (cookieMatches.length > 1) return null;
     let cookieToken: string | null = null;
     try {
-      cookieToken = cookieValue ? decodeURIComponent(cookieValue.slice(input.cookieName.length + 1)) : null;
+      cookieToken = cookieMatches.length === 1
+        ? decodeURIComponent(cookieMatches[0]!.slice(input.cookieName.length + 1))
+        : null;
     } catch {
       return null;
     }

@@ -387,6 +387,7 @@ test(
         "VALUES ($1, $2, $3, $4, to_timestamp($5))",
         [base.reservationId, base.accountId, base.matchId, base.serverInstanceId, now + 120],
       );
+      await seedAllocation("allocator-request-base", base.accountId, base.matchId, base.serverInstanceId);
 
       await t.test("process generation is rechecked atomically during grant consumption", async () => {
         const reservationId = "reservation-stale-process-generation";
@@ -394,6 +395,12 @@ test(
           "INSERT INTO admission_reservations (reservation_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
           "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
           [reservationId, "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
+        );
+        await pool.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 1, to_timestamp($5))",
+          ["allocator-stale-generation", "psz-account-stale-generation", "match-stale-generation", staleGenerationServerId, now + 120],
         );
         const command: ConsumeGrantCommand = {
           grantId: "jti-stale-process-generation",
@@ -472,6 +479,79 @@ test(
         assert.equal(row.rows[0]?.status, "reserved");
       });
 
+      await t.test("an expired allocation cannot consume a still-live admission reservation", async () => {
+        const reservationId = "reservation-expired-allocation";
+        const accountId = "psz-account-expired-allocation";
+        const matchId = "match-expired-allocation";
+        await pool.query(
+          "INSERT INTO admission_reservations " +
+          "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+          "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+          [reservationId, accountId, matchId, reservationServerId, now + 120],
+        );
+        await pool.query(
+          "INSERT INTO match_allocations " +
+          "(allocation_request_id, account_id, match_id, server_instance_id, server_process_generation, status, expires_at) " +
+          "VALUES ($1, $2, $3, $4, 0, 'expired', to_timestamp($5))",
+          ["allocator-expired-allocation", accountId, matchId, reservationServerId, now - 1],
+        );
+        assert.deepEqual(await store.consumeGrant({
+          ...base,
+          grantId: "jti-expired-allocation",
+          accountId,
+          matchId,
+          reservationId,
+        }), { status: "reservation_mismatch" });
+        const row = await pool.query(
+          "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+          [reservationId],
+        );
+        assert.equal(row.rows[0]?.status, "reserved");
+      });
+
+      await t.test("a live reservation cannot be consumed by an offline or stale server", async () => {
+        const cases = [
+          {
+            name: "offline",
+            serverInstanceId: offlineServerId,
+            accountId: "psz-account-consume-offline",
+            matchId: "match-consume-offline",
+            reservationId: "reservation-consume-offline",
+            allocationRequestId: "allocator-consume-offline",
+          },
+          {
+            name: "stale-heartbeat",
+            serverInstanceId: staleServerId,
+            accountId: "psz-account-consume-stale",
+            matchId: "match-consume-stale",
+            reservationId: "reservation-consume-stale",
+            allocationRequestId: "allocator-consume-stale",
+          },
+        ] as const;
+        for (const item of cases) {
+          await pool.query(
+            "INSERT INTO admission_reservations " +
+            "(reservation_id, account_id, match_id, server_instance_id, expires_at) " +
+            "VALUES ($1, $2, $3, $4, to_timestamp($5))",
+            [item.reservationId, item.accountId, item.matchId, item.serverInstanceId, now + 120],
+          );
+          await seedAllocation(item.allocationRequestId, item.accountId, item.matchId, item.serverInstanceId);
+          assert.deepEqual(await store.consumeGrant({
+            ...base,
+            grantId: "jti-consume-" + item.name,
+            accountId: item.accountId,
+            matchId: item.matchId,
+            serverInstanceId: item.serverInstanceId,
+            reservationId: item.reservationId,
+          }), { status: "reservation_mismatch" });
+          const reservation = await pool.query(
+            "SELECT status FROM admission_reservations WHERE reservation_id = $1",
+            [item.reservationId],
+          );
+          assert.equal(reservation.rows[0]?.status, "reserved");
+        }
+      });
+
       await t.test("expired reservation is rejected", async () => {
         await pool.query(
           "INSERT INTO admission_reservations " +
@@ -500,7 +580,7 @@ test("admission grant consumption discards its client when rollback fails", asyn
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) throw operationError;
       if (sql === "ROLLBACK") throw rollbackError;
       throw new Error("Unexpected SQL in admission test: " + sql);
     },
@@ -522,7 +602,7 @@ test("admission grant consumption normally releases its client after rollback", 
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) throw operationError;
       if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
       throw new Error("Unexpected SQL in admission test: " + sql);
     },
@@ -545,7 +625,7 @@ test("admission stale-process early-return rollback is retried before client reu
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) {
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) {
         return { rows: [{ process_generation: "2", status: "allocated" }], rowCount: 1 };
       }
       if (sql === "ROLLBACK") {

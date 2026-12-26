@@ -140,6 +140,7 @@ export class PostgresDedicatedServerRegistry {
     const heartbeatHash = hashToken(command.heartbeatToken);
     const admissionHash = hashToken(command.admissionCredential);
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const inserted = await client.query<{ server_instance_id: string }>(
@@ -210,10 +211,16 @@ export class PostgresDedicatedServerRegistry {
         registration: "replayed",
       };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -240,6 +247,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid process credential rotation command.");
     }
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -281,10 +289,13 @@ export class PostgresDedicatedServerRegistry {
         };
       }
 
-      if (currentGeneration !== command.expectedProcessGeneration) {
+      if (server.admission_credential_hash === candidateHash ||
+          currentGeneration !== command.expectedProcessGeneration) {
         await client.query("COMMIT");
         return "generation_conflict";
       }
+      // A new generation must use a new secret; otherwise the old process could
+      // authenticate under the replacement generation and defeat process fencing.
       // Initial bootstrap can deliver only the generation-1 credential encrypted
       // in the registration outbox. Rotating before bootstrap completes would
       // revoke that credential while leaving the bootstrap payload unchanged.
@@ -337,10 +348,16 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { serverInstanceId, admissionCredential: command.admissionCredential, processGeneration };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -372,6 +389,7 @@ export class PostgresDedicatedServerRegistry {
   async heartbeat(token: string, processCredential: string, heartbeat: DedicatedServerHeartbeat): Promise<HeartbeatResult> {
     validateHeartbeat(token, processCredential, heartbeat);
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -410,6 +428,9 @@ export class PostgresDedicatedServerRegistry {
         (server.status === "offline" && heartbeat.status === "ready")
           ? server.status
           : heartbeat.status;
+      // Draining is an orchestrator lifecycle decision, not a process health
+      // report. Heartbeats must never clear it and re-enable new allocations.
+      if (server.status === "draining") nextStatus = "draining";
 
       // A provider-managed process cannot become allocatable from a heartbeat
       // alone. The durable bootstrap worker must first persist the provider's
@@ -443,6 +464,22 @@ export class PostgresDedicatedServerRegistry {
         );
         hasUnresolvedMatch = unresolved.rows[0]?.active_match === true;
         if (hasUnresolvedMatch && !allocatorOwned) nextStatus = "offline";
+        else if (!allocatorOwned && server.status !== "offline") {
+          // An allocation may already be committed while its matchmaking row
+          // is still allocation_pending. If a health report temporarily moved
+          // the server out of allocator-owned state, a later ready heartbeat
+          // must restore allocated (not ready) until those grants are cleared.
+          const active = await client.query<{ allocations: number; reservations: number }>(
+            "SELECT " +
+            "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+            "AND status = 'allocated' AND expires_at > clock_timestamp()) AS allocations, " +
+            "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+            "AND status = 'reserved' AND expires_at > clock_timestamp()) AS reservations",
+            [server.server_instance_id],
+          );
+          if ((active.rows[0]?.allocations ?? 0) > 0 ||
+              (active.rows[0]?.reservations ?? 0) > 0) nextStatus = "allocated";
+        }
       }
 
       // An allocator-owned server becomes reusable only after a fresh heartbeat
@@ -470,10 +507,16 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return { status: "accepted", serverInstanceId: server.server_instance_id, serverStatus: nextStatus };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
@@ -511,6 +554,7 @@ export class PostgresDedicatedServerRegistry {
       throw new TypeError("Invalid server instance ID.");
     }
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{ status: string; current_players: number; provider_server_id: string }>(
@@ -575,10 +619,16 @@ export class PostgresDedicatedServerRegistry {
           ? { status: "termination_failed", operationId: operation.operationId }
           : { status: "termination_queued", operationId: operation.operationId };
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Dedicated-server registry transaction rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 

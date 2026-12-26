@@ -52,14 +52,15 @@ function parseCommand(value: unknown): AllocateMatchCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const expectedKeys = [
-    "accountIds", "allocationRequestIds", "buildId", "expiresAtSeconds", "matchId", "region",
+    "accountIds", "allocationRequestIds", "buildId", "expiresAtSeconds", "leaseToken", "matchId", "region",
   ];
   if (Object.keys(record).sort().join(",") !== expectedKeys.join(",")) return null;
-  if (typeof record.matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(record.matchId) ||
+  if (typeof record.matchId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.matchId) ||
+      typeof record.leaseToken !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.leaseToken) ||
       typeof record.region !== "string" || !REGIONS.has(record.region) ||
       typeof record.buildId !== "string" || !/^[A-Za-z0-9._+-]{1,128}$/.test(record.buildId) ||
       !Number.isSafeInteger(record.expiresAtSeconds) ||
-      !Array.isArray(record.accountIds) || record.accountIds.length < 1 || record.accountIds.length > 256 ||
+      !Array.isArray(record.accountIds) || record.accountIds.length !== 10 ||
       !Array.isArray(record.allocationRequestIds) ||
       record.allocationRequestIds.length !== record.accountIds.length) return null;
   const validIds = (values: unknown[]) => values.every(item =>

@@ -63,13 +63,36 @@ export class PostgresServerProcessBootstrapStore {
     return result.rowCount ?? 0;
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string }): Promise<ClaimedProcessBootstrapOperation[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string; maxAttempts?: number }): Promise<ClaimedProcessBootstrapOperation[]> {
     if (!UUID.test(options.workerId) || (options.operationId !== undefined && !UUID.test(options.operationId))) {
       throw new TypeError("Invalid process bootstrap worker or operation ID.");
     }
     const limit = options.limit ?? 5;
     const leaseSeconds = options.leaseSeconds ?? 120;
     validateBounds(limit, leaseSeconds);
+    const maxAttempts = options.maxAttempts ?? 12;
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("Process bootstrap maxAttempts must be from 1 to 100.");
+    }
+
+    // A worker may disappear after claiming a bootstrap step without calling fail().
+    // Count an expired lease as a failed attempt and quarantine exhausted operations.
+    await this.pool.query(
+      "UPDATE server_process_bootstrap_operations SET status = 'dead_letter', " +
+      "failure_attempts = failure_attempts + CASE WHEN locked_until IS NOT NULL " +
+      "AND locked_until <= clock_timestamp() THEN 1 ELSE 0 END, " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      "last_error_code = CASE WHEN locked_until IS NOT NULL " +
+      "THEN 'bootstrap_lease_expired' ELSE 'bootstrap_attempt_limit_reached' END, " +
+      "updated_at = clock_timestamp() " +
+      "WHERE status IN ('pending', 'secrets_delivered', 'start_requested') " +
+      "AND available_at <= clock_timestamp() " +
+      "AND ((locked_until IS NOT NULL AND locked_until <= clock_timestamp() AND failure_attempts + 1 >= $1) " +
+      "OR (locked_until IS NULL AND failure_attempts >= $1)) " +
+      "AND ($2::uuid IS NULL OR operation_id = $2::uuid)",
+      [maxAttempts, options.operationId ?? null],
+    );
+
     const result = await this.pool.query<{
       operation_id: string;
       provisioning_operation_id: string;
@@ -88,16 +111,19 @@ export class PostgresServerProcessBootstrapStore {
       " WHERE status IN ('pending', 'secrets_delivered', 'start_requested') " +
       " AND available_at <= clock_timestamp() " +
       " AND (locked_until IS NULL OR locked_until <= clock_timestamp()) " +
+      " AND failure_attempts < $5 " +
       " AND ($4::uuid IS NULL OR operation_id = $4::uuid) " +
       " ORDER BY available_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_process_bootstrap_operations AS operation SET attempts = operation.attempts + 1, " +
+      " failure_attempts = operation.failure_attempts + CASE WHEN operation.locked_until IS NOT NULL " +
+      " AND operation.locked_until <= clock_timestamp() THEN 1 ELSE 0 END, " +
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), " +
       " locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), updated_at = clock_timestamp() " +
       " FROM candidates WHERE operation.operation_id = candidates.operation_id " +
       " RETURNING operation.operation_id, operation.provisioning_operation_id, operation.registration_request_id, " +
       " operation.server_instance_id, operation.provider_server_id, operation.process_generation, operation.status, " +
       " operation.secret_delivery_receipt, operation.start_receipt, operation.failure_attempts, operation.locked_by",
-      [limit, leaseSeconds, options.workerId, options.operationId ?? null],
+      [limit, leaseSeconds, options.workerId, options.operationId ?? null, maxAttempts],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,

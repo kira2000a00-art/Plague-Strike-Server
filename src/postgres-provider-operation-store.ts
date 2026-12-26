@@ -29,12 +29,27 @@ export class PostgresProviderOperationStore {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
   }
 
-  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number }): Promise<ClaimedProviderOperation[]> {
+  async claim(options: { workerId: string; limit?: number; leaseSeconds?: number; maxAttempts?: number }): Promise<ClaimedProviderOperation[]> {
     const workerId = options.workerId;
     const limit = options.limit ?? 10;
     const leaseSeconds = options.leaseSeconds ?? 60;
+    const maxAttempts = options.maxAttempts ?? 12;
     if (typeof workerId !== "string" || !UUID.test(workerId)) throw new TypeError("workerId must be a UUID.");
     validBounds(limit, leaseSeconds);
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts must be from 1 to 100.");
+    }
+    // A worker can disappear after claiming a row without calling fail().
+    // Quarantine exhausted pending/expired operations on the next poll.
+    await this.pool.query(
+      "UPDATE provider_operations SET status = 'dead_letter', " +
+      "worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      "last_error_code = 'provider_attempt_limit_reached', updated_at = clock_timestamp() " +
+      "WHERE ((status = 'pending' AND available_at <= clock_timestamp()) OR " +
+      "(status = 'processing' AND locked_until <= clock_timestamp())) " +
+      "AND failure_attempts >= $1",
+      [maxAttempts],
+    );
     const result = await this.pool.query<{
       operation_id: string;
       server_instance_id: string;
@@ -45,8 +60,9 @@ export class PostgresProviderOperationStore {
     }>(
       "WITH candidates AS (" +
       " SELECT operation_id FROM provider_operations " +
-      " WHERE (status = 'pending' AND available_at <= clock_timestamp()) " +
-      " OR (status = 'processing' AND locked_until <= clock_timestamp()) " +
+      " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
+      " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
+      " AND failure_attempts < $4 " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE provider_operations AS operation SET status = 'processing', " +
@@ -57,7 +73,7 @@ export class PostgresProviderOperationStore {
       " WHERE operation.operation_id = candidates.operation_id " +
       " RETURNING operation.operation_id, operation.server_instance_id, operation.provider_server_id, " +
       " operation.operation_type, operation.attempts, operation.locked_by",
-      [limit, leaseSeconds, workerId],
+      [limit, leaseSeconds, workerId, maxAttempts],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,
@@ -159,6 +175,7 @@ export class PostgresProviderOperationStore {
     }
 
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const current = await client.query<{
@@ -204,10 +221,17 @@ export class PostgresProviderOperationStore {
       await client.query("COMMIT");
       return outcome;
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        // Do not reuse a connection whose transaction state could not be reset.
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Provider operation rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 

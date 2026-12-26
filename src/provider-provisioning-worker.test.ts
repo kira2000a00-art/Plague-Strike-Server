@@ -96,7 +96,7 @@ test("provider provisioning recovers a lost create response and completes regist
       region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
     });
     assert.equal(preCrashRegistration.status, "queued");
-    registrationRequestId = preCrashRegistration.command.registrationRequestId;
+    registrationRequestId = preCrashRegistration.registrationRequestId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
@@ -216,7 +216,7 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
       [currentOperationId],
     );
     const result = await processProviderProvisioningBatch({
-      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1, maxAttempts: 1,
+      provisioning, registrations, provider, workerId: randomUUID(), operationId: currentOperationId, limit: 1, maxAttempts: 3,
     });
     assert.equal(result.failed, 1);
     const row = await pool.query<{ status: string; last_error_code: string }>(
@@ -233,6 +233,154 @@ test("provisioning worker rejects ambiguous provider lookup and stale leases can
   }
 });
 
+
+test("graceful worker shutdown stops waiting for an uncooperative provider and reconciles its late create", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  const controller = new AbortController();
+  let operationId: string | undefined;
+  let enteredCreate!: () => void;
+  let releaseCreate!: () => void;
+  let lateCreate: ReturnType<typeof provider.createServer> | undefined;
+  const createEntered = new Promise<void>(resolve => { enteredCreate = resolve; });
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const originalCreate = provider.createServer.bind(provider);
+  provider.createServer = input => {
+    enteredCreate();
+    // Deliberately ignore AbortSignal to model an adapter stuck in an SDK/network call.
+    lateCreate = (async () => {
+      await createGate;
+      return originalCreate({ ...input, signal: new AbortController().signal });
+    })();
+    return lateCreate;
+  };
+  try {
+    await migrate(pool);
+    const created = await provisioning.createIntent({ idempotencyKey: randomUUID(), spec });
+    assert.equal(created.status, "created");
+    if (created.status !== "created") throw new Error("Provisioning intent was not created.");
+    operationId = created.intent.operationId;
+
+    const batch = processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, leaseSeconds: 70, operationTimeoutMs: 60_000,
+      maxAttempts: 1, signal: controller.signal,
+    });
+    await createEntered;
+    controller.abort();
+    const result = await batch;
+    assert.equal(result.deferred, 1, "shutdown must stop waiting and release the lease");
+    assert.equal(result.failed, 0, "graceful shutdown is not a provider failure");
+    assert.equal(provider.resourceCount, 0, "the blocked provider call has not completed yet");
+
+    const deferredRow = await pool.query<{
+      status: string; failure_attempts: number; resource_may_exist: boolean;
+      worker_id: string | null; locked_by: string | null; locked_until: Date | null;
+    }>(
+      "SELECT status, failure_attempts, resource_may_exist, worker_id, locked_by, locked_until " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(deferredRow.rows[0]?.status, "pending");
+    assert.equal(deferredRow.rows[0]?.failure_attempts, 0, "shutdown must not consume maxAttempts");
+    assert.equal(deferredRow.rows[0]?.resource_may_exist, true,
+      "the provider-create uncertainty marker must survive graceful shutdown");
+    assert.equal(deferredRow.rows[0]?.worker_id, null);
+    assert.equal(deferredRow.rows[0]?.locked_by, null);
+    assert.equal(deferredRow.rows[0]?.locked_until, null);
+
+    // The provider may finish after the worker has relinquished its lease.
+    releaseCreate();
+    await lateCreate;
+    assert.equal(provider.resourceCount, 1, "the late external side effect may still have happened");
+    const afterLateCreate = await pool.query<{ provider_server_id: string | null; resource_may_exist: boolean }>(
+      "SELECT provider_server_id, resource_may_exist FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(afterLateCreate.rows[0]?.provider_server_id, null,
+      "the stopped worker must not persist the late provider result");
+    assert.equal(afterLateCreate.rows[0]?.resource_may_exist, true);
+
+    await pool.query(
+      "UPDATE provider_provisioning_operations SET available_at = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    const recovered = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, maxAttempts: 1,
+    });
+    assert.equal(recovered.resourcesSaved, 1,
+      "the next worker must discover and persist the late resource by the same operation ID");
+    assert.equal(provider.resourceCount, 1, "reconciliation must not create a duplicate resource");
+  } finally {
+    releaseCreate?.();
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
+
+test("duplicate provider resources for one operation are treated as indeterminate", {
+  skip: !databaseUrl,
+}, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
+  const provisioning = new PostgresProviderProvisioningStore(pool);
+  const registrations = new PostgresServerRegistrationStore(pool, new Uint8Array(randomBytes(32)));
+  const provider = new FakeDedicatedServerProvisioningProvider();
+  let operationId: string | undefined;
+  try {
+    await migrate(pool);
+    const intent = await provisioning.createIntent({ idempotencyKey: randomUUID(), spec });
+    if (intent.status !== "created") throw new Error("Provisioning intent was not created.");
+    operationId = intent.intent.operationId;
+    await provider.createServer({
+      idempotencyKey: operationId,
+      operationId,
+      spec,
+      metadata: { psz_managed_by: "plague-strike", psz_operation_id: operationId },
+      signal: new AbortController().signal,
+    });
+    provider.duplicateOperationResource(operationId);
+    assert.equal(provider.resourceCount, 2);
+    // Even a duplicate with tampered ownership metadata remains an operation-ID collision.
+    provider.corruptMetadata("fake-provider-2", "psz_managed_by", "foreign-provider");
+    assert.deepEqual(
+      await provider.findServerByProvisioningOperationId(operationId, new AbortController().signal),
+      { status: "indeterminate" },
+      "lookup must not silently select one of multiple matching provider resources",
+    );
+
+    const result = await processProviderProvisioningBatch({
+      provisioning, registrations, provider, workerId: randomUUID(),
+      operationId, limit: 1, maxAttempts: 1,
+    });
+    assert.equal(result.failed, 1);
+    const row = await pool.query<{
+      status: string; last_error_code: string; provider_server_id: string | null;
+      resource_may_exist: boolean;
+    }>(
+      "SELECT status, last_error_code, provider_server_id, resource_may_exist " +
+      "FROM provider_provisioning_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(row.rows[0]?.status, "dead_letter");
+    assert.equal(row.rows[0]?.last_error_code, "provider_lookup_indeterminate");
+    assert.equal(row.rows[0]?.provider_server_id, null,
+      "ambiguous duplicate resources must not be attached to the provisioning operation");
+    assert.equal(row.rows[0]?.resource_may_exist, true);
+    assert.equal(provider.resourceCount, 2, "the worker must not issue another create");
+  } finally {
+    if (operationId) {
+      await pool.query("DELETE FROM provider_provisioning_operations WHERE operation_id = $1", [operationId]).catch(() => undefined);
+    }
+    await pool.end();
+  }
+});
 
 test("invalid runtime provider lookup outcomes fail closed without creating a resource", {
   skip: !databaseUrl,
@@ -293,7 +441,8 @@ test("registration dead-letter retry is fenced by the owning provisioning lease"
       region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
     });
     if (queued.status !== "queued") throw new Error("Unexpected registration idempotency conflict.");
-    registrationRequestId = queued.command.registrationRequestId;
+    const currentRegistrationRequestId = queued.registrationRequestId;
+    registrationRequestId = currentRegistrationRequestId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET status = 'registration_pending', provider_server_id = $2, " +
       "provider_metadata = $4::jsonb, registration_request_id = $3::uuid WHERE operation_id = $1",
@@ -302,28 +451,28 @@ test("registration dead-letter retry is fenced by the owning provisioning lease"
     );
     await pool.query(
       "UPDATE server_registration_outbox SET status = 'dead_letter' WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
     );
-    await registrations.retryDeadLetter(registrationRequestId, {
+    await registrations.retryDeadLetter(currentRegistrationRequestId, {
       operationId, leaseToken: lease.leaseToken,
     });
     let row = await pool.query<{ status: string }>(
       "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     assert.equal(row.rows[0]?.status, "dead_letter", "a stale provisioning lease must not requeue registration");
     const renewed = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
     assert.ok(renewed);
-    assert.equal(await registrations.retryDeadLetter(registrationRequestId, {
+    assert.equal(await registrations.retryDeadLetter(currentRegistrationRequestId, {
       operationId, leaseToken: renewed.leaseToken,
     }), "requeued");
     row = await pool.query<{ status: string }>(
       "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     assert.equal(row.rows[0]?.status, "pending", "the current provisioning lease may requeue registration");
   } finally {

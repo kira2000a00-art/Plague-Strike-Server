@@ -33,6 +33,11 @@ async function main(): Promise<void> {
     connectionString: databaseUrl,
     max: 2,
     connectionTimeoutMillis: 5_000,
+    statement_timeout: 1_800_000,
+    lock_timeout: 15_000,
+    idle_in_transaction_session_timeout: 60_000,
+    options: "-c transaction_timeout=2100000",
+    application_name: "psz-migrator",
     ssl: sslValue === "true" ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
   });
   try {

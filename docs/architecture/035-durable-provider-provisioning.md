@@ -43,20 +43,20 @@ Optional bounded settings:
 - `CAPACITY_PLANNER_GAME_PORT` (default 27015)
 - `CAPACITY_PLANNER_MAX_PLAYERS` (default 10; minimum 10)
 
-The fleet caps count non-terminated registered servers and outstanding provisioning intents, including dead-letter intents that may represent an existing provider resource. This is a hard resource-count ceiling, not a monetary budget: actual currency spend cannot be enforced until a concrete provider and trustworthy pricing/usage data are selected. The planner does not auto-terminate idle servers. Enabling it only writes durable intents; an independently configured provider worker and trusted provider adapter are still required to create resources. Production enablement requires explicit operator configuration and separate authorization for any paid provider account/resources.
+The fleet caps count registered servers until their provider termination operation is completed, including database rows already marked `terminated` whose provider termination is still pending, processing, or dead-lettered. A server with no recorded completed termination operation remains counted. Outstanding provisioning intents are also counted, including dead-letter intents that may represent an existing provider resource. This is a hard resource-count ceiling, not a monetary budget: actual currency spend cannot be enforced until a concrete provider and trustworthy pricing/usage data are selected. The planner does not auto-terminate idle servers. Enabling it only writes durable intents; an independently configured provider worker and trusted provider adapter are still required to create resources. Production enablement requires explicit operator configuration and separate authorization for any paid provider account/resources.
 
 ## Provider adapter contract
 
 The provider-neutral adapter must expose:
-- findServerByProvisioningOperationId(operationId, signal): returns the unique matching resource or null;
-- createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal }): creates or returns the same resource for repeated use of that key;
-- inspectServer(providerServerId, signal): returns authoritative resource identity, metadata and state.
+- `findServerByProvisioningOperationId(operationId, signal)`: returns an explicit `found`, `confirmed_absent` or `indeterminate` outcome. `found` contains exactly one candidate resource; multiple matches, foreign/tampered ownership metadata, incomplete listings and uncertain visibility must never be collapsed into absence.
+- `createServer({ idempotencyKey: operationId, immutableSpec, metadata, signal })`: creates or returns the same resource for repeated or overlapping use of that key; the provider must enforce the same immutable spec for the key.
+- `inspectServer(providerServerId, signal)`: returns authoritative resource identity, metadata and state.
 
 Both mechanisms are mandatory for an unattended production adapter:
 - provider-native idempotent create keyed by the stable operation UUID. This is required to protect against overlapping requests when a worker lease expires while an earlier provider request is still in flight;
 - authoritative lookup by the immutable, unique PSZ operation tag/metadata field. This is required to recover resources after a lost response and after the provider's idempotency-key retention window.
 
-The lookup adapter may return null only when it can authoritatively establish that no matching resource exists. Timeouts, rate limits, eventual-consistency gaps and generic 404/5xx responses must be surfaced as retryable/unknown errors, never converted to null. If the provider cannot guarantee both idempotent create and authoritative lookup, it is not safe for unattended provisioning and must not be enabled.
+The adapter may return `confirmed_absent` only when it can authoritatively establish that no matching resource exists under the provider's documented consistency and idempotency semantics. Timeouts, rate limits, eventual-consistency gaps, partial listings and generic 404/5xx responses must produce `indeterminate` (or a retryable error), never `confirmed_absent`. If the provider cannot guarantee both idempotent create and authoritative lookup, it is not safe for unattended provisioning and must not be enabled.
 
 The adapter must reject ambiguous duplicate matches, foreign resources, metadata mismatches and unsupported resource states. It must not treat arbitrary 404/timeout/5xx responses as proof that no resource exists. Provider API errors are reduced to bounded machine-readable codes; raw responses, credentials and secrets are not written to logs or PostgreSQL.
 

@@ -6,6 +6,8 @@ test("requests the fixed Steam endpoint with server-side credentials", async () 
   let requestedUrl = "";
   let requestedMethod = "";
   let acceptHeader = "";
+  let redirectMode = "";
+  let hasAbortSignal = false;
 
   const payload = { response: { servers: [] } };
   const result = await fetchSteamServerList(
@@ -14,6 +16,8 @@ test("requests the fixed Steam endpoint with server-side credentials", async () 
       requestedUrl = String(input);
       requestedMethod = init?.method ?? "";
       acceptHeader = new Headers(init?.headers).get("accept") ?? "";
+      redirectMode = init?.redirect ?? "";
+      hasAbortSignal = init?.signal instanceof AbortSignal;
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -29,6 +33,8 @@ test("requests the fixed Steam endpoint with server-side credentials", async () 
   assert.equal(url.searchParams.get("limit"), "25");
   assert.equal(requestedMethod, "GET");
   assert.equal(acceptHeader, "application/json");
+  assert.equal(redirectMode, "error");
+  assert.equal(hasAbortSignal, true);
   assert.deepEqual(result, payload);
 });
 
@@ -64,6 +70,21 @@ test("rejects a missing publisher API key without making a request", async () =>
     },
   );
 
+  assert.equal(called, false);
+});
+
+test("rejects invalid upstream timeouts without making a request", async () => {
+  let called = false;
+  await assert.rejects(
+    fetchSteamServerList(
+      { publisherApiKey: "test-secret", timeoutMs: 30_000 },
+      async () => {
+        called = true;
+        return Response.json({});
+      },
+    ),
+    (error: unknown) => error instanceof SteamApiError && !error.retryable,
+  );
   assert.equal(called, false);
 });
 

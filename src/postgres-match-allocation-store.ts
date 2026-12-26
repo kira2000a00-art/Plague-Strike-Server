@@ -13,6 +13,7 @@ export type CreateMatchAllocationResult =
 
 export interface AllocateMatchCommand {
   matchId: string;
+  leaseToken: string;
   region: "europe" | "north_america" | "south_america" | "asia" | "oceania" | "middle_east" | "africa";
   buildId: string;
   accountIds: string[];
@@ -52,12 +53,13 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
    * policy/party formation stays outside this persistence adapter.
    */
   async allocateMatch(command: AllocateMatchCommand): Promise<AllocateMatchResult> {
-    const { matchId, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
+    const { matchId, leaseToken, region, buildId, accountIds, allocationRequestIds, expiresAtSeconds } = command;
     const regions = new Set(["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa"]);
-    if (typeof matchId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(matchId) ||
+    if (typeof matchId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(matchId) ||
+        typeof leaseToken !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(leaseToken) ||
         !regions.has(region) || typeof buildId !== "string" ||
         !/^[A-Za-z0-9._+-]{1,128}$/.test(buildId) ||
-        !Array.isArray(accountIds) || accountIds.length < 1 || accountIds.length > 256 ||
+        !Array.isArray(accountIds) || accountIds.length !== 10 ||
         !Array.isArray(allocationRequestIds) || allocationRequestIds.length !== accountIds.length ||
         !Number.isSafeInteger(expiresAtSeconds)) {
       throw new TypeError("Invalid trusted match allocation command.");
@@ -84,6 +86,48 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         ["match:" + matchId],
       );
+
+      // The allocator must consume the exact current matchmaking lease, not
+      // merely trust a roster supplied by an authenticated internal caller.
+      // Locking the match row fences lease replacement/failure until commit.
+      const claimedMatch = await client.query<{
+        region: string;
+        build_id: string;
+        allocation_expires_at_seconds: string;
+      }>(
+        "SELECT region, build_id, floor(EXTRACT(EPOCH FROM allocation_expires_at))::bigint::text AS allocation_expires_at_seconds " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+        "AND lease_token = $2::uuid AND locked_until > clock_timestamp() " +
+        "AND allocation_expires_at > clock_timestamp() FOR UPDATE",
+        [matchId, leaseToken],
+      );
+      const claimed = claimedMatch.rows[0];
+      if (!claimed || claimed.region !== region || claimed.build_id !== buildId ||
+          claimed.allocation_expires_at_seconds !== String(expiresAtSeconds)) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
+      const authoritativeRoster = await client.query<{
+        account_id: string;
+        allocation_request_id: string;
+      }>(
+        "SELECT account_id, allocation_request_id FROM matchmaking_match_players " +
+        "WHERE match_id = $1::uuid",
+        [matchId],
+      );
+      const authoritativeByAccount = new Map(authoritativeRoster.rows.map(row =>
+        [row.account_id, row.allocation_request_id]));
+      const rosterMatches = authoritativeRoster.rows.length === 10 &&
+        accountIds.every((accountId, index) =>
+          authoritativeByAccount.get(accountId) === allocationRequestIds[index]);
+      if (!rosterMatches) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
+      }
+
       const existingMatch = await client.query<{
         allocation_request_id: string;
         account_id: string;
@@ -120,9 +164,17 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
             (row.server_status === "allocated" || row.server_status === "in_match" || row.server_status === "draining") &&
             row.heartbeat_fresh === true &&
             row.expires_at_seconds === String(expiresAtSeconds));
+        const leaseActive = exactRetry
+          ? await client.query<{ active: boolean }>(
+            "SELECT locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp() AS active " +
+            "FROM matchmaking_matches WHERE match_id = $1::uuid AND status = 'allocation_pending' " +
+            "AND lease_token = $2::uuid",
+            [matchId, leaseToken],
+          )
+          : null;
         await client.query("COMMIT");
         transactionOpen = false;
-        if (exactRetry) {
+        if (exactRetry && leaseActive?.rows[0]?.active === true) {
           return {
             status: "allocated",
             serverInstanceId: first.server_instance_id,
@@ -198,6 +250,18 @@ export class PostgresMatchAllocationStore implements ActiveMatchAllocationStore 
           "VALUES ($1, $2, $3, $4, $5, to_timestamp($6))",
           [allocationRequestIds[index], accountIds[index], matchId, serverInstanceId, serverProcessGeneration, expiresAtSeconds],
         );
+      }
+
+      const leaseStillActive = await client.query<{ active: boolean }>(
+        "SELECT status = 'allocation_pending' AND lease_token = $2::uuid " +
+        "AND locked_until > clock_timestamp() AND allocation_expires_at > clock_timestamp() AS active " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [matchId, leaseToken],
+      );
+      if (leaseStillActive.rows[0]?.active !== true) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return { status: "allocation_conflict" };
       }
 
       await client.query("COMMIT");

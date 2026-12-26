@@ -6,7 +6,8 @@ import { OidcIdTokenVerifier } from "./oidc-id-token-verifier.js";
 
 async function createSignedIdToken(input: {
   issuer: string;
-  audience: string;
+  audience: string | string[];
+  extraClaims?: Record<string, unknown>;
   subject: string;
   nonce: string;
   algorithm: "ES256" | "RS256";
@@ -18,7 +19,7 @@ async function createSignedIdToken(input: {
   const resolver = createLocalJWKSet({
     keys: [{ ...jwk, kid: "test-key", use: "sig", alg: input.algorithm }],
   });
-  const token = await new SignJWT({ nonce: input.nonce })
+  const token = await new SignJWT({ nonce: input.nonce, ...(input.extraClaims ?? {}) })
     .setProtectedHeader({ alg: input.algorithm, kid: "test-key" })
     .setIssuer(input.issuer)
     .setAudience(input.audience)
@@ -72,6 +73,104 @@ test("Google ID token accepts only the documented issuer and configured audience
   assert.deepEqual(await verifier.verifyProof(signed.token, { nonce }), {
     status: "verified",
     providerSubject: "google-subject-123",
+  });
+});
+
+test("rejects whitespace in direct OIDC client ID configuration", () => {
+  assert.throws(
+    () => new OidcIdTokenVerifier({
+      provider: "google",
+      audience: "psz client",
+    }),
+    /valid provider audience/,
+  );
+  assert.throws(
+    () => new OidcIdTokenVerifier({
+      provider: "google",
+      audience: "psz-client",
+      authorizedParties: ["psz client"],
+    }),
+    /Authorized OIDC parties/,
+  );
+});
+
+test("rejects untrusted additional OIDC audiences and unauthorized azp claims", async () => {
+  const nonce = "a".repeat(43);
+  const extraAudience = await createSignedIdToken({
+    issuer: "https://accounts.google.com",
+    audience: ["psz-web-client", "untrusted-client"],
+    subject: "google-subject-extra-audience",
+    nonce,
+    algorithm: "RS256",
+  });
+  const defaultVerifier = new OidcIdTokenVerifier({
+    provider: "google",
+    audience: "psz-web-client",
+    jwksResolver: extraAudience.resolver,
+  });
+  assert.deepEqual(await defaultVerifier.verifyProof(extraAudience.token, { nonce }), {
+    status: "invalid",
+  });
+
+  const wrongAuthorizedParty = await createSignedIdToken({
+    issuer: "https://accounts.google.com",
+    audience: "psz-web-client",
+    extraClaims: { azp: "untrusted-client" },
+    subject: "google-subject-wrong-azp",
+    nonce,
+    algorithm: "RS256",
+  });
+  const wrongAzpVerifier = new OidcIdTokenVerifier({
+    provider: "google",
+    audience: "psz-web-client",
+    jwksResolver: wrongAuthorizedParty.resolver,
+  });
+  assert.deepEqual(await wrongAzpVerifier.verifyProof(wrongAuthorizedParty.token, { nonce }), {
+    status: "invalid",
+  });
+});
+
+test("accepts multiple explicitly trusted audiences only with an allowed authorized party", async () => {
+  const nonce = "m".repeat(43);
+  const signed = await createSignedIdToken({
+    issuer: "https://accounts.google.com",
+    audience: ["psz-web-client", "psz-ios-client"],
+    extraClaims: { azp: "psz-ios-client" },
+    subject: "google-subject-hybrid",
+    nonce,
+    algorithm: "RS256",
+  });
+  const verifier = new OidcIdTokenVerifier({
+    provider: "google",
+    audience: "psz-web-client",
+    trustedAudiences: ["psz-web-client", "psz-ios-client"],
+    authorizedParties: ["psz-ios-client"],
+    jwksResolver: signed.resolver,
+  });
+  assert.deepEqual(await verifier.verifyProof(signed.token, { nonce }), {
+    status: "verified",
+    providerSubject: "google-subject-hybrid",
+  });
+});
+
+test("rejects multiple OIDC audiences when azp is absent", async () => {
+  const nonce = "z".repeat(43);
+  const signed = await createSignedIdToken({
+    issuer: "https://accounts.google.com",
+    audience: ["psz-web-client", "psz-ios-client"],
+    subject: "google-subject-no-azp",
+    nonce,
+    algorithm: "RS256",
+  });
+  const verifier = new OidcIdTokenVerifier({
+    provider: "google",
+    audience: "psz-web-client",
+    trustedAudiences: ["psz-web-client", "psz-ios-client"],
+    authorizedParties: ["psz-ios-client"],
+    jwksResolver: signed.resolver,
+  });
+  assert.deepEqual(await verifier.verifyProof(signed.token, { nonce }), {
+    status: "invalid",
   });
 });
 
