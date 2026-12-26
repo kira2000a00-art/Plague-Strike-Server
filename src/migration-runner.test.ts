@@ -168,6 +168,44 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       }
     }
 
+    // ACK and poll share the server-row lock. A delivered command must be
+    // acknowledged exactly once even when a poll arrives concurrently.
+    for (const race of [
+      { name: "acknowledgement before expiry", expires: "5 minutes", expectedAck: "updated" as const, expectedStatus: "accepted" },
+      { name: "expiry before acknowledgement", expires: "-5 minutes", expectedAck: "conflict" as const, expectedStatus: "expired" },
+    ]) {
+      const commandId = randomUUID();
+      try {
+        await pool.query(
+          "INSERT INTO community_server_commands " +
+          "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
+          "created_at, expires_at, delivered_at, delivered_process_generation) " +
+          "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', 'delivered', " +
+          "clock_timestamp() - INTERVAL '1 minute', clock_timestamp() + ($5 * INTERVAL '1 minute'), " +
+          "clock_timestamp(), $6::uuid)",
+          [commandId, communityServerId, "migration-test-owner", "ack-poll-" + race.name, race.expires, processGeneration],
+        );
+        const [, ack] = await Promise.all([
+          store.pollCommand({ communityServerId, credentialId }, processGeneration),
+          store.acknowledgeCommand({
+            identity: { communityServerId, credentialId },
+            processGeneration,
+            commandId,
+            accepted: true,
+          }),
+        ]);
+        assert.equal(ack, race.expectedAck, race.name);
+        const finalState = await pool.query<{ status: string }>(
+          "SELECT status FROM community_server_commands WHERE command_id = $1::uuid",
+          [commandId],
+        );
+        assert.equal(finalState.rows[0]?.status, race.expectedStatus, race.name);
+      } finally {
+        await pool.query("DELETE FROM community_server_audit_events WHERE command_id = $1::uuid", [commandId]);
+        await pool.query("DELETE FROM community_server_commands WHERE command_id = $1::uuid", [commandId]);
+      }
+    }
+
     } finally {
       await pool.query("DELETE FROM community_agent_credentials WHERE credential_id = $1::uuid", [credentialId]);
       await pool.query("DELETE FROM community_servers WHERE community_server_id = $1::uuid", [communityServerId]);
