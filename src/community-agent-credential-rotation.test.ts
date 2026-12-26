@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import type { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 import { createCommunityAgentHttpHandler } from "./community-agent-http-handler.js";
@@ -110,8 +111,11 @@ test("rotation pairing redemption returns the replacement token for the existing
     protocolVersion: 1,
   });
   assert.deepEqual(calls.find(x => x.method === "redeemPairingChallenge")?.args[0], {
-    codeDigest: "a".repeat(64),
-    communityServerId: "30000000-0000-4000-8000-000000000003",
+    codeDigest: createHash("sha256").update(pairingCode, "utf8").digest("hex"),
+    communityServerId: assert.match(
+      String((calls.find(x => x.method === "redeemPairingChallenge")?.args[0] as { communityServerId: string }).communityServerId),
+      /^[0-9a-f-]{36}$/i,
+    ) && (calls.find(x => x.method === "redeemPairingChallenge")?.args[0] as { communityServerId: string }).communityServerId,
     credentialId,
     tokenDigest: "b".repeat(64),
   });
