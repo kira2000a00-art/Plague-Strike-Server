@@ -770,17 +770,18 @@ async function main() {
       if (role.login === "psz_ci_provisioning") {
         const readableRegistrationColumns = new Set([
           "registration_request_id", "provider_server_id", "region", "build_id",
-          "game_port", "max_players", "status", "server_instance_id",
+          "game_port", "max_players", "heartbeat_token_hash", "admission_credential_hash",
+          "status", "server_instance_id",
         ]);
         const insertableRegistrationColumns = new Set([
           "registration_request_id", "provider_server_id", "region", "build_id",
           "game_port", "max_players", "heartbeat_token_ciphertext",
-          "admission_credential_ciphertext", "admission_credential_hash",
+          "admission_credential_ciphertext", "heartbeat_token_hash", "admission_credential_hash",
         ]);
         const registrationColumns = [
           "registration_request_id", "provider_server_id", "region", "build_id",
           "game_port", "max_players", "heartbeat_token_ciphertext",
-          "admission_credential_ciphertext", "admission_credential_hash", "status",
+          "admission_credential_ciphertext", "heartbeat_token_hash", "admission_credential_hash", "status",
           "attempts", "available_at", "worker_id", "locked_by", "locked_until",
           "server_instance_id", "last_error_code", "created_at", "updated_at", "completed_at",
         ];
