@@ -112,6 +112,21 @@ export class CommunityAgentCommandJournal {
       }
       await chmod(this.directory, 0o700);
       this.initialized = true;
+      const names = await readdir(this.directory);
+      for (const name of names.filter(item => item.endsWith(".json")).sort()) {
+        const commandId = name.slice(0, -5);
+        if (!UUID.test(commandId)) throw new Error("Unexpected file in Community Agent journal directory.");
+        const entry = await this.readRecord(commandId);
+        if (entry?.status === "running") {
+          await this.writeRecord({
+            ...entry,
+            status: "reconciliation_required",
+            resultCode: "agent_restarted_mid_operation",
+            safeMessage: "Agent restarted while the command was in progress.",
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
     });
   }
 
