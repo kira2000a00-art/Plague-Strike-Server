@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:19
+        image: docker.io/library/postgres:19
         env:
           POSTGRES_USER: psz_test
           POSTGRES_PASSWORD: psz_test_password
@@ -198,7 +198,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/workspace:ro" \
             -v "$BACKUP_DIR:/backup" \
             -w /workspace \
-            public.ecr.aws/docker/library/postgres:19 bash -euo pipefail -c '
+            docker.io/library/postgres:19 bash -euo pipefail -c '
               pg_dump --version
               pg_restore --version
               bash scripts/backup-postgres.sh
