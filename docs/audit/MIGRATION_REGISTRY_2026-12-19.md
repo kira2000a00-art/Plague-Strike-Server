@@ -487,3 +487,8 @@ No production database access, migration execution, deployment, paid infrastruct
 - No SQL, runtime code, workflow or configuration changes. No CI run: base workflow filter still excludes the integration branch and PR #157 filter fix is not merged.
 - No database access, migration, deployment or paid resource use. PR remains open Draft.
 
+
+
+- Follow-up revision to PR #158: exact HEAD `ecbeb939419e44e30c1076f5979cdf9385c714b0`; five docs, 8 commits ahead / 0 behind PR #154 base; open Draft, mergeable true on re-fetch.
+- Tightened `community-agent-installation-v2-contract.md`: local Agent atomically transitions pending enrollment state and removes one-time pairing material after successful enrollment; explicit global DB lock order is installation → credential → child server → command. Latest blob `9697e3b036882f8b0a52b127b6616db27bf5a633`.
+- PR body updated to reflect 8 commits ahead and these two details. Still documentation-only and not CI-verified because the integration base is not in the current workflow PR filter. No migrations or deployments.
