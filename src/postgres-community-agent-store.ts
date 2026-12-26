@@ -185,6 +185,54 @@ export class PostgresCommunityAgentStore {
     }
   }
 
+  async revokeAgentCredential(input: {
+    accountId: string;
+    communityServerId: string;
+  }): Promise<"revoked" | "already_revoked" | "not_found"> {
+    if (!ACCOUNT.test(input.accountId) || !UUID.test(input.communityServerId)) {
+      throw new TypeError("Invalid Community Agent credential revocation input.");
+    }
+    const client = await this.pool.connect();
+    let open = false;
+    try {
+      await client.query("BEGIN");
+      open = true;
+      const server = await client.query<{ owner_account_id: string }>(
+        "SELECT owner_account_id FROM community_servers " +
+        "WHERE community_server_id = $1::uuid AND revoked_at IS NULL FOR UPDATE",
+        [input.communityServerId],
+      );
+      if (server.rows[0]?.owner_account_id !== input.accountId) {
+        await client.query("ROLLBACK");
+        open = false;
+        return "not_found";
+      }
+      const revoked = await client.query(
+        "UPDATE community_agent_credentials SET revoked_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND revoked_at IS NULL",
+        [input.communityServerId],
+      );
+      if (revoked.rowCount === 0) {
+        await client.query("COMMIT");
+        open = false;
+        return "already_revoked";
+      }
+      await client.query(
+        "INSERT INTO community_server_audit_events (community_server_id, actor_account_id, event_type, outcome_code) " +
+        "VALUES ($1::uuid, $2, 'agent.credential_revoked', 'owner_request')",
+        [input.communityServerId, input.accountId],
+      );
+      await client.query("COMMIT");
+      open = false;
+      return "revoked";
+    } catch (error) {
+      if (open) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async authenticateAgent(token: string): Promise<{ communityServerId: string; credentialId: string } | null> {
     if (typeof token !== "string" || !TOKEN.test(token)) return null;
     const digest = sha256(token);
