@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { createDedicatedServerMatchLifecycleHttpHandler } from "./dedicated-server-match-lifecycle-http-handler.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -129,11 +130,33 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     assert.equal(afterStart.rows[0]?.allocation_count, 10);
     assert.ok(afterStart.rows[0]!.earliest_expiry.getTime() > Date.now() + 90_000);
 
+    // Model a lost HTTP response after the store has committed: retry the exact
+    // command and prove that the committed lease and sequence are unchanged.
+    const startedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
     const retry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "started", processGeneration: 1, sequence: 0,
     });
     assert.equal(retry.status, "accepted");
-    if (retry.status === "accepted") assert.equal(retry.idempotent, true);
+    if (retry.status === "accepted") {
+      assert.equal(retry.event, "started");
+      assert.equal(retry.idempotent, true);
+    }
+    const startedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
+    assert.deepEqual(startedLeaseAfterRetry.rows, startedLeaseBeforeRetry.rows,
+      "an exact start retry must not extend or otherwise mutate committed player leases");
+    const startedSequenceAfterRetry = await pool.query<{ lifecycle_sequence: string }>(
+      "SELECT lifecycle_sequence FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(startedSequenceAfterRetry.rows[0]?.lifecycle_sequence, "0");
 
     const renewed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 1,
@@ -144,11 +167,62 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       assert.equal(renewed.idempotent, false);
     }
 
+    // Repeat the exact renewal after commit and verify it is observational only.
+    const renewedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
     const renewRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 1,
     });
     assert.equal(renewRetry.status, "accepted");
-    if (renewRetry.status === "accepted") assert.equal(renewRetry.idempotent, true);
+    if (renewRetry.status === "accepted") {
+      assert.equal(renewRetry.idempotent, true);
+      assert.equal(renewRetry.event, "renewed");
+      assert.equal(renewRetry.leaseExpiresAt, renewedLeaseBeforeRetry.rows[0]?.expires_at.toISOString());
+    }
+    const renewedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
+      "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
+      [matchId],
+    );
+    assert.deepEqual(renewedLeaseAfterRetry.rows, renewedLeaseBeforeRetry.rows,
+      "an exact renew retry must not extend the committed lease a second time");
+    const renewedSequenceAfterRetry = await pool.query<{ lifecycle_sequence: string }>(
+      "SELECT lifecycle_sequence FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(renewedSequenceAfterRetry.rows[0]?.lifecycle_sequence, "1");
+
+    // Two concurrent renewals must serialize on the match lock. The lower
+    // sequence may commit first (both accepted), or the higher sequence may
+    // commit first (the lower request is then rejected as a replay). In either
+    // ordering, the persisted sequence must be the maximum accepted sequence.
+    const concurrentRenewals = await Promise.all([
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 2,
+      }),
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 3,
+      }),
+    ]);
+    assert.ok(concurrentRenewals.every((result) =>
+      result.status === "accepted" || result.status === "replayed"));
+    assert.equal(concurrentRenewals.filter((result) => result.status === "accepted").length +
+      concurrentRenewals.filter((result) => result.status === "replayed").length, 2);
+    const concurrentRenewalState = await pool.query<{
+      status: string; lifecycle_sequence: string; active_allocations: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(concurrentRenewalState.rows[0]?.status, "in_progress");
+    assert.equal(concurrentRenewalState.rows[0]?.lifecycle_sequence, "3");
+    assert.equal(concurrentRenewalState.rows[0]?.active_allocations, 10);
 
     const replay = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
       matchId, event: "renew", processGeneration: 1, sequence: 0,
@@ -160,11 +234,84 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
-    const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+    const stateAfterStaleProcess = await pool.query<{
+      status: string; lifecycle_sequence: string; active_allocations: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(stateAfterStaleProcess.rows[0]?.status, "in_progress");
+    assert.equal(stateAfterStaleProcess.rows[0]?.lifecycle_sequence, "3");
+    assert.equal(stateAfterStaleProcess.rows[0]?.active_allocations, 10,
+      "a stale process generation must not mutate the match or its player leases");
+
+    // Expired player-allocation leases must not be revived by a late renewal.
+    // The match-level lease mirrors this allocation lease; both are expired here.
+    // Restore the rows afterward so completion checks can run against a valid match.
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
+      "WHERE match_id = $1 AND status = 'allocated'",
+      [matchId],
+    );
+    await pool.query(
+      "UPDATE matchmaking_matches SET lease_expires_at = clock_timestamp() - interval '1 second' " +
+      "WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    const lateRenewal = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 4,
     });
-    assert.deepEqual(completed, {
-      status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false,
+    assert.deepEqual(lateRenewal, { status: "match_conflict" },
+      "expired player-allocation leases must not be resurrected by a late lifecycle renewal");
+
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() + interval '120 seconds' " +
+      "WHERE match_id = $1 AND status = 'allocated'",
+      [matchId],
+    );
+    await pool.query(
+      "UPDATE matchmaking_matches SET lease_expires_at = clock_timestamp() + interval '120 seconds' " +
+      "WHERE match_id = $1::uuid",
+      [matchId],
+    );
+
+    // Simulate the HTTP acknowledgement being lost after PostgreSQL COMMIT.
+    // The first request commits completion but the adapter throws before the
+    // handler can return 200; the exact retry must be accepted idempotently.
+    let loseNextAcknowledgement = true;
+    const lifecycleHandler = createDedicatedServerMatchLifecycleHttpHandler({
+      store: {
+        async recordLifecycleEvent(token, credential, command) {
+          const result = await store.recordLifecycleEvent(token, credential, command);
+          if (loseNextAcknowledgement) {
+            loseNextAcknowledgement = false;
+            throw new Error("simulated lost acknowledgement after PostgreSQL commit");
+          }
+          return result;
+        },
+      },
+    });
+    const completionRequest = () => new Request("http://localhost/internal/matches/lifecycle", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + heartbeatToken,
+        "content-type": "application/json",
+        "x-psz-process-credential": processCredential,
+      },
+      body: JSON.stringify({
+        matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 4,
+      }),
+    });
+    const lostAcknowledgement = await lifecycleHandler(completionRequest());
+    assert.equal(lostAcknowledgement.status, 503);
+    assert.deepEqual(await lostAcknowledgement.json(), { error: "MATCH_LIFECYCLE_UNAVAILABLE" });
+    const recoveredAcknowledgement = await lifecycleHandler(completionRequest());
+    assert.equal(recoveredAcknowledgement.status, 200);
+    assert.deepEqual(await recoveredAcknowledgement.json(), {
+      status: "completed", matchId, outcome: "team_0_win", idempotent: true,
     });
 
     const completedState = await pool.query<{ status: string; completed_at: Date; lease_expires_at: Date | null }>(
@@ -185,7 +332,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "SELECT outcome, lifecycle_sequence FROM matchmaking_match_results WHERE match_id = $1::uuid",
       [matchId],
     );
-    assert.deepEqual(persistedResult.rows[0], { outcome: "team_0_win", lifecycle_sequence: "2" });
+    assert.deepEqual(persistedResult.rows[0], { outcome: "team_0_win", lifecycle_sequence: "4" });
 
     const cancelledReservation = await pool.query<{ status: string; protected_grant_token: string | null }>(
       "SELECT status, protected_grant_token FROM admission_reservations " +
@@ -215,15 +362,45 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     );
     assert.equal(reusableServer.rows[0]?.status, "ready");
 
+    // A new, higher-sequence renewal after completion must not reopen the match,
+    // even after the server has sent its post-completion ready heartbeat.
+    const postCompletionRenewal = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 5,
+    });
+    assert.deepEqual(postCompletionRenewal, { status: "match_conflict" });
+    const stillCompleted = await pool.query<{ status: string; lifecycle_sequence: string; lease_expires_at: Date | null }>(
+      "SELECT status, lifecycle_sequence, lease_expires_at FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(stillCompleted.rows[0]?.status, "completed");
+    assert.equal(stillCompleted.rows[0]?.lifecycle_sequence, "4");
+    assert.equal(stillCompleted.rows[0]?.lease_expires_at, null);
+
+    // Completion retry must not repeat allocation release or alter the stored result.
     const completionRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 4,
     });
     assert.deepEqual(completionRetry, {
       status: "accepted", event: "completed", outcome: "team_0_win", idempotent: true,
     });
+    const completionStateAfterRetry = await pool.query<{
+      status: string; lifecycle_sequence: string; outcome: string;
+      released_count: number; total_count: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, result.outcome, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text AND status = 'released') AS released_count, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text) AS total_count " +
+      "FROM matchmaking_matches AS match JOIN matchmaking_match_results AS result USING (match_id) " +
+      "WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.deepEqual(completionStateAfterRetry.rows[0], {
+      status: "completed", lifecycle_sequence: "4", outcome: "team_0_win",
+      released_count: 10, total_count: 10,
+    });
 
     const conflictingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_1_win", processGeneration: 1, sequence: 2,
+      matchId, event: "completed", outcome: "team_1_win", processGeneration: 1, sequence: 4,
     });
     assert.deepEqual(conflictingCompletion, { status: "match_conflict" });
 
@@ -271,12 +448,34 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.equal(drainingStart.status, "accepted");
     assert.equal(await registry.markDraining(serverId), "draining");
-    const drainingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId: drainingMatchId, event: "completed", outcome: "team_1_win",
-      processGeneration: 1, sequence: 1,
-    });
+
+    // Race a renewal against completion. The match lock must serialize them:
+    // renewal may commit first, or completion may win and make the older
+    // renewal a replay. Completion must succeed in either ordering.
+    const [drainingRenewal, drainingCompletion] = await Promise.all([
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId: drainingMatchId, event: "renew", processGeneration: 1, sequence: 1,
+      }),
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId: drainingMatchId, event: "completed", outcome: "team_1_win",
+        processGeneration: 1, sequence: 2,
+      }),
+    ]);
+    assert.ok(drainingRenewal.status === "accepted" || drainingRenewal.status === "replayed");
     assert.deepEqual(drainingCompletion, {
       status: "accepted", event: "completed", outcome: "team_1_win", idempotent: false,
+    });
+    const drainingMatchState = await pool.query<{
+      status: string; lifecycle_sequence: string; released_allocations: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'released') AS released_allocations " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [drainingMatchId],
+    );
+    assert.deepEqual(drainingMatchState.rows[0], {
+      status: "completed", lifecycle_sequence: "2", released_allocations: 10,
     });
     const drainingServer = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
@@ -290,6 +489,55 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       [drainingMatchId],
     );
     assert.equal(drainingAllocations.rows[0]?.count, 10);
+
+    // Rotate the server credential after all matches have completed. The
+    // previous credential must no longer resolve the server, and the new
+    // credential paired with the old process generation must be rejected.
+    await pool.query(
+      "UPDATE server_instances SET status = 'offline', current_players = 0 " +
+      "WHERE server_instance_id = $1::uuid",
+      [serverId],
+    );
+    const rotatedProcessCredential = "pszproc_" + "C".repeat(43);
+    const rotated = await registry.rotateAdmissionCredential(serverId, {
+      expectedProcessGeneration: 1,
+      admissionCredential: rotatedProcessCredential,
+    });
+    assert.deepEqual(rotated, {
+      serverInstanceId: serverId,
+      admissionCredential: rotatedProcessCredential,
+      processGeneration: 2,
+    });
+
+    const oldCredentialLifecycle = await store.recordLifecycleEvent(
+      heartbeatToken, processCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 6,
+      },
+    );
+    assert.deepEqual(oldCredentialLifecycle, { status: "server_not_found" });
+
+    const staleGenerationLifecycle = await store.recordLifecycleEvent(
+      heartbeatToken, rotatedProcessCredential, {
+        matchId, event: "renew", processGeneration: 1, sequence: 6,
+      },
+    );
+    assert.deepEqual(staleGenerationLifecycle, { status: "stale_process" });
+
+    const afterCredentialRotation = await pool.query<{
+      process_generation: string; status: string; lifecycle_sequence: string;
+      released_allocations: number;
+    }>(
+      "SELECT server.process_generation, match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'released') AS released_allocations " +
+      "FROM server_instances AS server CROSS JOIN matchmaking_matches AS match " +
+      "WHERE server.server_instance_id = $1::uuid AND match.match_id = $2::uuid",
+      [serverId, matchId],
+    );
+    assert.deepEqual(afterCredentialRotation.rows[0], {
+      process_generation: "2", status: "completed", lifecycle_sequence: "4",
+      released_allocations: 10,
+    });
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
