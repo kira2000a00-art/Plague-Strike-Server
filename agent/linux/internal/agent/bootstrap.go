@@ -200,7 +200,7 @@ func (p *preparedConfigFile) install(config Config) error {
 	if err != nil {
 		return errors.New("could not encode Agent configuration")
 	}
-	if _, err := p.temporary.Write(append(encoded, '\\n')); err != nil {
+	if _, err := p.temporary.Write(append(encoded, '\n')); err != nil {
 		return fmt.Errorf("write temporary config: %w", err)
 	}
 	if err := p.temporary.Sync(); err != nil {
