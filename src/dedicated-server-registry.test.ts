@@ -403,7 +403,7 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     for (const name of names) {
       const migrationSql = await readFile(new URL("../migrations/" + name, import.meta.url), "utf8");
-      await pool.query(migrationSql.replace(/\\bpublic\\./g, '"' + schema + '".'));
+      await pool.query(migrationSql.replace(/\bpublic\./g, '"' + schema + '".'));
     }
 
     const provisioned = await registry.provision({
