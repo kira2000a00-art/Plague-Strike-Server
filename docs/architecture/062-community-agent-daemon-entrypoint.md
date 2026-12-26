@@ -1,0 +1,31 @@
+# Community Agent daemon entry point and systemd unit
+
+Status: daemon composition and a hardened unit template are present; host authorization and live deployment remain incomplete.
+
+## Implemented
+
+- `src/community-agent-daemon.ts` composes the runtime configuration loader, durable journal, HTTPS client, systemd supervisor, command processor and independent heartbeat/command loops.
+- `src/community-agent-daemon-main.ts` registers SIGTERM/SIGINT handlers, aborts the runtime loops, awaits shutdown, and emits only a sanitized startup error code.
+- `ops/systemd/psz-community-agent.service` runs as the dedicated unprivileged `psz-agent` account, loads the bearer token through `LoadCredential=`, stores journal state under systemd `StateDirectory=`, and applies filesystem/kernel/network hardening.
+- `ops/systemd/community-agent.env.example` contains only non-secret API origin, Agent version and fixed server unit settings.
+- CI verifies the unit syntax and referenced paths with `systemd-analyze verify`.
+
+## Required operator setup
+
+1. Create the unprivileged `psz-agent` account and install the Agent release under `/opt/plague-strike-agent/current`.
+2. Install `community-agent.env.example` as `/etc/plague-strike/community-agent.env` and replace the placeholder API origin with the real HTTPS API origin.
+3. Provision the Agent bearer token as `/etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN` with restrictive root ownership and permissions. The service reads it only through systemd credentials.
+4. Set `PSZ_COMMUNITY_SERVER_UNIT` to the exact dedicated-server unit managed by this Agent.
+5. Configure a least-privilege Polkit authorization for the `psz-agent` account that permits only start/stop/restart of that exact unit. Do not grant unrestricted sudo or wildcard unit management. This repository does not install the Polkit rule because the exact unit name is deployment-specific.
+6. Review the service sandbox and unit authorization on a disposable Linux host before enabling it.
+
+The journal path is `/var/lib/psz-community-agent/commands`; systemd creates the state directory and the journal enforces mode `0700`.
+
+## Limits and release blockers
+
+- The Agent has not been installed or run on the Oracle test VM or any other live host.
+- The dedicated-server systemd unit and its Polkit policy are not provisioned by this change.
+- The process supervisor has only mocked-executor tests; actual permissions, D-Bus/Polkit behavior, systemd output and restart lifecycle require host integration tests.
+- Agent credential enrollment, secure rotation and revocation workflows remain separate work.
+- No production readiness, at-least-once end-to-end delivery, or external side-effect exactly-once guarantee is claimed. The local journal and retry processor reduce loss/duplicate risk but require real Linux integration and failure-injection testing.
+- No merge, deployment, Oracle VM modification or paid resource creation is included.
