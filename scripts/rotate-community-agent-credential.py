@@ -18,7 +18,7 @@ from pathlib import Path
 CREDENTIAL_DIR = Path("/etc/plague-strike/credentials")
 CREDENTIAL_PATH = CREDENTIAL_DIR / "COMMUNITY_AGENT_TOKEN"
 CREDENTIAL_SPEC = f"COMMUNITY_AGENT_TOKEN:{CREDENTIAL_PATH}"
-UNIT_RE = re.compile(r"^[A-Za-z0-9:_.@-]+\\.service$")
+UNIT_RE = re.compile(r"^[A-Za-z0-9:_.@-]+\.service$")
 TOKEN_RE = re.compile(rb"^[A-Za-z0-9_-]{32,4096}$")
 COMMAND_TIMEOUT_SECONDS = 75
 
@@ -114,7 +114,7 @@ def _read_new_token() -> bytes:
     if sys.stdin.isatty():
         raise HandoffError("provide the replacement token through a protected stdin pipe")
     token = sys.stdin.buffer.read(4097)
-    if token.endswith(b"\\n"):
+    if token.endswith(b"\n"):
         token = token[:-1]
     if not TOKEN_RE.fullmatch(token):
         raise HandoffError("stdin must contain one 32-4096 character URL-safe token")
