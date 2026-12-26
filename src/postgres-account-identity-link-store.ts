@@ -199,7 +199,6 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
             : new Error("Account identity unlink rollback failed.");
         }
       }
-      const message = error instanceof Error ? error.message : "";
       const code = error && typeof error === "object" && "code" in error
         ? String((error as { code?: unknown }).code)
         : "";
