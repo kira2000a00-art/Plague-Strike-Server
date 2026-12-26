@@ -17,6 +17,7 @@ Create a temporary login as a database administrator. Use a generated password s
 
 ```sql
 CREATE ROLE psz_registration_backfill LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+\password psz_registration_backfill
 GRANT psz_runtime_registration_backfill TO psz_registration_backfill;
 ```
 
