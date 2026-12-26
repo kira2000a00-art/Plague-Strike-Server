@@ -887,6 +887,7 @@ async function main() {
         for (const column of [
           "registration_request_id", "provider_server_id", "server_instance_id", "status",
           "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "heartbeat_token_hash", "admission_credential_hash",
           "region", "build_id", "game_port", "max_players", "attempts",
         ]) {
           const result = await pool.query(
