@@ -646,3 +646,425 @@ The canonical v1 path is internally aligned for its current one-credential-per-c
 9. Add shared JSON golden fixtures consumed by Backend TypeScript tests and Go tests; include unknown fields, malformed UUIDs, numeric bounds, lost enrollment response, replay, duplicate requests, cross-installation child IDs, stale generation, revoked credentials and all documented error mappings.
 
 No runtime code, SQL, migration, Manager UI, Agent installer or deployment was changed by this audit.
+
+
+## 15. Installation v2 JSON contract proposal — 2026-12-26
+
+**Status: proposed contract for review; not implemented and not yet frozen.** The schemas below define the intended separation of owner, Installation and child-server authority. They are additive v2 routes. Existing v1 request/response bodies and semantics remain unchanged.
+
+### 15.1 Common wire rules
+
+- Base path: `/v2/community-agent` for Agent-to-Backend routes and `/v2/owner` for owner-session routes. These are proposed route prefixes, not currently registered routes.
+- JSON encoding: UTF-8, `Content-Type: application/json`; reject duplicate JSON object keys, unknown keys on request objects, invalid UTF-8, non-finite numbers and values outside declared bounds.
+- `protocolVersion` is the JSON integer `2`; reject strings, floats and coercion.
+- IDs are opaque UUID strings. Clients must not infer ordering or embed meaning in them.
+- Timestamps are RFC 3339 UTC strings with explicit `Z`; server-generated timestamps are authoritative.
+- All paginated lists use an opaque `nextCursor` string or `null`, with a server-enforced bounded page size. Clients must not construct cursors.
+- No endpoint returns a bearer credential, private key, proof secret or credential digest after enrollment.
+- Cross-owner and cross-Installation resource lookups must not disclose whether an unrelated ID exists. Return the same non-disclosing authorization/not-found result.
+- Request body limits, string lengths, integer ranges and maximum page sizes must be enforced by both route schemas and persistence boundaries.
+
+### 15.2 Proposed enrollment sequence
+
+1. Owner creates an Installation through the owner-session API.
+2. Owner creates an enrollment challenge scoped to that Installation.
+3. Agent generates a random bearer credential and Ed25519 key pair locally; it durably persists the credential, private key, challenge ID, idempotency key and request digest before sending the enrollment request.
+4. Agent signs the canonical enrollment tuple with the Ed25519 private key.
+5. Backend validates the owner-created challenge, proof, Installation status and idempotency tuple in one transaction; stores only the bearer credential digest and public key.
+6. Agent receives resource IDs and status, but no secret is returned by Backend.
+7. If the response is lost, Agent repeats the exact request with the same idempotency key and identical body. Backend returns the same durable result. Reuse of the key with a different body digest returns a conflict.
+
+The exact Ed25519 canonicalization algorithm and test vectors are a contract-freeze gate. Recommended deterministic representation: RFC 8785 JSON Canonicalization Scheme over a versioned, fixed-field proof object. Do not sign an implementation-dependent map serialization.
+
+### 15.3 Owner-session routes (Manager → Backend)
+
+All state-changing routes require the existing HttpOnly owner session, validated Origin and CSRF token. Owner ID is derived from the authenticated session and must never be accepted as authority from the request body.
+
+**Create Installation**
+
+`POST /v2/owner/installations`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "displayName": "Production host"
+}
+```
+
+Response `201 Created`:
+```json
+{
+  "installation": {
+    "installationId": "UUID",
+    "displayName": "Production host",
+    "status": "pending_enrollment",
+    "createdAt": "2026-12-26T10:00:00Z"
+  }
+}
+```
+
+**List Installations**
+
+`GET /v2/owner/installations?limit=50&cursor=<opaque>`
+
+Response `200 OK`:
+```json
+{
+  "installations": [
+    {
+      "installationId": "UUID",
+      "displayName": "Production host",
+      "status": "active",
+      "agentStatus": "online",
+      "lastSeenAt": "2026-12-26T10:00:00Z",
+      "childCount": 2
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Create enrollment challenge**
+
+`POST /v2/owner/installations/{installationId}/enrollment-challenges`
+
+Request:
+```json
+{ "protocolVersion": 2 }
+```
+
+Response `201 Created`:
+```json
+{
+  "challengeId": "UUID",
+  "pairingCode": "pszv_<one-time-high-entropy-code>",
+  "expiresAt": "2026-12-26T10:10:00Z"
+}
+```
+
+The pairing code is shown once to the owner and must not be placed in URLs, analytics, persistent browser storage or logs. The challenge is bound to the selected Installation, owner and expiry. It does not create a child Community Server.
+
+**Create child Community Server**
+
+`POST /v2/owner/installations/{installationId}/community-servers`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "displayName": "Containment EU #1"
+}
+```
+
+Response `201 Created`:
+```json
+{
+  "communityServer": {
+    "communityServerId": "UUID",
+    "installationId": "UUID",
+    "displayName": "Containment EU #1",
+    "provisioningState": "requested",
+    "createdAt": "2026-12-26T10:00:00Z"
+  }
+}
+```
+
+Child creation is a separate owner-authorized operation. It must not accept a systemd unit, executable path, filesystem path, shell command, sudoers fragment or arbitrary host configuration.
+
+**List children**
+
+`GET /v2/owner/installations/{installationId}/community-servers?limit=50&cursor=<opaque>`
+
+Response `200 OK`:
+```json
+{
+  "communityServers": [
+    {
+      "communityServerId": "UUID",
+      "installationId": "UUID",
+      "displayName": "Containment EU #1",
+      "provisioningState": "ready",
+      "processState": "running",
+      "lastHeartbeatAt": "2026-12-26T10:00:00Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Installation revoke**
+
+`POST /v2/owner/installations/{installationId}/revoke`
+
+Request:
+```json
+{ "protocolVersion": 2, "reason": "owner_requested" }
+```
+
+Response `200 OK`:
+```json
+{
+  "installationId": "UUID",
+  "status": "revoked",
+  "revokedAt": "2026-12-26T10:00:00Z"
+}
+```
+
+Revoke must transactionally fence new Agent operations and in-flight child mutations. It must not silently delete child rows, game data or unrelated host units. Whether revocation also requests a best-effort Agent shutdown is a separate lifecycle policy and must be explicitly specified.
+
+### 15.4 Agent enrollment
+
+`POST /v2/community-agent/enroll`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "challengeId": "UUID",
+  "pairingCode": "pszv_<one-time-high-entropy-code>",
+  "idempotencyKey": "UUID",
+  "credentialId": "UUID",
+  "credentialSecret": "pszi_<client-generated-high-entropy-secret>",
+  "publicKey": "<base64url-encoded-Ed25519-public-key>",
+  "proof": "<base64url-encoded-Ed25519-signature>"
+}
+```
+
+The Agent generates `credentialId`, `credentialSecret`, Ed25519 key pair and `idempotencyKey` locally. The private key is never transmitted. The proof signs a canonical object containing at least: protocol version, challenge ID, idempotency key, credential ID, SHA-256 digest of the exact credential secret bytes, and public key. The challenge code is also bound to the challenge validation; the proof object must include a digest of the exact submitted pairing-code bytes so the signed request cannot be substituted.
+
+Backend stores only a one-way digest of the bearer secret and the public key. It must not persist plaintext credential or private key. The exact secret prefix, entropy and base64url encoding are fixed in the crypto appendix before implementation.
+
+Response `201 Created`:
+```json
+{
+  "installationId": "UUID",
+  "credentialId": "UUID",
+  "status": "active",
+  "protocolVersion": 2,
+  "enrolledAt": "2026-12-26T10:00:00Z"
+}
+```
+
+A replay with the same idempotency key and same canonical request digest returns the same logical success response (HTTP `200 OK` for replay is proposed). Same key with a different digest returns `409 IDEMPOTENCY_KEY_REUSED`. Expired/consumed challenge with a new key returns a stable conflict code. Backend must not reveal whether a pairing code belongs to another owner's Installation.
+
+### 15.5 Installation authentication and child discovery
+
+For the initial v2 proposal, Agent runtime calls use the client-generated bearer secret in `Authorization: Bearer ...`; Backend resolves it to one Installation credential. The Ed25519 key is mandatory for enrollment proof. Whether each runtime request must additionally carry an Ed25519 request signature is **not frozen** and must be decided in the threat-model review before implementation. Bearer-only runtime authentication means theft of the local bearer secret remains sufficient to impersonate the Agent.
+
+**Discover children**
+
+`GET /v2/community-agent/installations/{installationId}/community-servers?limit=100&cursor=<opaque>`
+
+Response `200 OK`:
+```json
+{
+  "installationId": "UUID",
+  "communityServers": [
+    {
+      "communityServerId": "UUID",
+      "displayName": "Containment EU #1",
+      "desiredState": "running",
+      "revision": 12
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+The authenticated credential's Installation ID must equal the path ID. Backend returns only children currently assigned to that Installation. Reconciliation is revision-based; a child reassignment or revoke must invalidate stale local ownership. The response must not include host unit names or privileged paths.
+
+### 15.6 Child-scoped runtime messages
+
+All child-scoped requests include explicit `communityServerId`. Backend checks credential → Installation → child membership in the same transaction that records the message or changes command state.
+
+**Heartbeat**
+
+`POST /v2/community-agent/heartbeat`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "communityServerId": "UUID",
+  "agentVersion": "2.0.0",
+  "processGeneration": "UUID",
+  "sequence": 1,
+  "serverProcessState": "running",
+  "telemetry": {
+    "cpuPercent": 12.5,
+    "memoryBytes": 1073741824,
+    "diskFreeBytes": 53687091200
+  }
+}
+```
+
+Response `200 OK`:
+```json
+{
+  "accepted": true,
+  "communityServerId": "UUID",
+  "serverTime": "2026-12-26T10:00:00Z",
+  "nextHeartbeatSeconds": 15,
+  "commandPollAfterSeconds": 0,
+  "childRevision": 12
+}
+```
+
+Sequence is monotonic per child and process generation, not global to the Installation. Numeric bounds and stale-generation behavior must be enforced transactionally.
+
+**Poll**
+
+`POST /v2/community-agent/commands/poll`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "communityServerId": "UUID",
+  "processGeneration": "UUID",
+  "afterSequence": 0,
+  "limit": 1
+}
+```
+
+Response `200 OK`:
+```json
+{
+  "communityServerId": "UUID",
+  "commands": [
+    {
+      "commandId": "UUID",
+      "sequence": 1,
+      "operation": "restart",
+      "issuedAt": "2026-12-26T10:00:00Z",
+      "expiresAt": "2026-12-26T10:01:00Z",
+      "idempotencyKey": "UUID",
+      "parameters": {},
+      "processGeneration": "UUID",
+      "protocolVersion": 2
+    }
+  ],
+  "nextSequence": 1
+}
+```
+
+The initial proposal deliberately limits `limit` to 1 to preserve the existing single-command execution and durable pending-command semantics. Raising it requires a separate bounded-queue design, ordering guarantees and per-command persistence tests.
+
+**ACK**
+
+`POST /v2/community-agent/commands/{commandId}/ack`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "communityServerId": "UUID",
+  "processGeneration": "UUID",
+  "state": "accepted"
+}
+```
+
+Rejected ACK:
+```json
+{
+  "protocolVersion": 2,
+  "communityServerId": "UUID",
+  "processGeneration": "UUID",
+  "state": "rejected",
+  "reasonCode": "unsupported_operation"
+}
+```
+
+Response:
+```json
+{ "status": "accepted" }
+```
+or `{ "status": "duplicate" }` for an idempotent duplicate of the same transition.
+
+**Result**
+
+`POST /v2/community-agent/commands/{commandId}/result`
+
+Request:
+```json
+{
+  "protocolVersion": 2,
+  "communityServerId": "UUID",
+  "processGeneration": "UUID",
+  "state": "succeeded",
+  "resultCode": "process_restarted",
+  "safeMessage": "Dedicated Server restarted"
+}
+```
+
+Allowed states: `running`, `succeeded`, `failed`. Server owns transition timestamps. Agent-supplied timestamps are rejected. Result/ACK idempotency is scoped to command ID, child ID, process generation and exact transition payload.
+
+### 15.7 Error envelope and retry semantics
+
+Proposed common error body:
+```json
+{
+  "error": {
+    "code": "STALE_PROCESS_GENERATION",
+    "message": "The command belongs to an obsolete process generation.",
+    "requestId": "UUID",
+    "retryable": false
+  }
+}
+```
+
+The `message` is safe for logs/UI and must not include secrets, SQL, stack traces or cross-owner resource existence. Clients branch on `code`, not message text.
+
+| HTTP | Stable code examples | Agent/Manager behavior |
+|---|---|---|
+| 400 | `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION` | Do not retry unchanged request; surface validation error. |
+| 401 | `INVALID_CREDENTIAL`, `CREDENTIAL_REVOKED` | Stop Agent API calls; require owner-authorized re-enrollment/rotation flow. |
+| 403 | `ORIGIN_NOT_ALLOWED`, `CSRF_INVALID` | Do not retry automatically; owner must re-establish valid session/origin. |
+| 404 | `RESOURCE_NOT_AVAILABLE` | Non-disclosing; reconcile only when route contract says resource may have been removed. |
+| 409 | `IDEMPOTENCY_KEY_REUSED`, `STALE_PROCESS_GENERATION`, `COMMAND_STATE_CONFLICT`, `INSTALLATION_REVOKED` | Code-specific behavior; never treat every 409 as equivalent. |
+| 410 | `ENROLLMENT_CHALLENGE_EXPIRED` | Start a new owner-authorized challenge; do not reuse old code. |
+| 422 | `INVALID_PROOF`, `CHILD_NOT_ASSIGNED` | Terminal for this request; do not retry unchanged. |
+| 429 | `RATE_LIMITED` | Respect `Retry-After`; bounded exponential backoff with jitter. |
+| 5xx | `INTERNAL_ERROR`, `TEMPORARILY_UNAVAILABLE` | Retry only idempotent operations with the same idempotency key and exact body. |
+
+A 404/409 must not cause Agent to discard durable pending command state unless the specific error code and state-transition contract explicitly require that action. Unknown error codes fail closed and preserve recoverable local state.
+
+### 15.8 Contract freeze gates and unresolved decisions
+
+The following items must be resolved before coding begins; the JSON above is a proposal, not a claim that these decisions are already approved:
+
+1. **Runtime proof-of-possession:** whether Ed25519 signs every Agent request or only enrollment. Bearer-only runtime authentication is simpler but has a larger credential-theft impact.
+2. **Credential encoding:** exact secret byte length, prefix, base64url canonical form, hashing algorithm and rotation overlap window.
+3. **Proof canonicalization:** exact RFC 8785 fields, domain-separation prefix, signature encoding and cross-language golden vectors.
+4. **Challenge policy:** entropy, TTL, one-time consumption, rate limits, maximum active challenges per Installation and recovery after a lost enrollment response.
+5. **Idempotency retention:** durable retention period and behavior after record expiry; do not silently permit an old key to create a second credential.
+6. **Child lifecycle:** whether owner child creation yields `requested` until Agent acknowledges local provisioning; exact desired/observed state transitions and deletion/revoke ordering.
+7. **Heartbeat telemetry:** which fields are required, optional, unavailable, bounded and privacy-sensitive; no fabricated metrics.
+8. **Command semantics:** exact operation allowlist, parameter schemas, sequence allocation, expiry and cancellation behavior.
+9. **Pagination/reconciliation:** cursor lifetime, stable ordering, revision semantics and handling of child removal while a page is being traversed.
+10. **Credential rotation/revocation:** overlap policy, atomic fence point, in-flight command treatment and local Agent recovery procedure.
+11. **Error-code registry:** final exhaustive code list and exact mapping to retry, reconcile, preserve state, fence or terminal handling.
+12. **v1 coexistence and retirement:** supported versions, minimum Agent versions, rollback window and explicit v1 deprecation criteria.
+
+### 15.9 Required cross-language golden fixtures
+
+Before implementation is considered complete, add shared fixture files consumed by Backend TypeScript and Go tests for:
+- valid enrollment request, proof bytes, request digest and response;
+- same idempotency key + same digest replay;
+- same key + changed digest rejection;
+- malformed/non-canonical UUID and base64url values;
+- wrong protocol type (`"2"`, `2.0`, `null`);
+- duplicate and unknown JSON keys;
+- invalid Ed25519 signature, wrong public-key length and wrong proof domain;
+- expired, consumed and wrong-Installation challenge;
+- bearer credential digest match/mismatch and revoked credential;
+- child ID belonging to another Installation;
+- stale process generation and out-of-order heartbeat sequence;
+- duplicate ACK/result and conflicting terminal transition;
+- each registered error code and its required client action;
+- lost enrollment response followed by exact idempotent retry.
+
+Tests must assert exact serialized bytes where cryptographic signatures or digests depend on canonicalization. Do not duplicate hand-written expected JSON independently in TypeScript and Go; the fixture is the shared source.
+
+No runtime code, SQL, migrations, Manager UI, Agent installer, CI configuration, deployment or production resource was changed by this proposal.
