@@ -53,12 +53,11 @@ test("HTTP registration adapter signs digest-only registration and accepts metad
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
 });
 
-test("HTTP registration adapter accepts the same credentials when the server has already advanced to ready", async () => {
+test("HTTP registration adapter accepts metadata-only response when the server has advanced to ready", async () => {
   const api = createServerRegistrationHttpApi({
     apiOrigin: "https://api.example.test", keyId, secret,
     fetcher: async () => Response.json({
       serverInstanceId: serverId, processGeneration: 1, status: "ready",
-      heartbeatToken: command.heartbeatToken, admissionCredential: command.admissionCredential,
     }, { status: 200, headers: { "cache-control": "no-store" } }),
   });
   assert.equal(await api.registerServer(command, AbortSignal.timeout(5_000)), serverId);
