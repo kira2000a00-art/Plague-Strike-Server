@@ -93,6 +93,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "CapabilityBoundingSet": "",
             "AmbientCapabilities": "",
             "RestrictSUIDSGID": "yes",
+            "PermissionsStartOnly": "no",
             "UMask": "0077",
         }
 
@@ -194,6 +195,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
     def test_rejects_missing_hardening_or_capabilities(self) -> None:
         self.assert_rejected({"NoNewPrivileges": "no"}, "NoNewPrivileges")
         self.assert_rejected({"ProtectSystem": "full"}, "ProtectSystem")
+        self.assert_rejected({"PermissionsStartOnly": "yes"}, "PermissionsStartOnly")
         self.assert_rejected({"CapabilityBoundingSet": "CAP_NET_BIND_SERVICE"}, "CapabilityBoundingSet")
         self.assert_rejected({"AmbientCapabilities": "CAP_NET_BIND_SERVICE"}, "AmbientCapabilities")
         self.assert_rejected({"RestrictAddressFamilies": "AF_UNIX AF_INET AF_NETLINK"}, "too broad")
