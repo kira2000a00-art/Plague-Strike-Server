@@ -7,19 +7,25 @@ written to logs, or stored in a backup file.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
+import re
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 CREDENTIAL_DIR = Path("/etc/plague-strike/credentials")
 CREDENTIAL_PATH = CREDENTIAL_DIR / "COMMUNITY_AGENT_TOKEN"
 CREDENTIAL_SPEC = f"COMMUNITY_AGENT_TOKEN:{CREDENTIAL_PATH}"
 UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@-]*\.service$")
 TOKEN_RE = re.compile(rb"^psza_[A-Za-z0-9_-]{43}$")
+TEMP_NAME_RE = re.compile(r"^\\.COMMUNITY_AGENT_TOKEN\\.[a-z0-9]{8}$")
+LOCK_PATH = CREDENTIAL_DIR / ".COMMUNITY_AGENT_TOKEN.lock"
 COMMAND_TIMEOUT_SECONDS = 75
 
 
@@ -41,6 +47,73 @@ def _run_systemctl(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(["systemctl", *args], 124, stdout="", stderr="")
     except OSError:
         return subprocess.CompletedProcess(["systemctl", *args], 127, stdout="", stderr="")
+
+
+def _validate_credential_directory() -> None:
+    _validate_credential_directory()
+
+@contextmanager
+def _handoff_lock() -> Iterator[None]:
+    _validate_credential_directory()
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(LOCK_PATH, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise HandoffError("handoff lock must be a root-owned regular file")
+        if info.st_mode & 0o077:
+            raise HandoffError("handoff lock permissions must be 0600 or stricter")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _cleanup_stale_temporary_files() -> int:
+    """Remove only validated temp files left by a prior, now-unlocked helper."""
+    directory_fd = os.open(
+        CREDENTIAL_DIR,
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+    )
+    removed = 0
+    try:
+        for name in os.listdir(directory_fd):
+            if not TEMP_NAME_RE.fullmatch(name):
+                continue
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != 0
+                or info.st_mode & 0o077
+                or info.st_size > 4096
+            ):
+                continue
+            file_fd = os.open(
+                name,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=directory_fd,
+            )
+            try:
+                opened = os.fstat(file_fd)
+                if (
+                    not stat.S_ISREG(opened.st_mode)
+                    or opened.st_dev != info.st_dev
+                    or opened.st_ino != info.st_ino
+                    or opened.st_uid != 0
+                    or opened.st_mode & 0o077
+                    or opened.st_size > 4096
+                ):
+                    continue
+            finally:
+                os.close(file_fd)
+            os.unlink(name, dir_fd=directory_fd)
+            removed += 1
+        return removed
+    finally:
+        os.close(directory_fd)
 
 
 def _read_existing_credential() -> bytes:
@@ -143,31 +216,33 @@ def rotate(unit: str, token: bytes) -> None:
         raise HandoffError("replacement credential has an invalid format")
     if os.geteuid() != 0:
         raise HandoffError("must run as root")
-    previous = _read_existing_credential()
-    _validate_unit(unit)
+    with _handoff_lock():
+        _cleanup_stale_temporary_files()
+        previous = _read_existing_credential()
+        _validate_unit(unit)
 
-    try:
-        _atomic_replace(token)
-    except (OSError, HandoffError) as exc:
         try:
-            _atomic_replace(previous)
-        except (OSError, HandoffError):
-            raise HandoffError("credential write failed and previous credential restoration also failed") from exc
-        raise HandoffError("credential write failed; previous credential was restored") from exc
-    restarted = _run_systemctl("restart", unit)
-    active = _run_systemctl("is-active", "--quiet", unit)
-    if restarted.returncode == 0 and active.returncode == 0:
-        return
+            _atomic_replace(token)
+        except (OSError, HandoffError) as exc:
+            try:
+                _atomic_replace(previous)
+            except (OSError, HandoffError):
+                raise HandoffError("credential write failed and previous credential restoration also failed") from exc
+            raise HandoffError("credential write failed; previous credential was restored") from exc
+        restarted = _run_systemctl("restart", unit)
+        active = _run_systemctl("is-active", "--quiet", unit)
+        if restarted.returncode == 0 and active.returncode == 0:
+            return
 
-    # Restore the previous secret atomically, then attempt to recover the old Agent.
-    _atomic_replace(previous)
-    rollback = _run_systemctl("restart", unit)
-    if rollback.returncode != 0:
-        raise HandoffError(
-            "new credential restart failed; previous credential was restored, "
-            "but the rollback restart also failed"
-        )
-    raise HandoffError("new credential restart failed; previous credential was restored")
+        # Restore the previous secret atomically, then attempt to recover the old Agent.
+        _atomic_replace(previous)
+        rollback = _run_systemctl("restart", unit)
+        if rollback.returncode != 0:
+            raise HandoffError(
+                "new credential restart failed; previous credential was restored, "
+                "but the rollback restart also failed"
+            )
+        raise HandoffError("new credential restart failed; previous credential was restored")
 
 
 def main() -> int:
