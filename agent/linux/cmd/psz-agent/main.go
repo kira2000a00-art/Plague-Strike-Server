@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -54,7 +53,6 @@ func main() {
 		if readErr != nil {
 			fail("could not read pairing code: " + readErr.Error())
 		}
-		pairingCode = strings.TrimSpace(pairingCode)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		serverID, err := agent.Enroll(ctx, *apiBaseURL, pairingCode, *outputConfig)
