@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, integration/stage-2-on-stage-1, integration/backend-pr95-plus-directory-containment, feature/owner-community-server-list-integration, feature/durable-provider-provisioning, 'fix/**', feat/provider-termination-confirmation, feat/authoritative-provisioning-lookup, feat/provisioning-dead-letter-ops]
   pull_request:
-    branches: [main, integration/stage-2-on-stage-1, integration/backend-pr95-plus-directory-containment, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent]
+    branches: [main, integration/stage-2-on-stage-1, integration/backend-pr95-plus-directory-containment, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, feature/linux-community-agent, integration/backend-full-with-steam-openid]
 
 permissions:
   contents: read
@@ -194,6 +194,10 @@ jobs:
           bash -n agent/linux/scripts/directory-guard.sh
           bash -n agent/linux/scripts/test-directory-guard.sh
           bash -n agent/linux/scripts/test-sudoers-policy.sh
+          python3 -m py_compile agent/linux/scripts/validate-dedicated-server-unit.py agent/linux/scripts/test-validate-dedicated-server-unit.py
+          if ! getent group psz-server >/dev/null; then sudo groupadd --system psz-server; fi
+          if ! getent passwd psz-server >/dev/null; then sudo useradd --system --gid psz-server --no-create-home --shell /usr/sbin/nologin psz-server; fi
+          sudo python3 agent/linux/scripts/test-validate-dedicated-server-unit.py
           bash agent/linux/scripts/test-account-guard.sh
           sudo bash agent/linux/scripts/test-directory-guard.sh
           bash agent/linux/scripts/test-sudoers-policy.sh

@@ -14,7 +14,7 @@ Linux VPS implementation in Go 1.23. It authenticates to the Community Agent HTT
 
 ## Build and test
 
-Requires Go 1.23+ on Linux:
+Requires Go 1.23+ and systemd 242 or newer on Linux. The installer validates the effective unit through `systemctl show --all`; the minimum systemd version is part of the Agent host contract.
 
 ```sh
 go test ./...
@@ -25,6 +25,16 @@ go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
 ## Enrollment and installation
 
 The owner first creates a temporary pairing code in the authenticated Server Manager. The code is single-use and expires according to the Backend pairing lifetime. Do not put it in shell history or pass it as a command-line argument.
+
+Before installing the Agent, provision the Dedicated Server identity separately and configure the existing `psz-dedicated-server.service` to use it. The security preflight requires a non-root `psz-server:psz-server` account with `/usr/sbin/nologin`, no supplementary groups, no additional members in its primary group, no sudoers grants, and a distinct UID/GID from `psz-agent`. Create it only if it does not already exist:
+
+```sh
+sudo groupadd --system psz-server
+sudo useradd --system --gid psz-server --no-create-home --shell /usr/sbin/nologin psz-server
+sudo passwd --lock psz-server
+```
+
+If the account or group already exists, inspect it rather than recreating or silently changing it. Server data directories declared in `ReadWritePaths=` must be owned by `psz-server:psz-server`; unit files, drop-ins, executable files, config files and EnvironmentFiles must remain root-controlled. The validator rejects unsupported namespace remapping and root-execution command prefixes, including `PermissionsStartOnly=yes`.
 
 Build the Agent from `agent/linux`:
 
@@ -56,7 +66,7 @@ Install using the generated config:
 sudo bash scripts/install.sh /root/psz-agent-bootstrap/config.json
 ```
 
-The installer refuses to overwrite existing Agent files, requires the fixed Dedicated Server unit to exist, validates the `psz-agent` account (primary group, supplementary groups, `/usr/sbin/nologin` shell and locked password), creates the unprivileged service account when absent, installs the config as mode 0600, validates the config as the Agent user, validates sudoers and systemd, then enables the Agent service. If installation fails, it removes the files it installed. An existing account that does not meet the account policy is rejected; the installer does not silently change an existing account.
+The installer refuses to overwrite existing Agent files, requires the fixed Dedicated Server unit to exist, runs `scripts/validate-dedicated-server-unit.py` against the effective systemd properties and drop-ins, and rejects any unit that is not root-controlled and hardened for the dedicated `psz-server` account. The validator checks the dedicated server account and its lack of sudo rights, command executables, existing configuration-file arguments, EnvironmentFiles, WorkingDirectory and ReadWritePaths for ownership and write boundaries; it rejects symlinks, setuid/setgid files, root-execution command prefixes, unsupported namespace remapping and non-empty capability sets. It validates the `psz-agent` account (primary group, supplementary groups, `/usr/sbin/nologin` shell and locked password), creates the unprivileged service account when absent, installs the config as mode 0600, validates the config as the Agent user, validates sudoers and systemd, then enables the Agent service. If installation fails, it removes the files it installed. An existing account that does not meet the account policy is rejected; the installer does not silently change an existing account. The unit validator is a fail-closed preflight, not proof of the security of a running VPS or of files dynamically opened by the game server after launch. Re-run it after any unit, drop-in, executable, environment or configuration change. The isolated installer test mode can skip this preflight only when its explicit test-only skip variable is set; this option is unavailable outside the temporary test root.
 
 After successful installation, remove the root-only staging config if it is no longer needed. Do not share it or store it in the repository.
 

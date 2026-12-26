@@ -9,7 +9,9 @@ fi
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 agent_dir="$(cd -- "${script_dir}/.." && pwd)"
 tmp="$(mktemp -d)"
-trap 'rm -rf -- "$tmp"' EXIT
+test_root="$(mktemp -d /tmp/psz-install-test.XXXXXX)"
+chmod 0700 "$test_root"
+trap 'rm -rf -- "$tmp" "$test_root"' EXIT
 mock_bin="${tmp}/bin"
 mkdir -p "$mock_bin"
 
@@ -85,7 +87,7 @@ run_case() {
     printf 'group-preexisting\n' >> "$state"
   fi
 
-  if PATH="${mock_bin}:$PATH" TEST_STATE="$state" bash "${agent_dir}/scripts/install.sh" "$config"; then
+  if PATH="${mock_bin}:$PATH" TEST_STATE="$state" PSZ_INSTALL_TEST_MODE=1 PSZ_INSTALL_TEST_SKIP_SERVER_UNIT_PREFLIGHT=1 PSZ_INSTALL_ROOT="$test_root" bash "${agent_dir}/scripts/install.sh" "$config"; then
     printf 'Installer unexpectedly succeeded in %s.\n' "$case_name" >&2
     exit 1
   fi
