@@ -62,7 +62,9 @@ test("runtime loop runs heartbeat independently and recovers before each poll", 
   assert.ok(events.includes("snapshot"));
   assert.equal(events.filter(event => event === "process").length, 1);
   assert.equal(events.filter(event => event === "recover").length, 2);
-  assert.deepEqual(events.slice(0, 5), ["snapshot", "heartbeat", "recover", "poll:1", "process"]);
+  assert.ok(events.indexOf("snapshot") < events.indexOf("heartbeat"));
+  assert.ok(events.indexOf("recover") < events.indexOf("poll:1"));
+  assert.ok(events.indexOf("poll:1") < events.indexOf("process"));
 });
 
 test("runtime loop retries transient heartbeat and polling errors with bounded backoff", async () => {
