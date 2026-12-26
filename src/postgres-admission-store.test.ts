@@ -580,7 +580,7 @@ test("admission grant consumption discards its client when rollback fails", asyn
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) throw operationError;
       if (sql === "ROLLBACK") throw rollbackError;
       throw new Error("Unexpected SQL in admission test: " + sql);
     },
@@ -602,7 +602,7 @@ test("admission grant consumption normally releases its client after rollback", 
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) throw operationError;
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) throw operationError;
       if (sql === "ROLLBACK") return { rows: [], rowCount: 0 };
       throw new Error("Unexpected SQL in admission test: " + sql);
     },
@@ -625,7 +625,7 @@ test("admission stale-process early-return rollback is retried before client reu
   const client = {
     query: async (sql: string) => {
       if (sql === "BEGIN") return { rows: [], rowCount: 0 };
-      if (sql.startsWith("SELECT process_generation, status FROM server_instances")) {
+      if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) {
         return { rows: [{ process_generation: "2", status: "allocated" }], rowCount: 1 };
       }
       if (sql === "ROLLBACK") {
