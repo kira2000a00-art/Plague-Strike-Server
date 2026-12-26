@@ -107,3 +107,22 @@ Consequences:
 
 This correction supersedes any reading of the earlier branch-only inventory as a canonical integration migration list. No target database was queried.
 
+## 11. Additional Community Agent branch inventory (2026-12-26)
+
+A repository branch-list review identified additional Agent-related refs not present in the original five-ref table. Their migration directories were read directly from GitHub:
+
+| Branch | Reviewed branch HEAD | Community/Agent migration inventory |
+|---|---|---|
+| `audit/migration-registry-2026-12-19` | `d9e091e57cec74d04e1367773e0bde813e979508` | 054–056 only |
+| `feature/community-agent-enrollment-bootstrap` | `11e92429e7df9dd1efdcb547061cb3e9cb6c62bb` | canonical 054–064 set; 057 pairing retention and 058 account identity challenge retention |
+| `feature/linux-community-agent` | `056623cfe549127d484ab18d564b6ca5595b9f15` | canonical 054–062 set |
+| `fix/postgres-community-agent-store-rollback` | `a588ed8a2b33a5625962ae9f930ee7ed163913ec` | 054–056 only |
+| `feature/owner-community-server-list-integration` | `e0f9d6e35dae8027505fba82c12c8330e5d00566` | canonical 054–065 set; exact same migration blobs as the current integration base |
+| `integration/backend-full-with-steam-openid` | `5e755babdf9d2e81a929f55716534a72a0987fcc` | canonical 054–065 set |
+
+The reviewed branch set therefore confirms two separate histories:
+- The canonical line from Agent bootstrap/owner-list integration uses 054–065 with 057/058 as pairing/account-challenge retention.
+- The older control-plane feature line uses alternate 057/058 SQL for owner-command rate limiting and command-delivery leases; the owner-API family instead carries those owner-command semantics as 067 plus child-scoped 068/069.
+
+This inventory is broader than the initial five-ref snapshot, but it still does not prove which migrations were applied to any Render or other deployment database. Git branch content cannot substitute for a read-only `schema_migrations` ledger from each supported environment.
+
