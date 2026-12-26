@@ -9,6 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+ENROLL_PATH = Path(__file__).with_name("enroll-community-agent.py")
+ENROLL_SPEC = importlib.util.spec_from_file_location("community_agent_enrollment", ENROLL_PATH)
+assert ENROLL_SPEC and ENROLL_SPEC.loader
+enrollment = importlib.util.module_from_spec(ENROLL_SPEC)
+ENROLL_SPEC.loader.exec_module(enrollment)
+
 MODULE_PATH = Path(__file__).with_name("rotate-community-agent-credential.py")
 SPEC = importlib.util.spec_from_file_location("credential_handoff", MODULE_PATH)
 assert SPEC and SPEC.loader
@@ -49,6 +55,33 @@ class CredentialHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
                 handoff.rotate("psz-community-agent.service", b"n" * 32)
         self.assertEqual(writes, [b"n" * 32, b"o" * 32])
+
+    def test_systemctl_timeout_is_reported_as_failure_for_rollback(self) -> None:
+        with patch.object(handoff.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl", "restart"], 75)):
+            result = handoff._run_systemctl("restart", "psz-community-agent.service")
+        self.assertEqual(result.returncode, 124)
+
+    def test_enrollment_origin_requires_https_origin_only(self) -> None:
+        self.assertEqual(enrollment.validate_api_origin("https://api.example.test/"), "https://api.example.test")
+        for value in ("http://api.example.test", "https://api.example.test/path", "https://user@api.example.test", "https://api.example.test?x=1"):
+            with self.subTest(value=value), self.assertRaises(enrollment.EnrollmentError):
+                enrollment.validate_api_origin(value)
+
+    def test_enrollment_response_requires_no_store_and_exact_schema(self) -> None:
+        body = __import__("json").dumps({
+            "communityServerId": "10000000-0000-4000-8000-000000000001",
+            "credentialId": "20000000-0000-4000-8000-000000000002",
+            "agentCredential": "psza_" + "a" * 43,
+            "protocolVersion": 1,
+        }).encode()
+        headers = {"Cache-Control": "private, no-store"}
+        self.assertEqual(enrollment.validate_enrollment_response(201, headers, body), "psza_" + "a" * 43)
+        with self.assertRaises(enrollment.EnrollmentError):
+            enrollment.validate_enrollment_response(201, {"Cache-Control": "private"}, body)
+        with self.assertRaises(enrollment.EnrollmentError):
+            enrollment.validate_enrollment_response(200, headers, body)
+        with self.assertRaises(enrollment.EnrollmentError):
+            enrollment.validate_enrollment_response(201, headers, body + b" " * 20000)
 
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
