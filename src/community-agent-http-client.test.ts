@@ -164,3 +164,39 @@ test("Community Agent HTTP client requires exact HTTPS origin and valid credenti
     fetcher,
   }), /configuration is invalid/);
 });
+
+test("Community Agent HTTP client prevents overlapping poll and heartbeat requests", async () => {
+  let releasePoll!: (response: Response) => void;
+  const pollResponse = new Promise<Response>(resolve => { releasePoll = resolve; });
+  const fetcher: typeof fetch = async input => {
+    const url = String(input);
+    if (url.endsWith("/commands/poll")) return pollResponse;
+    return new Response(JSON.stringify({
+      accepted: true,
+      serverTime: new Date().toISOString(),
+      nextHeartbeatSeconds: 15,
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const client = createClient(fetcher);
+  const firstPoll = client.poll(0);
+  await Promise.resolve();
+  await assert.rejects(client.poll(0), /POLL_ALREADY_IN_PROGRESS/);
+  releasePoll(new Response(JSON.stringify({ commands: [] }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  }));
+  assert.equal(await firstPoll, null);
+
+  let releaseHeartbeat!: (response: Response) => void;
+  const heartbeatResponse = new Promise<Response>(resolve => { releaseHeartbeat = resolve; });
+  const heartbeatClient = createClient(async () => heartbeatResponse);
+  const firstHeartbeat = heartbeatClient.heartbeat(heartbeat);
+  await Promise.resolve();
+  await assert.rejects(heartbeatClient.heartbeat(heartbeat), /HEARTBEAT_ALREADY_IN_PROGRESS/);
+  releaseHeartbeat(new Response(JSON.stringify({
+    accepted: true,
+    serverTime: new Date().toISOString(),
+    nextHeartbeatSeconds: 15,
+  }), { status: 200, headers: { "content-type": "application/json" } }));
+  assert.equal((await firstHeartbeat).nextHeartbeatSeconds, 15);
+});
