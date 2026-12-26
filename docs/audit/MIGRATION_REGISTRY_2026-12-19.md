@@ -473,3 +473,17 @@ No production database access, migration execution, deployment, paid infrastruct
 - No PR CI run was triggered because the current base-branch workflow filter still omits `integration/backend-full-with-steam-openid`; PR #157 contains a filter correction but remains unmerged. PR #158 is documentation-only and is not CI-verified.
 - No database was queried, no migrations applied, no deployment or paid resource used.
 
+
+
+## Follow-up — Installation v2 cross-layer contract added to PR #158 (2026-12-26)
+
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/158
+- Branch: `docs/community-agent-installation-architecture`
+- New exact HEAD: `20719637469f7080c46d6477b8f5c4fc6d83d48a`.
+- New file: `docs/architecture/community-agent-installation-v2-contract.md`, blob `cf640103614365d849ebf0ba585c78a408e76873`.
+- PR now contains five documentation files; compare against PR #154 base reports 7 commits ahead / 0 behind.
+- The new contract specifies identity boundaries, target PostgreSQL entities and ownership constraints, enrollment v2 request/response and idempotency semantics, Ed25519 proof-of-possession, separate owner creation of child instances, explicit child-scoped Agent routes, per-child process fencing, Manager lifecycle, installation revocation/rotation, safe backfill and staged rollout, and required test matrix.
+- Explicitly states runtime bearer-token proof-of-possession on every request is out of initial scope; no claim that v2 is implemented.
+- No SQL, runtime code, workflow or configuration changes. No CI run: base workflow filter still excludes the integration branch and PR #157 filter fix is not merged.
+- No database access, migration, deployment or paid resource use. PR remains open Draft.
+
