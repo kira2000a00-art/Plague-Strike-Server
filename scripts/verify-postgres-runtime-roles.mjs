@@ -763,7 +763,7 @@ async function main() {
             [column],
           );
           if (result.rows[0].allowed !== false) {
-            fail("API role must not read server_registration_outbox." + column + ".");
+            fail("API role has unexpected SELECT privilege on server_registration_outbox." + column + ".");
           }
         }
       }
