@@ -104,6 +104,13 @@ test("PostgreSQL Community Agent command delivery lease reclaims lost deliveries
       assert.equal(afterTakeover.rows[0]?.status, "delivered");
       assert.equal(afterTakeover.rows[0]?.delivered_process_generation, generationB);
 
+      const staleGenerationPoll = await store.pollCommand(
+        { communityServerId: serverId, credentialId },
+        generationA,
+      );
+      assert.equal(staleGenerationPoll, "stale_generation",
+        "a retired process generation must not reclaim or receive commands");
+
       const expiredIds: string[] = [];
       for (const status of ["queued", "delivered", "accepted", "running"] as const) {
         const commandId = randomUUID();
