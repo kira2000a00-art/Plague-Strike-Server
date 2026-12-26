@@ -1,0 +1,694 @@
+{
+  "protocol": "psz-dedicated-server-lifecycle",
+  "version": 1,
+  "provenance": {
+    "backendRef": "integration/backend-full-with-steam-openid",
+    "backendCommit": "5e755babdf9d2e81a929f55716534a72a0987fcc",
+    "sourceFiles": [
+      "src/dedicated-server-heartbeat-http-handler.ts",
+      "src/dedicated-server-heartbeat-http-handler.test.ts",
+      "src/dedicated-server-match-lifecycle-http-handler.ts",
+      "src/dedicated-server-match-lifecycle-http-handler.test.ts"
+    ],
+    "note": "Deterministic non-secret HTTP contract vectors. Store-level behavior and real timeout-after-commit semantics require separate integration tests."
+  },
+  "transport": {
+    "method": "POST",
+    "contentType": "application/json",
+    "maxRequestBodyBytes": 4096,
+    "redirect": "error",
+    "headers": {
+      "authorization": "Bearer pszsrv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "x-psz-process-credential": "pszproc_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "content-type": "application/json"
+    },
+    "originHeader": "Must be absent; handlers reject any Origin header."
+  },
+  "heartbeat": {
+    "path": "/internal/servers/heartbeat",
+    "allowedStatuses": [
+      "starting",
+      "ready",
+      "draining",
+      "unhealthy"
+    ],
+    "requestKeys": [
+      "processGeneration",
+      "sequence",
+      "status",
+      "currentPlayers"
+    ],
+    "cases": [
+      {
+        "id": "heartbeat.accepted",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 7,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 200,
+          "body": {
+            "status": "accepted",
+            "serverInstanceId": "10000000-0000-4000-8000-000000000001",
+            "serverStatus": "ready"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.replayed",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 7,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "registryResult": "replayed",
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "HEARTBEAT_REPLAYED"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.stale-process",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "registryResult": "stale_process",
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "HEARTBEAT_STALE_PROCESS"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-extra-key",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4,
+          "extra": true
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-status",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "allocated",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-generation",
+        "request": {
+          "processGeneration": 0,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-sequence",
+        "request": {
+          "processGeneration": 1,
+          "sequence": -1,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-player-count",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": -1
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-json",
+        "rawBody": "{",
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.oversized-body",
+        "bodyGenerator": {
+          "kind": "repeat-utf8",
+          "byteLength": 4097
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-utf8",
+        "rawBodyBase64": "/w==",
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_HEARTBEAT"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.missing-bearer",
+        "headers": {
+          "authorization": ""
+        },
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 401,
+          "body": {
+            "error": "SERVER_CREDENTIAL_REQUIRED"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.missing-process-credential",
+        "headers": {
+          "x-psz-process-credential": ""
+        },
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 401,
+          "body": {
+            "error": "SERVER_PROCESS_CREDENTIAL_REQUIRED"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.invalid-server-credential",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "registryResult": "not_found",
+        "expected": {
+          "httpStatus": 401,
+          "body": {
+            "error": "SERVER_CREDENTIAL_INVALID"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.browser-origin",
+        "headers": {
+          "origin": "https://game.example"
+        },
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "expected": {
+          "httpStatus": 403,
+          "body": {
+            "error": "ORIGIN_NOT_ALLOWED"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.unsupported-media-type",
+        "contentType": "text/plain",
+        "rawBody": "hello",
+        "expected": {
+          "httpStatus": 415,
+          "body": {
+            "error": "UNSUPPORTED_MEDIA_TYPE"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.method-not-allowed",
+        "method": "GET",
+        "expected": {
+          "httpStatus": 405,
+          "body": {
+            "error": "METHOD_NOT_ALLOWED"
+          }
+        }
+      },
+      {
+        "id": "heartbeat.registry-unavailable",
+        "request": {
+          "processGeneration": 1,
+          "sequence": 8,
+          "status": "ready",
+          "currentPlayers": 4
+        },
+        "registryResult": "throws",
+        "expected": {
+          "httpStatus": 503,
+          "body": {
+            "error": "HEARTBEAT_UNAVAILABLE"
+          }
+        }
+      }
+    ]
+  },
+  "matchLifecycle": {
+    "path": "/internal/matches/lifecycle",
+    "events": [
+      "started",
+      "renew",
+      "completed"
+    ],
+    "outcomes": [
+      "team_0_win",
+      "team_1_win",
+      "draw",
+      "no_contest"
+    ],
+    "requestKeys": {
+      "started": [
+        "event",
+        "matchId",
+        "processGeneration",
+        "sequence"
+      ],
+      "renew": [
+        "event",
+        "matchId",
+        "processGeneration",
+        "sequence"
+      ],
+      "completed": [
+        "event",
+        "matchId",
+        "outcome",
+        "processGeneration",
+        "sequence"
+      ]
+    },
+    "cases": [
+      {
+        "id": "match.started",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "accepted",
+          "event": "started",
+          "leaseExpiresAt": "2026-12-16T03:00:00.000Z",
+          "idempotent": false
+        },
+        "expected": {
+          "httpStatus": 200,
+          "body": {
+            "status": "started",
+            "matchId": "10000000-0000-4000-8000-000000000001",
+            "leaseExpiresAt": "2026-12-16T03:00:00.000Z",
+            "idempotent": false
+          }
+        }
+      },
+      {
+        "id": "match.renewed",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "renew",
+          "processGeneration": 3,
+          "sequence": 1
+        },
+        "storeResult": {
+          "status": "accepted",
+          "event": "renew",
+          "leaseExpiresAt": "2026-12-16T03:01:00.000Z",
+          "idempotent": false
+        },
+        "expected": {
+          "httpStatus": 200,
+          "body": {
+            "status": "renew",
+            "matchId": "10000000-0000-4000-8000-000000000001",
+            "leaseExpiresAt": "2026-12-16T03:01:00.000Z",
+            "idempotent": false
+          }
+        }
+      },
+      {
+        "id": "match.completed",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "completed",
+          "outcome": "team_0_win",
+          "processGeneration": 3,
+          "sequence": 2
+        },
+        "storeResult": {
+          "status": "accepted",
+          "event": "completed",
+          "outcome": "team_0_win",
+          "idempotent": false
+        },
+        "expected": {
+          "httpStatus": 200,
+          "body": {
+            "status": "completed",
+            "matchId": "10000000-0000-4000-8000-000000000001",
+            "outcome": "team_0_win",
+            "idempotent": false
+          }
+        }
+      },
+      {
+        "id": "match.exact-idempotent-replay",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "accepted",
+          "event": "started",
+          "leaseExpiresAt": "2026-12-16T03:00:00.000Z",
+          "idempotent": true
+        },
+        "expected": {
+          "httpStatus": 200,
+          "body": {
+            "status": "started",
+            "matchId": "10000000-0000-4000-8000-000000000001",
+            "leaseExpiresAt": "2026-12-16T03:00:00.000Z",
+            "idempotent": true
+          }
+        }
+      },
+      {
+        "id": "match.replayed-conflict",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "replayed"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "MATCH_LIFECYCLE_REPLAYED"
+          }
+        }
+      },
+      {
+        "id": "match.stale-process",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 2,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "stale_process"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "SERVER_PROCESS_STALE"
+          }
+        }
+      },
+      {
+        "id": "match.server-not-ready",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "server_not_ready"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "SERVER_NOT_ACTIVE"
+          }
+        }
+      },
+      {
+        "id": "match.not-found",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "match_not_found"
+        },
+        "expected": {
+          "httpStatus": 404,
+          "body": {
+            "error": "MATCH_NOT_FOUND"
+          }
+        }
+      },
+      {
+        "id": "match.state-conflict",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": {
+          "status": "match_conflict"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "body": {
+            "error": "MATCH_STATE_CONFLICT"
+          }
+        }
+      },
+      {
+        "id": "match.invalid-extra-key",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0,
+          "extra": true
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_MATCH_LIFECYCLE_EVENT"
+          }
+        }
+      },
+      {
+        "id": "match.invalid-outcome",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "completed",
+          "outcome": "client_claimed_win",
+          "processGeneration": 3,
+          "sequence": 2
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_MATCH_LIFECYCLE_EVENT"
+          }
+        }
+      },
+      {
+        "id": "match.invalid-generation",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 0,
+          "sequence": 0
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_MATCH_LIFECYCLE_EVENT"
+          }
+        }
+      },
+      {
+        "id": "match.invalid-json",
+        "rawBody": "{",
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_MATCH_LIFECYCLE_EVENT"
+          }
+        }
+      },
+      {
+        "id": "match.oversized-body",
+        "bodyGenerator": {
+          "kind": "repeat-utf8",
+          "byteLength": 4097
+        },
+        "expected": {
+          "httpStatus": 400,
+          "body": {
+            "error": "INVALID_MATCH_LIFECYCLE_EVENT"
+          }
+        }
+      },
+      {
+        "id": "match.missing-bearer",
+        "headers": {
+          "authorization": ""
+        },
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "expected": {
+          "httpStatus": 401,
+          "body": {
+            "error": "SERVER_CREDENTIAL_REQUIRED"
+          }
+        }
+      },
+      {
+        "id": "match.missing-process-credential",
+        "headers": {
+          "x-psz-process-credential": ""
+        },
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "expected": {
+          "httpStatus": 401,
+          "body": {
+            "error": "SERVER_PROCESS_CREDENTIAL_REQUIRED"
+          }
+        }
+      },
+      {
+        "id": "match.browser-origin",
+        "headers": {
+          "origin": "https://game.example"
+        },
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "expected": {
+          "httpStatus": 403,
+          "body": {
+            "error": "ORIGIN_NOT_ALLOWED"
+          }
+        }
+      },
+      {
+        "id": "match.unsupported-media-type",
+        "contentType": "text/plain",
+        "rawBody": "hello",
+        "expected": {
+          "httpStatus": 415,
+          "body": {
+            "error": "UNSUPPORTED_MEDIA_TYPE"
+          }
+        }
+      },
+      {
+        "id": "match.method-not-allowed",
+        "method": "GET",
+        "expected": {
+          "httpStatus": 405,
+          "body": {
+            "error": "METHOD_NOT_ALLOWED"
+          }
+        }
+      },
+      {
+        "id": "match.store-unavailable",
+        "request": {
+          "matchId": "10000000-0000-4000-8000-000000000001",
+          "event": "started",
+          "processGeneration": 3,
+          "sequence": 0
+        },
+        "storeResult": "throws",
+        "expected": {
+          "httpStatus": 503,
+          "body": {
+            "error": "MATCH_LIFECYCLE_UNAVAILABLE"
+          }
+        }
+      }
+    ]
+  }
+}
