@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, integration/stage-2-on-stage-1, feature/durable-provider-provisioning]
   pull_request:
-    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent]
+    branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, 'feat/**']
 
 permissions:
   contents: read
@@ -62,6 +62,7 @@ jobs:
             STEAM_RATE_LIMIT_PEPPER \
             SESSION_RATE_LIMIT_PEPPER \
             ACCOUNT_LINK_RATE_LIMIT_PEPPER \
+            COMMUNITY_AGENT_RATE_LIMIT_PEPPER \
             ADMISSION_GRANT_PRIVATE_KEY_PEM \
             ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64 \
             MATCHMAKER_SERVICE_SECRET; do

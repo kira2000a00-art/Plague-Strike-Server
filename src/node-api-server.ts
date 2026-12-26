@@ -100,25 +100,41 @@ export function createNodeApiServer(options: NodeApiServerOptions): Server {
       }
 
       const body = chunks.length > 0 ? new Blob([Buffer.concat(chunks)]) : undefined;
-      const request = new Request(url, { method, headers, ...(body ? { body } : {}) });
-      const response = await options.handler(request);
-      outgoing.statusCode = response.status;
-      response.headers.forEach((value, name) => {
-        if (name.toLowerCase() !== "set-cookie") outgoing.setHeader(name, value);
-      });
-      const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-      if (typeof getSetCookie === "function") {
-        const cookies = getSetCookie.call(response.headers);
-        if (cookies.length > 0) outgoing.setHeader("set-cookie", cookies);
-      } else {
-        const cookie = response.headers.get("set-cookie");
-        if (cookie !== null) outgoing.setHeader("set-cookie", cookie);
+      const abortController = new AbortController();
+      const onIncomingAborted = () => abortController.abort();
+      const onOutgoingClose = () => {
+        if (!outgoing.writableEnded) abortController.abort();
+      };
+      incoming.once("aborted", onIncomingAborted);
+      outgoing.once("close", onOutgoingClose);
+      try {
+        const request = new Request(url, {
+          method, headers, signal: abortController.signal, ...(body ? { body } : {}),
+        });
+        const response = await options.handler(request);
+        if (abortController.signal.aborted || outgoing.destroyed) return;
+        outgoing.statusCode = response.status;
+        response.headers.forEach((value, name) => {
+          if (name.toLowerCase() !== "set-cookie") outgoing.setHeader(name, value);
+        });
+        const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+        if (typeof getSetCookie === "function") {
+          const cookies = getSetCookie.call(response.headers);
+          if (cookies.length > 0) outgoing.setHeader("set-cookie", cookies);
+        } else {
+          const cookie = response.headers.get("set-cookie");
+          if (cookie !== null) outgoing.setHeader("set-cookie", cookie);
+        }
+        if (method === "HEAD" || response.status === 204 || response.status === 304) {
+          outgoing.end();
+          return;
+        }
+        const responseBody = Buffer.from(await response.arrayBuffer());
+        if (!abortController.signal.aborted && !outgoing.destroyed) outgoing.end(responseBody);
+      } finally {
+        incoming.removeListener("aborted", onIncomingAborted);
+        outgoing.removeListener("close", onOutgoingClose);
       }
-      if (method === "HEAD" || response.status === 204 || response.status === 304) {
-        outgoing.end();
-        return;
-      }
-      outgoing.end(Buffer.from(await response.arrayBuffer()));
     } catch {
       if (!outgoing.headersSent) sendJsonError(outgoing, 500, "INTERNAL_SERVER_ERROR");
       else outgoing.destroy();

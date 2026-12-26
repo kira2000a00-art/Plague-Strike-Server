@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
 import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
@@ -8,8 +9,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
+const MAX_POLL_WAIT_SECONDS = 25;
+const POLL_INTERVAL_MS = 1000;
+
+function waitForPollTick(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = (elapsed: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(elapsed);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(true), POLL_INTERVAL_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "command_create" | "heartbeat" | "poll" | "ack" | "result";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -131,6 +149,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const path = url.pathname;
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
+      /^\/v1\/community-agent\/servers\/[0-9a-f-]{36}\/commands$/i.test(path) ? "owner_command_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
       path === "/v1/community-agent/commands/poll" ? "poll" :
@@ -142,6 +161,40 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "owner_command_create") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const serverId = path.match(/^\/v1\/community-agent\/servers\/([0-9a-f-]{36})\/commands$/i)?.[1];
+        if (!serverId || !UUID.test(serverId)) return json({ error: "INVALID_SERVER_ID" }, 400);
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, ["idempotencyKey", "operation"], ["parameters"]) ||
+            typeof value.idempotencyKey !== "string" ||
+            !/^[A-Za-z0-9._:-]{1,128}$/.test(value.idempotencyKey) ||
+            !["server.start", "server.stop", "server.restart", "server.status.refresh", "server.update"].includes(String(value.operation)) ||
+            (value.parameters !== undefined &&
+              (typeof value.parameters !== "object" || value.parameters === null ||
+               Array.isArray(value.parameters) || Object.keys(value.parameters as object).length !== 0))) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        if (value.operation === "server.update") {
+          return json({ error: "OPERATION_NOT_AVAILABLE" }, 409);
+        }
+        const key = clientKey(request);
+        if (!(await rateLimit("command_create", "account", owner.accountId, 30)) ||
+            !(await rateLimit("command_create", "client", key, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const result = await dependencies.store.createOwnerCommand({
+          accountId: owner.accountId,
+          communityServerId: serverId,
+          idempotencyKey: value.idempotencyKey,
+          operation: value.operation as "server.start" | "server.stop" | "server.restart" | "server.status.refresh",
+          parameters: (value.parameters ?? {}) as Record<string, unknown>,
+        });
+        if (result.status === "conflict") return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+        return json({ commandId: result.commandId, status: result.status }, result.status === "queued" ? 202 : 200);
+      }
+
       if (route === "pairing_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
@@ -232,16 +285,29 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (route === "poll") {
         if (!(await rateLimit("poll", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
         const value = await readJson(request);
-        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"], ["lastAcknowledgedSequence"]) ||
+        if (!value || !exactKeys(value, ["protocolVersion", "processGeneration"],
+          ["lastAcknowledgedSequence", "waitSeconds"]) ||
             value.protocolVersion !== 1 ||
             typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
             (value.lastAcknowledgedSequence !== undefined &&
-              (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0))) {
+              (!Number.isSafeInteger(value.lastAcknowledgedSequence) || (value.lastAcknowledgedSequence as number) < 0)) ||
+            (value.waitSeconds !== undefined &&
+              (!Number.isSafeInteger(value.waitSeconds) || (value.waitSeconds as number) < 0 ||
+               (value.waitSeconds as number) > MAX_POLL_WAIT_SECONDS))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
-        const command = await dependencies.store.pollCommand(identity, value.processGeneration);
-        if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
-        return json({ commands: command ? [command] : [] }, 200);
+        const waitSeconds = (value.waitSeconds as number | undefined) ?? 0;
+        const deadline = performance.now() + waitSeconds * 1000;
+        while (true) {
+          if (request.signal.aborted) return json({ commands: [] }, 200);
+          const command = await dependencies.store.pollCommand(identity, value.processGeneration);
+          if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
+          if (command) return json({ commands: [command] }, 200);
+          if (waitSeconds === 0 || performance.now() >= deadline || request.signal.aborted) {
+            return json({ commands: [] }, 200);
+          }
+          if (!(await waitForPollTick(request.signal))) return json({ commands: [] }, 200);
+        }
       }
 
       const commandId = path.match(/\/commands\/([0-9a-f-]{36})\/(ack|result)$/i)?.[1];
@@ -286,6 +352,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (status === "conflict") return json({ error: "COMMAND_STATE_CONFLICT" }, 409);
       return json({ status: status === "duplicate" ? "duplicate" : "accepted" }, 200);
     } catch (error) {
+      if (error instanceof Error && error.message === "COMMUNITY_SERVER_NOT_FOUND") return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
       if (error instanceof TypeError) return json({ error: "INVALID_REQUEST_BODY" }, 400);
       return json({ error: "COMMUNITY_AGENT_UNAVAILABLE" }, 503);
     }
