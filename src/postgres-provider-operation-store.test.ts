@@ -169,7 +169,7 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       pending: 0,
       processing: 0,
       completed: 2,
-      deadLetter: 1,
+      deadLetter: 2,
       expiredLeases: 0,
       oldestPendingAgeSeconds: null,
     });

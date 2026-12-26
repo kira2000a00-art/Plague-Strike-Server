@@ -42,7 +42,7 @@ test("bootstrap claim counts expired leases against maxAttempts and returns the 
   });
 
   assert.equal(calls.length, 2, "exhaustion quarantine runs before claiming");
-  assert.match(calls[0]!.sql, /failure_attempts \\+ CASE WHEN locked_until IS NOT NULL/);
+  assert.match(calls[0]!.sql, /failure_attempts \+ CASE WHEN locked_until IS NOT NULL/);
   assert.match(calls[0]!.sql, /bootstrap_lease_expired/);
   assert.deepEqual(calls[0]!.values, [3, operationId]);
   assert.match(calls[1]!.sql, /failure_attempts < \$5/);

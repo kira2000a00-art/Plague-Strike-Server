@@ -915,7 +915,7 @@ test(
       // Database constraints reject invalid states, malformed transitions, duplicate grants and owner mismatches.
       await assert.rejects(
         pool.query(
-          "UPDATE player_inventory_items SET state = 'equipped' WHERE item_instance_id = $1",
+          "UPDATE player_inventory_items SET state = 'equipped', version = version + 1, updated_at = clock_timestamp() WHERE item_instance_id = $1",
           [itemId],
         ),
         { code: "23514" },

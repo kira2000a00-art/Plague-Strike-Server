@@ -343,7 +343,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         "heartbeat_sequence, last_heartbeat_at, heartbeat_token_hash, process_generation) " +
         "VALUES ($1::uuid, $2, 'europe', 'psz-0.1.0', 7780, 10, 'allocated', 1, " +
         "clock_timestamp(), $3, 1)",
-        [cleanupServerId, "provider-cleanup-" + cleanupServerId, "c".repeat(64)],
+        [cleanupServerId, "provider-cleanup-" + cleanupServerId, randomUUID().replaceAll("-", "").repeat(2)],
       );
       await seedAllocations(reclaimed[0]!, cleanupServerId);
       let losePermanentFailureAcknowledgement = true;
