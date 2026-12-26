@@ -25,29 +25,32 @@ for (const operation of ["grant", "revoke"] as const) {
     };
     const pool = { async connect() { return client; } } as unknown as Pool;
     const store = new PostgresPlayerInventoryStore(pool);
-    const command = operation === "grant"
-      ? {
+    if (operation === "grant") {
+      await assert.rejects(
+        store.grant({
           idempotencyKey: "test:rollback:grant",
           accountId: "account-a",
           cosmeticId: "outfit_alpha",
-          origin: "reward" as const,
-          actorKind: "system" as const,
+          origin: "reward",
+          actorKind: "system",
           actorId: "rollback-test",
           reasonCode: "rollback_test",
-        }
-      : {
+        }),
+        error => error === originalError,
+      );
+    } else {
+      await assert.rejects(
+        store.revoke({
           idempotencyKey: "test:rollback:revoke",
           itemInstanceId: "123e4567-e89b-42d3-a456-426614174000",
           accountId: "account-a",
-          actorKind: "admin" as const,
+          actorKind: "admin",
           actorId: "rollback-test",
           reasonCode: "rollback_test",
-        };
-
-    await assert.rejects(
-      operation === "grant" ? store.grant(command) : store.revoke(command),
-      error => error === originalError,
-    );
+        }),
+        error => error === originalError,
+      );
+    }
     assert.equal(releasedWith, rollbackError);
   });
 }
@@ -212,7 +215,8 @@ test(
               if (property === "query") {
                 return async (...args: Parameters<typeof target.query>) => {
                   const result = await target.query(...args);
-                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  const queryArg = (args as unknown[])[0];
+                  const sql = typeof queryArg === "string" ? queryArg : (queryArg as { text?: string } | undefined)?.text;
                   if (sql?.includes("SELECT psz_inventory_lock_active_cosmetic_definition")) {
                     signalLockHeld();
                     await grantMayContinue;
@@ -415,7 +419,8 @@ test(
               if (property === "query") {
                 return async (...args: Parameters<typeof target.query>) => {
                   const result = await target.query(...args);
-                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  const queryArg = (args as unknown[])[0];
+                  const sql = typeof queryArg === "string" ? queryArg : (queryArg as { text?: string } | undefined)?.text;
                   if (sql?.trim().toUpperCase() === "COMMIT" && loseCommitAcknowledgement) {
                     loseCommitAcknowledgement = false;
                     throw new Error("Simulated connection loss after PostgreSQL committed.");
@@ -452,7 +457,8 @@ test(
             get(target, property) {
               if (property === "query") {
                 return async (...args: Parameters<typeof target.query>) => {
-                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  const queryArg = (args as unknown[])[0];
+                  const sql = typeof queryArg === "string" ? queryArg : (queryArg as { text?: string } | undefined)?.text;
                   if (failBeforeCommit && sql?.includes("INSERT INTO player_inventory_events")) {
                     failBeforeCommit = false;
                     throw new Error("Simulated database failure before COMMIT.");
@@ -653,7 +659,8 @@ test(
               if (property === "query") {
                 return async (...args: Parameters<typeof target.query>) => {
                   const result = await target.query(...args);
-                  const sql = typeof args[0] === "string" ? args[0] : args[0]?.text;
+                  const queryArg = (args as unknown[])[0];
+                  const sql = typeof queryArg === "string" ? queryArg : (queryArg as { text?: string } | undefined)?.text;
                   if (sql?.trim().toUpperCase() === "COMMIT" && loseRevokeCommitAcknowledgement) {
                     loseRevokeCommitAcknowledgement = false;
                     throw new Error("Simulated connection loss after revoke COMMIT.");

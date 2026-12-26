@@ -71,7 +71,7 @@ export class PostgresServerRegistrationStore {
   > {
     validateInput(input);
     const registrationRequestId = randomUUID();
-    const command: ProvisionDedicatedServerCommand = {
+    const command = {
       ...input,
       registrationRequestId,
       heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),

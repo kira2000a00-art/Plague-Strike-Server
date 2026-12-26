@@ -120,9 +120,10 @@ async function processOne(input: {
     }
 
     if (operation.phase === "resource_created") {
-      if (!operation.providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
+      const providerServerId = operation.providerServerId;
+      if (!providerServerId) throw new ProviderProvisioningError("provider_resource_missing", false);
       await requireCurrentLease();
-      const resource = await awaitWithAbort(() => provider.inspectServer(operation.providerServerId, signal), signal);
+      const resource = await awaitWithAbort(() => provider.inspectServer(providerServerId, signal), signal);
       validateProviderResource({ resource, operationId: operation.operationId, spec: operation.spec });
       await requireCurrentLease();
       const registration = await registrations.enqueue({

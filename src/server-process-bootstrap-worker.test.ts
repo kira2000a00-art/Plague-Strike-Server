@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerRegistrationStore } from "./postgres-server-registration-store.js";
+import type { DedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { PostgresServerProcessBootstrapStore } from "./postgres-server-process-bootstrap-store.js";
 import { FakeDedicatedServerProcessBootstrapProvider } from "./dedicated-server-process-bootstrap-provider.js";
@@ -123,7 +124,7 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       maxPlayers: 16,
     });
     assert.equal(enqueued.status, "queued");
-    const requestId = enqueued.command.registrationRequestId;
+    const requestId = enqueued.registrationRequestId;
     assert.ok(requestId);
 
     const registrationLease = (await registrations.claim({

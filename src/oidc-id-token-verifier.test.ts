@@ -89,7 +89,6 @@ test("rejects whitespace in direct OIDC client ID configuration", () => {
       provider: "google",
       audience: "psz-client",
       authorizedParties: ["psz client"],
-      jwksResolver: async () => { throw new Error("unused"); },
     }),
     /Authorized OIDC parties/,
   );

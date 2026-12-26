@@ -441,7 +441,8 @@ test("registration dead-letter retry is fenced by the owning provisioning lease"
       region: spec.region, buildId: spec.buildId, gamePort: spec.gamePort, maxPlayers: spec.maxPlayers,
     });
     if (queued.status !== "queued") throw new Error("Unexpected registration idempotency conflict.");
-    registrationRequestId = queued.command.registrationRequestId;
+    const currentRegistrationRequestId = queued.registrationRequestId;
+    registrationRequestId = currentRegistrationRequestId;
     await pool.query(
       "UPDATE provider_provisioning_operations SET status = 'registration_pending', provider_server_id = $2, " +
       "provider_metadata = $4::jsonb, registration_request_id = $3::uuid WHERE operation_id = $1",
@@ -450,28 +451,28 @@ test("registration dead-letter retry is fenced by the owning provisioning lease"
     );
     await pool.query(
       "UPDATE server_registration_outbox SET status = 'dead_letter' WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     await pool.query(
       "UPDATE provider_provisioning_operations SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
       [operationId],
     );
-    await registrations.retryDeadLetter(registrationRequestId, {
+    await registrations.retryDeadLetter(currentRegistrationRequestId, {
       operationId, leaseToken: lease.leaseToken,
     });
     let row = await pool.query<{ status: string }>(
       "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     assert.equal(row.rows[0]?.status, "dead_letter", "a stale provisioning lease must not requeue registration");
     const renewed = (await provisioning.claim({ workerId: randomUUID(), limit: 1, leaseSeconds: 30, operationId }))[0];
     assert.ok(renewed);
-    assert.equal(await registrations.retryDeadLetter(registrationRequestId, {
+    assert.equal(await registrations.retryDeadLetter(currentRegistrationRequestId, {
       operationId, leaseToken: renewed.leaseToken,
     }), "requeued");
     row = await pool.query<{ status: string }>(
       "SELECT status FROM server_registration_outbox WHERE registration_request_id = $1",
-      [registrationRequestId],
+      [currentRegistrationRequestId],
     );
     assert.equal(row.rows[0]?.status, "pending", "the current provisioning lease may requeue registration");
   } finally {
