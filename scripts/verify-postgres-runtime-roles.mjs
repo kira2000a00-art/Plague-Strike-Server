@@ -181,6 +181,19 @@ function fail(message) {
   throw new Error(message);
 }
 
+async function hasColumnOrTablePrivilege(client, tableName, columnName, privilege) {
+  const result = privilege === "DELETE"
+    ? await client.query(
+      "SELECT has_table_privilege(current_user, $1, $2) AS allowed",
+      ["public." + tableName, privilege],
+    )
+    : await client.query(
+      "SELECT has_column_privilege(current_user, $1, $2, $3) AS allowed",
+      ["public." + tableName, columnName, privilege],
+    );
+  return result.rows[0]?.allowed === true;
+}
+
 function createRolePool(login, max = 1) {
   const url = new URL(adminUrl);
   url.username = login;
@@ -424,10 +437,7 @@ async function main() {
       const registrationServerInstanceUpdateColumns = ["updated_at"];
       for (const column of serverInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
-          const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.server_instances', $1, $2) AS allowed",
-            [column, privilege],
-          );
+          const allowed = await hasColumnOrTablePrivilege(pool, "server_instances", column, privilege);
           const expected = (role.login === "psz_ci_api" && (
             (privilege === "SELECT" && serverInstanceSelectColumns.includes(column)) ||
             (privilege === "INSERT" && serverInstanceInsertColumns.includes(column)) ||
@@ -445,7 +455,7 @@ async function main() {
               (privilege === "INSERT" && registrationServerInstanceInsertColumns.includes(column)) ||
               (privilege === "UPDATE" && registrationServerInstanceUpdateColumns.includes(column))
             )) || (role.allow.server_instances ?? []).includes(privilege);
-          if (result.rows[0].allowed !== expected) {
+          if (allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on server_instances." + column + ".");
           }
         }
@@ -467,16 +477,13 @@ async function main() {
       ];
       for (const column of providerWorkerInstanceColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
-          const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.provider_worker_instances', $1, $2) AS allowed",
-            [column, privilege],
-          );
+          const allowed = await hasColumnOrTablePrivilege(pool, "provider_worker_instances", column, privilege);
           const isWorker = role.login === "psz_ci_provider_ops" || role.login === "psz_ci_registration";
           const expected =
             (privilege === "SELECT" && providerWorkerInstanceSelectColumns.includes(column)) ||
             (isWorker && privilege === "INSERT" && providerWorkerInstanceInsertColumns.includes(column)) ||
             (isWorker && privilege === "UPDATE" && providerWorkerInstanceUpdateColumns.includes(column));
-          if (result.rows[0].allowed !== expected) {
+          if (allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on provider_worker_instances." + column + ".");
           }
         }
@@ -497,17 +504,14 @@ async function main() {
       ];
       for (const column of providerOperationColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
-          const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.provider_operations', $1, $2) AS allowed",
-            [column, privilege],
-          );
+          const allowed = await hasColumnOrTablePrivilege(pool, "provider_operations", column, privilege);
           const expected = role.login === "psz_ci_api"
             ? ["SELECT", "INSERT", "UPDATE"].includes(privilege)
             : role.login === "psz_ci_provider_ops" && (
               (privilege === "SELECT" && providerOperationSelectColumns.includes(column)) ||
               (privilege === "UPDATE" && providerOperationUpdateColumns.includes(column))
             );
-          if (result.rows[0].allowed !== expected) {
+          if (allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on provider_operations." + column + ".");
           }
         }
@@ -525,16 +529,13 @@ async function main() {
       const matchAllocationUpdateColumns = ["status", "expires_at"];
       for (const column of matchAllocationColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
-          const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.match_allocations', $1, $2) AS allowed",
-            [column, privilege],
-          );
+          const allowed = await hasColumnOrTablePrivilege(pool, "match_allocations", column, privilege);
           const expected = (role.login === "psz_ci_api" && (
             (privilege === "SELECT" && matchAllocationSelectColumns.includes(column)) ||
             (privilege === "INSERT" && matchAllocationInsertColumns.includes(column)) ||
             (privilege === "UPDATE" && matchAllocationUpdateColumns.includes(column))
           )) || (role.allow.match_allocations ?? []).includes(privilege);
-          if (result.rows[0].allowed !== expected) {
+          if (allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on match_allocations." + column + ".");
           }
         }
@@ -556,17 +557,14 @@ async function main() {
       const admissionReservationUpdateColumns = ["status", "consumed_at", "protected_grant_token"];
       for (const column of admissionReservationColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
-          const result = await pool.query(
-            "SELECT has_column_privilege(current_user, 'public.admission_reservations', $1, $2) AS allowed",
-            [column, privilege],
-          );
+          const allowed = await hasColumnOrTablePrivilege(pool, "admission_reservations", column, privilege);
           const expected = (role.login === "psz_ci_api" && (
             (privilege === "SELECT" && admissionReservationSelectColumns.includes(column)) ||
             (privilege === "INSERT" && admissionReservationInsertColumns.includes(column)) ||
             (privilege === "UPDATE" && admissionReservationUpdateColumns.includes(column))
           )) || (role.login === "psz_ci_maintenance" &&
             (privilege === "SELECT" || privilege === "UPDATE"));
-          if (result.rows[0].allowed !== expected) {
+          if (allowed !== expected) {
             fail(role.login + " has unexpected " + privilege + " privilege on admission_reservations." + column + ".");
           }
         }
