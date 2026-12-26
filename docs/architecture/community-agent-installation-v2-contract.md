@@ -302,3 +302,111 @@ This specification is ready for cross-layer review only. Before implementation:
 - prepare API compatibility and staged rollout plan.
 
 No code, SQL migration, live VPS behavior, production readiness or CI result is claimed here.
+
+
+## 12. Source compatibility audit — 2026-12-26
+
+Audited against the Backend/Go Agent source on PR #154's integration branch, `integration/backend-full-with-steam-openid` (PR head recorded as `5e755babdf9d2e81a929f55716534a72a0987fcc`). This section records source facts and the implementation delta only. It does not change or authorize runtime code.
+
+### 12.1 Backend HTTP contract — current source
+
+| Source | Current v1 behavior | Required v2 change |
+|---|---|---|
+| `src/community-agent-http-handler.ts` — `AgentIdentity` | `{ communityServerId, credentialId }` | Authentication result becomes `{ installationId, credentialId }`; child ID comes from each child-scoped route. |
+| Same file — route dispatch | `/v1/community-agent/enroll`, `heartbeat`, `commands/poll`, command `ack/result` routes | Add separate v2 routes. Do not silently reinterpret v1 paths or v1 payloads. |
+| Same file — pairing create | `POST /v1/community-agent/pairing-challenges` accepts `serverLabel` | Pairing challenge must bind to an owner and installation-enrollment intent, not pre-create a child server. Define a v2 owner-session route/payload. |
+| Same file — enrollment | Requires exact body `{ protocolVersion: "1", pairingCode }`; Backend generates token and returns `communityServerId`, `credentialId`, `agentCredential` | Accept numeric protocol version 2 and the installation ID, idempotency key, Agent-generated credential, Ed25519 public key/algorithm and proof. Return IDs/state only; never return the bearer secret. |
+| Same file — heartbeat/poll/ACK/result | Child is inferred from authenticated credential; no child ID in route | Use explicit `/v2/community-agent/instances/{communityServerId}/...` routes and validate installation-child membership in the same transaction as the operation. |
+| Same file — owner server API | Existing owner list and public-listing update routes are server-scoped | Add owner-session-authorized installation creation/listing and child creation/lifecycle operations. Keep owner routes distinct from Agent bearer-authenticated routes. |
+
+### 12.2 Backend persistence — current source
+
+In `src/postgres-community-agent-store.ts`:
+
+- `insertPairingChallenge()` persists `account_id` and `server_label`.
+- `redeemPairingChallenge()` locks and consumes the pairing challenge, inserts a new `community_servers` row, then inserts a credential row keyed by `community_server_id` in the same transaction. Enrollment therefore creates a child server and its credential together.
+- `authenticateAgent()` joins `community_agent_credentials.community_server_id` to `community_servers` and returns `{ communityServerId, credentialId }`.
+- `heartbeat()`, `pollCommand()`, `acknowledgeCommand()` and `reportCommandResult()` all accept that server-scoped identity and lock/update the child server and its command rows.
+
+Required Backend/persistence delta:
+
+1. Add installation and installation-credential persistence; make the credential authenticate an installation, not a child.
+2. Make pairing challenge consumption create an installation only. It must not insert `community_servers`.
+3. Persist enrollment idempotency before consuming/rejecting a retry against an already-consumed pairing challenge. Exact retries must return the original identifiers; changed request digests must conflict.
+4. Add owner-authorized child creation under an installation, with owner/installation consistency enforced by PostgreSQL constraints, not only application checks.
+5. Change Agent store methods to accept installation identity plus explicit child ID. Each transaction must verify active credential → active installation → active child membership, then preserve existing child-local process-generation, heartbeat, command lease and idempotency checks.
+6. Apply one lock order consistently: installation → credential → child server → child command. Add concurrency tests for heartbeat/revoke, poll/rotation and result/revoke.
+7. Keep child commands, process generations and server audit records child-scoped. Add installation-level audit records for enrollment, rotation, revoke and transfer separately.
+
+### 12.3 Linux Go Agent — current source
+
+The implementation is concentrated in `agent/linux/internal/agent/agent.go` (not separate `config.go`/`client.go` files in the audited tree):
+
+- `Config` has one `AgentCredential`, one `CommunityServerID`, one `SystemdUnit`, and one state-file path.
+- `State` has one heartbeat `Sequence`, `InvocationID`, `Generation`, completed-command journal and pending command.
+- `Client.heartbeat/poll/ack/result` call the v1 routes without an explicit child ID.
+- `Agent.heartbeat()`, `poll()` and `processPending()` operate on that one shared state and compare returned commands against the single configured `CommunityServerID`.
+- `Systemd` controls one configured unit; `Config.Validate()` currently requires the fixed `psz-dedicated-server.service` unit and fixed sudo/systemctl paths.
+
+Required Go Agent delta:
+
+1. Replace the single-server config with installation identity/credential/key material plus a validated child-instance registry.
+2. Implement durable pending enrollment state before the first request: generated installation UUID, Ed25519 keypair, generated bearer credential, idempotency UUID, pairing challenge and reproducible request data. Persist atomically with file and directory fsync before network I/O.
+3. Implement exact v2 proof canonicalization and shared Go/Node test vectors. Do not hand-roll two independently interpreted canonical formats.
+4. On timeout, connection reset, 5xx or malformed response, retain the exact pending tuple and retry; never generate a new credential/key/idempotency key for the same pending enrollment.
+5. On successful response, verify installation/credential IDs against pending state, then atomically transition to enrolled state and remove pairing material from active state.
+6. Create a supervisor/reconciliation loop. Keep heartbeat sequence, process generation, systemd invocation, pending command and completion journal independently per child.
+7. Bind every command to the same child ID from poll through ACK, execution, result and audit correlation. A command for child A must never dispatch through child B's systemd controller.
+8. Replace the single fixed-unit assumption with a narrowly constrained per-child service-control design. Define how allowed unit names are provisioned and validated by the installer/sudoers policy; never accept arbitrary executable paths, shell fragments or unrestricted unit names from Backend.
+9. Define safe behavior for zero children, child add/remove, child restart, installation revoke, disk clone/reset and concurrent local state updates.
+
+### 12.4 Wire-contract and compatibility delta
+
+| Concern | Current v1 | Required v2 |
+|---|---|---|
+| Protocol version | Enrollment body uses string `"1"`; runtime messages use numeric `1` | Numeric `2` consistently; reject ambiguous/coerced versions. |
+| Enrollment secret | Backend creates and returns plaintext bearer token once | Agent creates and persists bearer secret before request; Backend stores digest only. |
+| Proof of possession | No installation key/proof in v1 | Ed25519 proof over the exact canonical enrollment tuple. |
+| Retry after response loss | No durable enrollment idempotency tuple in the v1 contract | Same key + same digest returns original IDs; same key + changed digest returns 409. |
+| Child addressing | Implicit through credential | Explicit child ID on every child-scoped operation. |
+| Child discovery | No installation child-list/reconciliation endpoint | Bounded, paginated installation-scoped child list. |
+| Rotation/revoke | Credential is server-scoped | Installation-scoped, transactionally fenced against all child operations. |
+
+V1 must remain an explicitly separate compatibility surface during a staged rollout. A v1 credential must never gain access to multiple child servers. Do not change the meaning of existing v1 routes or database columns in place while old Agents may still be deployed.
+
+### 12.5 Unified implementation worklist — order and gates
+
+**A. Contract freeze (no runtime changes):**
+- Freeze exact v2 request/response schemas, route methods, status/error mapping and pagination bounds.
+- Freeze Go/Node Ed25519 canonicalization test vectors and digest encoding.
+- Freeze local secret storage, identity reset and per-child systemd unit provisioning model.
+- Define v1/v2 negotiation and rollback behavior.
+
+**B. Backend data and transaction layer:**
+- Add installation, installation credential and enrollment-idempotency models additively.
+- Change pairing challenge semantics without breaking the v1 pairing flow.
+- Add installation authentication and child membership checks inside each operation transaction.
+- Add owner-scoped installation and child creation/list/revoke/rotation methods.
+- Preserve existing per-child command/process-generation invariants and add cross-installation concurrency tests.
+
+**C. Backend HTTP layer:**
+- Add v2 enrollment and child-scoped Agent routes.
+- Add bounded child discovery/reconciliation.
+- Add owner-session installation/child management routes.
+- Add strict schemas, rate-limit scopes, non-disclosing cross-installation errors and route-level tests.
+
+**D. Go Agent:**
+- Add durable enrollment state machine and retry-safe v2 enrollment.
+- Add installation credential/key storage and rotation/revoke handling.
+- Add child registry, reconciliation and per-child supervisor/state.
+- Add explicit child-scoped heartbeat/poll/ACK/result client calls.
+- Add constrained multi-unit installer, systemd and sudoers support.
+
+**E. Verification and rollout:**
+- Add shared crypto golden vectors and negative tests.
+- Add PostgreSQL 19 tests for idempotency, membership, constraints, lock ordering, revocation and concurrent child operations.
+- Add Go tests for fsync/atomic persistence, lost-response retry, multiple children, child isolation and per-child restart fencing.
+- Run full CI on the exact combined Backend/Agent commit; then test against a disposable PostgreSQL 19 database and a disposable Linux VPS before considering any live rollout.
+- Reconcile actual database migration history and rehearse the additive backfill before assigning migration versions. No production migration or deployment is implied.
+
+**Audit conclusion:** v2 is not a route-only change. It is a coordinated identity, persistence, transaction, HTTP, local-state, process-supervision and installer change. The present v1 source is internally consistent around one credential per child; it must be preserved as a separate compatibility path while v2 is introduced. No runtime code or SQL was changed by this audit.
