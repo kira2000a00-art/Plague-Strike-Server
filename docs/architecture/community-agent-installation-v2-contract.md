@@ -109,7 +109,7 @@ Before the first network request, Agent must durably persist:
 - pairing code;
 - exact serialized request or all fields needed to reproduce byte-identical request semantics.
 
-The private key and bearer credential must be stored in a protected local state file/secret store. On Linux, use a dedicated service account, restrictive directory permissions and file mode 0600; ensure atomic write, fsync and directory fsync before sending the request. Never overwrite an existing enrolled identity during ordinary bootstrap.
+The private key and bearer credential must be stored in a protected local state file/secret store. On Linux, use a dedicated service account, restrictive directory permissions and file mode 0600; ensure atomic write, fsync and directory fsync before sending the request. Never overwrite an existing enrolled identity during ordinary bootstrap. After a confirmed successful response, atomically replace the pending state with the enrolled state and remove the pairing code and any no-longer-needed enrollment request material; fsync the replacement and parent directory. Do not claim secure physical erasure on flash storage.
 
 Request JSON (exact keys; no owner/account ID):
 
@@ -151,7 +151,7 @@ Successful response (201 on first creation; 200 on exact idempotent retry):
 }
 ```
 
-The response never returns the bearer secret: Agent generated and persisted it before the request. Agent must verify the returned IDs match its durable pending state before marking enrollment complete.
+The response never returns the bearer secret: Agent generated and persisted it before the request. Agent must verify the returned IDs match its durable pending state before marking enrollment complete. It then atomically transitions local state from pending to enrolled, removes the one-time pairing code from the active state, and fsyncs the state file and containing directory before reporting enrollment complete to the service manager.
 
 Failure semantics:
 - invalid/expired/consumed challenge without matching idempotency record: 401;
@@ -200,6 +200,8 @@ A guessed or foreign `communityServerId` must return a non-disclosing not-found/
 For heartbeat/poll/ACK/result, retain the current transaction-locking discipline: lock the installation/credential and target child in a consistent global order. All code paths that revoke credentials or installations must use the same order to avoid deadlocks. Lock child command rows only after the identity/child ownership check.
 
 The exact v2 response schemas should preserve existing safe heartbeat and command fields where possible, but all requests must identify the target child explicitly. Do not infer a child from the installation credential.
+
+Canonical lock order for operations touching these rows is: installation row → credential row → child server row → child command row. Any transaction that touches only a suffix of this order may do so, but no code path may acquire an earlier lock after a later one. Installation revoke/credential rotation, heartbeat, poll, ACK and result must follow this order. Owner-only child updates must not take locks in the reverse order. Deadlock/retry tests must cover concurrent heartbeat vs revoke, poll vs rotation, and child command result vs installation revoke.
 
 ## 6. Linux Agent runtime contract
 
