@@ -775,7 +775,7 @@ async function main() {
       if (role.login === "psz_ci_provisioning") {
         const readableRegistrationColumns = new Set([
           "registration_request_id", "provider_server_id", "region", "build_id",
-          "game_port", "max_players", "status",
+          "game_port", "max_players", "status", "server_instance_id",
         ]);
         const insertableRegistrationColumns = new Set([
           "registration_request_id", "provider_server_id", "region", "build_id",
