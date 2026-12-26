@@ -12,6 +12,7 @@ import pwd
 import grp
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -21,7 +22,7 @@ UNIT = "psz-dedicated-server.service"
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
     "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
-    "EnvironmentFiles", "WorkingDirectory", "ReadWritePaths", "SupplementaryGroups", "DynamicUser", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
+    "EnvironmentFiles", "WorkingDirectory", "ReadWritePaths", "SupplementaryGroups", "DynamicUser", "PrivateUsers", "RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "MountAPIVFS", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
     "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
     "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
@@ -82,6 +83,8 @@ def secure_root_path(raw_path: str, *, executable: bool = False) -> Path:
         fail(f"referenced file does not exist: {path}")
     if not stat.S_ISREG(info.st_mode):
         fail(f"expected a regular file: {path}")
+    if stat.S_ISREG(info.st_mode) and info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+        fail(f"setuid/setgid file is not permitted in the privileged path graph: {path}")
     if executable and not (info.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
         fail(f"service command is not executable: {path}")
     return path
@@ -142,11 +145,16 @@ def validate_server_account() -> tuple[int, int]:
         fail("psz-server must use a non-login shell")
     try:
         agent = pwd.getpwnam("psz-agent")
-        agent_group = grp.getgrnam("psz-agent")
-        if agent.pw_uid == account.pw_uid or agent_group.gr_gid == group.gr_gid:
-            fail("psz-server and psz-agent must have distinct UIDs and primary groups")
     except KeyError:
-        pass
+        agent = None
+    try:
+        agent_group = grp.getgrnam("psz-agent")
+    except KeyError:
+        agent_group = None
+    if agent is not None and agent.pw_uid == account.pw_uid:
+        fail("psz-server and psz-agent must have distinct UIDs")
+    if agent_group is not None and agent_group.gr_gid == group.gr_gid:
+        fail("psz-server and psz-agent must have distinct primary groups")
     try:
         groups = set(os.getgrouplist("psz-server", account.pw_gid))
     except OSError as exc:
@@ -201,9 +209,28 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         fail("Dedicated Server must run as User=psz-server and Group=psz-server")
     if p["DynamicUser"].lower() != "no":
         fail("DynamicUser must be disabled; use the pre-provisioned psz-server account")
+    if p["PrivateUsers"].lower() != "no":
+        fail("PrivateUsers must be disabled so host ownership checks remain meaningful")
+    for key in ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem"):
+        if p[key].strip():
+            fail(f"{key} is not permitted until its namespace/path effects are separately reviewed")
+    if p["MountAPIVFS"].lower() != "no":
+        fail("MountAPIVFS must be disabled until its namespace effects are separately reviewed")
     if p["SupplementaryGroups"].strip():
         fail("SupplementaryGroups must be empty")
     server_uid, server_gid = validate_server_account()
+    sudo_path = shutil.which("sudo")
+    if not sudo_path:
+        fail("sudo is required to verify that psz-server has no sudo privileges")
+    sudo_check = subprocess.run(
+        [sudo_path, "-n", "-l", "-U", "psz-server"],
+        check=False, text=True, capture_output=True,
+    )
+    if sudo_check.returncode == 0:
+        fail("psz-server has sudo privileges; remove all sudoers grants for this account")
+    sudo_message = (sudo_check.stdout + "\n" + sudo_check.stderr).lower()
+    if "not allowed to run sudo" not in sudo_message:
+        fail("cannot prove that psz-server has no sudo privileges: " + (sudo_message.strip() or "sudo returned an unexpected status"))
 
     if p["WorkingDirectory"]:
         secure_server_directory(p["WorkingDirectory"], server_uid, server_gid, writable=False)
