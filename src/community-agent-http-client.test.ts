@@ -73,13 +73,13 @@ test("Community Agent HTTP client advances heartbeat sequence across lost respon
 });
 
 test("Community Agent HTTP client long-polls, validates one command, and uses a timeout above 25 seconds", async () => {
-  let captured: { url: string; body: Record<string, unknown>; init?: RequestInit } | null = null;
+  const captured: Array<{ url: string; body: Record<string, unknown>; init?: RequestInit }> = [];
   const fetcher: typeof fetch = async (input, init) => {
-    captured = {
+    captured.push({
       url: String(input),
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
       init,
-    };
+    });
     return new Response(JSON.stringify({ commands: [commandResponse()] }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -89,11 +89,11 @@ test("Community Agent HTTP client long-polls, validates one command, and uses a 
   const result = await client.poll(25);
 
   assert.equal(result?.commandId, commandId);
-  assert.equal(captured?.url, "https://api.example.test/v1/community-agent/commands/poll");
-  assert.equal(captured?.body.waitSeconds, 25);
-  assert.equal(captured?.body.processGeneration, generation);
-  assert.equal(captured?.init?.redirect, "error");
-  assert.equal(captured?.init?.cache, "no-store");
+  assert.equal(captured[0]?.url, "https://api.example.test/v1/community-agent/commands/poll");
+  assert.equal(captured[0]?.body.waitSeconds, 25);
+  assert.equal(captured[0]?.body.processGeneration, generation);
+  assert.equal(captured[0]?.init?.redirect, "error");
+  assert.equal(captured[0]?.init?.cache, "no-store");
 });
 
 test("Community Agent HTTP client sends acknowledgement and result transitions to exact command routes", async () => {
