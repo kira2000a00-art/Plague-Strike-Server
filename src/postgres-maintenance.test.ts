@@ -26,6 +26,10 @@ test("maintenance previews and removes only records past documented retention", 
   const freshUnlinkChallengeId = randomUUID();
   const staleMobileChallengeId = randomUUID();
   const freshMobileChallengeId = randomUUID();
+  const staleSteamOpenIdChallengeId = randomUUID();
+  const freshSteamOpenIdChallengeId = randomUUID();
+  const staleSteamOpenIdNonce = `stale-steam-openid-${suffix}`;
+  const freshSteamOpenIdNonce = `fresh-steam-openid-${suffix}`;
   const staleAgentPairingChallengeId = randomUUID();
   const freshAgentPairingChallengeId = randomUUID();
   const staleAgentPairingDigest = randomBytes(32);
@@ -136,6 +140,20 @@ test("maintenance previews and removes only records past documented retention", 
     );
 
     await pool.query(
+      "INSERT INTO steam_openid_login_challenges (challenge_id, state_hash, return_to, realm, created_at, expires_at) " +
+      "VALUES ($1, $2, 'https://api.example/v1/auth/steam/openid/callback', 'https://api.example/', $3, $4), " +
+      "($5, $6, 'https://api.example/v1/auth/steam/openid/callback', 'https://api.example/', $7, $8)",
+      [staleSteamOpenIdChallengeId, randomBytes(32).toString("hex"), old,
+        new Date(old.getTime() + 5 * 60 * 1000),
+        freshSteamOpenIdChallengeId, randomBytes(32).toString("hex"), recent,
+        new Date(recent.getTime() + 5 * 60 * 1000)],
+    );
+    await pool.query(
+      "INSERT INTO steam_openid_response_nonces (response_nonce, expires_at) VALUES ($1, $2), ($3, $4)",
+      [staleSteamOpenIdNonce, old, freshSteamOpenIdNonce, new Date(Date.now() + 60 * 60 * 1000)],
+    );
+
+    await pool.query(
       "INSERT INTO account_sessions (id, account_id, token_hash, created_at, expires_at, absolute_expires_at) " +
       "VALUES ($1, $2, $3, $4, $5, $6), ($7, $2, $8, $9, $10, $11)",
       [staleSessionId, accountId, staleSessionHash, staleSessionCreated, staleSessionExpires, staleSessionAbsoluteExpires,
@@ -150,6 +168,8 @@ test("maintenance previews and removes only records past documented retention", 
     assert.ok(plan.find(item => item.key === "service_request_nonces")?.eligibleRows);
     assert.equal(plan.find(item => item.key === "community_agent_rate_limit_buckets")?.eligibleRows, "1");
     assert.equal(plan.find(item => item.key === "mobile_auth_challenges")?.eligibleRows, "1");
+    assert.equal(plan.find(item => item.key === "steam_openid_login_challenges")?.eligibleRows, "1");
+    assert.equal(plan.find(item => item.key === "steam_openid_response_nonces")?.eligibleRows, "1");
     assert.equal(plan.find(item => item.key === "community_agent_pairing_challenges")?.eligibleRows, "1");
     const serverPlan = await inspectDedicatedServerMaintenance(pool, 30, 300);
     assert.equal(serverPlan.eligibleServers, "2");
@@ -185,6 +205,10 @@ test("maintenance previews and removes only records past documented retention", 
     assert.equal((await pool.query("SELECT 1 FROM community_agent_pairing_challenges WHERE challenge_id = $1", [freshAgentPairingChallengeId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [staleMobileChallengeId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM mobile_auth_challenges WHERE challenge_id = $1", [freshMobileChallengeId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM steam_openid_login_challenges WHERE challenge_id = $1", [staleSteamOpenIdChallengeId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM steam_openid_login_challenges WHERE challenge_id = $1", [freshSteamOpenIdChallengeId])).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM steam_openid_response_nonces WHERE response_nonce = $1", [staleSteamOpenIdNonce])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM steam_openid_response_nonces WHERE response_nonce = $1", [freshSteamOpenIdNonce])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [staleSessionId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_session_tokens WHERE token_hash = $1", [staleSessionHash])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM account_sessions WHERE id = $1", [freshSessionId])).rowCount, 1);
@@ -198,6 +222,8 @@ test("maintenance previews and removes only records past documented retention", 
     await pool.query("DELETE FROM account_identity_unlink_challenges WHERE challenge_id IN ($1, $2)", [staleUnlinkChallengeId, freshUnlinkChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM community_agent_pairing_challenges WHERE challenge_id IN ($1, $2)", [staleAgentPairingChallengeId, freshAgentPairingChallengeId]).catch(() => undefined);
     await pool.query("DELETE FROM mobile_auth_challenges WHERE challenge_id IN ($1, $2)", [staleMobileChallengeId, freshMobileChallengeId]).catch(() => undefined);
+    await pool.query("DELETE FROM steam_openid_login_challenges WHERE challenge_id IN ($1, $2)", [staleSteamOpenIdChallengeId, freshSteamOpenIdChallengeId]).catch(() => undefined);
+    await pool.query("DELETE FROM steam_openid_response_nonces WHERE response_nonce IN ($1, $2)", [staleSteamOpenIdNonce, freshSteamOpenIdNonce]).catch(() => undefined);
     await pool.query("DELETE FROM account_sessions WHERE id IN ($1, $2)", [staleSessionId, freshSessionId]).catch(() => undefined);
     await pool.query("DELETE FROM accounts WHERE account_id = $1", [accountId]).catch(() => undefined);
     await pool.end();
