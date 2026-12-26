@@ -308,7 +308,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       "SELECT status FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
-    assert.equal(staleDrain.rows[0]?.status, "draining");
+    assert.equal(staleDrain.rows[0]?.status, "offline", "a stale draining process is no longer online");
 
     const now = Math.floor(Date.now() / 1000);
     await pool.query(

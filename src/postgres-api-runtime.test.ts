@@ -356,6 +356,9 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
           if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) {
             return { rows: [{ process_generation: "1", status: "allocated", heartbeat_fresh: true }], rowCount: 1 };
           }
+          if (sql.includes("FROM match_allocations")) {
+            return { rows: [{ "?column?": 1 }], rowCount: 1 };
+          }
           if (sql.includes("UPDATE admission_reservations")) {
             return { rows: [{ reservation_id: "reservation-runtime-1" }], rowCount: 1 };
           }
