@@ -229,6 +229,25 @@ Before implementing reconciliation, the project must explicitly choose and imple
 
 
 
+## 15. Operator-principal implementation gap — verified at current PR HEAD
+
+The HMAC primitive is already composed in `src/postgres-api-runtime.ts`, but the runtime registry currently contains only two configured principal classes:
+- `matchmaker`, with `reservation:issue` and `match:allocate`;
+- `server-orchestrator`, with server registration, maintenance, drain, termination and credential-rotation permissions.
+
+The registry is assembled from process configuration at runtime startup. The current configuration contract has no operator key pair, no `community-agent:reconcile` permission, and no operator-specific route. The shared PostgreSQL nonce store prevents replay; it is not a principal registry and does not provide key revocation or operator lifecycle management.
+
+Therefore a dedicated HMAC operator principal is a technically reusable candidate, not an implemented capability. If selected, its implementation must be separate from both existing keys and must define:
+1. a distinct principal identity and narrowly scoped permission, accepted only by the reconciliation route;
+2. secure provisioning, rotation and revocation, including how a revoked key stops authenticating across every API process;
+3. a break-glass and recovery policy that does not rely on editing database command rows;
+4. per-command/server authorization and immutable attribution of the authenticated principal;
+5. a documented operational owner for key custody and incident response.
+
+Do not infer that environment-based key replacement alone provides immediate revocation: the current runtime reads configuration at process startup, so deployment/restart and multi-instance rollout semantics would need explicit treatment. Do not implement the route by reusing the server-orchestrator principal or by adding reconciliation permission to its existing permission list.
+
+No runtime configuration, principal, permission, route, or migration is added by this section. Until the operator identity and revocation lifecycle are approved and implemented, reconciliation remains unavailable and `execution_indeterminate` retains its lifecycle lock.
+
 ## 14. Existing service-request authentication is not operator authorization — verified at PR HEAD 16c0ae3
 
 The repository already contains a reusable HMAC service-request authentication primitive (src/service-request-auth.ts). The receiver owns the key registry; each key maps to a server-configured principal ID and explicit permissions. Requests bind the HTTP method, exact request target, timestamp, nonce, and body digest to the signature; signature comparison is constant-time, and nonce claims are stored through an atomic shared store. The caller cannot supply its own principal ID or permissions.
