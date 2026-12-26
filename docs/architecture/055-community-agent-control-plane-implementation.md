@@ -10,13 +10,15 @@ Status: partial Backend implementation committed; not release-ready. This docume
 - `src/community-agent-http-handler.ts`: HTTPS-only HTTP routes for owner pairing challenge creation and Agent enrollment, heartbeat, command polling, acknowledgement and result reporting.
 - `src/postgres-api-runtime.ts` and `src/api-http-application.ts`: runtime composition and route registration.
 - `src/server-config.ts`, `src/server.ts`, `ops/systemd/psz-api.service`: dedicated `COMMUNITY_AGENT_RATE_LIMIT_PEPPER` secret wiring.
-- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage added. These tests have not been executed in this change.
+- `src/community-agent-http-handler.test.ts`: owner command authentication, enqueue, idempotency conflict, disabled update, request validation, and rate-limit coverage.
+- `src/postgres-api-runtime.test.ts` and `src/server-config.test.ts`: route-mount/authentication and configuration coverage. Run the complete CI suite before treating this implementation as verified.
 
 ## HTTP routes currently registered
 
 All routes require HTTPS and JSON POST bodies.
 
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
+- `POST /v1/community-agent/servers/{communityServerId}/commands`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `idempotencyKey`, `operation`, and optional empty `parameters` object. Supports `server.start`, `server.stop`, `server.restart`, and `server.status.refresh`; returns 202 for a new command, 200 for an exact idempotent retry, 404 for a server not owned by the caller, and 409 for an idempotency conflict. `server.update` remains disabled. Account/client command creation is rate-limited.
 - `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
 - `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
@@ -47,11 +49,11 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 ## Remaining release blockers
 
 1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
-2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
-3. Agent credential revocation and rotation routes are not implemented.
-4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
-5. Agent-side enforcement of command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled.
-6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
+2. Agent credential revocation and rotation routes are not implemented.
+3. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
+4. Agent-side command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled; the owner HTTP route currently accepts only empty parameter objects.
+5. The current heartbeat interval is fixed in the handler rather than centrally configurable.
+6. Command polling currently responds immediately; the RFC long-poll behavior is not implemented.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
 GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
