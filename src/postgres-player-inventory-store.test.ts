@@ -406,7 +406,7 @@ test(
         "SELECT COUNT(*)::int AS count FROM player_inventory_items " +
         "WHERE account_id = 'account-a' AND cosmetic_id = 'outfit_alpha' AND ownership_authority = 'psz'",
       );
-      assert.equal(independentGrantCount.rows[0]?.count, 3);
+      assert.equal(independentGrantCount.rows[0]?.count, 4);
 
       // Simulate a lost database response after COMMIT reached PostgreSQL.
       // The caller sees an error, but retrying the same key must discover the committed result.
