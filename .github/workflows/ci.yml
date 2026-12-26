@@ -84,6 +84,25 @@ jobs:
           sudo install -o root -g psz-provisioning -m 0640 ops/systemd/provisioning-worker.env.example /etc/plague-strike/provisioning-worker.env
           sudo install -o root -g root -m 0644 ops/systemd/psz-provider-provisioning-worker.service /etc/systemd/system/psz-provider-provisioning-worker.service
           sudo systemd-analyze verify /etc/systemd/system/psz-provider-provisioning-worker.service
+          if ! getent group psz-server-registration-worker >/dev/null; then
+            sudo groupadd --system psz-server-registration-worker
+          fi
+          if ! getent passwd psz-server-registration-worker >/dev/null; then
+            sudo useradd --system --gid psz-server-registration-worker --no-create-home --shell /usr/sbin/nologin psz-server-registration-worker
+          fi
+          sudo install -d -o root -g root -m 0755 /opt/plague-strike/current
+          sudo install -d -o root -g root -m 0750 /etc/plague-strike
+          sudo install -o root -g root -m 0640 ops/systemd/server-registration-worker.env.example /etc/plague-strike/server-registration-worker.env
+          sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/server-registration-worker
+          sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials/shared
+          for credential in DATABASE_URL; do
+            sudo install -o root -g root -m 0600 /dev/null "/etc/plague-strike/credentials/server-registration-worker/$credential"
+          done
+          sudo install -o root -g root -m 0600 /dev/null /etc/plague-strike/credentials/shared/SERVER_REGISTRATION_SERVICE_SECRET
+          sudo install -o root -g root -m 0644 ops/systemd/psz-server-registration-worker.service /etc/systemd/system/psz-server-registration-worker.service
+          ! grep -q 'SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64' /etc/systemd/system/psz-server-registration-worker.service
+          ! grep -q 'SERVER_REGISTRATION_ENCRYPTION_KEY_BASE64' src/server-registration-worker-main.ts
+          sudo systemd-analyze verify /etc/systemd/system/psz-server-registration-worker.service
       - name: Verify PostgreSQL server major version
         run: |
           actual="$(psql "$DATABASE_URL" --no-psqlrc --tuples-only --no-align --command="SHOW server_version_num")"
