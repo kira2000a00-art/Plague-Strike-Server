@@ -205,9 +205,9 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
-    // An expired player-allocation lease must not be revived by a late renewal.
-    // Restore the rows afterward so the independent completion/idempotency checks
-    // below can continue against a valid in-progress match.
+    // Expired player-allocation leases must not be revived by a late renewal.
+    // The match-level lease mirrors this allocation lease; both are expired here.
+    // Restore the rows afterward so completion checks can run against a valid match.
     await pool.query(
       "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
       "WHERE match_id = $1 AND status = 'allocated'",
@@ -222,7 +222,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       matchId, event: "renew", processGeneration: 1, sequence: 2,
     });
     assert.deepEqual(lateRenewal, { status: "match_conflict" },
-      "an expired match lease must not be resurrected by a late lifecycle renewal");
+      "expired player-allocation leases must not be resurrected by a late lifecycle renewal");
 
     await pool.query(
       "UPDATE match_allocations SET expires_at = clock_timestamp() + interval '120 seconds' " +
@@ -318,6 +318,20 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       [serverId],
     );
     assert.equal(reusableServer.rows[0]?.status, "ready");
+
+    // A new, higher-sequence renewal after completion must not reopen the match,
+    // even after the server has sent its post-completion ready heartbeat.
+    const postCompletionRenewal = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 3,
+    });
+    assert.deepEqual(postCompletionRenewal, { status: "match_conflict" });
+    const stillCompleted = await pool.query<{ status: string; lifecycle_sequence: string; lease_expires_at: Date | null }>(
+      "SELECT status, lifecycle_sequence, lease_expires_at FROM matchmaking_matches WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(stillCompleted.rows[0]?.status, "completed");
+    assert.equal(stillCompleted.rows[0]?.lifecycle_sequence, "2");
+    assert.equal(stillCompleted.rows[0]?.lease_expires_at, null);
 
     // Completion retry must not repeat allocation release or alter the stored result.
     const completionRetry = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
