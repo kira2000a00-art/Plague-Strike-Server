@@ -60,10 +60,10 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
-      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string } = {}) {
+      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string; accountPrefix?: string } = {}) {
         serial += 1;
         const result = await tickets.enqueue({
-          accountId: "match-account-" + serial,
+          accountId: (group.accountPrefix ?? "match-account-") + serial,
           requestId: "request-" + serial,
           region: group.region ?? "europe",
           playlist: group.playlist ?? "containment",
@@ -241,7 +241,9 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
 
       // A worker that disappears must lose its lease; another worker can reclaim
       // the same still-live match without an explicit failAllocation callback.
-      for (let index = 0; index < 10; index += 1) await addTicket();
+      for (let index = 0; index < 10; index += 1) {
+        await addTicket({ accountPrefix: "lease-expiry-match-account-" });
+      }
       assert.equal(await matches.formReadyMatches(), 1);
       const leaseOwnerA = await matches.claimPendingMatches({
         workerId: workerA, limit: 1, leaseSeconds: 30,
