@@ -10,7 +10,6 @@ import argparse
 import fcntl
 import os
 import re
-import re
 import stat
 import subprocess
 import sys
@@ -50,7 +49,14 @@ def _run_systemctl(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _validate_credential_directory() -> None:
-    _validate_credential_directory()
+    parent_info = CREDENTIAL_DIR.parent.lstat()
+    if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0 or parent_info.st_mode & 0o022:
+        raise HandoffError("credential parent must be a protected root-owned directory")
+    directory_info = CREDENTIAL_DIR.lstat()
+    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
+        raise HandoffError("credential directory must be a root-owned real directory")
+    if directory_info.st_mode & 0o022:
+        raise HandoffError("credential directory must not be group/world writable")
 
 @contextmanager
 def _handoff_lock() -> Iterator[None]:
@@ -117,14 +123,7 @@ def _cleanup_stale_temporary_files() -> int:
 
 
 def _read_existing_credential() -> bytes:
-    parent_info = CREDENTIAL_DIR.parent.lstat()
-    if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0 or parent_info.st_mode & 0o022:
-        raise HandoffError("credential parent must be a protected root-owned directory")
-    directory_info = CREDENTIAL_DIR.lstat()
-    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
-        raise HandoffError("credential directory must be a root-owned real directory")
-    if directory_info.st_mode & 0o022:
-        raise HandoffError("credential directory must not be group/world writable")
+    _validate_credential_directory()
 
     fd = os.open(CREDENTIAL_PATH, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
