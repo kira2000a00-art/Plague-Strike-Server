@@ -22,16 +22,16 @@ BEGIN
   CREATE ROLE psz_runtime_provisioning_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
-DO $
+DO $$
 BEGIN
   CREATE ROLE psz_runtime_server_registration_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $;
-DO $
+END $$;
+DO $$
 BEGIN
   CREATE ROLE psz_runtime_registration_backfill NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $;
+END $$;
 DO $$
 BEGIN
   CREATE ROLE psz_runtime_process_bootstrap_worker NOLOGIN;
