@@ -76,7 +76,16 @@ function validateEntry(value: unknown, commandId: string): CommunityAgentJournal
       typeof entry.updatedAt !== "string" || !Number.isFinite(Date.parse(entry.updatedAt)) ||
       (entry.resultCode !== undefined && (typeof entry.resultCode !== "string" || !RESULT_CODE.test(entry.resultCode))) ||
       (entry.safeMessage !== undefined && (typeof entry.safeMessage !== "string" || entry.safeMessage.length > 1000 ||
-        /[\u0000-\u001f\u007f]/.test(entry.safeMessage)))) {
+        /[\\u0000-\\u001f\\u007f]/.test(entry.safeMessage))) ||
+      (entry.reportedAt !== undefined &&
+        ((entry.status !== "succeeded" && entry.status !== "failed") ||
+         typeof entry.reportedAt !== "string" || !Number.isFinite(Date.parse(entry.reportedAt)))) ||
+      (entry.executionBaseline !== undefined &&
+        (typeof entry.executionBaseline !== "object" || entry.executionBaseline === null ||
+         !["stopped", "starting", "running", "stopping", "failed", "unknown"].includes(entry.executionBaseline.state) ||
+         !Number.isSafeInteger(entry.executionBaseline.mainPid) || entry.executionBaseline.mainPid < 0 ||
+         typeof entry.executionBaseline.capturedAt !== "string" ||
+         !Number.isFinite(Date.parse(entry.executionBaseline.capturedAt)))) {
     throw new Error("Community Agent journal record is malformed.");
   }
   validateCommand(entry.command);
@@ -292,6 +301,9 @@ export class CommunityAgentCommandJournal {
           return current;
         }
         if (current.executionBaseline !== undefined) throw new Error("COMMAND_JOURNAL_BASELINE_CONFLICT");
+        const updated = { ...current, executionBaseline, updatedAt: new Date().toISOString() };
+        await this.writeRecord(updated);
+        return updated;
       }
       if (!allowed[current.status].includes(next)) {
         throw new Error("COMMAND_JOURNAL_TRANSITION_CONFLICT");
