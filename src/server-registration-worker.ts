@@ -47,8 +47,8 @@ export async function processServerRegistrationBatch(input: {
         buildId: item.buildId,
         gamePort: item.gamePort,
         maxPlayers: item.maxPlayers,
-        heartbeatToken: item.heartbeatToken,
-        admissionCredential: item.admissionCredential,
+        heartbeatTokenHash: item.heartbeatTokenHash,
+        admissionCredentialHash: item.admissionCredentialHash,
       }, signal);
       if (await input.store.complete(item.registrationRequestId, item.leaseToken, serverInstanceId)) result.completed += 1;
       else result.leaseLost += 1;
