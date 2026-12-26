@@ -1302,6 +1302,7 @@ async function main() {
         const allocationStore = new PostgresMatchAllocationStore(pool, 30);
         const allocationCommand = {
           matchId: match.matchId,
+          leaseToken: match.leaseToken,
           region: match.region,
           buildId: match.buildId,
           accountIds: match.players.map(player => player.accountId),
