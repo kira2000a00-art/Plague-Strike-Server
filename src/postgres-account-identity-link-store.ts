@@ -104,7 +104,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     provider: AccountLinkProvider;
     providerSubject: string;
     usableLoginProviders: Array<"steam" | "apple" | "google">;
-  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" }> {
+  }): Promise<{ status: "unlinked" | "challenge_invalid" | "identity_missing" | "last_identity" | "steam_inventory_present" }> {
     if (!Array.isArray(input.usableLoginProviders) ||
         input.usableLoginProviders.length === 0 ||
         new Set(input.usableLoginProviders).size !== input.usableLoginProviders.length ||
@@ -115,6 +115,7 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
     }
     const client = await this.pool.connect();
     let transactionOpen = false;
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       transactionOpen = true;
@@ -189,11 +190,26 @@ export class PostgresAccountIdentityLinkStore implements AccountIdentityLinkStor
       return { status: "unlinked" };
     } catch (error) {
       if (transactionOpen) {
-        try { await client.query("ROLLBACK"); } catch { /* preserve original failure */ }
+        try {
+          await client.query("ROLLBACK");
+          transactionOpen = false;
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Account identity unlink rollback failed.");
+        }
+      }
+      const message = error instanceof Error ? error.message : "";
+      const code = error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+      if (!releaseError && code === "P0001" &&
+          message === "Steam identity cannot be deleted while Steam-authoritative inventory exists for the account.") {
+        return { status: "steam_inventory_present" };
       }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
