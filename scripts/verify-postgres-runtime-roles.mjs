@@ -855,7 +855,7 @@ async function main() {
           "updated_at", "completed_at",
         ];
         const readable = new Set([
-          "registration_request_id", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "registration_request_id", "created_at", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
           "heartbeat_token_hash", "admission_credential_hash",
         ]);
         const writable = new Set(["heartbeat_token_hash", "admission_credential_hash"]);
