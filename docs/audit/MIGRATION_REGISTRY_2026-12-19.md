@@ -404,3 +404,56 @@ No production database access, migration execution, deployment, paid infrastruct
 - Exact PR workflow run `51921881100` was queued at the time of this registry update. Do not mark PR #157 verified until both required jobs pass at exact HEAD.
 - PR #143's original test-only branch run `50929752264` succeeded, but that run is not a substitute for testing the ported change on the canonical integration base.
 - No merge, production migration, or deployment.
+
+
+## Follow-up — Community Agent 057–072 and PR #157 CI (2026-12-26)
+
+### PR #157 exact CI and fixture correction
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/157
+- Initial HEAD `aad129e7036ccd865d4ae716d93dc03d94d19257`, run `51921881100`, failed only `verify` test suite; `linux-community-agent` succeeded.
+- Exact failure: `src/postgres-matchmaking-match-store.test.ts:310`, expected 10 expired fixture tickets but observed 20. The added lease-takeover scenario reused the shared `match-account-*` prefix, so its cleanup rows were counted by an existing assertion.
+- Corrected the test helper with an optional account prefix and assigned the new scenario `lease-expiry-match-account-*`; existing assertions remain scoped to their original `match-account-*` fixtures.
+- Final PR HEAD: `13be69ce35796321671404931abc64fdb86b5c97`.
+- Exact run `51922107278` completed successfully: `verify` and `linux-community-agent` both success. The verify job includes type-check, production build, full test suite, PostgreSQL 19 validation and disposable database backup/restore.
+- PR #157 remains open Draft, mergeable, based on PR #154 base SHA `5e755babdf9d2e81a929f55716534a72a0987fcc`. Exactly two files changed: the matchmaking PostgreSQL test and CI workflow branch filter. No runtime code or migrations changed.
+
+### Clarification: SQL migration versions 067–072
+- The canonical PR #154 integration line contains 45 SQL migration files and no files numbered 067–072.
+- SQL migrations 067, 068 and 069 exist on `fix/community-agent-owner-api`, `fix/community-agent-runtime-column-privileges` and `fix/community-agent-auth-rate-limit-order`; all three refs have identical migration blobs:
+  - 067 `b2e7b5b8ba2a46a2bc8b18fe540832e600fa5c7c`
+  - 068 `dd8ee4d137121773c0d068b90e777e92dbad3f14`
+  - 069 `4e806c16e90d2338baa59b257d4ba7a79f158a59`
+- No SQL files numbered 070, 071 or 072 were found in those refs or in canonical integration/main. The similarly numbered `docs/architecture/070-072-*.md` are architecture/audit documents, not SQL migrations. Do not fill those version numbers based on document names.
+- The owner-API branch is heavily divergent from canonical integration (compare reports 120 commits ahead / 537 behind); runtime and docs must be ported selectively, never merged wholesale.
+
+### Migration 057 / 067 — same logical owner-command rate-limit change
+- Old Community Agent feature branch has `057_community_agent_owner_command_rate_limit.sql` blob `2decb9082a5dc6168563f393dca1a00661e7b0ee`.
+- Owner-API branches have the same logical change as provisional migration 067, blob `b2e7b5b8ba2a46a2bc8b18fe540832e600fa5c7c`. Both extend `community_agent_rate_limit_buckets.action` with `owner_command`; they are semantic duplicates under different version numbers, not two independent features.
+- Canonical integration migration 065 already extends the action constraint for `owner_list` and `owner_update`, matching the owner listing routes present in PR #154. Canonical integration does not yet have the separate owner command/revoke/rotate handler that consumes `owner_command`.
+- Decision: do not add either 057 or 067 now. If owner-command endpoints are approved and ported, reconcile the historical ledger first and add the required action value in one correctly numbered migration.
+
+### Migration 058 — command delivery lease is already represented in canonical integration
+- Old feature branch migration 058 blob `d596531129eff321d872b0179b858a562ad16092` adds explicit `delivery_lease_expires_at` and `delivery_attempts` columns and supports redelivery after the lease expires.
+- Canonical integration implements the same core delivery-recovery behavior without those columns: `pollCommand()` reclaims a delivered command when its `last_transition_at` is older than configured `deliveryLeaseSeconds`, or when the delivered process generation differs. It serializes the operation under a transaction locking the server and credential rows.
+- Canonical integration tests assert the reclaim predicate and configured 30-second lease, and validate unsafe lease configuration. The SQL schema already has `last_transition_at` from migration 056.
+- Decision: do not port migration 058 or its older Store implementation. It would duplicate an existing canonical behavior and add a second representation of lease expiry. Preserve the current `last_transition_at` contract unless a future measured requirement justifies explicit lease columns.
+
+### Migrations 068 / 069 — not compatible with approved installation topology
+- Migration 068 creates `community_agent_credential_rotation_requests` keyed by `community_server_id`; credential rotation is therefore server-instance scoped.
+- Migration 069 creates `community_agent_enrollment_requests` binding a pairing challenge, credential and `community_server_id`; enrollment remains one Agent credential per server record.
+- The approved target architecture is one VPS/host = one Agent installation, with one installation managing 0..N child game-server instances. Credential and enrollment identity must therefore be installation-scoped, while commands/heartbeat/process generations remain child-instance scoped.
+- Decision: do not port 068/069 as written. Redesign their keys, foreign keys, ownership invariants, enrollment recovery and credential lifecycle together with the installation-parent schema and Agent protocol. No migration number is assigned until the complete schema chain is reconciled.
+
+### Current integration enrollment contract — verified but not crash-recoverable
+- Canonical integration `agent/linux/internal/agent/bootstrap.go` sends only `protocolVersion: "1"` and `pairingCode` to `POST /v1/community-agent/enroll`; it expects Backend to return `communityServerId`, `credentialId` and plaintext `agentCredential`.
+- Canonical integration `src/community-agent-http-handler.ts` accepts exactly that two-field request, creates the Agent token server-side, and returns the secret once. Thus current Go bootstrap and current Backend handler are structurally aligned.
+- This flow is not idempotent after a lost HTTP response: the pairing challenge may be consumed and the newly generated credential may be lost before the Agent writes its mode-0600 config. Current code preflights the destination and protects file permissions, but it does not persist a client-generated credential/idempotency tuple before the network request.
+- The owner-API branch changes Backend enrollment to require a client-generated credential and idempotency key, stores only the digest and returns identifiers; its own architecture audit documents that the older Go transport is incompatible with that contract.
+- Decision: do not transplant the owner-API enrollment handler/migrations in isolation. The approved installation identity, durable local retry state, proof-of-possession, enrollment idempotency, and 1:N child-server authorization must be designed and implemented as one cross-layer contract across PostgreSQL, Backend, Linux Agent and Manager.
+
+### Architecture documents 069–072 (not migrations)
+- `docs/architecture/069-community-agent-installation-identity.md` records the approved 1:1 VPS-to-Agent-installation and 1:N installation-to-managed-server topology, explicitly distinguishing approved architecture from implementation.
+- `070-community-agent-v1-transport-compatibility-audit.md` documents the incompatible owner-API enrollment contract vs the older Go transport on the reviewed refs.
+- `071-community-agent-multi-server-schema-impact.md` documents why the current credential-to-server schema cannot represent one installation with multiple child servers.
+- `072-community-agent-migration-history-reconciliation.md` records the old 057/058 history and explicitly blocks schema migration until actual target ledgers and branch history are reconciled.
+- These documents support the no-transplant decisions above; they do not prove any target database has applied these migrations. No live database was queried.
