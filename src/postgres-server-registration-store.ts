@@ -169,7 +169,7 @@ export class PostgresServerRegistrationStore {
       " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
       [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
     );
-    return Promise.all(result.rows.map(async row => ({
+    return result.rows.map(row => ({
       registrationRequestId: row.registration_request_id,
       providerServerId: row.provider_server_id,
       region: row.region,
@@ -184,7 +184,7 @@ export class PostgresServerRegistrationStore {
       ),
       attempt: row.attempts,
       leaseToken: row.locked_by,
-    })));
+    }));
   }
 
   async complete(registrationRequestId: string, leaseToken: string, serverInstanceId: string): Promise<boolean> {
@@ -392,6 +392,7 @@ export class PostgresServerRegistrationStore {
         !Number.isSafeInteger(input.processGeneration) || input.processGeneration < 1) {
       throw new TypeError("Invalid process bootstrap material request.");
     }
+    const protector = this.requireProtector();
     const result = await this.pool.query<{
       provider_server_id: string;
       server_instance_id: string;
