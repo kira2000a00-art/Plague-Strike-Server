@@ -115,8 +115,10 @@ def validate_command_arguments(argv: str, property_name: str) -> None:
         if not candidate.startswith("/"):
             continue
         path = Path(candidate)
-        if path.exists():
+        if path.exists() or path.is_symlink():
             info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                secure_root_path(candidate)
             if stat.S_ISREG(info.st_mode):
                 secure_root_path(candidate)
         elif candidate.lower().endswith(CONFIG_SUFFIXES) or token.startswith(("--config=", "--config-file=", "--environment-file=")):
@@ -144,7 +146,7 @@ def validate(raw: str, unit: str) -> None:
             validate_command_arguments(argv, name)
 
     environment_files = p["EnvironmentFiles"]
-    for match in re.finditer(r"\{\s*path=(.*?)\s*(?:\([^)]*\))?\s*\}", environment_files):
+    for match in re.finditer(r"\{\s*path=(\S+)(?:\s+\([^)]*\))?\s*\}", environment_files):
         secure_root_path(match.group(1).strip())
     if environment_files and not re.search(r"\{\s*path=", environment_files):
         fail("cannot safely parse effective EnvironmentFiles")
