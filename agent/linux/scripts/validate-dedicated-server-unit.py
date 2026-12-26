@@ -294,6 +294,14 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         fail("AmbientCapabilities must be empty; do not grant ambient capabilities")
 
 
+def systemctl_show_command(unit: str) -> list[str]:
+    return [
+        "systemctl", "show", "--all", "--no-pager",
+        *[f"--property={name}" for name in PROPERTIES],
+        unit,
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", default=UNIT)
@@ -305,11 +313,7 @@ def main() -> int:
             raw = Path(args.properties_file).read_text(encoding="utf-8")
             unit_source = Path(args.unit_source_file).read_text(encoding="utf-8") if args.unit_source_file else ""
         else:
-            command = [
-                "systemctl", "show", "--no-pager",
-                *[f"--property={name}" for name in PROPERTIES],
-                args.unit,
-            ]
+            command = systemctl_show_command(args.unit)
             completed = subprocess.run(command, check=False, text=True, capture_output=True)
             if completed.returncode != 0:
                 fail(f"systemctl show failed: {completed.stderr.strip() or completed.returncode}")
