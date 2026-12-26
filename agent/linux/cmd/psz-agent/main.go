@@ -48,6 +48,9 @@ func main() {
 		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 		pairingCode, readErr := readPairingCode(os.Stdin, isTerminal, setEcho, signals)
 		signal.Stop(signals)
+		if isTerminal {
+			fmt.Fprintln(os.Stdout)
+		}
 		if readErr != nil {
 			fail("could not read pairing code: " + readErr.Error())
 		}
