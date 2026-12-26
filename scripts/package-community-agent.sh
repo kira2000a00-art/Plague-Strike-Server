@@ -11,7 +11,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!/^\\d+\\.\\d+\\.\\d+([+-][A-Za-z0-9.-]+)?$/.test(p.version)) process.exit(1); process.stdout.write(p.version)' "$ROOT/package.json" >/dev/null
+node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!/^\d+\.\d+\.\d+([+-][A-Za-z0-9.-]+)?$/.test(p.version)) process.exit(1); process.stdout.write(p.version)' "$ROOT/package.json" >/dev/null
 
 npm run build --prefix "$ROOT"
 
@@ -35,7 +35,7 @@ for file in "${AGENT_FILES[@]}"; do
   node --check "$PACKAGE_DIR/dist/$file"
 done
 
-if grep -R -nE 'from ["'\''](pg|jose)["'\'']|require\\(["'\''](pg|jose)["'\'']\\)' "$PACKAGE_DIR/dist"; then
+if grep -R -nE 'from "(pg|jose)"|require\\("(pg|jose)"\\)' "$PACKAGE_DIR/dist"; then
   echo "Community Agent package unexpectedly imports a backend-only dependency." >&2
   exit 1
 fi
