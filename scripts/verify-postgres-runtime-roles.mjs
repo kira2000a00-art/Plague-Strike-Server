@@ -492,16 +492,18 @@ async function main() {
 
       const providerOperationSelectColumns = [
         "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
-        "attempts", "available_at", "locked_by", "locked_until", "created_at", "failure_attempts",
+        "attempts", "available_at", "locked_by", "locked_until", "created_at",
       ];
       const providerOperationUpdateColumns = [
         "status", "attempts", "available_at", "worker_id", "locked_by", "locked_until",
-        "last_error_code", "updated_at", "completed_at", "failure_attempts",
+        "last_error_code", "updated_at", "completed_at",
+        "provider_confirmation_status", "provider_confirmation_id", "provider_confirmed_at",
       ];
       const providerOperationColumns = [
         "operation_id", "server_instance_id", "provider_server_id", "operation_type", "status",
         "attempts", "available_at", "worker_id", "locked_by", "locked_until", "last_error_code",
-        "created_at", "updated_at", "completed_at", "manual_retry_count", "failure_attempts",
+        "created_at", "updated_at", "completed_at",
+        "provider_confirmation_status", "provider_confirmation_id", "provider_confirmed_at",
       ];
       for (const column of providerOperationColumns) {
         for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
