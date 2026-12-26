@@ -23,15 +23,21 @@ command -v systemctl >/dev/null || fail "systemctl is unavailable"
 command -v python3 >/dev/null || fail "python3 is unavailable"
 systemctl show --property=Version --value >/dev/null 2>&1 || fail "systemd system manager is unavailable"
 [[ ! -e "$UNIT_PATH" && ! -L "$UNIT_PATH" ]] || fail "$UNIT already exists; refusing to overwrite it"
+[[ -z "$(systemctl list-units --all --full --no-legend "$UNIT" 2>/dev/null)" ]] || fail "$UNIT is already loaded; refusing to touch it"
+[[ -z "$(systemctl list-unit-files --all --no-legend "$UNIT" 2>/dev/null)" ]] || fail "$UNIT is already installed; refusing to touch it"
 [[ ! -e "$CREDENTIAL_PATH" && ! -L "$CREDENTIAL_PATH" ]] || fail "credential path already exists; refusing to overwrite it"
 
 created_plague_dir=0
 created_credential_dir=0
+created_unit=0
 cleanup() {
-  systemctl stop "$UNIT" >/dev/null 2>&1 || true
-  systemctl disable "$UNIT" >/dev/null 2>&1 || true
-  rm -f "$UNIT_PATH" "$CREDENTIAL_PATH"
-  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ "$created_unit" -eq 1 ]]; then
+    systemctl stop "$UNIT" >/dev/null 2>&1 || true
+    systemctl disable "$UNIT" >/dev/null 2>&1 || true
+    rm -f "$UNIT_PATH"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [[ "$created_credential_dir" -eq 1 ]]; then rm -f "$CREDENTIAL_PATH"; fi
   if [[ "$created_credential_dir" -eq 1 ]]; then
     # The helper intentionally retains its flock inode; remove it only when
     # this harness created the containing credential directory.
@@ -65,6 +71,7 @@ TOKEN_REJECTED="psza_$(printf 'c%.0s' {1..43})"
 
 write_fixture_unit() {
   local expected_hash="$1"
+  created_unit=1
   cat > "$UNIT_PATH" <<UNITFILE
 [Unit]
 Description=Disposable Plague-Strike-Zombie Community Agent credential integration fixture
