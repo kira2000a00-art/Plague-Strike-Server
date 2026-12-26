@@ -3,7 +3,7 @@ import {
   CommunityAgentCommandJournal,
   type CommunityAgentJournalEntry,
 } from "./community-agent-command-journal.js";
-import { CommunityAgentHttpClient } from "./community-agent-http-client.js";
+import type { CommunityAgentHttpClient } from "./community-agent-http-client.js";
 import {
   SystemdCommunityServerSupervisor,
   type CommunityServerStatus,
