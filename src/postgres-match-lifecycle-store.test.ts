@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
-import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";\nimport { createDedicatedServerMatchLifecycleHttpHandler } from "./dedicated-server-match-lifecycle-http-handler.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { createDedicatedServerMatchLifecycleHttpHandler } from "./dedicated-server-match-lifecycle-http-handler.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
