@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { PostgresMatchLifecycleStore } from "./postgres-match-lifecycle-store.js";
-import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
+import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";\nimport { createDedicatedServerMatchLifecycleHttpHandler } from "./dedicated-server-match-lifecycle-http-handler.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -204,11 +204,40 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
-    const completed = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+    // Simulate the HTTP acknowledgement being lost after PostgreSQL COMMIT.
+    // The first request commits completion but the adapter throws before the
+    // handler can return 200; the exact retry must be accepted idempotently.
+    let loseNextAcknowledgement = true;
+    const lifecycleHandler = createDedicatedServerMatchLifecycleHttpHandler({
+      store: {
+        async recordLifecycleEvent(token, credential, command) {
+          const result = await store.recordLifecycleEvent(token, credential, command);
+          if (loseNextAcknowledgement) {
+            loseNextAcknowledgement = false;
+            throw new Error("simulated lost acknowledgement after PostgreSQL commit");
+          }
+          return result;
+        },
+      },
     });
-    assert.deepEqual(completed, {
-      status: "accepted", event: "completed", outcome: "team_0_win", idempotent: false,
+    const completionRequest = () => new Request("http://localhost/internal/matches/lifecycle", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + heartbeatToken,
+        "content-type": "application/json",
+        "x-psz-process-credential": processCredential,
+      },
+      body: JSON.stringify({
+        matchId, event: "completed", outcome: "team_0_win", processGeneration: 1, sequence: 2,
+      }),
+    });
+    const lostAcknowledgement = await lifecycleHandler(completionRequest());
+    assert.equal(lostAcknowledgement.status, 503);
+    assert.deepEqual(await lostAcknowledgement.json(), { error: "MATCH_LIFECYCLE_UNAVAILABLE" });
+    const recoveredAcknowledgement = await lifecycleHandler(completionRequest());
+    assert.equal(recoveredAcknowledgement.status, 200);
+    assert.deepEqual(await recoveredAcknowledgement.json(), {
+      status: "completed", matchId, outcome: "team_0_win", idempotent: true,
     });
 
     const completedState = await pool.query<{ status: string; completed_at: Date; lease_expires_at: Date | null }>(
