@@ -8,7 +8,7 @@ on:
     branches: [main, integration/stage-2-on-stage-1, feature/trusted-match-lifecycle-start, feature/trusted-match-completion-release, feature/dedicated-server-lifecycle-agent, perf/parallel-match-formation-stacked, docs/cross-platform-commerce-architecture-stacked, docs/steam-marketable-cosmetics-stacked]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
