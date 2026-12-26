@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Fail-closed validation of the effective Dedicated Server systemd unit.
+
+This validates the host unit before the Community Agent receives sudo permission
+to start/stop/restart it. It never changes the unit or any referenced file.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+UNIT = "psz-dedicated-server.service"
+PROPERTIES = (
+    "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
+    "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop",
+    "EnvironmentFiles", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
+    "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
+    "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
+    "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
+    "RestrictSUIDSGID", "UMask",
+)
+COMMAND_PROPERTIES = ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop")
+CONFIG_SUFFIXES = (".ini", ".cfg", ".conf", ".json", ".yaml", ".yml", ".toml", ".env")
+
+
+class ValidationError(Exception):
+    pass
+
+
+def fail(message: str) -> None:
+    raise ValidationError(message)
+
+
+def parse_properties(raw: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for line in raw.splitlines():
+        if "=" not in line:
+            fail(f"malformed systemctl property output: {line!r}")
+        key, value = line.split("=", 1)
+        if key in result:
+            fail(f"duplicate systemctl property: {key}")
+        result[key] = value
+    missing = sorted(set(PROPERTIES) - result.keys())
+    if missing:
+        fail("systemctl omitted required properties: " + ", ".join(missing))
+    return result
+
+
+def secure_root_path(raw_path: str, *, executable: bool = False) -> Path:
+    if not raw_path.startswith("/") or "\x00" in raw_path:
+        fail(f"expected an absolute path, got {raw_path!r}")
+    path = Path(raw_path)
+    parts = [Path("/")]
+    current = Path("/")
+    for part in path.parts[1:]:
+        current = current / part
+        parts.append(current)
+    for component in parts[1:]:
+        try:
+            info = os.lstat(component)
+        except FileNotFoundError:
+            fail(f"referenced path does not exist: {component}")
+        if stat.S_ISLNK(info.st_mode):
+            fail(f"symlink in privileged path: {component}")
+        if info.st_uid != 0:
+            fail(f"privileged path component is not root-owned: {component}")
+        writable = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        sticky_root_directory = stat.S_ISDIR(info.st_mode) and bool(info.st_mode & stat.S_ISVTX) and info.st_uid == 0
+        if writable and not sticky_root_directory:
+            fail(f"privileged path component is group/world-writable: {component}")
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        fail(f"referenced file does not exist: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        fail(f"expected a regular file: {path}")
+    if executable and not (info.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
+        fail(f"service command is not executable: {path}")
+    return path
+
+
+def command_blocks(value: str, property_name: str) -> list[tuple[str, str]]:
+    if not value:
+        return []
+    blocks = re.findall(r"\{\s*path=(.*?)\s*;\s*argv\[\]=(.*?)\s*;\s*flags=(.*?)\s*\}", value)
+    if not blocks:
+        fail(f"cannot safely parse effective {property_name}: {value!r}")
+    parsed: list[tuple[str, str]] = []
+    for command_path, argv, flags in blocks:
+        command_path = command_path.strip()
+        argv = argv.strip()
+        if not command_path.startswith("/"):
+            fail(f"{property_name} contains a non-absolute command path: {command_path!r}")
+        if "privileged" in flags.split():
+            fail(f"{property_name} uses a privileged systemd command prefix")
+        parsed.append((command_path, argv))
+    return parsed
+
+
+def validate_command_arguments(argv: str, property_name: str) -> None:
+    try:
+        tokens = shlex.split(argv)
+    except ValueError as exc:
+        fail(f"cannot parse {property_name} arguments: {exc}")
+    for token in tokens:
+        candidate = token
+        if "=" in token and token.split("=", 1)[0].startswith("-"):
+            candidate = token.split("=", 1)[1]
+        if not candidate.startswith("/"):
+            continue
+        path = Path(candidate)
+        if path.exists():
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode):
+                secure_root_path(candidate)
+        elif candidate.lower().endswith(CONFIG_SUFFIXES) or token.startswith(("--config=", "--config-file=", "--environment-file=")):
+            fail(f"{property_name} references a missing configuration file: {candidate}")
+
+
+def validate(raw: str, unit: str) -> None:
+    if unit != UNIT:
+        fail(f"only the fixed unit {UNIT} is permitted")
+    p = parse_properties(raw)
+    if p["LoadState"] != "loaded":
+        fail(f"unit is not loaded (LoadState={p['LoadState']!r})")
+    if p["User"] != "psz-server" or p["Group"] != "psz-server":
+        fail("Dedicated Server must run as User=psz-server and Group=psz-server")
+
+    secure_root_path(p["FragmentPath"])
+    for dropin in p["DropInPaths"].split():
+        secure_root_path(dropin)
+
+    if not p["ExecStart"]:
+        fail("effective ExecStart is empty")
+    for name in COMMAND_PROPERTIES:
+        for command_path, argv in command_blocks(p[name], name):
+            secure_root_path(command_path, executable=True)
+            validate_command_arguments(argv, name)
+
+    environment_files = p["EnvironmentFiles"]
+    for match in re.finditer(r"\{\s*path=(.*?)\s*(?:\([^)]*\))?\s*\}", environment_files):
+        secure_root_path(match.group(1).strip())
+    if environment_files and not re.search(r"\{\s*path=", environment_files):
+        fail("cannot safely parse effective EnvironmentFiles")
+
+    required = {
+        "NoNewPrivileges": "yes",
+        "ProtectSystem": "strict",
+        "ProtectHome": "yes",
+        "PrivateTmp": "yes",
+        "ProtectKernelTunables": "yes",
+        "ProtectKernelModules": "yes",
+        "ProtectControlGroups": "yes",
+        "LockPersonality": "yes",
+        "MemoryDenyWriteExecute": "yes",
+        "RestrictSUIDSGID": "yes",
+        "UMask": "0077",
+    }
+    for key, expected in required.items():
+        if p[key].lower() != expected.lower():
+            fail(f"{key} must be {expected!r}, got {p[key]!r}")
+    allowed_families = {"AF_UNIX", "AF_INET", "AF_INET6"}
+    families = set(p["RestrictAddressFamilies"].split())
+    if not families or not families.issubset(allowed_families):
+        fail(f"RestrictAddressFamilies is absent or too broad: {p['RestrictAddressFamilies']!r}")
+    if p["CapabilityBoundingSet"].strip():
+        fail("CapabilityBoundingSet must be empty; drop all Linux capabilities")
+    if p["AmbientCapabilities"].strip():
+        fail("AmbientCapabilities must be empty; do not grant ambient capabilities")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unit", default=UNIT)
+    parser.add_argument("--properties-file", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        if args.properties_file:
+            raw = Path(args.properties_file).read_text(encoding="utf-8")
+        else:
+            command = [
+                "systemctl", "show", "--no-pager",
+                *[f"--property={name}" for name in PROPERTIES],
+                args.unit,
+            ]
+            completed = subprocess.run(command, check=False, text=True, capture_output=True)
+            if completed.returncode != 0:
+                fail(f"systemctl show failed: {completed.stderr.strip() or completed.returncode}")
+            raw = completed.stdout
+        validate(raw, args.unit)
+    except (OSError, ValidationError) as exc:
+        print(f"ERROR: Dedicated Server unit security validation failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Dedicated Server unit {args.unit} passed the security preflight.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
