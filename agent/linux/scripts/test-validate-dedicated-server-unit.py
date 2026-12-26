@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import pwd
+import grp
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +33,12 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.unit = self.systemd / "psz-dedicated-server.service"
         self.unit.write_text("[Service]\nUser=psz-server\nGroup=psz-server\n", encoding="utf-8")
         self.props_file = self.root / "systemd-show.properties"
+        self.data_dir = self.root / "var" / "lib" / "psz-server"
+        self.data_dir.mkdir(parents=True)
+        server = pwd.getpwnam("psz-server")
+        server_group = grp.getgrnam("psz-server")
+        os.chown(self.data_dir, server.pw_uid, server_group.gr_gid)
+        self.data_dir.chmod(0o750)
         self.unit_source = self.root / "unit-source.conf"
         self.unit_source.write_text(
             "[Service]\nExecStart=" + str(self.executable) + " --config " + str(self.config) + "\n",
@@ -56,6 +64,10 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "ExecStop": "",
             "ExecStopPost": "",
             "EnvironmentFiles": f"{{ path={self.env} (ignore_errors=no) }}",
+            "WorkingDirectory": str(self.data_dir),
+            "ReadWritePaths": str(self.data_dir),
+            "SupplementaryGroups": "",
+            "DynamicUser": "no",
             "NoNewPrivileges": "yes",
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
@@ -146,6 +158,14 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "[Service]\nExecStart=!! " + str(self.executable) + "\n", encoding="utf-8"
         )
         self.assert_rejected({}, "privileged systemd command prefix")
+
+    def test_rejects_extra_groups_and_unsafe_writable_paths(self) -> None:
+        self.assert_rejected({"SupplementaryGroups": "psz-agent"}, "SupplementaryGroups")
+        self.assert_rejected({"ReadWritePaths": "/"}, "invalid server directory path")
+        wrong_owner = self.root / "wrong-owner"
+        wrong_owner.mkdir()
+        self.assert_rejected({"ReadWritePaths": str(wrong_owner)}, "owned by psz-server")
+        self.assert_rejected({"DynamicUser": "yes"}, "DynamicUser")
 
     def test_rejects_missing_hardening_or_capabilities(self) -> None:
         self.assert_rejected({"NoNewPrivileges": "no"}, "NoNewPrivileges")
