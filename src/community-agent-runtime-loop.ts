@@ -1,8 +1,8 @@
-import {
+import type {
   CommunityAgentHttpClient,
-  type CommunityAgentHeartbeatInput,
+  CommunityAgentHeartbeatInput,
 } from "./community-agent-http-client.js";
-import { CommunityAgentCommandProcessor } from "./community-agent-command-processor.js";
+import type { CommunityAgentCommandProcessor } from "./community-agent-command-processor.js";
 
 export interface CommunityAgentRuntimeLoopConfig {
   pollWaitSeconds?: number;
