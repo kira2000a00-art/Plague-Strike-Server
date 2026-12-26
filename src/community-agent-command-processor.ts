@@ -94,27 +94,32 @@ export class CommunityAgentCommandProcessor {
       capturedAt: new Date().toISOString(),
     });
 
+    let result: CommunityServerStatus;
     try {
-      const result = await this.dependencies.supervisor.execute(entry.command.operation);
-      const target = expectedState(entry.command.operation);
-      if (target !== null && result.state !== target) {
-        await this.dependencies.journal.markCompleted(
-          commandId,
-          "failed",
-          "target_state_not_reached",
-          "The systemd operation returned without reaching the requested server state.",
-        );
-      } else {
-        await this.dependencies.journal.markCompleted(
-          commandId,
-          "succeeded",
-          entry.command.operation === "server.status.refresh" ? "status_refreshed" : "operation_completed",
-          "The dedicated server operation completed and its state was verified.",
-        );
-      }
+      result = await this.dependencies.supervisor.execute(entry.command.operation);
     } catch (error) {
       const failure = failureResult(error);
       await this.dependencies.journal.markCompleted(commandId, "failed", failure.resultCode, failure.safeMessage);
+      const failed = await this.dependencies.journal.get(commandId);
+      if (failed) await this.reportAndMark(failed);
+      return "completed";
+    }
+
+    const target = expectedState(entry.command.operation);
+    if (target !== null && result.state !== target) {
+      await this.dependencies.journal.markCompleted(
+        commandId,
+        "failed",
+        "target_state_not_reached",
+        "The systemd operation returned without reaching the requested server state.",
+      );
+    } else {
+      await this.dependencies.journal.markCompleted(
+        commandId,
+        "succeeded",
+        entry.command.operation === "server.status.refresh" ? "status_refreshed" : "operation_completed",
+        "The dedicated server operation completed and its state was verified.",
+      );
     }
 
     const completed = await this.dependencies.journal.get(commandId);
