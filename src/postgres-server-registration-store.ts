@@ -406,13 +406,16 @@ export class PostgresServerRegistrationStore {
       process_generation: string;
       heartbeat_token_hash: string | null;
       server_heartbeat_token_hash: string | null;
-      admission_credential_hash: string | null;
+      outbox_admission_credential_hash: string | null;
+      server_admission_credential_hash: string | null;
       heartbeat_token_ciphertext: string;
       admission_credential_ciphertext: string;
     }>(
       "SELECT registration.provider_server_id, server.server_instance_id, server.process_generation, " +
       "registration.heartbeat_token_hash, server.heartbeat_token_hash AS server_heartbeat_token_hash, " +
-      "server.admission_credential_hash, registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
+      "registration.admission_credential_hash AS outbox_admission_credential_hash, " +
+      "server.admission_credential_hash AS server_admission_credential_hash, " +
+      "registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
       "FROM server_registration_outbox AS registration " +
       "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
       "WHERE registration.registration_request_id = $1::uuid " +
@@ -435,7 +438,8 @@ export class PostgresServerRegistrationStore {
     const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
     if (!row.heartbeat_token_hash || heartbeatHash !== row.heartbeat_token_hash ||
         heartbeatHash !== row.server_heartbeat_token_hash ||
-        !row.admission_credential_hash || admissionHash !== row.admission_credential_hash) {
+        !row.outbox_admission_credential_hash || admissionHash !== row.outbox_admission_credential_hash ||
+        !row.server_admission_credential_hash || admissionHash !== row.server_admission_credential_hash) {
       return null;
     }
     return {
