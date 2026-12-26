@@ -39,7 +39,6 @@ cleanup() {
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   if [[ "$created_credential" -eq 1 ]]; then rm -f "$CREDENTIAL_PATH"; fi
-  if [[ "$created_credential_dir" -eq 1 ]]; then rm -f "$LOCK_PATH"; fi
   if [[ "$created_credential_dir" -eq 1 ]]; then
     # The helper intentionally retains its flock inode; remove it only when
     # this harness created the containing credential directory.
