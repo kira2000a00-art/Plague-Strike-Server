@@ -49,7 +49,7 @@ async function hasUntrackedPublicRelations(client: PoolClient): Promise<boolean>
   return result.rows[0]?.present === true;
 }
 
-async function assertTrackedSchemaOrEmpty(client: PoolClient, applied: Map<string, unknown>): Promise<void> {
+async function assertTrackedSchemaOrEmpty(client: PoolClient, applied: ReadonlyMap<string, unknown>): Promise<void> {
   if (applied.size === 0 && await hasUntrackedPublicRelations(client)) {
     throw new Error(
       "Untracked public schema detected: application relations exist but schema_migrations has no recorded baseline. " +
