@@ -36,7 +36,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.sudo_mock = self.tools / "sudo"
-        self.sudo_mock.write_text("#!/bin/sh\\nprintf 'User psz-server is not allowed to run sudo on test-host.\\n'\\nexit 1\\n", encoding="utf-8")
+        self.sudo_mock.write_text("#!/bin/sh\nprintf 'User psz-server is not allowed to run sudo on test-host.\\n'\nexit 1\n", encoding="utf-8")
         self.sudo_mock.chmod(0o755)
         self.data_dir = self.root / "var" / "lib" / "psz-server"
         self.data_dir.mkdir(parents=True)
@@ -181,7 +181,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.assert_rejected({"DynamicUser": "yes"}, "DynamicUser")
 
     def test_rejects_sudo_privileges_and_unverifiable_sudo_state(self) -> None:
-        self.sudo_mock.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        self.sudo_mock.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         self.assert_rejected({}, "has sudo privileges")
         self.sudo_mock.write_text("#!/bin/sh\\nprintf 'sudo database error\\n' >&2\\nexit 1\\n", encoding="utf-8")
         self.assert_rejected({}, "cannot prove that psz-server has no sudo privileges")
