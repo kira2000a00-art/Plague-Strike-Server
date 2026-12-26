@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Safely replace the Community Agent systemd credential and restart its exact unit.
+
+The replacement token is read only from stdin. It is never accepted as an argument,
+written to logs, or stored in a backup file.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CREDENTIAL_DIR = Path("/etc/plague-strike/credentials")
+CREDENTIAL_PATH = CREDENTIAL_DIR / "COMMUNITY_AGENT_TOKEN"
+CREDENTIAL_SPEC = f"COMMUNITY_AGENT_TOKEN:{CREDENTIAL_PATH}"
+UNIT_RE = re.compile(r"^[A-Za-z0-9:_.@-]+\\.service$")
+TOKEN_RE = re.compile(rb"^[A-Za-z0-9_-]{32,4096}$")
+COMMAND_TIMEOUT_SECONDS = 75
+
+
+class HandoffError(Exception):
+    pass
+
+
+def _run_systemctl(*args: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["systemctl", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HandoffError(f"systemctl {args[0]} could not be completed") from exc
+
+
+def _read_existing_credential() -> bytes:
+    directory_info = CREDENTIAL_DIR.lstat()
+    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
+        raise HandoffError("credential directory must be a root-owned real directory")
+    if directory_info.st_mode & 0o022:
+        raise HandoffError("credential directory must not be group/world writable")
+
+    fd = os.open(CREDENTIAL_PATH, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise HandoffError("existing credential must be a root-owned regular file")
+        if info.st_mode & 0o077:
+            raise HandoffError("existing credential must not be accessible by group/other")
+        data = os.read(fd, 4097)
+        if len(data) > 4096:
+            raise HandoffError("existing credential has an invalid size")
+        return data
+    finally:
+        os.close(fd)
+
+
+def _validate_unit(unit: str) -> None:
+    if not UNIT_RE.fullmatch(unit):
+        raise HandoffError("unit must be an exact systemd .service unit name")
+
+    result = _run_systemctl("show", "--property=LoadCredential", "--value", unit)
+    if result.returncode != 0:
+        raise HandoffError("systemd could not inspect the requested unit")
+    configured = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    if CREDENTIAL_SPEC not in configured:
+        raise HandoffError(
+            "requested unit does not load COMMUNITY_AGENT_TOKEN from the expected credential path"
+        )
+
+
+def _atomic_replace(data: bytes) -> None:
+    if not CREDENTIAL_DIR.is_dir() or CREDENTIAL_DIR.is_symlink():
+        raise HandoffError("credential directory changed during handoff")
+
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=".COMMUNITY_AGENT_TOKEN.", dir=str(CREDENTIAL_DIR)
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        os.fchown(fd, 0, 0)
+        os.fchmod(fd, 0o400)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(temporary_path, CREDENTIAL_PATH)
+        directory_fd = os.open(CREDENTIAL_DIR, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _read_new_token() -> bytes:
+    if sys.stdin.isatty():
+        raise HandoffError("provide the replacement token through a protected stdin pipe")
+    token = sys.stdin.buffer.read(4097)
+    if token.endswith(b"\\n"):
+        token = token[:-1]
+    if not TOKEN_RE.fullmatch(token):
+        raise HandoffError("stdin must contain one 32-4096 character URL-safe token")
+    return token
+
+
+def rotate(unit: str, token: bytes) -> None:
+    if os.geteuid() != 0:
+        raise HandoffError("must run as root")
+    previous = _read_existing_credential()
+    _validate_unit(unit)
+
+    _atomic_replace(token)
+    restarted = _run_systemctl("restart", unit)
+    active = _run_systemctl("is-active", "--quiet", unit)
+    if restarted.returncode == 0 and active.returncode == 0:
+        return
+
+    # Restore the previous secret atomically, then attempt to recover the old Agent.
+    _atomic_replace(previous)
+    rollback = _run_systemctl("restart", unit)
+    if rollback.returncode != 0:
+        raise HandoffError(
+            "new credential restart failed; previous credential was restored, "
+            "but the rollback restart also failed"
+        )
+    raise HandoffError("new credential restart failed; previous credential was restored")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--unit",
+        required=True,
+        help="exact configured Community Server systemd unit, e.g. psz-community-server@instance.service",
+    )
+    args = parser.parse_args()
+    try:
+        token = _read_new_token()
+        rotate(args.unit, token)
+    except HandoffError as exc:
+        print(f"credential handoff failed: {exc}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("credential handoff failed: filesystem operation error", file=sys.stderr)
+        return 1
+
+    print("credential replaced atomically; requested Agent unit restarted and active")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
