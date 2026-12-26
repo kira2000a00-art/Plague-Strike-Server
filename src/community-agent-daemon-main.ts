@@ -11,7 +11,7 @@ async function main(): Promise<void> {
     await runCommunityAgentDaemon({
       signal: controller.signal,
       onError(loop, code) {
-        process.stderr.write("[psz-community-agent] " + loop + " " + code + "\\n");
+        process.stderr.write("[psz-community-agent] " + loop + " " + code + "\n");
       },
     });
   } catch (error) {
