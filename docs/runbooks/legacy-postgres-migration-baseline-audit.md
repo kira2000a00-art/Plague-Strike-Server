@@ -95,6 +95,16 @@ The exact file lists were inspected from the PR head trees. These collisions dem
 
 
 
+
+
+### PR #69 inventory/cosmetic subsystem assessment
+
+PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) contains a contiguous migration chain `046–065` for a cosmetic definition catalog and PSZ-owned inventory ledger. The current integration branch contains only migration `054_player_inventory_transition_cardinality.sql` from that chain; it does not contain migrations `046–053` or `055–065`. Migration 054 therefore cannot be applied safely as a standalone inventory feature migration: its function references `player_inventory_items` and `player_inventory_events`, which are created by migration 047, and its preceding integrity contract is established by migrations 051–053.
+
+The source branch also contains a dedicated HMAC-authenticated, loopback-only inventory command worker, a separate PostgreSQL runtime role, systemd templates, and tests. The documented runtime policy is deliberately grant-only for PSZ origins `reward`, `case`, and `compensation`; purchase grants are disabled pending verified commerce. The worker does not implement Steam inventory import/reconciliation, client-facing inventory reads, Steam Community Market trading, Apple/Google purchase verification, or an enabled administrative revoke flow. `steam_market_eligible` is catalog metadata only. The architecture documentation explicitly says that DB roles/systemd credentials are templates and require operator-controlled staging setup before enabling; no deployed inventory worker or production database grants are evidenced here.
+
+PR #69 is open Draft and its latest observed CI run `50115681389` completed with conclusion `failure` at head `490556fed297b49f65cff2239f13e5ba73bf28db`. The job-log endpoint was unavailable during this review, so the failure cause is not established. Do not cherry-pick the subsystem into the current integration branch or describe it as production-ready until its CI failure is diagnosed, the full migration chain and runtime-role verifier are reviewed together, and the product scope is explicitly approved.
+
 ### Expired-match index proposals in PRs #111 and #112
 
 Both PRs replace the existing `matchmaking_matches_active_lease_idx` created by migration 030, and both add two partial expiry indexes. Their proposed second key differs:
