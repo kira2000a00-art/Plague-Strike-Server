@@ -51,7 +51,10 @@ function validateCommand(value: CommunityAgentCommand): CommunityAgentCommand {
   if (typeof serialized !== "string" || serialized.length > 16_384) {
     throw new TypeError("Command exceeds the durable journal size limit.");
   }
-  return JSON.parse(serialized) as CommunityAgentCommand;
+  const normalized = JSON.parse(serialized) as CommunityAgentCommand;
+  normalized.commandId = normalized.commandId.toLowerCase();
+  normalized.communityServerId = normalized.communityServerId.toLowerCase();
+  return normalized;
 }
 
 function validateEntry(value: unknown, commandId: string): CommunityAgentJournalEntry {
@@ -64,7 +67,8 @@ function validateEntry(value: unknown, commandId: string): CommunityAgentJournal
       typeof entry.receivedAt !== "string" || !Number.isFinite(Date.parse(entry.receivedAt)) ||
       typeof entry.updatedAt !== "string" || !Number.isFinite(Date.parse(entry.updatedAt)) ||
       (entry.resultCode !== undefined && (typeof entry.resultCode !== "string" || !RESULT_CODE.test(entry.resultCode))) ||
-      (entry.safeMessage !== undefined && (typeof entry.safeMessage !== "string" || entry.safeMessage.length > 1000))) {
+      (entry.safeMessage !== undefined && (typeof entry.safeMessage !== "string" || entry.safeMessage.length > 1000 ||
+        /[\\u0000-\\u001f\\u007f]/.test(entry.safeMessage)))) {
     throw new Error("Community Agent journal record is malformed.");
   }
   validateCommand(entry.command);
