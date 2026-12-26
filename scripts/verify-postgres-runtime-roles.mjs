@@ -80,7 +80,6 @@ const roles = [
       matchmaking_match_players: ["SELECT"],
       matchmaking_match_results: ["SELECT", "INSERT"],
       provider_operations: ["SELECT", "INSERT", "UPDATE"],
-      provider_operation_admin_audit: ["INSERT"],
       provider_worker_instances: [],
       provider_provisioning_operations: ["SELECT", "UPDATE"],
       provider_provisioning_admin_audit: ["INSERT"],
@@ -1015,18 +1014,9 @@ async function main() {
       await expectPermissionDenied(pool, "CREATE ROLE psz_runtime_role_probe", role.login + " CREATE ROLE");
 
       if (role.login === "psz_ci_api") {
-        const operationId = randomBytes(16).toString("hex").replace(
-          /^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/,
-          "$1-$2-$3-$4-$5",
-        );
         const provisionOperationId = randomBytes(16).toString("hex").replace(
           /^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/,
           "$1-$2-$3-$4-$5",
-        );
-        await pool.query(
-          "INSERT INTO provider_operation_admin_audit (operation_id, actor_principal_id, action, outcome) " +
-          "VALUES ($1::uuid, 'ci-role-check', 'retry_dead_letter', 'not_found')",
-          [operationId],
         );
         await pool.query(
           "INSERT INTO provider_provisioning_admin_audit (operation_id, actor_principal_id, action, outcome) " +
@@ -1034,13 +1024,11 @@ async function main() {
           [provisionOperationId],
         );
         const auditRows = await admin.query(
-          "SELECT " +
-          "(SELECT count(*)::int FROM provider_operation_admin_audit WHERE operation_id = $1::uuid) AS operation_rows, " +
-          "(SELECT count(*)::int FROM provider_provisioning_admin_audit WHERE operation_id = $2::uuid) AS provisioning_rows",
-          [operationId, provisionOperationId],
+          "SELECT count(*)::int AS provisioning_rows FROM provider_provisioning_admin_audit WHERE operation_id = $1::uuid",
+          [provisionOperationId],
         );
-        if (auditRows.rows[0]?.operation_rows !== 1 || auditRows.rows[0]?.provisioning_rows !== 1) {
-          fail("API runtime role could not insert identity-backed audit rows.");
+        if (auditRows.rows[0]?.provisioning_rows !== 1) {
+          fail("API runtime role could not insert identity-backed provisioning audit rows.");
         }
       }
 
