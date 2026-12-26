@@ -14,6 +14,12 @@ export interface CommunityAgentRuntimeLoopDependencies {
   client: Pick<CommunityAgentHttpClient, "heartbeat" | "poll">;
   processor: Pick<CommunityAgentCommandProcessor, "recover" | "processDelivered">;
   getHeartbeatSnapshot(): Promise<CommunityAgentHeartbeatInput>;
+  onError?(loop: "heartbeat" | "command", code: string): void;
+}
+
+function safeErrorCode(error: unknown): string {
+  const candidate = error instanceof Error ? error.message : "";
+  return /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "UNEXPECTED_ERROR";
 }
 
 function retryDelay(failures: number, baseMs: number, maxMs: number): number {
@@ -69,6 +75,11 @@ export class CommunityAgentRuntimeLoop {
     ]);
   }
 
+  private reportError(loop: "heartbeat" | "command", error: unknown): void {
+    try { this.dependencies.onError?.(loop, safeErrorCode(error)); }
+    catch { /* Logging failures must not terminate the control loops. */ }
+  }
+
   private async heartbeatLoop(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
@@ -78,7 +89,8 @@ export class CommunityAgentRuntimeLoop {
         const response = await this.dependencies.client.heartbeat(snapshot);
         failures = 0;
         if (!(await sleep(response.nextHeartbeatSeconds * 1000, signal))) return;
-      } catch {
+      } catch (error) {
+        this.reportError("heartbeat", error);
         failures += 1;
         if (!(await sleep(retryDelay(failures, this.retryBaseMs, this.retryMaxMs), signal))) return;
       }
@@ -97,7 +109,8 @@ export class CommunityAgentRuntimeLoop {
         if (signal.aborted) return;
         if (command) await this.dependencies.processor.processDelivered(command);
         failures = 0;
-      } catch {
+      } catch (error) {
+        this.reportError("command", error);
         failures += 1;
         if (!(await sleep(retryDelay(failures, this.retryBaseMs, this.retryMaxMs), signal))) return;
       }
