@@ -222,7 +222,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         const value = await readJson(request);
         if (!value || !exactKeys(value, ["serverLabel"], ["communityServerId"]) ||
             typeof value.serverLabel !== "string" || value.serverLabel.trim().length < 1 ||
-            value.serverLabel.trim().length > 80 || /[\\u0000-\\u001f\\u007f]/.test(value.serverLabel) ||
+            value.serverLabel.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(value.serverLabel) ||
             (value.communityServerId !== undefined &&
               (typeof value.communityServerId !== "string" || !UUID.test(value.communityServerId)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
