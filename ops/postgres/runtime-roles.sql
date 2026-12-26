@@ -2,41 +2,41 @@
 -- Execute as a database administrator after applying the migrations.
 -- Login passwords are intentionally not stored here; provision them out of band.
 
-DO $$
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_api NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_matchmaking_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_provider_operation_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_provisioning_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_server_registration_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_registration_backfill NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$
+END $role$;
+DO $role$
 BEGIN
   CREATE ROLE psz_runtime_process_bootstrap_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
+END $role$;
 DO $role$
 BEGIN
   CREATE ROLE psz_runtime_inventory_worker NOLOGIN;
@@ -47,11 +47,11 @@ BEGIN
   CREATE ROLE psz_runtime_maintenance NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $role$;
-DO $$
+DO $role$
 BEGIN
   CREATE ROLE psz_migrator LOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
+END $role$;
 
 ALTER ROLE psz_runtime_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_matchmaking_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
