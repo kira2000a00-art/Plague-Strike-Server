@@ -47,7 +47,7 @@ def validate_enrollment_response(status: int, headers, body: bytes) -> str:
     if status != 201:
         raise EnrollmentError("enrollment was rejected; obtain a fresh owner-issued pairing code")
     cache_control = headers.get("Cache-Control", "")
-    if "no-store" not in {part.strip().lower() for part in cache_control.split(",")} :
+    if "no-store" not in {part.strip().lower() for part in cache_control.split(",")}:
         raise EnrollmentError("server response did not include the required no-store cache policy")
     if len(body) > MAX_RESPONSE_BYTES:
         raise EnrollmentError("enrollment response exceeded the allowed size")
@@ -101,7 +101,7 @@ def handoff(token: str, unit: str) -> None:
             [sys.executable, str(helper), "--unit", unit],
             input=(token + "\n").encode("ascii"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=100, check=False,
+            timeout=240, check=False,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"},
         )
     except (OSError, subprocess.TimeoutExpired):
