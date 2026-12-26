@@ -1,6 +1,6 @@
 # Community Agent host credential handoff
 
-Status: implementation draft. The utility is not yet validated on a live Linux host and must not be treated as a production enrollment or recovery procedure until the checks below pass on a disposable host.
+Status: implementation draft. The HTTPS enrollment client and atomic replacement helper are covered by CI unit tests, but neither is validated on a live Linux host. Do not treat this as a production enrollment or recovery procedure until disposable-host checks pass.
 
 ## Scope
 
@@ -9,6 +9,18 @@ This handoff replaces the Agent bearer-token source file consumed by the psz-com
     LoadCredential=COMMUNITY_AGENT_TOKEN:/etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN
 
 It does not change the Community Server process, its dedicated-server credential, the backend database, or any remote host. It must be run by an operator on the Agent host after the backend has issued a replacement token through the owner-authorized one-time pairing flow.
+
+## Enrollment client behavior
+
+scripts/enroll-community-agent.py:
+
+1. Reads the API origin from PSZ_COMMUNITY_AGENT_API_ORIGIN or --api-origin and accepts only an HTTPS origin (no URL credentials, path, query, or fragment).
+2. Prompts for the one-time owner-issued pairing code using getpass, so terminal input is not echoed.
+3. Sends POST /v1/community-agent/enroll with protocolVersion "1" and pairingCode. It uses the platform TLS trust store, does not follow redirects, limits the response body, requires HTTP 201 and Cache-Control: no-store, and validates the exact response schema and token format.
+4. Passes the bearer token only through the child process stdin pipe to the local replacement helper. It does not print the token, place it in argv, or write it to disk.
+5. Requires root because the helper must atomically replace a root-owned credential file and restart the exact Agent unit.
+
+The client is rotation-only because the helper intentionally requires an existing credential file. It does not create a first-time installation or pairing challenge; an owner must first create a targeted credential-rotation challenge for the existing Community Server through the authenticated owner API.
 
 ## Utility behavior
 
@@ -27,19 +39,19 @@ The helper does not invoke a shell, interpolate command strings, accept token da
 
 - Confirm the target is the Agent host, not the Community Server host.
 - Confirm the Agent is installed as psz-community-agent.service and that its effective LoadCredential source matches the fixed path above.
-- Obtain the replacement token from the HTTPS enrollment response using an enrollment client that can pipe the token directly to the helper. Do not paste it into chat, a terminal command, shell variable, ticket, log, or file.
+- Create an owner-authorized credential-rotation pairing challenge for the existing Community Server. Keep the one-time pairing code available; do not paste it into chat, a shell command, ticket, log, or file.
 - Ensure the current credential file exists and is root-owned with mode 0400; the parent directory must be root-owned and not group/world writable.
 - Confirm the backend has committed the rotation before replacing the local credential. The old credential is revoked by the server-side transaction once rotation succeeds; if local handoff fails, the restored old token will no longer authenticate. In that case, perform another owner-authorized rotation and retry with the newly issued token.
 
 ## Invocation shape
 
-After a trusted enrollment client has been configured to write only the replacement token bytes to stdout, pipe that stdout directly to the helper. The exact unit must be supplied explicitly:
+Run the enrollment client from an interactive terminal on the Agent host. It prompts for the pairing code without echoing it. The API origin is not secret and may be supplied on the command line:
 
 ```sh
-trusted-enrollment-client --emit-token-only | sudo -n python3 /opt/plague-strike-agent/current/ops/scripts/rotate-community-agent-credential.py --unit psz-community-agent.service
+sudo -n python3 /opt/plague-strike-agent/current/ops/scripts/enroll-community-agent.py --api-origin https://api.example.com --unit psz-community-agent.service
 ```
 
-The placeholder trusted-enrollment-client is not included in this repository. Do not substitute a command that prints the full enrollment response or writes the token to shell history/logs. The pipeline must not use tee, tracing, shell debugging, or verbose HTTP output.
+The API origin must be the actual HTTPS origin of the backend. The client posts to /v1/community-agent/enroll and pipes the token directly to the replacement helper. Do not enable shell tracing or wrap the client in verbose command logging.
 
 A successful exit confirms only that systemd reports the Agent unit active after restart. It does not prove that the Agent heartbeat was accepted by the backend. Verify a fresh authenticated heartbeat and successful poll through backend operational telemetry before declaring rotation complete.
 
@@ -53,8 +65,8 @@ A successful exit confirms only that systemd reports the Agent unit active after
 
 ## Required validation before production use
 
-- Unit tests for malformed input, symlink refusal, ownership/mode checks, atomic replacement, fsync/rename behavior, and rollback.
-- Disposable Linux integration tests for successful rotation, restart failure, inactive-after-restart, interrupted process, and systemd credential reload behavior.
+- CI unit tests cover exact unit/source validation, private atomic replacement, restart rollback, systemctl timeout handling, HTTPS-origin validation, response no-store/schema validation, and malformed enrollment status. Further failure injection for malformed pairing codes, redirects, oversized responses, and interrupted host writes is still required.
+- Disposable Linux integration tests for successful enrollment/rotation, restart failure, inactive-after-restart, interrupted process, and systemd credential reload behavior.
 - Confirm the backend accepts the new token and rejects the old token; confirm heartbeat and command polling recover.
 - Confirm the exact installed Agent unit and its effective credential property. No wildcard unit names are permitted.
 
