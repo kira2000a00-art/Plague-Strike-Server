@@ -147,8 +147,10 @@ export class CommunityAgentCommandProcessor {
     if (operation === "server.start") confirmed = current.state === "running";
     if (operation === "server.stop") confirmed = current.state === "stopped";
     if (operation === "server.restart" && baseline && current.state === "running") {
-      confirmed = (baseline.state !== "running" && baseline.state !== "stopping" && baseline.state !== "starting") ||
-        (baseline.mainPid > 0 && current.mainPid > 0 && baseline.mainPid !== current.mainPid);
+      // A changed PID is the only positive evidence that a previously running
+      // process was replaced. A running state alone cannot prove a restart.
+      confirmed = baseline.state === "running" &&
+        baseline.mainPid > 0 && current.mainPid > 0 && baseline.mainPid !== current.mainPid;
     }
 
     if (confirmed) {
