@@ -268,7 +268,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         });
         if (status === "not_found") return json({ error: "COMMAND_NOT_FOUND" }, 404);
         if (status === "conflict") return json({ error: "COMMAND_STATE_CONFLICT" }, 409);
-        return json({ status: status === "duplicate" ? "duplicate" : "accepted" }, 200);
+        return json({ status: status === "duplicate" ? "duplicate" : value.state }, 200);
       }
 
       if (!(await rateLimit("result", "credential", credentialScope, 120))) return json({ error: "RATE_LIMITED" }, 429);
