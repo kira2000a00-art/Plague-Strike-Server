@@ -35,8 +35,17 @@ class CredentialHandoffTests(unittest.TestCase):
                 with handoff._handoff_lock():
                     self.assertTrue(lock_path.exists())
                     self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
-                    with handoff._handoff_lock():
-                        self.assertTrue(lock_path.exists())
+                    child = (
+                        "import fcntl, os, sys; "
+                        "fd=os.open(sys.argv[1], os.O_RDWR); "
+                        "exec('try:\\n fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\\nexcept BlockingIOError:\\n sys.exit(0)\\nsys.exit(1)')"
+                    )
+                    blocked = subprocess.run(
+                        [sys.executable, "-c", child, str(lock_path)],
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(blocked.returncode, 0, blocked.stderr.decode(errors="replace"))
             self.assertTrue(lock_path.exists())
 
     def test_handoff_lock_rejects_symlink_lock_file(self) -> None:
@@ -402,6 +411,38 @@ module._atomic_replace(b"psza_" + b"x" * 43)
             expected_target=b"old-token-value",
             expect_temp=True,
         )
+
+    def test_next_locked_handoff_removes_temp_left_by_abrupt_process_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"old-token-value")
+            target.chmod(0o400)
+            child = r"""
+import importlib.util, os, sys
+from pathlib import Path
+module_path, directory = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("crash_handoff", module_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.CREDENTIAL_DIR = Path(directory)
+module.CREDENTIAL_PATH = Path(directory) / "COMMUNITY_AGENT_TOKEN"
+os.fchown = lambda fd, uid, gid: None
+os.fsync = lambda fd: os._exit(77)
+module._atomic_replace(b"psza_" + b"y" * 43)
+"""
+            crashed = subprocess.run(
+                [sys.executable, "-c", child, str(MODULE_PATH), str(directory)],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(crashed.returncode, 77)
+            leftovers = [p for p in directory.iterdir() if p.name.startswith(".COMMUNITY_AGENT_TOKEN.")]
+            self.assertEqual(len(leftovers), 1)
+            with patch.object(handoff, "CREDENTIAL_DIR", directory):
+                self.assertEqual(handoff._cleanup_stale_temporary_files(), 1)
+            self.assertFalse(leftovers[0].exists())
+            self.assertEqual(target.read_bytes(), b"old-token-value")
 
     def test_process_exit_after_rename_before_directory_fsync_leaves_new_target_visible(self) -> None:
         self._run_atomic_replace_crash_subprocess(
