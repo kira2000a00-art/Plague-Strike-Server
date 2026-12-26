@@ -32,7 +32,7 @@ Build the Agent from `agent/linux`:
 go build -trimpath -ldflags='-s -w' -o psz-community-agent ./cmd/psz-agent
 ```
 
-Redeem the code. Run as root so the protected staging config is owned by root; paste the pairing code only after the prompt:
+Redeem the code. Run as root so the protected staging config is owned by root. On an interactive terminal, the pairing code is read with terminal echo disabled and the original terminal mode is restored after input or on SIGINT/SIGTERM. When stdin is redirected, the command reads the code from stdin without changing terminal settings. Paste the pairing code only after the prompt:
 
 ```sh
 sudo ./psz-community-agent \
@@ -47,7 +47,8 @@ The command:
 - validates the returned server ID, credential ID, protocol version and `psza_` credential;
 - refuses to overwrite an existing output file;
 - creates a mode-0600 config file in a directory owned by the invoking user and not group/world writable;
-- does not print or return the long-lived credential.
+- does not print or return the long-lived credential;
+- never echoes an interactively entered pairing code to the terminal.
 
 Install using the generated config:
 
