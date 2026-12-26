@@ -143,7 +143,7 @@ func TestStaleRunningJournalDuplicateExecutionBoundaryDoesNotReplaySystemd(t *te
   client: &Client{base:api.URL,token:"test-token",http:api.Client()},
   systemd:systemd,
   state:State{
-   Generation:generation,InvocationID:"current-invocation",
+   Generation:generation,InvocationID:"new-invocation",
    Pending:&PendingCommand{
     Command:Command{CommandID:commandID,CommunityServerID:serverID,Operation:"server.restart",ProtocolVersion:1,ExpiresAt:time.Now().Add(time.Minute)},
     Generation:generation,Phase:"running",
