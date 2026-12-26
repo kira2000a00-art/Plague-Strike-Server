@@ -22,7 +22,7 @@ UNIT = "psz-dedicated-server.service"
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
     "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
-    "EnvironmentFiles", "WorkingDirectory", "ReadWritePaths", "SupplementaryGroups", "DynamicUser", "PrivateUsers", "RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "MountAPIVFS", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
+    "EnvironmentFiles", "WorkingDirectory", "ReadWritePaths", "RuntimeDirectory", "StateDirectory", "CacheDirectory", "LogsDirectory", "ConfigurationDirectory", "SupplementaryGroups", "DynamicUser", "PrivateUsers", "RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "MountAPIVFS", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
     "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
     "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
@@ -214,6 +214,9 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
     for key in ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem"):
         if p[key].strip():
             fail(f"{key} is not permitted until its namespace/path effects are separately reviewed")
+    for key in ("RuntimeDirectory", "StateDirectory", "CacheDirectory", "LogsDirectory", "ConfigurationDirectory"):
+        if p[key].strip():
+            fail(f"{key} is not permitted until its writable path is explicitly reviewed and declared in ReadWritePaths")
     if p["MountAPIVFS"].lower() != "no":
         fail("MountAPIVFS must be disabled until its namespace effects are separately reviewed")
     if p["SupplementaryGroups"].strip():
