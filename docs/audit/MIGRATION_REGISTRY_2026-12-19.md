@@ -350,3 +350,32 @@ No production database access, migration execution, deployment, paid infrastruct
 - Exact push CI run `51879498876` was in progress at the time of this registry update. Do not call it passed until completed successfully at the exact HEAD.
 - PR #156 carries only the two reviewed documents onto the PR #154 integration head, avoiding unrelated branch history from #149/#150.
 - No production deployment, migration, or database action occurred.
+
+
+## Follow-up — Containment PR #145 and Steam OpenID ancestry (2026-12-26)
+
+### PR #145 playlist rename is superseded on the canonical integration line
+- PR #145: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/145
+- PR #145 head: `831a8e38ef6f97fd589a8e61e2fd6b3a2945ed12`; base ref was `fix/reject-late-matchmaking-allocation-completion`.
+- PR #145 proposes migration `057_containment_matchmaking_playlist.sql`, which conflicts numerically with the canonical integration line's `057_community_agent_pairing_retention.sql` (blob SHA `8af550a6be79d52583ff0fd9aa2654386b2718b0`).
+- Canonical integration already has `061_rename_matchmaking_playlist_to_containment.sql` (blob SHA `f25b96b74eb95ee1bf2032f9b7c96431d1f73dcf`). It migrates both matchmaking ticket and match rows from `mutation-wars` to `containment`, and reinstates the Containment-only match constraint.
+- Canonical integration source `src/matchmaking-ticket-http-handler.ts` has the exact same blob SHA as PR #145 (`2ede330303918b27211ccdd6630023d85e19fc91`), and current matcher documentation identifies `containment` as the only enabled playlist. Thus the public queue identifier change is already present.
+- Do not transplant PR #145 migration 057; it would collide with Agent pairing retention. The playlist migration has already been represented as canonical migration 061 on this integration line.
+- PR #145 also includes allocator/match-store hardening. Compared relevant source against canonical integration:
+  - PR #145 allocator locks and validates a worker lease token before allocation writes. Canonical integration instead locks and validates the persisted canonical match/roster, checks the fixed allocation window and server state/heartbeat, and uses a per-match advisory lock.
+  - PR #145 completion is a direct match-row update. Canonical integration completion additionally serializes on the match advisory lock, locks/checks the server row and heartbeat, and verifies the ten-player roster before completion.
+  - PR #145 failure handling checks for committed allocations after locking the match row. Canonical integration serializes allocation/failure on the same per-match advisory lock and checks for committed reservations before failing the match.
+- The canonical integration implementations are not byte-identical; they enforce stronger/different canonical match and server invariants. Do not cherry-pick PR #145 source files over them. If later tests reveal a missing case, port only that test/behavior after reviewing the current canonical implementation.
+- PR #145 remains open Draft. No merge/close action taken.
+
+### PR #146 Steam OpenID ancestry
+- PR #146 head: `0c1783791a585e03c84b99aa65d28120c0fd23b8`.
+- Compare PR #146 head -> PR #154 head `5e755babdf9d2e81a929f55716534a72a0987fcc` reports `ahead`, 502 commits ahead, 0 behind.
+- PR #154's changed-file list includes the Steam OpenID handler, verifier, challenge store, tests, migration 073 and runtime integration. The Steam OpenID implementation is already present on the canonical integration line; do not transplant PR #146 again.
+- PR #154 exact push run `51877146898` and pull_request run `51877146898` both report success at its stated HEAD in the audit record; this confirms branch CI only, not deployment or live database migration.
+
+### PR #156 CI completion
+- Exact PR #156 HEAD: `93925b1facb5d87411b9c54c5ced121af48e9be5`.
+- Push run `51879498876` completed successfully. Both `verify` and `linux-community-agent` jobs completed with conclusion `success`.
+- PR #156 remains open Draft, based on PR #154 HEAD `5e755babdf9d2e81a929f55716534a72a0987fcc`; exactly two files added: root `AGENTS.md` and `agent/linux/AGENTS.md`.
+- No merge, production deployment, or migration was performed.
