@@ -39,7 +39,6 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       "061_rename_matchmaking_playlist_to_containment.sql",
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
-      "097_server_registration_lifecycle_identity_view.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
