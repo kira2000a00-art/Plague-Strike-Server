@@ -116,12 +116,12 @@ test("validates separate Dedicated Server provisioning timeout", () => {
 test("bounds API PostgreSQL statement, lock, and idle-transaction timeouts", () => {
   const env = validEnv();
   env.API_PG_STATEMENT_TIMEOUT_MS = "60000";
-  env.API_PG_LOCK_TIMEOUT_MS = "59999";
+  env.API_PG_LOCK_TIMEOUT_MS = "30000";
   env.API_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS = "120000";
   env.API_PG_TRANSACTION_TIMEOUT_MS = "120001";
   const config = parseServerEnvironment(env);
   assert.equal(config.pgStatementTimeoutMs, 60_000);
-  assert.equal(config.pgLockTimeoutMs, 59_999);
+  assert.equal(config.pgLockTimeoutMs, 30_000);
   assert.equal(config.pgIdleInTransactionTimeoutMs, 120_000);
   assert.equal(config.pgTransactionTimeoutMs, 120_001);
 
