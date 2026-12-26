@@ -84,7 +84,7 @@ sudo chmod 0600 /etc/psz-community-agent-integration-test
 sudo bash scripts/test-community-agent-systemd-integration.sh
 ```
 
-The harness refuses to run unless the marker is present, the process is root, systemd is reachable, and both its fixture unit name and fixed credential source path are unused. It does not create or use a backend pairing code. It writes only synthetic token values. It removes its fixture unit and synthetic credential on exit. Run only on a newly provisioned test VM; do not run on a production host or on the Oracle test VM without separate authorization.
+The harness refuses to run unless the marker is present, the process is root, systemd is reachable, and its fixture unit is neither loaded nor installed and its fixed credential source path is unused. Cleanup stops/removes the fixture unit only after this run creates it; it removes the synthetic credential and persistent lock file only when this run created the credential directory. Pre-existing directories and their contents are preserved. It does not create or use a backend pairing code. It writes only synthetic token values. Run only on a newly provisioned test VM; do not run on a production host or on the Oracle test VM without separate authorization.
 
 ## Required validation before production use
 
