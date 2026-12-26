@@ -79,11 +79,17 @@ function validateEntry(value: unknown, commandId: string): CommunityAgentJournal
 export class CommunityAgentCommandJournal {
   private initialized = false;
   private tail: Promise<void> = Promise.resolve();
+  private readonly terminalRetentionMs: number;
 
-  constructor(private readonly directory: string) {
+  constructor(private readonly directory: string, terminalRetentionMs = 7 * 24 * 60 * 60 * 1000) {
     if (typeof directory !== "string" || directory.length < 1) {
       throw new TypeError("A journal directory is required.");
     }
+    if (!Number.isSafeInteger(terminalRetentionMs) || terminalRetentionMs < 60_000 ||
+        terminalRetentionMs > 90 * 24 * 60 * 60 * 1000) {
+      throw new RangeError("Journal terminal retention must be between one minute and 90 days.");
+    }
+    this.terminalRetentionMs = terminalRetentionMs;
   }
 
   private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -112,6 +118,8 @@ export class CommunityAgentCommandJournal {
       }
       await chmod(this.directory, 0o700);
       const names = await readdir(this.directory);
+      const terminalCutoff = Date.now() - this.terminalRetentionMs;
+      let removedTerminalRecord = false;
       for (const name of names.filter(item => item.endsWith(".json")).sort()) {
         const commandId = name.slice(0, -5);
         if (!UUID.test(commandId)) throw new Error("Unexpected file in Community Agent journal directory.");
@@ -124,7 +132,16 @@ export class CommunityAgentCommandJournal {
             safeMessage: "Agent restarted while the command was in progress.",
             updatedAt: new Date().toISOString(),
           });
+        } else if (entry && ["succeeded", "failed", "rejected"].includes(entry.status) &&
+            Date.parse(entry.updatedAt) < terminalCutoff) {
+          await unlink(this.recordPath(commandId));
+          removedTerminalRecord = true;
         }
+      }
+      if (removedTerminalRecord) {
+        const directoryHandle = await open(this.directory, "r");
+        try { await directoryHandle.sync(); }
+        finally { await directoryHandle.close(); }
       }
       this.initialized = true;
     });
