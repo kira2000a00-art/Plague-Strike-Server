@@ -58,7 +58,7 @@ def validate_enrollment_response(status: int, headers, body: bytes) -> str:
     expected = {"communityServerId", "credentialId", "agentCredential", "protocolVersion"}
     if not isinstance(value, dict) or set(value) != expected:
         raise EnrollmentError("server returned an unexpected enrollment response shape")
-    if (value["protocolVersion"] != 1 or
+    if (type(value["protocolVersion"]) is not int or value["protocolVersion"] != 1 or
             not isinstance(value["communityServerId"], str) or not UUID_RE.fullmatch(value["communityServerId"]) or
             not isinstance(value["credentialId"], str) or not UUID_RE.fullmatch(value["credentialId"]) or
             not isinstance(value["agentCredential"], str) or not TOKEN_RE.fullmatch(value["agentCredential"])):
