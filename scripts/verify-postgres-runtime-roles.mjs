@@ -434,7 +434,8 @@ async function main() {
       ];
       const maintenanceServerInstanceUpdateColumns = ["status", "updated_at"];
       const registrationServerInstanceSelectColumns = [
-        "server_instance_id", "provider_server_id", "status",
+        "server_instance_id", "provider_server_id", "region", "build_id", "game_port", "max_players",
+        "heartbeat_token_hash", "admission_credential_hash", "process_generation", "status", "registration_request_id",
       ];
       const registrationServerInstanceInsertColumns = [];
       const registrationServerInstanceUpdateColumns = ["updated_at"];
