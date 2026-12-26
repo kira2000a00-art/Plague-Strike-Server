@@ -410,3 +410,92 @@ V1 must remain an explicitly separate compatibility surface during a staged roll
 - Reconcile actual database migration history and rehearse the additive backfill before assigning migration versions. No production migration or deployment is implied.
 
 **Audit conclusion:** v2 is not a route-only change. It is a coordinated identity, persistence, transaction, HTTP, local-state, process-supervision and installer change. The present v1 source is internally consistent around one credential per child; it must be preserved as a separate compatibility path while v2 is introduced. No runtime code or SQL was changed by this audit.
+
+
+## 13. Linux installer, systemd and sudoers compatibility audit — 2026-12-26
+
+Audited the following exact files on `integration/backend-full-with-steam-openid`:
+
+- `agent/linux/scripts/install.sh`
+- `agent/linux/scripts/account-guard.sh`
+- `agent/linux/scripts/directory-guard.sh`
+- `agent/linux/systemd/psz-community-agent.service`
+- `agent/linux/sudoers/psz-community-agent`
+- `agent/linux/scripts/test-install-rollback.sh`
+- `agent/linux/scripts/test-install-late-rollback.sh`
+- `agent/linux/scripts/test-sudoers-policy.sh`
+- `agent/linux/internal/agent/agent.go`
+- `agent/linux/AGENTS.md`
+
+### 13.1 Confirmed single-server assumptions
+
+1. Installer declares one fixed `SERVER_UNIT=psz-dedicated-server.service` and refuses installation unless `systemctl cat` can resolve that unit.
+2. Agent systemd unit is one fixed `psz-community-agent.service`, with one config path and one state directory.
+3. Sudoers grants exactly five fixed commands (start, stop, restart, ActiveState and InvocationID inspection) for only `psz-dedicated-server.service`.
+4. Go `Config` and `Systemd` controller contain one `SystemdUnit`; command validation compares each command against one `CommunityServerID`.
+5. Go durable state contains one heartbeat sequence, invocation ID, process generation, pending command and completion journal.
+6. Installer rollback tracks one Agent service and its installation artifacts. Existing tests validate cleanup/preservation for that single installation.
+
+These safeguards are useful and must not be weakened. They do not yet constitute a multi-server installation model.
+
+### 13.2 Required v2 host model
+
+- Keep one privileged boundary and one unprivileged Agent service per Installation.
+- Introduce a root-owned local instance registry, provisioned only through a trusted installer/owner-controlled operation. Each entry binds a Backend child ID to a locally generated, validated systemd unit name and fixed service paths.
+- Agent runtime reads this registry but cannot modify it. Backend commands may select a registered child ID only; they cannot supply a unit name, executable path, environment, shell fragment or filesystem path.
+- Use a single narrow privileged helper or generated sudoers command allowlist. Prefer an exact per-instance allowlist generated from validated registry entries over broad systemctl wildcards. The Agent must not be able to add entries or widen its own privileges.
+- Unit names must be generated/validated against a strict grammar and reserved namespace, checked for collisions, and bound to the expected service definition. Do not trust arbitrary pre-existing units merely because their names match a regex.
+- Keep each child process's heartbeat sequence, invocation ID, generation, pending command and completion journal isolated in the Agent's durable state. Atomic updates must prevent concurrent child loops from overwriting each other's state.
+- Installation revoke must stop accepting commands for all children and fence in-flight operations. It must not silently delete child server data or unrelated systemd units.
+- Child removal must have an explicit lifecycle: stop/fence, revoke child association, then optional service/unit/data cleanup under owner authorization. Removing one child must not stop or revoke siblings.
+
+### 13.3 Installer changes required
+
+1. Split installation of the Agent service from provisioning of a Dedicated Server instance. The Agent must be installable before any child unit exists.
+2. Preserve strict root ownership, mode checks, symlink rejection, account policy, fixed executable paths and no-overwrite behavior.
+3. Add a separate instance-provisioning operation that creates or validates one child unit and its service files; it must never overwrite an existing unrelated unit.
+4. Generate/update the root-owned instance registry and sudoers policy atomically. Validate both before activating a new instance.
+5. On failure, rollback only artifacts created by the current invocation. Preserve pre-existing child units, state, credentials and owner data.
+6. On removal of an instance, verify that its unit and files are owned by this Agent installation before cleanup. Never infer ownership from a matching unit name alone.
+7. Keep test-mode filesystem redirection and mock systemd support, but extend them to two or more children and verify cross-child isolation.
+8. Define safe upgrade behavior for the existing single-server installation: migrate its current unit into one registry entry without changing the existing child ID, state, command journal or process-generation history.
+
+### 13.4 systemd and sudoers changes required
+
+- Agent service remains one hardened service under `psz-agent:psz-agent`, with `NoNewPrivileges`, filesystem protections, restrictive umask and only its own state directory writable.
+- Dedicated Server units remain separate services. Do not run game server processes as the Agent service account merely to simplify orchestration.
+- Any privileged helper must have fixed root-owned binary/script paths, strict input validation, no shell evaluation, no arbitrary environment or path input, and an exact operation allowlist.
+- Sudoers must not grant `systemctl *`, arbitrary unit names, arbitrary verbs, `ALL`, shell access or general root commands.
+- Validate generated sudoers with `visudo -cf` and every generated unit with `systemd-analyze verify` before activation.
+- Registry and generated policy updates must be fail-closed: if either is missing, stale, malformed or inconsistent, the Agent must refuse the affected child operation rather than fall back to broad privileges.
+
+### 13.5 Additional tests required
+
+**Installer / host policy**
+- Install Agent when zero Dedicated Server units exist.
+- Provision two children and verify distinct unit IDs and state directories.
+- Reject duplicate child IDs, duplicate unit names, path traversal, symlinks, unexpected ownership and pre-existing unrelated units.
+- Fail at each provisioning stage and prove rollback removes only newly created artifacts.
+- Remove child A and prove child B's unit, config, state and commands remain untouched.
+- Upgrade the current one-server install into the registry without changing its identity or state.
+- Reject a tampered registry or sudoers file and never broaden privileges automatically.
+
+**Agent / process isolation**
+- Heartbeat sequence and process generation for child A do not alter child B.
+- Restart of child A does not fence or reset child B.
+- A command addressed to child A cannot execute through child B's unit.
+- Concurrent child state writes do not lose either child's pending command or completion journal.
+- Installation revoke fences every child; child revoke affects only that child.
+- Agent restart restores each child's independent state and recovers pending commands without duplicate execution.
+
+**Privilege boundary**
+- Unknown child ID and unregistered unit are rejected.
+- Agent cannot add or edit registry entries.
+- Agent cannot execute arbitrary systemctl commands or access another service's unit.
+- Generated sudoers rejects wildcard verbs, wildcard unit names, extra principals and unrestricted commands.
+
+### 13.6 Audit conclusion
+
+The current installer and host controls are deliberately single-server and tightly constrained. Do not generalize them by replacing the fixed unit with a configurable string or a sudoers wildcard. V2 needs an installation-scoped, root-owned child registry plus exact privileged-operation mapping and per-child durable state.
+
+This is a source-level compatibility audit only. No installer, systemd, sudoers, Go runtime or test files were changed. No host installation or VPS was accessed.
