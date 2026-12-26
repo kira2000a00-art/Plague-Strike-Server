@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
@@ -150,7 +149,7 @@ def main() -> int:
     parser.add_argument(
         "--unit",
         required=True,
-        help="exact configured Community Server systemd unit, e.g. psz-community-server@instance.service",
+        help="exact Agent systemd unit, normally psz-community-agent.service",
     )
     args = parser.parse_args()
     try:
