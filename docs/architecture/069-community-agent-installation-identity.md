@@ -75,7 +75,7 @@ The approved topology is one Agent installation per VPS/host environment supervi
 
 This is a contract-level change from the current implementation, where an Agent credential maps directly to one `community_servers` row. The API and Store must be redesigned together: authenticate installation identity, then scope every operation to a child server instance. Preserve owner authorization, process generation, command idempotency and per-server audit scope. Do not add a compatibility shim that silently treats one installation as multiple independent credentials.
 
-Do not add a global unique constraint to a client-supplied installation UUID until owner scoping, transfer, revoked-state reuse and clone-reset semantics are specified. Installation identity is not authenticated by a public-key proof in initial v2.
+`installation_id` must be globally unique as the primary key of the Installation row; that uniqueness prevents identifier collisions but is not an authentication or authorization mechanism. Every operation must still authenticate the bearer credential and verify owner/child relationships transactionally. Specify revoked-ID reuse, owner transfer and clone-reset semantics before exposing any endpoint that accepts a caller-supplied Installation ID; possession or knowledge of the UUID alone never proves identity.
 
 ## 7. Implementation sequence and release gates
 
