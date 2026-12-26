@@ -198,7 +198,7 @@ class CredentialHandoffTests(unittest.TestCase):
                 handoff, "_run_systemctl"
             ) as systemctl, patch.object(handoff.os, "fsync", side_effect=fail_first_directory_fsync):
                 with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
-                    handoff.rotate("psz-community-agent.service", b"new-token-value")
+                    handoff.rotate("psz-community-agent.service", b"psza_" + b"n" * 43)
             self.assertEqual(target.read_bytes(), b"old-token-value")
             systemctl.assert_not_called()
             self.assertEqual(
