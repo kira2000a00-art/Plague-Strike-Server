@@ -14,7 +14,7 @@ Linux VPS implementation in Go 1.23. It authenticates to the Community Agent HTT
 
 ## Build and test
 
-Requires Go 1.23+ on Linux:
+Requires Go 1.23+ and systemd 249 or newer on Linux. The installer validates the effective unit through `systemctl show --all`; the minimum systemd version is part of the Agent host contract.
 
 ```sh
 go test ./...
