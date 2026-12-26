@@ -126,14 +126,14 @@ test("provider operation outbox claims once, recovers expired leases and dead-le
       failure_attempts: 1,
       last_error_code: "provider_timeout",
     });
-    assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+    assert.deepEqual(await registry.markTerminated(serverIds[3]!), {
       status: "termination_failed",
       operationId: deadLetterOperationId,
     });
     const actor = "server-orchestrator";
     for (let manualRetry = 1; manualRetry <= 3; manualRetry += 1) {
       assert.equal(await operations.retryDeadLetter(deadLetterOperationId, actor), "requeued");
-      assert.deepEqual(await registry.markTerminated(serverIds[2]!), {
+      assert.deepEqual(await registry.markTerminated(serverIds[3]!), {
         status: "termination_queued",
         operationId: deadLetterOperationId,
       });

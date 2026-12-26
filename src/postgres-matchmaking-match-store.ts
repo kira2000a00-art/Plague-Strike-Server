@@ -57,17 +57,23 @@ export class PostgresMatchmakingMatchStore {
         const candidateAccounts = await client.query<{ account_id: string }>(
           "SELECT account_id FROM matchmaking_tickets " +
           "WHERE status = 'waiting' AND playlist = 'mutation-wars' AND region = $1 AND build_id = $2 " +
-          "AND expires_at > clock_timestamp() ORDER BY created_at, ticket_id LIMIT 10",
+          "AND expires_at > clock_timestamp() GROUP BY account_id " +
+          "ORDER BY MIN(created_at), account_id LIMIT 1000",
           [group.region, group.build_id],
         );
-        if (candidateAccounts.rows.length !== 10) continue;
-        const accountIds = candidateAccounts.rows.map(row => row.account_id);
-        for (const accountId of [...accountIds].sort()) {
-          await client.query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        // Try account locks before ticket row locks. Busy accounts are skipped so
+        // concurrent formation workers can select disjoint batches instead of
+        // blocking behind the same first ten candidates.
+        const accountIds: string[] = [];
+        for (const accountId of candidateAccounts.rows.map(row => row.account_id).sort()) {
+          const lock = await client.query<{ locked: boolean }>(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked",
             ["matchmaking-account:" + accountId],
           );
+          if (lock.rows[0]?.locked === true) accountIds.push(accountId);
+          if (accountIds.length === 10) break;
         }
+        if (accountIds.length !== 10) continue;
         const tickets = await client.query<{
           ticket_id: string; account_id: string;
         }>(

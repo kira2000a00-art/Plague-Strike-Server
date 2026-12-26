@@ -254,7 +254,7 @@ test("graceful worker shutdown stops waiting for an uncooperative provider and r
     // Deliberately ignore AbortSignal to model an adapter stuck in an SDK/network call.
     lateCreate = (async () => {
       await createGate;
-      return originalCreate(input);
+      return originalCreate({ ...input, signal: new AbortController().signal });
     })();
     return lateCreate;
   };

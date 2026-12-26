@@ -153,8 +153,15 @@ test("provider worker bounds termination when an adapter ignores AbortSignal", a
 
   await entered;
   if (!providerSignal.aborted) {
-    await new Promise<void>(resolve => {
-      providerSignal.addEventListener("abort", () => resolve(), { once: true });
+    await new Promise<void>((resolve, reject) => {
+      const watchdog = setTimeout(
+        () => reject(new Error("Provider timeout signal was not aborted.")),
+        1_500,
+      );
+      providerSignal.addEventListener("abort", () => {
+        clearTimeout(watchdog);
+        resolve();
+      }, { once: true });
     });
   }
   const result = await batch;
