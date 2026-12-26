@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +30,12 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.env.write_text("PORT=27015\n", encoding="utf-8")
         self.unit = self.systemd / "psz-dedicated-server.service"
         self.unit.write_text("[Service]\nUser=psz-server\nGroup=psz-server\n", encoding="utf-8")
+        self.props_file = self.root / "systemd-show.properties"
+        self.unit_source = self.root / "unit-source.conf"
+        self.unit_source.write_text(
+            "[Service]\nExecStart=" + str(self.executable) + " --config " + str(self.config) + "\n",
+            encoding="utf-8",
+        )
         self.properties = self.make_properties()
 
     def tearDown(self) -> None:
@@ -45,15 +50,11 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "Group": "psz-server",
             "ExecCondition": "",
             "ExecStart": f"{{ path={self.executable} ; argv[]={self.executable} --config {self.config} ; ignore_errors=no ; }}",
-            "ExecStartPost": "",
             "ExecStartPre": "",
+            "ExecStartPost": "",
             "ExecReload": "",
             "ExecStop": "",
             "ExecStopPost": "",
-            "ExecStartPre": "",
-            "ExecStartPost": "",
-            "ExecReload": "",
-            "ExecStop": "",
             "EnvironmentFiles": f"{{ path={self.env} (ignore_errors=no) }}",
             "NoNewPrivileges": "yes",
             "ProtectSystem": "strict",
@@ -73,10 +74,14 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
 
     def run_validator(self, changes: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         values = self.properties | (changes or {})
-        props_file = self.root / "systemd-show.properties"
-        props_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
+        self.props_file.write_text(
+            "".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8"
+        )
         return subprocess.run(
-            ["python3", str(SCRIPT), "--unit", "psz-dedicated-server.service", "--properties-file", str(props_file), "--unit-source-file", str(unit_source)],
+            [
+                "python3", str(SCRIPT), "--unit", "psz-dedicated-server.service",
+                "--properties-file", str(self.props_file), "--unit-source-file", str(self.unit_source),
+            ],
             text=True, capture_output=True, check=False,
         )
 
@@ -129,17 +134,18 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
 
     def test_rejects_missing_config_reference(self) -> None:
         missing = self.etc / "missing.json"
-        command = f"{{ path={self.executable} ; argv[]={self.executable} --config {missing} ; flags= }}"
+        command = f"{{ path={self.executable} ; argv[]={self.executable} --config {missing} ; ignore_errors=no ; }}"
         self.assert_rejected({"ExecStart": command}, "missing configuration file")
 
     def test_rejects_privileged_command_prefix(self) -> None:
-        unit_source = self.root / "unit-source.conf"
-        unit_source.write_text("[Service]\\nExecStart=+ " + str(self.executable) + "\\n", encoding="utf-8")
-        props_file = self.root / "systemd-show.properties"
-        props_file.write_text("".join(f"{key}={value}\\n" for key, value in self.properties.items()), encoding="utf-8")
-        result = subprocess.run(["python3", str(SCRIPT), "--properties-file", str(props_file), "--unit-source-file", str(unit_source)], text=True, capture_output=True, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("privileged systemd command prefix", result.stderr)
+        self.unit_source.write_text(
+            "[Service]\nExecStart=+ " + str(self.executable) + "\n", encoding="utf-8"
+        )
+        self.assert_rejected({}, "privileged systemd command prefix")
+        self.unit_source.write_text(
+            "[Service]\nExecStart=!! " + str(self.executable) + "\n", encoding="utf-8"
+        )
+        self.assert_rejected({}, "privileged systemd command prefix")
 
     def test_rejects_missing_hardening_or_capabilities(self) -> None:
         self.assert_rejected({"NoNewPrivileges": "no"}, "NoNewPrivileges")
