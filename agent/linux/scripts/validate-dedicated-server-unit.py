@@ -97,7 +97,7 @@ def command_blocks(value: str, property_name: str) -> list[tuple[str, str]]:
         argv = argv.strip()
         if not command_path.startswith("/"):
             fail(f"{property_name} contains a non-absolute command path: {command_path!r}")
-        flags_match = re.search(r"\\bflags=([^;}]*)", metadata)
+        flags_match = re.search(r"\bflags=([^;}]*)", metadata)
         if flags_match and "privileged" in flags_match.group(1).split():
             fail(f"{property_name} uses a privileged systemd command prefix")
         parsed.append((command_path, argv))
