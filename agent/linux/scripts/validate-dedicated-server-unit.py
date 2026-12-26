@@ -223,7 +223,7 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         directive, command = stripped.split("=", 1)
         if directive not in COMMAND_PROPERTIES or not command.strip():
             continue
-        prefix_match = re.match(r"^[\\-@:+!]+", command.lstrip())
+        prefix_match = re.match(r"^[-@:+!]+", command.lstrip())
         if prefix_match and any(flag in prefix_match.group(0) for flag in ("+", "!")):
             fail(f"{directive} uses a privileged systemd command prefix")
     for name in COMMAND_PROPERTIES:
