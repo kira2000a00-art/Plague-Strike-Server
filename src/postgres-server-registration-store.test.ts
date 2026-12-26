@@ -141,6 +141,17 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       "UPDATE server_instances SET heartbeat_token_hash = $2 WHERE server_instance_id = $1::uuid",
       [provisioned.serverInstanceId, first.command.heartbeatTokenHash],
     );
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, "0".repeat(64)],
+    );
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    }), null, "bootstrap must reject an outbox admission digest that differs from its ciphertext");
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, first.command.admissionCredentialHash],
+    );
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
