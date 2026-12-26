@@ -35,6 +35,29 @@ function validateMigrations(migrations: SqlMigration[]): void {
   migrations.sort((a, b) => a.version.localeCompare(b.version));
 }
 
+async function hasUntrackedPublicRelations(client: PoolClient): Promise<boolean> {
+  const result = await client.query<{ present: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1
+        FROM pg_class AS relation
+        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+       WHERE namespace.nspname = 'public'
+         AND relation.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+         AND relation.relname <> 'schema_migrations'
+    ) AS present
+  `);
+  return result.rows[0]?.present === true;
+}
+
+async function assertTrackedSchemaOrEmpty(client: PoolClient, applied: Map<string, unknown>): Promise<void> {
+  if (applied.size === 0 && await hasUntrackedPublicRelations(client)) {
+    throw new Error(
+      "Untracked public schema detected: application relations exist but schema_migrations has no recorded baseline. " +
+      "Refusing to report all migrations pending or apply them. Establish and verify a migration baseline first.",
+    );
+  }
+}
+
 async function readApplied(client: PoolClient): Promise<Map<string, { name: string; checksum: string; appliedAt: Date }>> {
   const exists = await client.query<{ present: boolean }>(
     "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS present",
@@ -53,6 +76,7 @@ export async function inspectMigrations(pool: Pool, migrations: SqlMigration[]):
   const client = await pool.connect();
   try {
     const applied = await readApplied(client);
+    await assertTrackedSchemaOrEmpty(client, applied);
     for (const version of applied.keys()) {
       if (!migrations.some(migration => migration.version === version)) {
         throw new Error(`Database contains unknown migration version ${version}; refusing to continue.`);
@@ -93,6 +117,7 @@ export async function runMigrations(
     )`);
 
     const applied = await readApplied(client);
+    await assertTrackedSchemaOrEmpty(client, applied);
     for (const version of applied.keys()) {
       if (!migrations.some(migration => migration.version === version)) {
         throw new Error(`Database contains unknown migration version ${version}; refusing to continue.`);
