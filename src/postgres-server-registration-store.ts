@@ -19,8 +19,8 @@ export interface ClaimedServerRegistration {
   buildId: string;
   gamePort: number;
   maxPlayers: number;
-  heartbeatToken: string;
-  admissionCredential: string;
+  heartbeatTokenHash: string;
+  admissionCredentialHash: string;
   attempt: number;
   leaseToken: string;
 }
@@ -59,11 +59,16 @@ function retryBounds(limit: number, leaseSeconds: number): void {
 
 /** Durable orchestrator queue. Registration secrets are AES-256-GCM encrypted at rest. */
 export class PostgresServerRegistrationStore {
-  private readonly protector: ReservationTokenProtector;
+  private readonly protector?: ReservationTokenProtector;
 
-  constructor(private readonly pool: Pool, encryptionKey: Uint8Array) {
+  constructor(private readonly pool: Pool, encryptionKey?: Uint8Array) {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
-    this.protector = createAesGcmReservationTokenProtector(encryptionKey);
+    if (encryptionKey) this.protector = createAesGcmReservationTokenProtector(encryptionKey);
+  }
+
+  private requireProtector(): ReservationTokenProtector {
+    if (!this.protector) throw new Error("This registration-store operation requires the encryption key.");
+    return this.protector;
   }
 
   async enqueue(input: ServerRegistrationInput): Promise<
@@ -71,20 +76,23 @@ export class PostgresServerRegistrationStore {
   > {
     validateInput(input);
     const registrationRequestId = randomUUID();
+    const protector = this.requireProtector();
+    const heartbeatToken = "pszsrv_" + randomBytes(32).toString("base64url");
+    const admissionCredential = "pszproc_" + randomBytes(32).toString("base64url");
+    const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
     const command: ProvisionDedicatedServerCommand = {
       ...input,
       registrationRequestId,
-      heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
-      admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+      heartbeatTokenHash: heartbeatHash,
+      admissionCredentialHash: admissionHash,
     };
-    const heartbeatCiphertext = await this.protector.seal(
-      command.heartbeatToken, `server-registration:${registrationRequestId}:heartbeat`,
+    const heartbeatCiphertext = await protector.seal(
+      heartbeatToken, `server-registration:${registrationRequestId}:heartbeat`,
     );
-    const admissionCiphertext = await this.protector.seal(
-      command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
+    const admissionCiphertext = await protector.seal(
+      admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
-    const heartbeatHash = createHash("sha256").update(command.heartbeatToken, "utf8").digest("hex");
-    const admissionHash = createHash("sha256").update(command.admissionCredential, "utf8").digest("hex");
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -103,10 +111,10 @@ export class PostgresServerRegistrationStore {
       const existing = await client.query<{
         registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
         build_id: string; game_port: number; max_players: number;
-        heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+        heartbeat_token_hash: string | null; admission_credential_hash: string | null;
       }>(
         "SELECT registration_request_id, provider_server_id, region, build_id, game_port, max_players, " +
-        "heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox " +
+        "heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox " +
         "WHERE provider_server_id = $1 FOR UPDATE",
         [input.providerServerId],
       );
@@ -123,12 +131,8 @@ export class PostgresServerRegistrationStore {
         buildId: row.build_id,
         gamePort: row.game_port,
         maxPlayers: row.max_players,
-        heartbeatToken: await this.protector.open(
-          row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-        ),
-        admissionCredential: await this.protector.open(
-          row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-        ),
+        heartbeatTokenHash: row.heartbeat_token_hash ?? "",
+        admissionCredentialHash: row.admission_credential_hash ?? "",
       };
       await client.query("COMMIT");
       return { status: "existing", command: recovered };
@@ -148,8 +152,8 @@ export class PostgresServerRegistrationStore {
     retryBounds(limit, leaseSeconds);
     const result = await this.pool.query<{
       registration_request_id: string; provider_server_id: string; region: DedicatedServerRegion;
-      build_id: string; game_port: number; max_players: number; heartbeat_token_ciphertext: string;
-      admission_credential_ciphertext: string; attempts: number; locked_by: string;
+      build_id: string; game_port: number; max_players: number; heartbeat_token_hash: string | null;
+      admission_credential_hash: string | null; attempts: number; locked_by: string;
     }>(
       "WITH candidates AS (" +
       " SELECT registration_request_id FROM server_registration_outbox " +
@@ -337,11 +341,12 @@ export class PostgresServerRegistrationStore {
         [batchSize],
       );
       for (const row of selected.rows) {
-        const heartbeatToken = await this.protector.open(
+        const protector = this.requireProtector();
+        const heartbeatToken = await protector.open(
           row.heartbeat_token_ciphertext,
           `server-registration:${row.registration_request_id}:heartbeat`,
         );
-        const admissionCredential = await this.protector.open(
+        const admissionCredential = await protector.open(
           row.admission_credential_ciphertext,
           `server-registration:${row.registration_request_id}:admission`,
         );
@@ -408,10 +413,11 @@ export class PostgresServerRegistrationStore {
     );
     const row = result.rows[0];
     if (!row) return null;
-    const heartbeatToken = await this.protector.open(
+    const protector = this.requireProtector();
+    const heartbeatToken = await protector.open(
       row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
     );
-    const admissionCredential = await this.protector.open(
+    const admissionCredential = await protector.open(
       row.admission_credential_ciphertext, `server-registration:${input.registrationRequestId}:admission`,
     );
     // The encrypted outbox is the initial generation-1 payload. Never deliver
