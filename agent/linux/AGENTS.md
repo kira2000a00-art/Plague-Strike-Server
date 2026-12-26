@@ -196,7 +196,7 @@ The UE host adapter must:
 - Receive the heartbeat bearer and process admission credential through a separately reviewed protected local secret-delivery mechanism; never embed them in the binary, command line, ordinary logs or crash diagnostics.
 - Bind credentials to the exact server identity and process generation issued by the Backend bootstrap flow.
 - Send heartbeat and match lifecycle requests only to the configured HTTPS API origin, with certificate/hostname validation, bounded timeouts and bounded response parsing.
-- Maintain monotonic heartbeat and per-match lifecycle sequence numbers; retry an ambiguous response with the same idempotency sequence rather than inventing a new event.
+- Maintain monotonic heartbeat and per-match lifecycle sequence numbers. The current Backend heartbeat endpoint rejects every sequence less than or equal to the stored sequence as replay (HTTP 409), so do not assume heartbeat retries are idempotent; after an ambiguous heartbeat result, send a later sequence and treat the heartbeat as unconfirmed until an accepted response arrives. Match lifecycle events have a distinct idempotent replay path for the same match, process generation, sequence and event; retry those exact fields after an ambiguous response rather than inventing a new event. Verify these semantics against the exact Backend handler/store before implementing a UE client.
 - Derive server state and connected-player count from authoritative UE server state, never client-provided telemetry.
 - Call match start only after the authoritative match has started, and completion only after the server has finalized its result. Do not let a client decide winners, scores or rewards.
 - On control-plane loss, stop new admissions and raise an operational health signal; do not fabricate successful heartbeats or silently alter an active match result.
@@ -213,3 +213,17 @@ The UE host adapter must:
 
 Until these inputs and tests exist, the correct state is **integration contract defined; UE host adapter and production unit not implemented**. A fixture-only validator CI pass is not evidence that the eventual UE binary is compatible with the unit.
 
+
+
+### Verified wire-protocol gaps (source audit; no runtime changes)
+
+The current TypeScript lifecycle client and HTTP handlers are the reference implementation only for the current integration branch; they are not yet a language-neutral UE protocol specification.
+
+- Heartbeat request: `POST /internal/servers/heartbeat`, JSON keys exactly `processGeneration`, `sequence`, `status`, `currentPlayers`; headers `Authorization: Bearer pszsrv_...` and `x-psz-process-credential: pszproc_...`. The handler caps request bodies at 4096 bytes and rejects unknown JSON keys.
+- Heartbeat replay semantics are **not idempotent**: the registry rejects any sequence less than or equal to the stored sequence, and the handler returns HTTP 409 `HEARTBEAT_REPLAYED`. The current TypeScript client increments the heartbeat sequence before sending and does not persist it across process restarts. Do not claim that repeating the same heartbeat sequence returns the original accepted response.
+- Match lifecycle request: `POST /internal/matches/lifecycle`, JSON keys for `started`/`renew` are exactly `event`, `matchId`, `processGeneration`, `sequence`; `completed` additionally requires `outcome`. The handler also caps request bodies at 4096 bytes and rejects unknown keys.
+- Match lifecycle has a specific idempotent replay branch when the match's stored lifecycle sequence and last event match the request; other stale/equal sequences return HTTP 409 `MATCH_LIFECYCLE_REPLAYED`. The exact response for an idempotent retry must be preserved by the UE adapter.
+- The current TypeScript lifecycle client parses responses with unbounded `response.json()`; the Backend request handlers bound inbound request bodies, but this does not bound response bodies received by the client. A UE implementation must impose a small explicit response-size limit before parsing and must treat this as a hardening requirement, not as behavior already implemented by the TypeScript client.
+- The heartbeat handler's successful response includes `status`, `serverInstanceId`, and `serverStatus`. Match lifecycle successful responses include `status`, `matchId`, optional `leaseExpiresAt` / `outcome`, and `idempotent`. Error responses use stable uppercase error codes; do not reduce all failures to an undifferentiated success/failure boolean.
+
+These observations are from source inspection of the canonical integration ref, not a live HTTP round-trip. Before freezing a shared protocol, add language-neutral request/response fixtures and cross-language tests for success, malformed/oversized bodies, each relevant 4xx/5xx, same-sequence lifecycle replay, heartbeat replay, timeout after server commit, and process-generation mismatch.
