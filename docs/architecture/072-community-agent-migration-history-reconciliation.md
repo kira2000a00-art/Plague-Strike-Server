@@ -21,7 +21,7 @@ The migration directory was read from GitHub for `main`, `fix/community-agent-ow
 
 This table describes only the five inspected refs, not every historical database or uninspected branch. It does not prove that versions 059–066 were never applied elsewhere.
 
-## 2. Confirmed version collision: 057 vs 067
+## 2. Branch-local duplicate owner-command change: feature 057 vs owner-API 067
 
 - `feature/community-agent-control-plane:migrations/057_community_agent_owner_command_rate_limit.sql` extends the rate-limit action constraint to include `owner_command`.
 - `fix/community-agent-owner-api:migrations/067_community_agent_owner_command_rate_limit.sql` performs the same logical change with the same allowed action set.
@@ -82,3 +82,28 @@ The canonical integration migration 065 extends the rate-limit action check for 
 Migrations 068 and 069 on the owner-API branch are still keyed to `community_server_id`. They do not implement the approved installation-parent / multiple-child-server topology. Do not port them as written; redesign enrollment recovery and credential rotation at installation scope together with the parent installation schema.
 
 The owner-API branch is heavily divergent from canonical integration. Port only reviewed contracts and tests, not its branch history. No target database was queried and no migration was applied.
+
+## 10. Corrected migration comparison against the current PR #158 base
+
+The branch-local table above must not be confused with the canonical integration branch. The current PR #158 base is `integration/backend-full-with-steam-openid` at `5e755babdf9d2e81a929f55716534a72a0987fcc`. Its exact migration inventory was re-read from GitHub on 2026-12-26:
+
+| Version | Canonical PR #158 base | `feature/community-agent-control-plane` | `fix/community-agent-owner-api` | Meaning |
+|---|---|---|---|---|
+| 054–056 | present | present | present | Shared baseline |
+| 057 | `057_community_agent_pairing_retention.sql` | `057_community_agent_owner_command_rate_limit.sql` | absent | **Hard version collision:** canonical 057 is pairing retention; feature 057 is owner-command rate-limit. Their names and SQL differ. |
+| 058 | `058_account_identity_link_challenge_retention.sql` | `058_community_agent_command_delivery_leases.sql` | absent | **Hard version collision:** canonical 058 is account identity challenge retention; feature 058 is Agent command delivery leases. |
+| 059–064 | present | absent | absent | Canonical account/server/provider migrations |
+| 065 | `065_community_server_owner_listing.sql` | absent | absent | Canonical owner listing and rate-limit actions `owner_list` / `owner_update` |
+| 066 | absent | absent | absent | No file in these inspected refs |
+| 067–069 | absent | absent | present | Owner-API branch-only migrations; 067 duplicates the feature branch's owner-command rate-limit semantics, while 068/069 are child-server-scoped credential lifecycle/enrollment recovery |
+
+Consequences:
+
+1. The earlier phrase “057 vs 067 duplicate logical changes” is true only when comparing the two feature branches. It does **not** mean canonical integration migration 057 is equivalent to owner-command rate limiting. Canonical 057 is pairing-challenge retention and must remain byte-for-byte unchanged.
+2. Feature-branch migrations 057 and 058 cannot be copied into canonical history under those numbers. They collide with already-used canonical versions and have different SQL/checksums. Their required semantics must be assessed independently; command-delivery lease behavior is already implemented in canonical Store logic using `last_transition_at` and `deliveryLeaseSeconds`, so do not port migration 058 as a duplicate.
+3. Owner-API migration 067 is not currently needed by canonical integration routes: canonical migration 065 adds `owner_list` and `owner_update`; the current integration does not expose the separate `owner_command` / credential revoke / rotate routes from that branch.
+4. Owner-API migrations 068 and 069 are not portable as written: their rotation/enrollment idempotency is keyed to `community_server_id`, and they preserve the old one-credential-per-child model. Re-design these records at Installation scope with the parent schema.
+5. The next unused integer in the inspected canonical directory is 066, but this is **not authorization to allocate 066**. Before assigning any new number, inspect every supported deployment's read-only `schema_migrations` ledger and all release/tag migration sets. Preserve exact historical SQL and checksums for every applied version.
+
+This correction supersedes any reading of the earlier branch-only inventory as a canonical integration migration list. No target database was queried.
+

@@ -87,12 +87,12 @@ Lost HTTP response after enrollment commit must recover the same installation an
 ## 5. Migration strategy constraints
 
 No migration should be written/applied until these are resolved:
-- all migration numbers 055–069 reconciled across branches (068/069 are marked provisional);
+- all migration histories and target ledgers reconciled across branches (067–069 are provisional branch-only migrations; canonical integration currently ends at 065);
 - safe backfill mapping for existing `community_servers` and credentials;
 - treatment of existing one-credential-per-server deployments;
-- whether one installation can have multiple active Agent processes (target should be one active Agent process per installation, enforced with fencing/lease semantics);
+- whether one installation can have multiple active Agent processes (target: one active Agent supervisor per installation, fenced by an installation-level generation/lease independent of each child process generation);
 - credential rotation/revocation and installation revocation semantics;
-- public-key algorithm, encoding, signature payload canonicalization, nonce/replay protection and key rotation;
+- bearer token prefix/entropy, digest-only storage, enrollment idempotency binding, credential rotation/revocation and replay-safe retry semantics;
 - owner transfer and account deletion behavior;
 - clone/restore identity reset and duplicate-active-installation detection;
 - foreign keys and owner-consistency constraints that prevent cross-owner child attachment;
@@ -119,3 +119,54 @@ The migration must be additive and reversible where possible. Do not drop curren
 ## 7. Scope boundary
 
 This architecture applies only to owner-operated Community Dedicated Servers. It does not alter official matchmaking fleet identity, matchmaking server credentials, public directory trust rules, or player identity.
+
+## 8. PostgreSQL transaction, key and concurrency requirements
+
+This section makes the parent/child design implementable. It is a design constraint, not an assertion that the current schema already enforces it.
+
+### 8.1 Relational constraints
+
+- `community_agent_installations`: primary key `installation_id`; owner account; lifecycle state; installation process/fencing generation; timestamps. Add a unique key on `(installation_id, owner_account_id)` if the child table retains its owner column for compatibility.
+- `community_agent_credentials`: replace the direct server FK with `installation_id` FK; globally unique `token_digest`; enforce one active credential per installation with a partial unique index `WHERE revoked_at IS NULL`. Keep credential ID primary key and 32-byte digest check.
+- `community_servers`: add `installation_id NOT NULL` after backfill. If `owner_account_id` remains, add composite FK `(installation_id, owner_account_id)` to the installation's matching unique key. This prevents a child from being attached to an installation owned by another account even if an application check is missed.
+- Keep command, process-generation and audit rows child-scoped. Their child FK remains `community_server_id`; do not move command idempotency, process generation or per-server audit identity to installation scope.
+- `community_agent_enrollment_requests`: unique idempotency key; unique challenge binding; unique resulting installation; unique credential binding; persist a digest of the canonical full request (including Installation ID, challenge ID, pairing-code digest and credential ID/digest). Do not persist bearer plaintext.
+- `community_agent_credential_rotation_requests`: key by `(installation_id, idempotency_key)`; bind the canonical request digest and new credential ID/digest. A retry with the same key and same request returns the same logical result; same key with a different request conflicts.
+- Rate-limit schema must gain an installation scope (hashed with the existing pepper) and installation-level actions for enrollment, rotation and revocation. Update the action/scope CHECK constraints in a new reconciled migration; do not mutate already-applied migration SQL.
+
+### 8.2 Mandatory lock order
+
+Use explicit sequential row-lock statements, not one joined `SELECT ... FOR UPDATE` whose query plan may obscure the intended acquisition order:
+
+1. Pairing challenge (enrollment only; lock and validate unconsumed/unrevoked/unexpired).
+2. Installation row.
+3. Installation credential row(s), in stable credential-ID order when more than one row is touched.
+4. Child server row(s), in stable UUID order when more than one child is touched.
+5. Command row(s), in stable command-ID order.
+
+For ordinary Agent operations, start at installation. Owner-session operations that mutate a child must also lock its installation before the child. No code path may acquire a parent after already locking a child. A transaction that revokes an installation and touches every child must lock all child rows in stable order before their commands. Keep transactions bounded; if revocation is too large for one bounded transaction, use a durable revocation state that immediately fences all child requests, then perform idempotent child cleanup in bounded batches.
+
+### 8.3 Transaction boundaries and race outcomes
+
+- **Enrollment:** lock challenge; insert or resolve the installation idempotency row; create installation and credential; consume challenge; write audit event; commit all together. The unique challenge and idempotency constraints arbitrate concurrent requests. Do not use a check-then-insert sequence without a unique constraint. Exact retry compares request digest; changed payload returns conflict. The response never contains the bearer secret.
+- **Child creation/attachment:** owner-session authorization, active installation check, child insert, owner-consistency FK validation and audit event occur in one transaction while the installation row is locked. Repeating the owner idempotency key with identical payload returns the existing child; changed payload conflicts.
+- **Heartbeat / poll / ACK / result:** lock installation → credential → explicit child → command (when applicable); verify credential active, installation active, child belongs to installation, child not revoked, and child process generation current before any mutation. A cross-installation child ID returns not-found/denied without disclosing ownership. Heartbeat sequence and process generation remain per child.
+- **Credential rotation:** lock installation → current credential(s); reserve/resolve the installation-scoped idempotency row; insert replacement digest and revoke the prior credential in the same transaction. A concurrent Agent request either commits before rotation or sees the revoked credential after it; it must not mutate after rotation commits. Do not require locking every child merely to rotate the installation credential.
+- **Installation revocation:** lock installation first and mark it revoked in the same transaction that revokes credentials. Every Agent route must check the parent state in its transaction, so parent revocation fences all children immediately even before cleanup. Cancel/reconcile outstanding commands and append per-child audit records using stable child/command ordering; cleanup may be batched after the parent fence is committed.
+- **Owner command vs revoke:** owner command creation locks installation then child before idempotency/command rows. Revocation takes the same prefix, preventing a command from being queued after the installation is fenced.
+- **Concurrent duplicate idempotency:** rely on a unique index plus `INSERT ... ON CONFLICT`/constraint handling, then compare the stored request digest. Never rely on a preceding `SELECT` as the concurrency guard.
+
+### 8.4 Fencing and cross-process behavior
+
+- Add installation-level Agent supervisor generation/lease. It fences two cloned or concurrently running Agent supervisors that present the same installation bearer credential. Child `process_generation` remains separate and continues to fence each game-server process.
+- Every child operation validates both the current installation supervisor generation and that child's process generation. Installation credential rotation/revocation invalidates the installation credential; supervisor lease expiry/replacement advances installation fencing generation.
+- A copied disk image cannot be cryptographically distinguished from the original by a software bearer secret alone. Define explicit clone recovery: detect competing supervisor generations, fence the older session, require owner recovery for ambiguous identity; do not claim hardware identity.
+- Use PostgreSQL 19 integration tests with two or more independent connections for enrollment duplicate races, owner child-create/revoke races, heartbeat-vs-rotation, poll/ACK-vs-revoke, command-vs-revoke, and two supervisors claiming one installation. Assert both final rows and audit/idempotency records after commit/rollback.
+
+### 8.5 Legacy backfill
+
+- Create exactly one legacy Installation for every existing `community_servers` row, including revoked/offline rows, with `legacy_backfill` provenance. Never group servers by label, owner, IP or hostname.
+- Reparent every existing credential to that one installation while preserving credential IDs, token digests, created/last-used/revoked timestamps. Do not regenerate or expose secrets.
+- Preserve all child IDs, commands, process-generation history, audit events, listing metadata and owner IDs. Verify row counts and orphan counts before adding NOT NULL/composite FK constraints.
+- Backfill in bounded batches under a deterministic mapping, but keep new v2 enrollment disabled until all rows satisfy the new constraints. The rollback path must retain old reads/compatibility until the new schema is proven.
+
