@@ -157,7 +157,8 @@ export class PostgresServerRegistrationStore {
     }>(
       "WITH candidates AS (" +
       " SELECT registration_request_id FROM server_registration_outbox " +
-      " WHERE ((status = 'pending' AND available_at <= clock_timestamp()) " +
+      " WHERE heartbeat_token_hash IS NOT NULL AND admission_credential_hash IS NOT NULL " +
+      " AND ((status = 'pending' AND available_at <= clock_timestamp()) " +
       " OR (status = 'processing' AND locked_until <= clock_timestamp())) " +
       " AND ($4::uuid IS NULL OR registration_request_id = $4::uuid) " +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at " +
@@ -166,7 +167,7 @@ export class PostgresServerRegistrationStore {
       " worker_id = $3::uuid, locked_by = gen_random_uuid(), locked_until = clock_timestamp() + ($2 * INTERVAL '1 second'), " +
       " updated_at = clock_timestamp() FROM candidates WHERE item.registration_request_id = candidates.registration_request_id " +
       " RETURNING item.registration_request_id, item.provider_server_id, item.region, item.build_id, item.game_port, " +
-      " item.max_players, item.heartbeat_token_ciphertext, item.admission_credential_ciphertext, item.attempts, item.locked_by",
+      " item.max_players, item.heartbeat_token_hash, item.admission_credential_hash, item.attempts, item.locked_by",
       [limit, leaseSeconds, options.workerId, options.registrationRequestId ?? null],
     );
     return result.rows.map(row => ({
@@ -176,12 +177,8 @@ export class PostgresServerRegistrationStore {
       buildId: row.build_id,
       gamePort: row.game_port,
       maxPlayers: row.max_players,
-      heartbeatToken: await this.protector.open(
-        row.heartbeat_token_ciphertext, `server-registration:${row.registration_request_id}:heartbeat`,
-      ),
-      admissionCredential: await this.protector.open(
-        row.admission_credential_ciphertext, `server-registration:${row.registration_request_id}:admission`,
-      ),
+      heartbeatTokenHash: row.heartbeat_token_hash ?? "",
+      admissionCredentialHash: row.admission_credential_hash ?? "",
       attempt: row.attempts,
       leaseToken: row.locked_by,
     }));
@@ -414,7 +411,6 @@ export class PostgresServerRegistrationStore {
     );
     const row = result.rows[0];
     if (!row) return null;
-    const protector = this.requireProtector();
     const heartbeatToken = await protector.open(
       row.heartbeat_token_ciphertext, `server-registration:${input.registrationRequestId}:heartbeat`,
     );
