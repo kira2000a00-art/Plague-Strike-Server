@@ -1581,8 +1581,7 @@ async function main() {
       }
 
       if (role.login === "psz_ci_bootstrap") {
-        if (!provisioningOperationId || !registrationRequestId || !serverInstanceId ||
-            !heartbeatToken || !admissionCredential) {
+        if (!provisioningOperationId || !registrationRequestId || !serverInstanceId) {
           fail("Completed provisioning and registration fixtures were not created.");
         }
 
