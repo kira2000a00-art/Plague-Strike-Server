@@ -657,38 +657,27 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
       });
       await assignedLookupReached;
 
-      let signalFormationLockAttempt!: () => void;
-      const formationLockAttempted = new Promise<void>(resolve => { signalFormationLockAttempt = resolve; });
-      const gatedFormationPool = {
-        connect: async () => {
-          const client = await pool.connect();
-          return {
-            query: async (queryText: string, values?: (string | number | boolean)[]) => {
-              if (queryText.includes("pg_try_advisory_xact_lock") &&
-                  values?.[0] === "matchmaking-account:" + raceAccount) {
-                signalFormationLockAttempt();
-              }
-              return client.query(queryText, values);
-            },
-            release: (error?: Error) => client.release(error),
-          };
-        },
-      } as unknown as Pool;
-      const formationPromise = new PostgresMatchmakingMatchStore(gatedFormationPool).formReadyMatches();
-      let lockTimeout: NodeJS.Timeout | undefined;
+      let formationTimeout: NodeJS.Timeout | undefined;
+      let raceFormedWhileEnqueueInFlight = 0;
       try {
-        await Promise.race([
-          formationLockAttempted,
+        raceFormedWhileEnqueueInFlight = await Promise.race([
+          matches.formReadyMatches(),
           new Promise<never>((_, reject) => {
-            lockTimeout = setTimeout(() => reject(new Error("Formation did not acquire the account queue lock.")), 2000);
+            formationTimeout = setTimeout(
+              () => reject(new Error("Formation blocked instead of skipping a busy account lock.")),
+              2000,
+            );
           }),
         ]);
       } finally {
-        if (lockTimeout) clearTimeout(lockTimeout);
+        if (formationTimeout) clearTimeout(formationTimeout);
         releaseAssignedLookup();
       }
-      const [enqueueRaceResult, raceFormed] = await Promise.all([enqueuePromise, formationPromise]);
+      const enqueueRaceResult = await enqueuePromise;
       assert.equal(enqueueRaceResult.status, "already_queued");
+      assert.equal(raceFormedWhileEnqueueInFlight, 0,
+        "formation skips the account whose enqueue transaction still owns the lock");
+      const raceFormed = await matches.formReadyMatches();
       assert.equal(raceFormed, 1);
       const raceAccountState = await pool.query<{ waiting: number; matched: number }>(
         "SELECT COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting, " +
