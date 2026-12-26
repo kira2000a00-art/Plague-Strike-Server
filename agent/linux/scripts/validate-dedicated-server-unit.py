@@ -18,14 +18,14 @@ from pathlib import Path
 UNIT = "psz-dedicated-server.service"
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
-    "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop",
+    "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
     "EnvironmentFiles", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
     "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
     "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
     "RestrictSUIDSGID", "UMask",
 )
-COMMAND_PROPERTIES = ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop")
+COMMAND_PROPERTIES = ("ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost")
 CONFIG_SUFFIXES = (".ini", ".cfg", ".conf", ".json", ".yaml", ".yml", ".toml", ".env")
 
 
@@ -88,16 +88,17 @@ def secure_root_path(raw_path: str, *, executable: bool = False) -> Path:
 def command_blocks(value: str, property_name: str) -> list[tuple[str, str]]:
     if not value:
         return []
-    blocks = re.findall(r"\{\s*path=(.*?)\s*;\s*argv\[\]=(.*?)\s*;\s*flags=(.*?)\s*\}", value)
+    blocks = re.findall(r"\{\s*path=(.*?)\s*;\s*argv\[\]=(.*?)\s*;(.*?)\}", value)
     if not blocks:
         fail(f"cannot safely parse effective {property_name}: {value!r}")
     parsed: list[tuple[str, str]] = []
-    for command_path, argv, flags in blocks:
+    for command_path, argv, metadata in blocks:
         command_path = command_path.strip()
         argv = argv.strip()
         if not command_path.startswith("/"):
             fail(f"{property_name} contains a non-absolute command path: {command_path!r}")
-        if "privileged" in flags.split():
+        flags_match = re.search(r"\\bflags=([^;}]*)", metadata)
+        if flags_match and "privileged" in flags_match.group(1).split():
             fail(f"{property_name} uses a privileged systemd command prefix")
         parsed.append((command_path, argv))
     return parsed
@@ -125,7 +126,7 @@ def validate_command_arguments(argv: str, property_name: str) -> None:
             fail(f"{property_name} references a missing configuration file: {candidate}")
 
 
-def validate(raw: str, unit: str) -> None:
+def validate(raw: str, unit: str, unit_source: str = "") -> None:
     if unit != UNIT:
         fail(f"only the fixed unit {UNIT} is permitted")
     p = parse_properties(raw)
@@ -140,6 +141,16 @@ def validate(raw: str, unit: str) -> None:
 
     if not p["ExecStart"]:
         fail("effective ExecStart is empty")
+    for line in unit_source.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+            continue
+        directive, command = stripped.split("=", 1)
+        if directive not in COMMAND_PROPERTIES or not command.strip():
+            continue
+        prefix = command.lstrip()[:2]
+        if prefix.startswith(("+", "!")):
+            fail(f"{directive} uses a privileged systemd command prefix")
     for name in COMMAND_PROPERTIES:
         for command_path, argv in command_blocks(p[name], name):
             secure_root_path(command_path, executable=True)
@@ -181,10 +192,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", default=UNIT)
     parser.add_argument("--properties-file", help=argparse.SUPPRESS)
+    parser.add_argument("--unit-source-file", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         if args.properties_file:
             raw = Path(args.properties_file).read_text(encoding="utf-8")
+            unit_source = Path(args.unit_source_file).read_text(encoding="utf-8") if args.unit_source_file else ""
         else:
             command = [
                 "systemctl", "show", "--no-pager",
@@ -195,7 +208,11 @@ def main() -> int:
             if completed.returncode != 0:
                 fail(f"systemctl show failed: {completed.stderr.strip() or completed.returncode}")
             raw = completed.stdout
-        validate(raw, args.unit)
+            cat = subprocess.run(["systemctl", "cat", args.unit], check=False, text=True, capture_output=True)
+            if cat.returncode != 0:
+                fail(f"systemctl cat failed: {cat.stderr.strip() or cat.returncode}")
+            unit_source = cat.stdout
+        validate(raw, args.unit, unit_source)
     except (OSError, ValidationError) as exc:
         print(f"ERROR: Dedicated Server unit security validation failed: {exc}", file=sys.stderr)
         return 1
