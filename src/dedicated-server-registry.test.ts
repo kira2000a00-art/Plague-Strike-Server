@@ -438,8 +438,8 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
       buildId: "psz-0.1.0",
       gamePort: 27016,
       maxPlayers: 10,
-      heartbeatToken,
-      admissionCredential,
+      heartbeatTokenHash: createHash("sha256").update(heartbeatToken).digest("hex"),
+      admissionCredentialHash: createHash("sha256").update(admissionCredential).digest("hex"),
     });
     if (typeof provisioned === "string") throw new Error("Expected a provisioned server.");
     serverInstanceId = provisioned.serverInstanceId;
