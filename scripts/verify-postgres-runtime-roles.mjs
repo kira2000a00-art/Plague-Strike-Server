@@ -751,18 +751,21 @@ async function main() {
       }
 
       if (role.login === "psz_ci_api") {
+        const apiReadableColumns = new Set([
+          "registration_request_id", "provider_server_id", "server_instance_id",
+        ]);
         for (const column of [
           "registration_request_id", "provider_server_id", "region", "build_id", "game_port",
           "max_players", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
-          "admission_credential_hash", "status", "attempts", "available_at", "worker_id",
-          "locked_by", "locked_until", "server_instance_id", "last_error_code",
-          "created_at", "updated_at", "completed_at",
+          "heartbeat_token_hash", "admission_credential_hash", "status", "attempts",
+          "available_at", "worker_id", "locked_by", "locked_until", "server_instance_id",
+          "last_error_code", "created_at", "updated_at", "completed_at",
         ]) {
           const result = await pool.query(
             "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS allowed",
             [column],
           );
-          if (result.rows[0].allowed !== false) {
+          if (result.rows[0].allowed !== apiReadableColumns.has(column)) {
             fail("API role has unexpected SELECT privilege on server_registration_outbox." + column + ".");
           }
         }
