@@ -130,10 +130,10 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
 
     def test_systemd_version_contract(self) -> None:
-        self.assertEqual(_validator.validate_systemd_version("systemd 249 (249.11-0ubuntu3)\n+PAM"), 249)
+        self.assertEqual(_validator.validate_systemd_version("systemd 242 (242.0)\n+PAM"), 242)
         self.assertEqual(_validator.validate_systemd_version("systemd 255 (255.4)\n+PAM"), 255)
         with self.assertRaises(_validator.ValidationError):
-            _validator.validate_systemd_version("systemd 248 (248.3)")
+            _validator.validate_systemd_version("systemd 241 (241.4)")
         with self.assertRaises(_validator.ValidationError):
             _validator.validate_systemd_version("not systemd")
 
