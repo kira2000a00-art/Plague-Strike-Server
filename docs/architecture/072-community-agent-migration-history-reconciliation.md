@@ -143,3 +143,33 @@ Important findings:
 Updated migration-number rule: **no version from 046–066 is available for Community Agent v2 allocation based solely on the canonical integration directory.** First reconcile the competing PR histories, exact SQL checksums, release tags, and every supported target database ledger. If PR #69 is abandoned, close it or explicitly supersede its migration proposal before reusing any contested number; do not infer abandonment from age or Draft status.
 
 This is a static GitHub branch/PR audit. No SQL was run against PR #69's migrations, no migration was applied, and no database state was inferred from the branch contents.
+
+
+## 13. Static SQL and test-coverage review of PR #69 migrations 046–066 (2026-12-26)
+
+Reviewed the exact PR #69 head `490556fed297b49f65cff2239f13e5ba73bf28db`, all migration files 046–066, the migration runner, inventory Store, runtime-role grants, and the PostgreSQL inventory/identity tests. This was source inspection only; no migration was executed against PostgreSQL during this review.
+
+### Dependency and transaction shape
+
+- 046 creates the category dictionary and appearance-only catalog; 047 depends on the existing `accounts` table and adds owned-item/event projections; 048 adds the idempotency operation ledger.
+- 049 makes event and operation ledgers append-only. 050/060 serialize grants against definition and category deactivation. 051–055 add deferred event/operation consistency and immutable identity/provenance constraints.
+- 056 disables purchase-origin rows at the database constraint layer. 057/062 protect Steam unlink; 061 blocks PSZ lifecycle mutation of Steam-owned projections. 063 serializes Steam projection insertion against unlink by locking the canonical account row; 065 checks legacy projections fail-closed. 064 changes deferred integrity trigger functions to SECURITY DEFINER with a fixed search path.
+- The migration runner applies each migration and its `schema_migrations` record in one transaction under a session advisory lock. This is a code-path property; it was not exercised against a live target database here.
+
+### Test evidence found in source
+
+- Inventory tests apply the inventory migration chain through 064 and cover ownership constraints, grant idempotency, catalog/definition deactivation locking, append-only behavior, invalid purchase inserts, identity/provenance immutability, and deferred event/payload consistency.
+- Steam identity integration tests cover both lock orderings for provider import versus unlink, rejection of imports after unlink, blocking unlink when Steam-owned inventory exists, and fail-closed validation of legacy orphan projections.
+- Event-version migration tests cover a valid multi-transition history and rejection of a future-dated orphan event through the fail-closed count check.
+- Migration 066 has adjacent server-registration Store tests that assert the hash is persisted as lowercase 64-hex and is used in registration processing; the PR also includes runtime-role privilege checks for the column.
+
+### Remaining validation gaps / deployment gates
+
+- Migration 056's `VALIDATE CONSTRAINT` intentionally aborts if any pre-existing row has `origin='purchase'`. Tests prove new purchase inserts are rejected, but the reviewed tests do not demonstrate the migration against a pre-existing purchase row. Before rollout, run a read-only count/report for such rows and prepare an explicit disposition; do not delete or rewrite ownership history automatically.
+- Migration 058's tests prove valid history reconstruction and one orphan/count-mismatch failure. They do not exhaustively demonstrate every fail-closed branch for non-monotonic timestamps, inconsistent intermediate state transitions, or a final event state differing from the item projection. Add focused disposable-PostgreSQL tests before treating all historical backfill cases as verified.
+- The reviewed PR description and latest Actions record do not establish a passing current-head CI run. The PostgreSQL tests are conditional on `DATABASE_URL`; source presence is not proof they executed.
+- Migration 066 is a separate registration-outbox credential-hash proposal, not Community Agent schema. It must remain separately tracked and its version collision resolved before any canonical migration numbering is allocated.
+
+### Review conclusion
+
+The source shows a deliberate, largely fail-closed inventory model with narrowly scoped grant-worker privileges and explicit Steam unlink/import serialization. This review does **not** certify migrations 046–066 as production-ready: there is no passing current-head CI evidence, no clean PostgreSQL 19 migration-chain run established here, and no target deployment ledger. PR #69 remains an unmerged Draft and its migrations must not be copied into the canonical Community Agent line by filename/version.
