@@ -60,10 +60,13 @@ test("Node HTTP adapter rejects insecure public origins and oversized bodies", a
 
 test("Node HTTP adapter aborts the Fetch Request when the client disconnects", async () => {
   let observedAbort = false;
+  let markHandlerStarted!: () => void;
+  const handlerStarted = new Promise<void>(resolve => { markHandlerStarted = resolve; });
   const server = createNodeApiServer({
     publicOrigin: "https://api.example",
     getTrustedClientKey: () => "node-api-test-client",
     handler: request => new Promise<Response>(resolve => {
+      markHandlerStarted();
       const finish = () => {
         observedAbort = request.signal.aborted;
         resolve(new Response(null, { status: 204 }));
@@ -84,7 +87,7 @@ test("Node HTTP adapter aborts the Fetch Request when the client disconnects", a
       body: "{}",
       signal: controller.signal,
     });
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await handlerStarted;
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     await new Promise(resolve => setTimeout(resolve, 25));
