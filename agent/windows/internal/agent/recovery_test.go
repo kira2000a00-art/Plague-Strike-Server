@@ -1189,6 +1189,10 @@ func TestAcceptedCommandReportsPreExecutionExpiryWhenProcessGenerationChanges(t 
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/result"):
 			resultPayload = payload
+			if payload["state"] == "executing" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			heartbeatPayload = payload
