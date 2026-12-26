@@ -79,7 +79,7 @@ jobs:
       - name: Run disposable Community Agent systemd credential integration test
         run: |
           marker=/etc/psz-community-agent-integration-test
-          printf '%s\\n' 'PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES' | sudo tee "$marker" >/dev/null
+          echo 'PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES' | sudo tee "$marker" >/dev/null
           sudo chown root:root "$marker"
           sudo chmod 0600 "$marker"
           cleanup() { sudo rm -f "$marker"; }
