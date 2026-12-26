@@ -183,14 +183,14 @@ class CredentialHandoffTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, stdout="", stderr=""),
         ]
         writes: list[bytes] = []
-        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
                 handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
         self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
 
 
     def test_helper_rejects_malformed_bearer_token_before_touching_host(self) -> None:
-        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
             handoff, "_read_existing_credential"
         ) as read_existing:
             with self.assertRaisesRegex(handoff.HandoffError, "invalid format"):
@@ -346,7 +346,7 @@ class CredentialHandoffTests(unittest.TestCase):
             if len(writes) == 1:
                 raise OSError("injected write failure")
 
-        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
             handoff, "_read_existing_credential", return_value=b"o" * 32
         ), patch.object(handoff, "_validate_unit"), patch.object(
             handoff, "_atomic_replace", side_effect=write_then_fail
@@ -359,7 +359,7 @@ class CredentialHandoffTests(unittest.TestCase):
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         writes: list[bytes] = []
-        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", return_value=result):
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", return_value=result):
             handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
         self.assertEqual(writes, [(b"psza_" + b"n" * 43)])
 
