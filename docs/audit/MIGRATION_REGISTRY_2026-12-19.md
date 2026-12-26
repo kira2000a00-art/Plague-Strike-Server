@@ -457,3 +457,19 @@ No production database access, migration execution, deployment, paid infrastruct
 - `071-community-agent-multi-server-schema-impact.md` documents why the current credential-to-server schema cannot represent one installation with multiple child servers.
 - `072-community-agent-migration-history-reconciliation.md` records the old 057/058 history and explicitly blocks schema migration until actual target ledgers and branch history are reconciled.
 - These documents support the no-transplant decisions above; they do not prove any target database has applied these migrations. No live database was queried.
+
+
+## Follow-up — architecture documentation PR #158 (2026-12-26)
+
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/158
+- Base: `integration/backend-full-with-steam-openid`, SHA `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- Head branch: `docs/community-agent-installation-architecture`; exact HEAD `cf2098c03b0c045aab0a05702a4f4c1b66cbcf15`.
+- State: open Draft, mergeable true at last check; compare reports 6 commits ahead, 0 behind; exactly four added files.
+- Files: architecture documents 069 (approved installation identity), 070 (v1 transport compatibility), 071 (multi-server schema impact), and 072 (migration history reconciliation).
+- Added a current PR #154 integration comparison: current Go bootstrap and Backend enrollment agree on the old two-field contract, but enrollment cannot recover the same server-generated credential after a lost response; owner-API branch's client-generated credential/idempotency contract is not compatible with current Agent code.
+- Documented that old migration 058's essential delivery-lease recovery behavior is already implemented in canonical integration via `last_transition_at` and configured `deliveryLeaseSeconds`; do not duplicate it.
+- Clarified that 057 / 067 owner-command rate-limit change is not consumed by current integration routes, and 068/069 are server-instance scoped rather than installation scoped.
+- Corrected the five-ref migration inventory table. No runtime source, SQL migration, workflow or config changes.
+- No PR CI run was triggered because the current base-branch workflow filter still omits `integration/backend-full-with-steam-openid`; PR #157 contains a filter correction but remains unmerged. PR #158 is documentation-only and is not CI-verified.
+- No database was queried, no migrations applied, no deployment or paid resource used.
+
