@@ -33,6 +33,11 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.unit = self.systemd / "psz-dedicated-server.service"
         self.unit.write_text("[Service]\nUser=psz-server\nGroup=psz-server\n", encoding="utf-8")
         self.props_file = self.root / "systemd-show.properties"
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.sudo_mock = self.tools / "sudo"
+        self.sudo_mock.write_text("#!/bin/sh\\nprintf 'User psz-server is not allowed to run sudo on test-host.\\n'\\nexit 1\\n", encoding="utf-8")
+        self.sudo_mock.chmod(0o755)
         self.data_dir = self.root / "var" / "lib" / "psz-server"
         self.data_dir.mkdir(parents=True)
         server = pwd.getpwnam("psz-server")
@@ -68,6 +73,13 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "ReadWritePaths": str(self.data_dir),
             "SupplementaryGroups": "",
             "DynamicUser": "no",
+            "PrivateUsers": "no",
+            "RootDirectory": "",
+            "RootImage": "",
+            "BindPaths": "",
+            "BindReadOnlyPaths": "",
+            "TemporaryFileSystem": "",
+            "MountAPIVFS": "no",
             "NoNewPrivileges": "yes",
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
@@ -95,6 +107,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
                 "--properties-file", str(self.props_file), "--unit-source-file", str(self.unit_source),
             ],
             text=True, capture_output=True, check=False,
+            env={**os.environ, "PATH": f"{self.tools}:{os.environ['PATH']}"},
         )
 
     def assert_rejected(self, changes: dict[str, str], message: str) -> None:
@@ -166,6 +179,17 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         wrong_owner.mkdir()
         self.assert_rejected({"ReadWritePaths": str(wrong_owner)}, "owned by psz-server")
         self.assert_rejected({"DynamicUser": "yes"}, "DynamicUser")
+
+    def test_rejects_sudo_privileges_and_unverifiable_sudo_state(self) -> None:
+        self.sudo_mock.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        self.assert_rejected({}, "has sudo privileges")
+        self.sudo_mock.write_text("#!/bin/sh\\nprintf 'sudo database error\\n' >&2\\nexit 1\\n", encoding="utf-8")
+        self.assert_rejected({}, "cannot prove that psz-server has no sudo privileges")
+
+    def test_rejects_namespace_remapping(self) -> None:
+        self.assert_rejected({"RootDirectory": "/srv/chroot"}, "RootDirectory")
+        self.assert_rejected({"PrivateUsers": "yes"}, "PrivateUsers")
+        self.assert_rejected({"MountAPIVFS": "yes"}, "MountAPIVFS")
 
     def test_rejects_missing_hardening_or_capabilities(self) -> None:
         self.assert_rejected({"NoNewPrivileges": "no"}, "NoNewPrivileges")
