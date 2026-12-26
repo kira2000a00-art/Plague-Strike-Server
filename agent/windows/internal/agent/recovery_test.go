@@ -60,6 +60,10 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/result"):
 			resultPayload = payload
+			if payload["state"] == "executing" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+				return
+			}
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			heartbeatPayload = payload
 			w.Header().Set("Content-Type", "application/json")
@@ -540,6 +544,10 @@ func TestStatusRefreshInspectsServiceWithoutLifecycleMutation(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			if resultPayload["state"] == "executing" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+				return
+			}
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte("{\"accepted\":true,\"serverTime\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"nextHeartbeatSeconds\":15}"))
@@ -747,6 +755,10 @@ func TestRestartStopsAfterIndeterminateTransitionWithoutBlindContinuation(t *tes
 					if err := json.NewDecoder(r.Body).Decode(&resultPayload); err != nil {
 						t.Errorf("decode result: %v", err)
 						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if resultPayload["state"] == "executing" {
+						_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
 						return
 					}
 					w.WriteHeader(http.StatusOK)
