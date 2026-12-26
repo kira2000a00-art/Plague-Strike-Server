@@ -175,6 +175,8 @@ for (const [expression, message] of [
   [/^PORT=8080$/m, "API example must use the documented local listener port"],
   [/^DATABASE_SSL=true$/m, "API example must explicitly enable PostgreSQL TLS"],
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
+  [/^ALLOWED_ORIGINS=https:\/\/game\.example\.com,https:\/\/manager\.plague-strike-zombie\.com$/m, "API example must allow the game and Manager browser origins"],
+  [/^STEAM_OPENID_MANAGER_ORIGIN=https:\/\/manager\.plague-strike-zombie\.com$/m, "API example must configure the Manager origin for Steam OpenID"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
   [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
   [/^MATCHMAKER_SERVICE_KEY_ID=matchmaker-v1$/m, "API example must declare the required matchmaker service key ID"],
