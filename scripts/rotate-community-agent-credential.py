@@ -18,7 +18,7 @@ from pathlib import Path
 CREDENTIAL_DIR = Path("/etc/plague-strike/credentials")
 CREDENTIAL_PATH = CREDENTIAL_DIR / "COMMUNITY_AGENT_TOKEN"
 CREDENTIAL_SPEC = f"COMMUNITY_AGENT_TOKEN:{CREDENTIAL_PATH}"
-UNIT_RE = re.compile(r"^[A-Za-z0-9:_.@-]+\.service$")
+UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@-]*\.service$")
 TOKEN_RE = re.compile(rb"^[A-Za-z0-9_-]{32,4096}$")
 COMMAND_TIMEOUT_SECONDS = 75
 
@@ -42,6 +42,9 @@ def _run_systemctl(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _read_existing_credential() -> bytes:
+    parent_info = CREDENTIAL_DIR.parent.lstat()
+    if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0 or parent_info.st_mode & 0o022:
+        raise HandoffError("credential parent must be a protected root-owned directory")
     directory_info = CREDENTIAL_DIR.lstat()
     if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
         raise HandoffError("credential directory must be a root-owned real directory")
@@ -58,6 +61,8 @@ def _read_existing_credential() -> bytes:
         data = os.read(fd, 4097)
         if len(data) > 4096:
             raise HandoffError("existing credential has an invalid size")
+        if not TOKEN_RE.fullmatch(data):
+            raise HandoffError("existing credential has an invalid format")
         return data
     finally:
         os.close(fd)
@@ -70,7 +75,7 @@ def _validate_unit(unit: str) -> None:
     result = _run_systemctl("show", "--property=LoadCredential", "--value", unit)
     if result.returncode != 0:
         raise HandoffError("systemd could not inspect the requested unit")
-    configured = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    configured = set(result.stdout.split())
     if CREDENTIAL_SPEC not in configured:
         raise HandoffError(
             "requested unit does not load COMMUNITY_AGENT_TOKEN from the expected credential path"
@@ -127,7 +132,14 @@ def rotate(unit: str, token: bytes) -> None:
     previous = _read_existing_credential()
     _validate_unit(unit)
 
-    _atomic_replace(token)
+    try:
+        _atomic_replace(token)
+    except (OSError, HandoffError) as exc:
+        try:
+            _atomic_replace(previous)
+        except (OSError, HandoffError):
+            raise HandoffError("credential write failed and previous credential restoration also failed") from exc
+        raise HandoffError("credential write failed; previous credential was restored") from exc
     restarted = _run_systemctl("restart", unit)
     active = _run_systemctl("is-active", "--quiet", unit)
     if restarted.returncode == 0 and active.returncode == 0:
