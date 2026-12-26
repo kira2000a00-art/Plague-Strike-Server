@@ -17,6 +17,7 @@ export interface CommunityAgentDaemonOptions {
   signal?: AbortSignal;
   fetcher?: typeof fetch;
   systemdExecutor?: SystemdCommandExecutor;
+  onError?(loop: "heartbeat" | "command", code: string): void;
 }
 
 const DEFAULT_JOURNAL_DIRECTORY = "/var/lib/psz-community-agent/commands";
@@ -51,6 +52,7 @@ export async function runCommunityAgentDaemon(options: CommunityAgentDaemonOptio
         serverProcessState: status.state,
       };
     },
+    onError: options.onError,
   });
 
   const signal = options.signal ?? new AbortController().signal;
