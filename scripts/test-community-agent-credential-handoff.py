@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+from contextlib import nullcontext
 import sys
 import os
 import stat
@@ -24,6 +25,63 @@ SPEC.loader.exec_module(handoff)
 
 
 class CredentialHandoffTests(unittest.TestCase):
+    def test_handoff_lock_serializes_and_uses_private_persistent_lock_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            lock_path = directory / ".COMMUNITY_AGENT_TOKEN.lock"
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(
+                handoff, "LOCK_PATH", lock_path
+            ), patch.object(handoff, "_validate_credential_directory"):
+                with handoff._handoff_lock():
+                    self.assertTrue(lock_path.exists())
+                    self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+                    with handoff._handoff_lock():
+                        self.assertTrue(lock_path.exists())
+            self.assertTrue(lock_path.exists())
+
+    def test_handoff_lock_rejects_symlink_lock_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            victim = directory / "victim"
+            victim.write_text("do not touch")
+            lock_path = directory / ".COMMUNITY_AGENT_TOKEN.lock"
+            lock_path.symlink_to(victim)
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(
+                handoff, "LOCK_PATH", lock_path
+            ), patch.object(handoff, "_validate_credential_directory"):
+                with self.assertRaises(OSError):
+                    with handoff._handoff_lock():
+                        pass
+            self.assertEqual(victim.read_text(), "do not touch")
+
+    def test_stale_cleanup_removes_only_owned_private_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            stale = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgh"
+            stale.write_bytes(b"psza_" + b"s" * 43)
+            stale.chmod(0o400)
+            unrelated = directory / ".COMMUNITY_AGENT_TOKEN.lock"
+            unrelated.write_text("lock")
+            arbitrary = directory / ".COMMUNITY_AGENT_TOKEN.notes"
+            arbitrary.write_text("keep")
+            permissive = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgi"
+            permissive.write_text("keep")
+            permissive.chmod(0o644)
+            symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgh"
+            # The exact-name collision is avoided by using a different valid suffix.
+            symlink.unlink()
+            symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgj"
+            symlink.symlink_to(unrelated)
+            with patch.object(handoff, "CREDENTIAL_DIR", directory):
+                removed = handoff._cleanup_stale_temporary_files()
+            self.assertEqual(removed, 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(arbitrary.exists())
+            self.assertTrue(permissive.exists())
+            self.assertTrue(symlink.is_symlink())
+            self.assertEqual(unrelated.read_text(), "lock")
+
     def test_unit_name_is_exact_and_credential_source_must_match(self) -> None:
         good = subprocess.CompletedProcess([], 0, stdout=handoff.CREDENTIAL_SPEC, stderr="")
         with patch.object(handoff, "_run_systemctl", return_value=good):
@@ -111,14 +169,14 @@ class CredentialHandoffTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, stdout="", stderr=""),
         ]
         writes: list[bytes] = []
-        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
                 handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
         self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
 
 
     def test_helper_rejects_malformed_bearer_token_before_touching_host(self) -> None:
-        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
             handoff, "_read_existing_credential"
         ) as read_existing:
             with self.assertRaisesRegex(handoff.HandoffError, "invalid format"):
@@ -274,7 +332,7 @@ class CredentialHandoffTests(unittest.TestCase):
             if len(writes) == 1:
                 raise OSError("injected write failure")
 
-        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
             handoff, "_read_existing_credential", return_value=b"o" * 32
         ), patch.object(handoff, "_validate_unit"), patch.object(
             handoff, "_atomic_replace", side_effect=write_then_fail
@@ -287,7 +345,7 @@ class CredentialHandoffTests(unittest.TestCase):
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         writes: list[bytes] = []
-        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", return_value=result):
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", return_value=result):
             handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
         self.assertEqual(writes, [(b"psza_" + b"n" * 43)])
 
