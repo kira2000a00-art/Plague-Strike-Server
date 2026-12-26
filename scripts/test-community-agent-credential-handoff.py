@@ -76,9 +76,6 @@ class CredentialHandoffTests(unittest.TestCase):
             permissive = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgi"
             permissive.write_text("keep")
             permissive.chmod(0o644)
-            symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgh"
-            # The exact-name collision is avoided by using a different valid suffix.
-            symlink.unlink()
             symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgj"
             symlink.symlink_to(unrelated)
             with patch.object(handoff, "CREDENTIAL_DIR", directory):
