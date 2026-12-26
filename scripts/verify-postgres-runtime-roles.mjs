@@ -1602,7 +1602,8 @@ async function main() {
           await provisioningPool.end();
         }
 
-        const bootstrapMaterial = await registrationStore.getBootstrapMaterial({
+        const bootstrapRegistrationStore = new PostgresServerRegistrationStore(pool, registrationEncryptionKey);
+        const bootstrapMaterial = await bootstrapRegistrationStore.getBootstrapMaterial({
           registrationRequestId,
           serverInstanceId,
           processGeneration: 1,
