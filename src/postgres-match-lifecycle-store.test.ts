@@ -131,8 +131,8 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
 
     // Model a lost HTTP response after the store has committed: retry the exact
     // command and prove that the committed lease and sequence are unchanged.
-    const startedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: string }>(
-      "SELECT account_id, expires_at::text FROM match_allocations " +
+    const startedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
       "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
       [matchId],
     );
@@ -144,8 +144,8 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       assert.equal(retry.event, "started");
       assert.equal(retry.idempotent, true);
     }
-    const startedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: string }>(
-      "SELECT account_id, expires_at::text FROM match_allocations " +
+    const startedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
       "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
       [matchId],
     );
@@ -167,8 +167,8 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     }
 
     // Repeat the exact renewal after commit and verify it is observational only.
-    const renewedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: string }>(
-      "SELECT account_id, expires_at::text FROM match_allocations " +
+    const renewedLeaseBeforeRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
       "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
       [matchId],
     );
@@ -179,10 +179,10 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     if (renewRetry.status === "accepted") {
       assert.equal(renewRetry.idempotent, true);
       assert.equal(renewRetry.event, "renewed");
-      assert.equal(renewRetry.leaseExpiresAt, renewedLeaseBeforeRetry.rows[0]?.expires_at);
+      assert.equal(renewRetry.leaseExpiresAt, renewedLeaseBeforeRetry.rows[0]?.expires_at.toISOString());
     }
-    const renewedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: string }>(
-      "SELECT account_id, expires_at::text FROM match_allocations " +
+    const renewedLeaseAfterRetry = await pool.query<{ account_id: string; expires_at: Date }>(
+      "SELECT account_id, expires_at FROM match_allocations " +
       "WHERE match_id = $1 AND status = 'allocated' ORDER BY account_id",
       [matchId],
     );
