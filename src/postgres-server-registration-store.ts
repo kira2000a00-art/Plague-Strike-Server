@@ -83,16 +83,18 @@ export class PostgresServerRegistrationStore {
     const admissionCiphertext = await this.protector.seal(
       command.admissionCredential, `server-registration:${registrationRequestId}:admission`,
     );
+    const heartbeatHash = createHash("sha256").update(command.heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(command.admissionCredential, "utf8").digest("hex");
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const inserted = await client.query(
         "INSERT INTO server_registration_outbox " +
-        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext) " +
-        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8) " +
+        "(registration_request_id, provider_server_id, region, build_id, game_port, max_players, heartbeat_token_ciphertext, admission_credential_ciphertext, heartbeat_token_hash, admission_credential_hash) " +
+        "VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) " +
         "ON CONFLICT (provider_server_id) DO NOTHING RETURNING registration_request_id",
         [registrationRequestId, input.providerServerId, input.region, input.buildId, input.gamePort,
-          input.maxPlayers, heartbeatCiphertext, admissionCiphertext],
+          input.maxPlayers, heartbeatCiphertext, admissionCiphertext, heartbeatHash, admissionHash],
       );
       if (inserted.rowCount === 1) {
         await client.query("COMMIT");
@@ -327,12 +329,13 @@ export class PostgresServerRegistrationStore {
       provider_server_id: string;
       server_instance_id: string;
       process_generation: string;
+      heartbeat_token_hash: string | null;
       admission_credential_hash: string | null;
       heartbeat_token_ciphertext: string;
       admission_credential_ciphertext: string;
     }>(
       "SELECT registration.provider_server_id, server.server_instance_id, server.process_generation, " +
-      "server.admission_credential_hash, registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
+      "registration.heartbeat_token_hash, server.admission_credential_hash, registration.heartbeat_token_ciphertext, registration.admission_credential_ciphertext " +
       "FROM server_registration_outbox AS registration " +
       "JOIN server_instances AS server ON server.server_instance_id = registration.server_instance_id " +
       "WHERE registration.registration_request_id = $1::uuid " +
@@ -351,7 +354,10 @@ export class PostgresServerRegistrationStore {
     );
     // The encrypted outbox is the initial generation-1 payload. Never deliver
     // it if the registry now expects a different credential digest.
-    if (!row.admission_credential_hash || createHash("sha256").update(admissionCredential, "utf8").digest("hex") !== row.admission_credential_hash) {
+    const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
+    if (!row.heartbeat_token_hash || heartbeatHash !== row.heartbeat_token_hash ||
+        !row.admission_credential_hash || admissionHash !== row.admission_credential_hash) {
       return null;
     }
     return {
