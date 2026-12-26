@@ -8,7 +8,12 @@ async function main(): Promise<void> {
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   try {
-    await runCommunityAgentDaemon({ signal: controller.signal });
+    await runCommunityAgentDaemon({
+      signal: controller.signal,
+      onError(loop, code) {
+        process.stderr.write("[psz-community-agent] " + loop + " " + code + "\\n");
+      },
+    });
   } catch (error) {
     const candidate = error instanceof Error ? error.message : "";
     const code = /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "AGENT_STARTUP_FAILED";
