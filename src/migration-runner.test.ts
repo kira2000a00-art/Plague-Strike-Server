@@ -171,8 +171,8 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     // ACK and poll share the server-row lock. A delivered command must be
     // acknowledged exactly once even when a poll arrives concurrently.
     for (const race of [
-      { name: "acknowledgement before expiry", expiresMinutes: 5, expectedAck: "updated" as const, expectedStatus: "accepted" },
-      { name: "expiry before acknowledgement", expiresMinutes: -5, expectedAck: "conflict" as const, expectedStatus: "expired" },
+      { name: "acknowledgement before expiry", expiresMinutes: 15, expectedAck: "updated" as const, expectedStatus: "accepted" },
+      { name: "expiry before acknowledgement", expiresMinutes: 5, expectedAck: "conflict" as const, expectedStatus: "expired" },
     ]) {
       const commandId = randomUUID();
       try {
@@ -181,8 +181,9 @@ test("migration runner applies ordered migrations once and rejects checksum drif
           "(command_id, community_server_id, actor_account_id, idempotency_key, operation, status, " +
           "created_at, expires_at, delivered_at, delivered_process_generation) " +
           "VALUES ($1::uuid, $2::uuid, $3, $4, 'server.restart', 'delivered', " +
-          "clock_timestamp() - INTERVAL '1 minute', clock_timestamp() + ($5::double precision * INTERVAL '1 minute'), " +
-          "clock_timestamp(), $6::uuid)",
+          "clock_timestamp() - INTERVAL '10 minutes', " +
+          "clock_timestamp() - INTERVAL '10 minutes' + ($5::double precision * INTERVAL '1 minute'), " +
+          "clock_timestamp() - INTERVAL '9 minutes', $6::uuid)",
           [commandId, communityServerId, "migration-test-owner", "ack-poll-" + race.name, race.expiresMinutes, processGeneration],
         );
         const [, ack] = await Promise.all([
