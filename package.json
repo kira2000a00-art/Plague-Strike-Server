@@ -12,6 +12,7 @@
     "dev": "tsx src/server.ts",
     "migrate": "tsx src/migrate.ts",
     "migrate:build": "node dist/migrate.js",
+    "backfill:server-registration-secret-hashes": "tsx src/backfill-server-registration-secret-hashes.ts",
     "maintenance": "tsx src/maintenance.ts",
     "worker:provider-operations": "node dist/provider-operation-worker-main.js",
     "worker:server-registration": "node dist/server-registration-worker-main.js",
