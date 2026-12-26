@@ -157,6 +157,10 @@ func TestIndeterminateServiceTransitionMapsToExecutionIndeterminate(t *testing.T
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/result"):
 			resultPayload = payload
+			if payload["state"] == "executing" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+				return
+			}
 		case r.URL.Path == "/v1/community-agent/heartbeat":
 			heartbeatPayload = payload
 			w.Header().Set("Content-Type", "application/json")
@@ -637,6 +641,10 @@ func TestExecutedCommandSurvivesRestartAfterResultConnectionLossWithoutReplay(t 
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Errorf("decode result: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if state, _ := payload["state"].(string); state == "executing" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
 				return
 			}
 			if state, _ := payload["state"].(string); state == "succeeded" || state == "failed" || state == "execution_indeterminate" {
