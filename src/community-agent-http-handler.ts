@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
 import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
@@ -296,13 +297,13 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const waitSeconds = (value.waitSeconds as number | undefined) ?? 0;
-        const deadline = Date.now() + waitSeconds * 1000;
+        const deadline = performance.now() + waitSeconds * 1000;
         while (true) {
           if (request.signal.aborted) return json({ commands: [] }, 200);
           const command = await dependencies.store.pollCommand(identity, value.processGeneration);
           if (command === "stale_generation") return json({ error: "STALE_PROCESS_GENERATION" }, 409);
           if (command) return json({ commands: [command] }, 200);
-          if (waitSeconds === 0 || Date.now() >= deadline || request.signal.aborted) {
+          if (waitSeconds === 0 || performance.now() >= deadline || request.signal.aborted) {
             return json({ commands: [] }, 200);
           }
           if (!(await waitForPollTick(request.signal))) return json({ commands: [] }, 200);
