@@ -19,6 +19,8 @@ type FixtureCase = {
 };
 
 type FixtureFile = {
+  protocol: string;
+  version: number;
   heartbeat: { cases: FixtureCase[] };
   matchLifecycle: { cases: FixtureCase[] };
 };
@@ -30,6 +32,20 @@ const fixture = JSON.parse(
 const token = "pszsrv_" + "A".repeat(43);
 const processCredential = "pszproc_" + "B".repeat(43);
 const serverInstanceId = "10000000-0000-4000-8000-000000000001";
+
+test("shared lifecycle fixture metadata and vector identities are stable", () => {
+  assert.equal(fixture.protocol, "psz-dedicated-server-lifecycle");
+  assert.equal(fixture.version, 1);
+  assert.equal(fixture.heartbeat.cases.length, 18);
+  assert.equal(fixture.matchLifecycle.cases.length, 20);
+
+  const ids = [
+    ...fixture.heartbeat.cases.map(vector => vector.id),
+    ...fixture.matchLifecycle.cases.map(vector => vector.id),
+  ];
+  assert.equal(new Set(ids).size, ids.length, "fixture case IDs must be globally unique");
+  assert.ok(ids.every(id => id.length > 0), "every fixture case must have a non-empty ID");
+});
 
 function bodyFor(vector: FixtureCase): BodyInit | undefined {
   if (vector.request !== undefined) return JSON.stringify(vector.request);
