@@ -46,6 +46,7 @@ const groups = [
   "psz_runtime_provider_operation_worker",
   "psz_runtime_provisioning_worker",
   "psz_runtime_server_registration_worker",
+  "psz_runtime_registration_backfill",
   "psz_runtime_process_bootstrap_worker",
   "psz_runtime_inventory_worker",
   "psz_runtime_maintenance",
@@ -125,6 +126,11 @@ const roles = [
       server_instances: [],
       provider_worker_instances: [],
     },
+  },
+  {
+    login: "psz_ci_registration_backfill",
+    group: "psz_runtime_registration_backfill",
+    allow: { server_registration_outbox: [] },
   },
   {
     login: "psz_ci_bootstrap",
@@ -837,6 +843,41 @@ async function main() {
             fail("Registration worker has unexpected column privileges on server_registration_outbox." + column + ".");
           }
         }
+      }
+
+      if (role.login === "psz_ci_registration_backfill") {
+        const columns = [
+          "registration_request_id", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "heartbeat_token_hash", "admission_credential_hash", "status", "attempts", "worker_id",
+        ];
+        const readable = new Set([
+          "registration_request_id", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
+          "heartbeat_token_hash", "admission_credential_hash",
+        ]);
+        const writable = new Set(["heartbeat_token_hash", "admission_credential_hash"]);
+        for (const column of columns) {
+          const result = await pool.query(
+            "SELECT has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'SELECT') AS can_read, " +
+            "has_column_privilege(current_user, 'public.server_registration_outbox', $1, 'UPDATE') AS can_update",
+            [column],
+          );
+          if (result.rows[0].can_read !== readable.has(column) ||
+              result.rows[0].can_update !== writable.has(column)) {
+            fail("Registration backfill role has unexpected column privileges on server_registration_outbox." + column + ".");
+          }
+        }
+        await expectPermissionDenied(
+          pool,
+          "SELECT heartbeat_token_ciphertext FROM public.server_registration_outbox LIMIT 0",
+          "Backfill role ciphertext read probe",
+        ).catch(error => {
+          if (!String(error).includes("unexpectedly succeeded")) throw error;
+        });
+        await expectPermissionDenied(
+          pool,
+          "SELECT * FROM public.server_instances LIMIT 0",
+          "Backfill role server instance read probe",
+        );
       }
 
       if (role.login === "psz_ci_bootstrap") {
