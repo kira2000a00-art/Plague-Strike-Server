@@ -135,7 +135,7 @@ test("Community Agent journal prunes old terminal records but retains unfinished
     const recordPath = join(root, completedCommand.commandId + ".json");
     const stored = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
     stored.updatedAt = new Date(Date.now() - 120_000).toISOString();
-    await writeFile(recordPath, JSON.stringify(stored) + "\\n", { mode: 0o600 });
+    await writeFile(recordPath, JSON.stringify(stored), { mode: 0o600 });
 
     const restarted = new CommunityAgentCommandJournal(root, 60_000);
     await restarted.initialize();
