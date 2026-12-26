@@ -60,10 +60,10 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       const tickets = new PostgresMatchmakingTicketStore(pool, 180);
       const matches = new PostgresMatchmakingMatchStore(pool);
       let serial = 0;
-      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string } = {}) {
+      async function addTicket(group: { playlist?: string; region?: "europe" | "asia"; buildId?: string; accountPrefix?: string } = {}) {
         serial += 1;
         const result = await tickets.enqueue({
-          accountId: "match-account-" + serial,
+          accountId: (group.accountPrefix ?? "match-account-") + serial,
           requestId: "request-" + serial,
           region: group.region ?? "europe",
           playlist: group.playlist ?? "containment",
@@ -238,6 +238,54 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       );
       assert.deepEqual(final.rows[0], { status: "allocated", server_instance_id: serverId });
       assert.equal((await matches.claimPendingMatches({ workerId: workerA, limit: 10, leaseSeconds: 30 })).length, 0);
+
+      // A worker that disappears must lose its lease; another worker can reclaim
+      // the same still-live match without an explicit failAllocation callback.
+      for (let index = 0; index < 10; index += 1) {
+        await addTicket({ accountPrefix: "lease-expiry-match-account-" });
+      }
+      assert.equal(await matches.formReadyMatches(), 1);
+      const leaseOwnerA = await matches.claimPendingMatches({
+        workerId: workerA, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(leaseOwnerA.length, 1);
+      const expiredLeaseClaim = leaseOwnerA[0]!;
+      await pool.query(
+        "UPDATE matchmaking_matches SET locked_until = clock_timestamp() - interval '1 second', " +
+        "available_at = clock_timestamp() - interval '1 second' WHERE match_id = $1::uuid",
+        [expiredLeaseClaim.matchId],
+      );
+      const leaseState = await pool.query<{ lease_expired: boolean; allocation_open: boolean }>(
+        "SELECT locked_until <= clock_timestamp() AS lease_expired, " +
+        "allocation_expires_at > clock_timestamp() AS allocation_open " +
+        "FROM matchmaking_matches WHERE match_id = $1::uuid",
+        [expiredLeaseClaim.matchId],
+      );
+      assert.deepEqual(leaseState.rows[0], { lease_expired: true, allocation_open: true });
+
+      const leaseOwnerB = await matches.claimPendingMatches({
+        workerId: workerB, limit: 1, leaseSeconds: 30,
+      });
+      assert.equal(leaseOwnerB.length, 1);
+      assert.equal(leaseOwnerB[0]!.matchId, expiredLeaseClaim.matchId);
+      assert.equal(leaseOwnerB[0]!.attempt, expiredLeaseClaim.attempt + 1);
+      assert.notEqual(leaseOwnerB[0]!.leaseToken, expiredLeaseClaim.leaseToken);
+      assert.equal(await matches.failAllocation({
+        matchId: expiredLeaseClaim.matchId,
+        leaseToken: expiredLeaseClaim.leaseToken,
+        retryable: true,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "stale_worker_failure",
+      }), "lease_lost");
+      assert.equal(await matches.failAllocation({
+        matchId: leaseOwnerB[0]!.matchId,
+        leaseToken: leaseOwnerB[0]!.leaseToken,
+        retryable: false,
+        maxAttempts: 12,
+        retryDelaySeconds: 5,
+        errorCode: "test_cleanup",
+      }), "failed");
 
       await addTicket();
       assert.equal(await matches.formReadyMatches(), 1);
