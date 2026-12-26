@@ -22,11 +22,16 @@ BEGIN
   CREATE ROLE psz_runtime_provisioning_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
-DO $$
+DO $
 BEGIN
   CREATE ROLE psz_runtime_server_registration_worker NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
+END $;
+DO $
+BEGIN
+  CREATE ROLE psz_runtime_registration_backfill NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $;
 DO $$
 BEGIN
   CREATE ROLE psz_runtime_process_bootstrap_worker NOLOGIN;
@@ -53,6 +58,7 @@ ALTER ROLE psz_runtime_matchmaking_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREAT
 ALTER ROLE psz_runtime_provider_operation_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_provisioning_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_server_registration_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE psz_runtime_registration_backfill NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_process_bootstrap_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_inventory_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE psz_runtime_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -66,6 +72,7 @@ REVOKE CREATE ON SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 GRANT USAGE ON SCHEMA public TO
@@ -75,6 +82,7 @@ GRANT USAGE ON SCHEMA public TO
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 GRANT USAGE, CREATE ON SCHEMA public TO psz_migrator;
@@ -89,6 +97,7 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
@@ -98,6 +107,7 @@ REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -115,6 +125,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL (
@@ -127,6 +138,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -143,6 +155,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL (
@@ -156,6 +169,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL (
@@ -169,6 +183,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -182,6 +197,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -200,6 +216,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -220,6 +237,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -237,6 +255,7 @@ REVOKE ALL (
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -248,6 +267,7 @@ REVOKE UPDATE (provider_subject) ON TABLE public.account_platform_identities FRO
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -265,6 +285,7 @@ REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -278,6 +299,7 @@ REVOKE ALL ON FUNCTION public.psz_account_has_steam_inventory(TEXT) FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.reject_steam_identity_delete_with_inventory() FROM
@@ -287,6 +309,7 @@ REVOKE ALL ON FUNCTION public.reject_steam_identity_delete_with_inventory() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.require_linked_steam_identity_for_inventory() FROM
@@ -296,6 +319,7 @@ REVOKE ALL ON FUNCTION public.require_linked_steam_identity_for_inventory() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.reject_steam_inventory_lifecycle_mutation() FROM
@@ -305,6 +329,7 @@ REVOKE ALL ON FUNCTION public.reject_steam_inventory_lifecycle_mutation() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.reject_player_inventory_identity_mutation() FROM
@@ -314,6 +339,7 @@ REVOKE ALL ON FUNCTION public.reject_player_inventory_identity_mutation() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.reject_player_inventory_ledger_mutation() FROM
@@ -323,6 +349,7 @@ REVOKE ALL ON FUNCTION public.reject_player_inventory_ledger_mutation() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.require_player_inventory_state_event() FROM
@@ -332,6 +359,7 @@ REVOKE ALL ON FUNCTION public.require_player_inventory_state_event() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.require_player_inventory_operation_consistency() FROM
@@ -341,6 +369,7 @@ REVOKE ALL ON FUNCTION public.require_player_inventory_operation_consistency() F
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 REVOKE ALL ON FUNCTION public.require_player_inventory_event_version() FROM
@@ -350,6 +379,7 @@ REVOKE ALL ON FUNCTION public.require_player_inventory_event_version() FROM
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 
@@ -357,24 +387,24 @@ ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON TABLES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+    psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON SEQUENCES FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+    psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 -- Function EXECUTE is granted to PUBLIC by PostgreSQL's global default.
 -- A schema-scoped REVOKE cannot subtract that global default, so revoke globally.
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE ALL ON FUNCTIONS FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+    psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 ALTER DEFAULT PRIVILEGES FOR ROLE psz_migrator
   REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC,
     psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
     psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-    psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+    psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 
 -- Inventory worker: trusted internal PSZ issuance only. No API/client role inherits this group.
 GRANT SELECT (principal_id, nonce, expires_at)
@@ -390,6 +420,7 @@ REVOKE ALL ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT
   psz_runtime_provisioning_worker,
   psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker,
+  psz_runtime_registration_backfill,
   psz_runtime_maintenance,
   psz_runtime_inventory_worker;
 GRANT EXECUTE ON FUNCTION public.psz_inventory_lock_active_cosmetic_definition(TEXT) TO psz_runtime_inventory_worker;
@@ -472,7 +503,7 @@ REVOKE ALL (
 ) ON TABLE public.provider_worker_instances FROM PUBLIC,
   psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
   psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-  psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+  psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 GRANT SELECT (last_seen_at, stopped_at)
   ON TABLE public.provider_worker_instances TO psz_runtime_api;
 GRANT SELECT, UPDATE ON TABLE public.provider_provisioning_operations TO psz_runtime_api;
@@ -508,7 +539,7 @@ REVOKE ALL (
 ) ON TABLE public.provider_operations FROM PUBLIC,
   psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
   psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
-  psz_runtime_process_bootstrap_worker, psz_runtime_maintenance, psz_runtime_inventory_worker;
+  psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 GRANT SELECT (
   operation_id, server_instance_id, provider_server_id, operation_type, status, attempts,
   available_at, locked_by, locked_until, created_at, failure_attempts
@@ -539,6 +570,20 @@ GRANT INSERT (
   registration_request_id, provider_server_id, region, build_id, game_port, max_players,
   heartbeat_token_ciphertext, admission_credential_ciphertext, heartbeat_token_hash, admission_credential_hash
 ) ON TABLE public.server_registration_outbox TO psz_runtime_provisioning_worker;
+
+-- One-time backfill role: can read encrypted credentials and update only their digests.
+-- It is separate from the normal registration and bootstrap workers.
+REVOKE ALL ON TABLE public.server_registration_outbox FROM psz_runtime_registration_backfill;
+REVOKE ALL (
+  registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext,
+  heartbeat_token_hash, admission_credential_hash
+) ON TABLE public.server_registration_outbox FROM psz_runtime_registration_backfill;
+GRANT SELECT (
+  registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext,
+  heartbeat_token_hash, admission_credential_hash
+) ON TABLE public.server_registration_outbox TO psz_runtime_registration_backfill;
+GRANT UPDATE (heartbeat_token_hash, admission_credential_hash)
+  ON TABLE public.server_registration_outbox TO psz_runtime_registration_backfill;
 
 -- Server registration worker reconciles registrations and reports its liveness.
 GRANT SELECT (
