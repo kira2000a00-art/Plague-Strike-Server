@@ -57,6 +57,11 @@ func enrollWithClient(ctx context.Context, apiBaseURL, pairingCode, outputPath s
 	if !filepath.IsAbs(outputPath) || filepath.Base(outputPath) == "." || filepath.Base(outputPath) == string(filepath.Separator) {
 		return "", errors.New("output config path must be absolute")
 	}
+	prepared, err := prepareConfigFile(outputPath)
+	if err != nil {
+		return "", err
+	}
+	defer prepared.cleanup()
 	if client == nil {
 		client = &http.Client{
 			Timeout: 15 * time.Second,
@@ -124,68 +129,100 @@ func enrollWithClient(ctx context.Context, apiBaseURL, pairingCode, outputPath s
 	if err := config.Validate(); err != nil {
 		return "", errors.New("generated Agent configuration failed validation")
 	}
-	if err := writeConfigExclusive(outputPath, config); err != nil {
+	if err := prepared.install(config); err != nil {
 		return "", err
 	}
 	return enrolled.CommunityServerID, nil
 }
 
-func writeConfigExclusive(path string, config Config) error {
+type preparedConfigFile struct {
+	directory string
+	temporaryPath string
+	temporary *os.File
+	outputPath string
+}
+
+func prepareConfigFile(path string) (*preparedConfigFile, error) {
 	directory := filepath.Clean(filepath.Dir(path))
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
+		return nil, fmt.Errorf("create config directory: %w", err)
 	}
 	resolvedDirectory, err := filepath.EvalSymlinks(directory)
 	if err != nil || resolvedDirectory != directory {
-		return errors.New("config directory path must not contain symlinks")
+		return nil, errors.New("config directory path must not contain symlinks")
 	}
 	info, err := os.Lstat(directory)
 	if err != nil {
-		return fmt.Errorf("inspect config directory: %w", err)
+		return nil, fmt.Errorf("inspect config directory: %w", err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok ||
 		int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0 {
-		return errors.New("config directory must be a real directory owned by the current user and not group/world writable")
+		return nil, errors.New("config directory must be a real directory owned by the current user and not group/world writable")
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return nil, errors.New("output config already exists; refusing to overwrite it")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect output config path: %w", err)
 	}
 
+	temporary, err := os.CreateTemp(directory, ".psz-agent-config-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create temporary config: %w", err)
+	}
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		_ = os.Remove(temporary.Name())
+		return nil, fmt.Errorf("protect temporary config: %w", err)
+	}
+	return &preparedConfigFile{
+		directory: directory,
+		temporaryPath: temporary.Name(),
+		temporary: temporary,
+		outputPath: path,
+	}, nil
+}
+
+func (p *preparedConfigFile) cleanup() {
+	if p == nil {
+		return
+	}
+	if p.temporary != nil {
+		_ = p.temporary.Close()
+	}
+	if p.temporaryPath != "" {
+		_ = os.Remove(p.temporaryPath)
+	}
+}
+
+func (p *preparedConfigFile) install(config Config) error {
 	encoded, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return errors.New("could not encode Agent configuration")
 	}
-	temporary, err := os.CreateTemp(directory, ".psz-agent-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary config: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0600); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("protect temporary config: %w", err)
-	}
-	if _, err := temporary.Write(append(encoded, '\n')); err != nil {
-		_ = temporary.Close()
+	if _, err := p.temporary.Write(append(encoded, '\\n')); err != nil {
 		return fmt.Errorf("write temporary config: %w", err)
 	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
+	if err := p.temporary.Sync(); err != nil {
 		return fmt.Errorf("sync temporary config: %w", err)
 	}
-	if err := temporary.Close(); err != nil {
+	if err := p.temporary.Close(); err != nil {
 		return fmt.Errorf("close temporary config: %w", err)
 	}
+	p.temporary = nil
 	// A hard link provides atomic create-if-absent semantics. Rename would
 	// replace an existing config or symlink, which is forbidden here.
-	if err := os.Link(temporaryPath, path); err != nil {
+	if err := os.Link(p.temporaryPath, p.outputPath); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return errors.New("output config already exists; refusing to overwrite it")
 		}
 		return fmt.Errorf("install protected config: %w", err)
 	}
-	if err := os.Remove(temporaryPath); err != nil {
+	if err := os.Remove(p.temporaryPath); err != nil {
 		return fmt.Errorf("remove temporary config link: %w", err)
 	}
-	dir, err := os.Open(directory)
+	p.temporaryPath = ""
+	dir, err := os.Open(p.directory)
 	if err != nil {
 		return fmt.Errorf("open config directory for sync: %w", err)
 	}
