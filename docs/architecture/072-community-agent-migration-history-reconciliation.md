@@ -19,7 +19,7 @@ The migration directory was read from GitHub for `main`, `fix/community-agent-ow
 | 068 | absent | present | absent | present | present |
 | 069 | absent | present | absent | present | present |
 
-This table describes only the three inspected refs, not every historical database or uninspected branch. It does not prove that versions 059–066 were never applied elsewhere.
+This table describes only the five inspected refs, not every historical database or uninspected branch. It does not prove that versions 059–066 were never applied elsewhere.
 
 ## 2. Confirmed version collision: 057 vs 067
 
