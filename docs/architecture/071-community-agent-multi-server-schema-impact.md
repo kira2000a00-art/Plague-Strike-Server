@@ -28,7 +28,7 @@ Proposed logical model (names are provisional; no SQL approved):
   - `installation_id UUID PRIMARY KEY`
   - `owner_account_id` (or an owner-scoped relation consistent with existing account model)
   - human-readable installation label / host label (not a hardware fingerprint)
-  - installation public key and key algorithm/version
+  - no public signing key in the initial bearer-only v2 design; the Installation credential is a random 256-bit bearer secret and Backend stores its SHA-256 digest only
   - lifecycle state, created/last-seen/revoked timestamps
   - identity version and protocol version
 - `community_agent_credentials`
@@ -48,6 +48,8 @@ Proposed logical model (names are provisional; no SQL approved):
   - any initial server instance creation is a separate authenticated owner action
 
 Do not use MAC/IP/hostname/CPU/disk serials as identity. Host labels are mutable display metadata only.
+
+Initial v2 authentication is bearer-only: Agent generates a 256-bit credential, transmits it only over validated HTTPS, and Backend stores its SHA-256 digest. No Ed25519 enrollment proof, public/private signing key or per-request signature is used. Revisit proof-of-possession only if a supported hardware-backed/non-exportable key provides an independent security boundary. This supersedes the earlier asymmetric-key option.
 
 ## 3. Protocol/API changes required
 
@@ -73,9 +75,9 @@ Owner routes remain account-session authenticated. Server list/detail/command au
 
 Target sequence:
 1. Owner creates a one-time VPS pairing challenge in Server Manager.
-2. Agent generates `installationId`, key pair, client credential and enrollment idempotency key locally.
-3. Agent persists the complete retry tuple and private key in protected durable storage before network transmission.
-4. Agent enrolls the installation. Backend binds it to the owner account from the pairing challenge and stores only credential digest plus public key.
+2. Agent generates `installationId`, a random 256-bit bearer credential and enrollment idempotency key locally; initial v2 does not generate an asymmetric signing key.
+3. Agent persists the complete retry tuple, including the bearer credential and exact request body, in protected durable storage before network transmission. No private signing key is part of initial v2.
+4. Agent enrolls the installation. Backend binds it to the owner account from the pairing challenge and stores only the credential digest; initial v2 stores no public signing key.
 5. Owner creates one or more server-instance records/configurations under that installation.
 6. Agent discovers/reconciles the assigned child instances and reports each instance's heartbeat independently.
 7. Commands always name one child `communityServerId`; Agent dispatches to the matching local supervisor instance and returns result against that same ID.
@@ -106,7 +108,7 @@ The migration must be additive and reversible where possible. Do not drop curren
 - Cross-installation server ID is rejected for heartbeat, poll, ACK and result.
 - Cross-owner attachment is rejected transactionally.
 - Two concurrent enrollment retries with same idempotency tuple return one installation.
-- Same idempotency key with changed pairing code, public key or credential conflicts.
+- Same idempotency key with a changed pairing code, Installation ID, credential secret or any other request field conflicts.
 - Credential rotation/revocation immediately fences all Agent requests for that installation.
 - Installation revocation fences every child instance and cancels/reconciles in-flight commands safely.
 - Stale Agent process generation cannot mutate child state or complete commands.
