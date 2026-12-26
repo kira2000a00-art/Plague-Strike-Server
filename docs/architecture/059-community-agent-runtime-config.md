@@ -6,6 +6,7 @@ Status: validated configuration loader; not a running Linux Agent daemon.
 
 - `src/community-agent-runtime-config.ts` reads non-secret settings from:
   - `PSZ_COMMUNITY_AGENT_API_ORIGIN`: exact HTTPS origin, no path/query/credentials;
+- `PSZ_COMMUNITY_AGENT_VERSION`: required bounded version identifier (1–64 safe ASCII characters);
   - `PSZ_COMMUNITY_SERVER_UNIT`: fixed systemd service unit name;
   - `CREDENTIALS_DIRECTORY`: systemd-provided credential directory path.
 - The bearer token is read only from the fixed file `COMMUNITY_AGENT_TOKEN` inside `CREDENTIALS_DIRECTORY`. There is no environment-variable fallback for the token.
@@ -21,6 +22,7 @@ The future Agent unit should load the token using systemd credentials, for examp
 ```ini
 LoadCredential=COMMUNITY_AGENT_TOKEN:/etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN
 Environment=PSZ_COMMUNITY_AGENT_API_ORIGIN=https://api.example.invalid
+Environment=PSZ_COMMUNITY_AGENT_VERSION=0.1.0
 Environment=PSZ_COMMUNITY_SERVER_UNIT=psz-community-server@instance.service
 ```
 
