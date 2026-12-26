@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
 import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
@@ -1257,6 +1257,8 @@ async function main() {
 
       if (role.login === "psz_ci_api") {
         const registry = new PostgresDedicatedServerRegistry(pool);
+        const heartbeatToken = "pszsrv_" + randomBytes(32).toString("base64url");
+        const admissionCredential = "pszproc_" + randomBytes(32).toString("base64url");
         const server = await registry.provision({
           registrationRequestId: createUuid(),
           providerServerId: "ci-termination-" + createUuid(),
@@ -1264,8 +1266,8 @@ async function main() {
           buildId: "ci-role-probe",
           gamePort: 27017,
           maxPlayers: 10,
-          heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
-          admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+          heartbeatTokenHash: createHash("sha256").update(heartbeatToken).digest("hex"),
+          admissionCredentialHash: createHash("sha256").update(admissionCredential).digest("hex"),
         });
         if (server === "registration_conflict") fail("API role could not provision a termination test server.");
         if (await registry.markDraining(server.serverInstanceId) !== "draining") {
@@ -1280,6 +1282,8 @@ async function main() {
 
       if (role.login === "psz_ci_api") {
         const registry = new PostgresDedicatedServerRegistry(pool);
+        const heartbeatToken = "pszsrv_" + randomBytes(32).toString("base64url");
+        const admissionCredential = "pszproc_" + randomBytes(32).toString("base64url");
         const matchServer = await registry.provision({
           registrationRequestId: createUuid(),
           providerServerId: "ci-match-server-" + createUuid(),
@@ -1287,20 +1291,20 @@ async function main() {
           buildId: "ci-role-probe",
           gamePort: 27018,
           maxPlayers: 10,
-          heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
-          admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+          heartbeatTokenHash: createHash("sha256").update(heartbeatToken).digest("hex"),
+          admissionCredentialHash: createHash("sha256").update(admissionCredential).digest("hex"),
         });
         if (matchServer === "registration_conflict") fail("API role could not provision a matchmaking capacity server.");
         const heartbeat = await registry.heartbeat(
-          matchServer.heartbeatToken,
-          matchServer.admissionCredential,
+          heartbeatToken,
+          admissionCredential,
           { processGeneration: 1, sequence: 0, status: "ready", currentPlayers: 0 },
         );
         if (heartbeat.status !== "accepted" || heartbeat.serverStatus !== "ready") {
           fail("API role could not make a matchmaking capacity server ready.");
         }
-        lifecycleHeartbeatToken = matchServer.heartbeatToken;
-        lifecycleProcessCredential = matchServer.admissionCredential;
+        lifecycleHeartbeatToken = heartbeatToken;
+        lifecycleProcessCredential = admissionCredential;
       }
 
       if (role.login === "psz_ci_matchmaking") {
