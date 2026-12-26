@@ -133,12 +133,10 @@ export class CommunityAgentCommandProcessor {
     let current: CommunityServerStatus;
     try {
       current = await this.dependencies.supervisor.status();
-    } catch (error) {
-      const failure = failureResult(error);
-      await this.dependencies.journal.markCompleted(commandId, "failed", "reconciliation_failed", failure.safeMessage);
-      const completed = await this.dependencies.journal.get(commandId);
-      if (completed) await this.reportAndMark(completed);
-      return "reconciled";
+    } catch {
+      // Without a trustworthy systemd snapshot, the operation outcome is still
+      // unknown. Keep the checkpoint unfinished and retry reconciliation later.
+      throw new Error("SYSTEMD_RECONCILIATION_UNAVAILABLE");
     }
 
     const baseline = entry.executionBaseline;
