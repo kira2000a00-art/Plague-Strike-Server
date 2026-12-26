@@ -310,6 +310,68 @@ export class PostgresServerRegistrationStore {
    * registration has completed and only for the exact active server generation.
    * Never expose this result through an HTTP response or log it.
    */
+  /**
+   * One-time, resumable backfill for rows created before both digest columns
+   * were populated. Run only from a trusted maintenance process with the
+   * encryption key and a role allowed to read ciphertext and update hashes.
+   * Existing non-null digests are verified, never silently overwritten.
+   */
+  async backfillSecretHashes(batchSize = 100): Promise<number> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 500) {
+      throw new TypeError("Secret hash backfill batch size must be from 1 to 500.");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const selected = await client.query<{
+        registration_request_id: string;
+        heartbeat_token_ciphertext: string;
+        admission_credential_ciphertext: string;
+        heartbeat_token_hash: string | null;
+        admission_credential_hash: string | null;
+      }>(
+        "SELECT registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext, " +
+        "heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox " +
+        "WHERE heartbeat_token_hash IS NULL OR admission_credential_hash IS NULL " +
+        "ORDER BY created_at, registration_request_id LIMIT $1 FOR UPDATE SKIP LOCKED",
+        [batchSize],
+      );
+      for (const row of selected.rows) {
+        const heartbeatToken = await this.protector.open(
+          row.heartbeat_token_ciphertext,
+          `server-registration:${row.registration_request_id}:heartbeat`,
+        );
+        const admissionCredential = await this.protector.open(
+          row.admission_credential_ciphertext,
+          `server-registration:${row.registration_request_id}:admission`,
+        );
+        const heartbeatHash = createHash("sha256").update(heartbeatToken, "utf8").digest("hex");
+        const admissionHash = createHash("sha256").update(admissionCredential, "utf8").digest("hex");
+        if ((row.heartbeat_token_hash !== null && row.heartbeat_token_hash !== heartbeatHash) ||
+            (row.admission_credential_hash !== null && row.admission_credential_hash !== admissionHash)) {
+          throw new Error("Existing server registration secret digest does not match decrypted ciphertext.");
+        }
+        const updated = await client.query(
+          "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3, " +
+          "updated_at = clock_timestamp() WHERE registration_request_id = $1::uuid " +
+          "AND (heartbeat_token_hash IS NULL OR heartbeat_token_hash = $2) " +
+          "AND (admission_credential_hash IS NULL OR admission_credential_hash = $3)",
+          [row.registration_request_id, heartbeatHash, admissionHash],
+        );
+        if (updated.rowCount !== 1) {
+          throw new Error("Server registration secret digest backfill lost its row lock.");
+        }
+      }
+      await client.query("COMMIT");
+      return selected.rowCount ?? 0;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async getBootstrapMaterial(input: {
     registrationRequestId: string;
     serverInstanceId: string;
