@@ -942,7 +942,7 @@ test(
         pool.query(
           "INSERT INTO player_inventory_events " +
           "(event_id, item_instance_id, account_id, event_type, from_state, actor_kind, reason_code, idempotency_key, item_version, to_state) " +
-          "VALUES ($1, $2, 'account-b', 'locked', 'available', 'system', 'wrong_owner', 'fixture:wrong-owner', 2, 'locked')",
+          "VALUES ($1, $2, 'account-b', 'locked', 'available', 'system', 'wrong_owner', 'fixture:wrong-owner', 99, 'locked')",
           [randomUUID(), itemId],
         ),
         { code: "23503" },
