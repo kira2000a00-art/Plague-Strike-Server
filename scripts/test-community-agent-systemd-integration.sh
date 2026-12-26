@@ -23,6 +23,16 @@ systemctl show --property=Version --value >/dev/null 2>&1 || fail "systemd syste
 
 created_plague_dir=0
 created_credential_dir=0
+cleanup() {
+  systemctl stop "$UNIT" >/dev/null 2>&1 || true
+  systemctl disable "$UNIT" >/dev/null 2>&1 || true
+  rm -f "$UNIT_PATH" "$CREDENTIAL_PATH"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ "$created_credential_dir" -eq 1 ]]; then rmdir "$CREDENTIAL_DIR" 2>/dev/null || true; fi
+  if [[ "$created_plague_dir" -eq 1 ]]; then rmdir /etc/plague-strike 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+
 if [[ ! -d /etc/plague-strike ]]; then
   install -d -o root -g root -m 0755 /etc/plague-strike
   created_plague_dir=1
@@ -34,16 +44,6 @@ fi
 [[ "$(stat -c '%u' "$CREDENTIAL_DIR")" == 0 ]] || fail "credential directory is not root-owned"
 dir_mode="$(stat -c '%a' "$CREDENTIAL_DIR")"
 (( (8#$dir_mode & 0022) == 0 )) || fail "credential directory is group/world writable"
-
-cleanup() {
-  systemctl stop "$UNIT" >/dev/null 2>&1 || true
-  systemctl disable "$UNIT" >/dev/null 2>&1 || true
-  rm -f "$UNIT_PATH" "$CREDENTIAL_PATH"
-  systemctl daemon-reload >/dev/null 2>&1 || true
-  if [[ "$created_credential_dir" -eq 1 ]]; then rmdir "$CREDENTIAL_DIR" 2>/dev/null || true; fi
-  if [[ "$created_plague_dir" -eq 1 ]]; then rmdir /etc/plague-strike 2>/dev/null || true; fi
-}
-trap cleanup EXIT
 
 TOKEN_OLD="psza_$(printf 'a%.0s' {1..43})"
 TOKEN_NEW="psza_$(printf 'b%.0s' {1..43})"
