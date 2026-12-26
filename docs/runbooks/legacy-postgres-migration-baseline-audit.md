@@ -83,6 +83,7 @@ Repository and pull-request history now explains several of the apparent gaps. T
 
 PR [#69](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/69) carries a long cosmetic/inventory branch with migration files 046–066. That branch is stacked on a separate parent chain and is not integrated into the current release branch. It directly conflicts with migrations already selected by the current integration line:
 
+- Version **054** is expired-match recovery/index work in the current integration line, but inventory transition-cardinality enforcement in PR #69. These are unrelated schema changes and cannot share a version.
 - Version **055** is Community Agent control-plane schema in the current integration line, but inventory provenance immutability in PR #69.
 - Version **056** is Community Agent fencing/rate limits in the current integration line, but inventory purchase-origin restrictions in PR #69.
 - Version **057** is Community Agent pairing retention in the current integration line, but Steam inventory unlink protection in PR #69; PR [#145](https://github.com/kira2000a00-art/Plague-Strike-Server/pull/145) separately proposes Containment playlist migration 057.
