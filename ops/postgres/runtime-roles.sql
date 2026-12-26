@@ -575,11 +575,11 @@ GRANT INSERT (
 -- It is separate from the normal registration and bootstrap workers.
 REVOKE ALL ON TABLE public.server_registration_outbox FROM psz_runtime_registration_backfill;
 REVOKE ALL (
-  registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext,
+  registration_request_id, created_at, heartbeat_token_ciphertext, admission_credential_ciphertext,
   heartbeat_token_hash, admission_credential_hash
 ) ON TABLE public.server_registration_outbox FROM psz_runtime_registration_backfill;
 GRANT SELECT (
-  registration_request_id, heartbeat_token_ciphertext, admission_credential_ciphertext,
+  registration_request_id, created_at, heartbeat_token_ciphertext, admission_credential_ciphertext,
   heartbeat_token_hash, admission_credential_hash
 ) ON TABLE public.server_registration_outbox TO psz_runtime_registration_backfill;
 GRANT UPDATE (heartbeat_token_hash, admission_credential_hash)
