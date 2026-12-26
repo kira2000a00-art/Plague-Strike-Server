@@ -571,7 +571,8 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
         );
       }
       await matches.claimPendingMatches({
-        workerId: workerA, claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
+        // Use a fresh worker so its earlier active lease cannot take the recovery fast path.
+        workerId: randomUUID(), claimRequestId: randomUUID(), limit: 1, leaseSeconds: 30,
       });
       const afterFirstExpiryBatch = await pool.query<{ failed: number; pending: number }>(
         "SELECT COUNT(*) FILTER (WHERE status = 'failed')::int AS failed, " +
