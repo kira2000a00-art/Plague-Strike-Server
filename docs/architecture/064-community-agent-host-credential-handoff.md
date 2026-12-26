@@ -18,7 +18,7 @@ scripts/enroll-community-agent.py:
 2. Prompts for the one-time owner-issued pairing code using getpass, so terminal input is not echoed.
 3. Sends POST /v1/community-agent/enroll with protocolVersion "1" and pairingCode. It uses the platform TLS trust store, does not follow redirects, limits the response body, requires HTTP 201 and Cache-Control: no-store, and validates the exact response schema and token format.
 4. Passes the bearer token only through the child process stdin pipe to the local replacement helper. It does not print the token, place it in argv, or write it to disk.
-5. Requires root because the helper must atomically replace a root-owned credential file and restart the exact Agent unit.
+5. Requires root because the helper must atomically replace a root-owned credential file and restart the exact Agent unit. The parent process allows up to 240 seconds for the helper's bounded systemd restart, health check, and rollback attempts.
 
 The client is rotation-only because the helper intentionally requires an existing credential file. It does not create a first-time installation or pairing challenge; an owner must first create a targeted credential-rotation challenge for the existing Community Server through the authenticated owner API.
 
