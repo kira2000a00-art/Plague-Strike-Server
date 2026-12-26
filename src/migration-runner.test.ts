@@ -72,3 +72,27 @@ test("status allows a genuinely empty database and reports migrations pending", 
   ]);
   assert.equal(result[0]?.state, "pending");
 });
+
+test("up refuses an untracked schema before creating schema_migrations", async () => {
+  let trackingTableCreated = false;
+  const client = {
+    async query(sql: string) {
+      if (sql.includes("pg_advisory_lock")) return { rows: [] };
+      if (sql.includes("to_regclass('public.schema_migrations')")) return { rows: [{ present: false }] };
+      if (sql.includes("FROM pg_class AS relation")) return { rows: [{ present: true }] };
+      if (sql.includes("CREATE TABLE IF NOT EXISTS public.schema_migrations")) {
+        trackingTableCreated = true;
+        return { rows: [] };
+      }
+      if (sql.includes("pg_advisory_unlock")) return { rows: [] };
+      throw new Error("Unexpected SQL in migration-runner test.");
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  await assert.rejects(
+    runMigrations(pool, [{ version: "001", name: "001_probe.sql", sql: "SELECT 1;" }], "up"),
+    /Untracked public schema detected/,
+  );
+  assert.equal(trackingTableCreated, false);
+});
