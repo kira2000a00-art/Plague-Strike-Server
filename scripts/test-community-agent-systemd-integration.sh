@@ -7,6 +7,7 @@ MARKER=/etc/psz-community-agent-integration-test
 EXPECTED_MARKER='PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES'
 CREDENTIAL_DIR=/etc/plague-strike/credentials
 CREDENTIAL_PATH="$CREDENTIAL_DIR/COMMUNITY_AGENT_TOKEN"
+LOCK_PATH="$CREDENTIAL_DIR/.COMMUNITY_AGENT_TOKEN.lock"
 UNIT=psz-community-agent-integration-test.service
 UNIT_PATH="/etc/systemd/system/$UNIT"
 HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rotate-community-agent-credential.py"
@@ -31,7 +32,12 @@ cleanup() {
   systemctl disable "$UNIT" >/dev/null 2>&1 || true
   rm -f "$UNIT_PATH" "$CREDENTIAL_PATH"
   systemctl daemon-reload >/dev/null 2>&1 || true
-  if [[ "$created_credential_dir" -eq 1 ]]; then rmdir "$CREDENTIAL_DIR" 2>/dev/null || true; fi
+  if [[ "$created_credential_dir" -eq 1 ]]; then
+    # The helper intentionally retains its flock inode; remove it only when
+    # this harness created the containing credential directory.
+    rm -f "$LOCK_PATH"
+    rmdir "$CREDENTIAL_DIR" 2>/dev/null || true
+  fi
   if [[ "$created_plague_dir" -eq 1 ]]; then rmdir /etc/plague-strike 2>/dev/null || true; fi
 }
 trap cleanup EXIT
