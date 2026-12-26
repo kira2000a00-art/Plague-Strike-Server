@@ -1577,6 +1577,12 @@ async function main() {
         const provisioned = await registry.provision(claimed[0]);
         if (provisioned === "registration_conflict") fail("Server-registration role could not create its server instance.");
         serverInstanceId = provisioned.serverInstanceId;
+        const replayed = await registry.provision(claimed[0]);
+        if (replayed === "registration_conflict" ||
+            replayed.registration !== "replayed" ||
+            replayed.serverInstanceId !== serverInstanceId) {
+          fail("Server-registration role could not safely replay an identical digest-only registration.");
+        }
         if (!(await registrationStore.complete(registrationRequestId, claimed[0].leaseToken, serverInstanceId))) {
           fail("Server-registration role could not complete the durable registration.");
         }
