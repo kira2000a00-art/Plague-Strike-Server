@@ -927,6 +927,23 @@ async function main() {
         fail(role.login + " unexpectedly has EXECUTE on a new migration-owned function.");
       }
 
+      const registrationCancelFunctionPrivilege = await pool.query(
+        "SELECT has_function_privilege(current_user, 'public.cancel_pending_server_registration(uuid)', 'EXECUTE') AS allowed",
+      );
+      if (registrationCancelFunctionPrivilege.rows[0].allowed !== (role.login === "psz_ci_api")) {
+        fail(role.login + " has unexpected EXECUTE privilege on the registration cancellation function.");
+      }
+      const registrationCancelDefinition = await pool.query(
+        "SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner " +
+        "FROM pg_proc WHERE oid = 'public.cancel_pending_server_registration(uuid)'::regprocedure",
+      );
+      const registrationCancelConfig = registrationCancelDefinition.rows[0]?.proconfig ?? [];
+      if (registrationCancelDefinition.rows[0]?.prosecdef !== true ||
+          !registrationCancelConfig.includes("search_path=pg_catalog, public") ||
+          registrationCancelDefinition.rows[0]?.owner !== "psz_migrator") {
+        fail("Registration cancellation function must be owned by psz_migrator and SECURITY DEFINER with a fixed search_path.");
+      }
+
       const inventoryLockFunctionPrivilege = await pool.query(
         "SELECT has_function_privilege(current_user, 'public.psz_inventory_lock_active_cosmetic_definition(text)', 'EXECUTE') AS allowed",
       );
@@ -988,12 +1005,14 @@ async function main() {
 
       const publicFunctions = await pool.query(
         "SELECT p.oid = 'public.psz_inventory_lock_active_cosmetic_definition(text)'::regprocedure AS is_catalog_lock, " +
+        "p.oid = 'public.cancel_pending_server_registration(uuid)'::regprocedure AS is_registration_cancel, " +
         "has_function_privilege(current_user, p.oid, 'EXECUTE') AS allowed " +
         "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace " +
         "WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p', 'a', 'w')",
       );
       for (const fn of publicFunctions.rows) {
-        const expected = role.login === "psz_ci_inventory" && fn.is_catalog_lock === true;
+        const expected = (role.login === "psz_ci_inventory" && fn.is_catalog_lock === true) ||
+          (role.login === "psz_ci_api" && fn.is_registration_cancel === true);
         if (fn.allowed !== expected) {
           fail(role.login + " has unexpected EXECUTE privilege on a public-schema function.");
         }
