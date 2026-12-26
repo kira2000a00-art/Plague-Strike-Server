@@ -24,6 +24,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     })));
     await runMigrations(pool, migrations, "up");
 
+    const registrationHeartbeatToken = "pszsrv_" + "R".repeat(43);
+    const registrationAdmissionCredential = "pszproc_" + "S".repeat(43);
     const registrationCommand = {
       registrationRequestId: randomUUID(),
       providerServerId,
@@ -31,8 +33,8 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       buildId: "psz-0.1.0",
       gamePort: 27015,
       maxPlayers: 16,
-      heartbeatToken: "pszsrv_" + "R".repeat(43),
-      admissionCredential: "pszproc_" + "S".repeat(43),
+      heartbeatTokenHash: createHash("sha256").update(registrationHeartbeatToken).digest("hex"),
+      admissionCredentialHash: createHash("sha256").update(registrationAdmissionCredential).digest("hex"),
     };
     const provisioned = await registry.provision(registrationCommand);
     if (typeof provisioned === "string") throw new Error("Expected a newly provisioned server.");
@@ -42,18 +44,17 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(recoveredRegistration.registration, "replayed");
     assert.deepEqual(recoveredRegistration, { ...provisioned, registration: "replayed" });
     assert.equal(recoveredRegistration.serverInstanceId, provisioned.serverInstanceId);
-    assert.equal(recoveredRegistration.heartbeatToken, provisioned.heartbeatToken);
-    assert.equal(recoveredRegistration.admissionCredential, provisioned.admissionCredential);
+    assert.deepEqual(recoveredRegistration, provisioned);
     assert.equal(
-      await registry.provision({ ...registrationCommand, admissionCredential: "pszproc_" + "T".repeat(43) }),
+      await registry.provision({ ...registrationCommand, admissionCredentialHash: createHash("sha256").update("pszproc_" + "T".repeat(43)).digest("hex") }),
       "registration_conflict",
     );
     const concurrentCommand = {
       ...registrationCommand,
       registrationRequestId: randomUUID(),
       providerServerId: providerServerId + "-concurrent",
-      heartbeatToken: "pszsrv_" + "U".repeat(43),
-      admissionCredential: "pszproc_" + "V".repeat(43),
+      heartbeatTokenHash: createHash("sha256").update("pszsrv_" + "U".repeat(43)).digest("hex"),
+      admissionCredentialHash: createHash("sha256").update("pszproc_" + "V".repeat(43)).digest("hex"),
     };
     const concurrentResults = await Promise.all([
       registry.provision(concurrentCommand),
@@ -101,8 +102,6 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     });
 
     serverInstanceId = provisioned.serverInstanceId;
-    assert.match(provisioned.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
-    assert.match(provisioned.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     assert.equal(provisioned.processGeneration, 1);
 
     const stored = await pool.query<{ heartbeat_token_hash: string; admission_credential_hash: string; process_generation: string }>(
@@ -110,17 +109,17 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId],
     );
     assert.equal(stored.rows[0]?.heartbeat_token_hash,
-      createHash("sha256").update(provisioned.heartbeatToken).digest("hex"));
-    assert.notEqual(stored.rows[0]?.heartbeat_token_hash, provisioned.heartbeatToken);
-    assert.equal(stored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
-    assert.notEqual(stored.rows[0]?.admission_credential_hash, provisioned.admissionCredential);
+      registrationCommand.heartbeatTokenHash);
+    assert.notEqual(stored.rows[0]?.heartbeat_token_hash, registrationCommand.heartbeatTokenHash);
+    assert.equal(stored.rows[0]?.admission_credential_hash, registrationCommand.admissionCredentialHash);
+    assert.notEqual(stored.rows[0]?.admission_credential_hash, registrationCommand.admissionCredentialHash);
     assert.equal(stored.rows[0]?.process_generation, "1");
     const registrationRecord = await pool.query<{ registration_request_id: string }>(
       "SELECT registration_request_id FROM server_instances WHERE server_instance_id = $1",
       [serverInstanceId],
     );
     assert.equal(registrationRecord.rows[0]?.registration_request_id, registrationCommand.registrationRequestId);
-    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), 1);
+    assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, registrationAdmissionCredential), 1);
 
     await pool.query(
       "UPDATE server_instances SET heartbeat_sequence = 17 WHERE server_instance_id = $1",
@@ -144,7 +143,7 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       [serverInstanceId],
     );
     assert.equal(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(rotatedCredential.admissionCredential).digest("hex"));
-    assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, createHash("sha256").update(provisioned.admissionCredential).digest("hex"));
+    assert.notEqual(rotatedStored.rows[0]?.admission_credential_hash, registrationCommand.admissionCredentialHash);
     assert.equal(rotatedStored.rows[0]?.process_generation, "2");
     assert.equal(rotatedStored.rows[0]?.heartbeat_sequence, "0", "a new process generation starts a fresh heartbeat sequence");
     assert.equal(await registry.authenticateAdmissionCredential(serverInstanceId, provisioned.admissionCredential), null);
@@ -154,12 +153,12 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
       admissionCredential: "pszproc_" + "E".repeat(43),
     }), "generation_conflict", "a different retry candidate must not rotate a second time");
 
-    const staleCredentialHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, provisioned.admissionCredential, {
+    const staleCredentialHeartbeat = await registry.heartbeat(registrationHeartbeatToken, registrationAdmissionCredential, {
       processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(staleCredentialHeartbeat, { status: "not_found" });
 
-    const staleHeartbeat = await registry.heartbeat(provisioned.heartbeatToken, rotatedCredential.admissionCredential, {
+    const staleHeartbeat = await registry.heartbeat(registrationHeartbeatToken, rotatedCredential.admissionCredential, {
       processGeneration: 1, sequence: 1, status: "ready", currentPlayers: 3,
     });
     assert.deepEqual(staleHeartbeat, { status: "stale_process" });
