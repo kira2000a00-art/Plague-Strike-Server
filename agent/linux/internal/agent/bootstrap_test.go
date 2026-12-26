@@ -89,8 +89,10 @@ func TestEnrollRejectsHTTPBackendOrigin(t *testing.T) {
 	}
 }
 
-func TestEnrollDoesNotOverwriteExistingConfig(t *testing.T) {
+func TestEnrollDoesNotOverwriteExistingConfigOrConsumePairingCode(t *testing.T) {
+	requests := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(enrollmentResponse{
 			CommunityServerID: testServerID,
@@ -115,6 +117,9 @@ func TestEnrollDoesNotOverwriteExistingConfig(t *testing.T) {
 	}
 	if string(content) != "keep-existing-config" {
 		t.Fatalf("existing config was modified: %q", content)
+	}
+	if requests != 0 {
+		t.Fatalf("Backend received %d request(s); existing destination must be rejected before consuming pairing code", requests)
 	}
 }
 
