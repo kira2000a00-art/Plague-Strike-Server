@@ -448,12 +448,34 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.equal(drainingStart.status, "accepted");
     assert.equal(await registry.markDraining(serverId), "draining");
-    const drainingCompletion = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
-      matchId: drainingMatchId, event: "completed", outcome: "team_1_win",
-      processGeneration: 1, sequence: 1,
-    });
+
+    // Race a renewal against completion. The match lock must serialize them:
+    // renewal may commit first, or completion may win and make the older
+    // renewal a replay. Completion must succeed in either ordering.
+    const [drainingRenewal, drainingCompletion] = await Promise.all([
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId: drainingMatchId, event: "renew", processGeneration: 1, sequence: 1,
+      }),
+      store.recordLifecycleEvent(heartbeatToken, processCredential, {
+        matchId: drainingMatchId, event: "completed", outcome: "team_1_win",
+        processGeneration: 1, sequence: 2,
+      }),
+    ]);
+    assert.ok(drainingRenewal.status === "accepted" || drainingRenewal.status === "replayed");
     assert.deepEqual(drainingCompletion, {
       status: "accepted", event: "completed", outcome: "team_1_win", idempotent: false,
+    });
+    const drainingMatchState = await pool.query<{
+      status: string; lifecycle_sequence: string; released_allocations: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'released') AS released_allocations " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [drainingMatchId],
+    );
+    assert.deepEqual(drainingMatchState.rows[0], {
+      status: "completed", lifecycle_sequence: "2", released_allocations: 10,
     });
     const drainingServer = await pool.query<{ status: string }>(
       "SELECT status FROM server_instances WHERE server_instance_id = $1::uuid",
