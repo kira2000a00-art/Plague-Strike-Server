@@ -330,7 +330,7 @@ The implementation is concentrated in `agent/linux/internal/agent/agent.go` (not
 
 Required Go Agent delta:
 
-1. Replace the single-server config with installation identity/credential/key material plus a validated child-instance registry.
+1. Replace the single-server config with installation identity and credential plus a validated child-instance registry.
 2. Implement durable pending enrollment state before the first request: generated installation UUID, generated bearer credential, idempotency UUID, pairing challenge and reproducible request data. Persist atomically with file and directory fsync before network I/O.
 3. Implement exact v2 request canonicalization/digest and shared Go/Node test vectors. Do not hand-roll two independently interpreted canonical formats.
 4. On timeout, connection reset, 5xx or malformed response, retain the exact pending tuple and retry; never generate a new credential/key/idempotency key for the same pending enrollment.
@@ -649,12 +649,12 @@ No runtime code, SQL, migration, Manager UI, Agent installer or deployment was c
 1. Owner creates an Installation through the owner-session API.
 2. Owner creates an enrollment challenge scoped to that Installation.
 3. Agent generates a random bearer credential and Ed25519 key pair locally; it durably persists the credential, private key, challenge ID, idempotency key and request digest before sending the enrollment request.
-4. Agent signs the canonical enrollment tuple with the Ed25519 private key.
-5. Backend validates the owner-created challenge, proof, Installation status and idempotency tuple in one transaction; stores only the bearer credential digest and public key.
+4. Agent sends the exact idempotent enrollment request over validated HTTPS; no signature is used in the initial v2 protocol.
+5. Backend validates the owner-created challenge, Installation status and idempotency tuple in one transaction; stores only the bearer credential digest.
 6. Agent receives resource IDs and status, but no secret is returned by Backend.
 7. If the response is lost, Agent repeats the exact request with the same idempotency key and identical body. Backend returns the same durable result. Reuse of the key with a different body digest returns a conflict.
 
-The exact Ed25519 canonicalization algorithm and test vectors are a contract-freeze gate. Recommended deterministic representation: RFC 8785 JSON Canonicalization Scheme over a versioned, fixed-field proof object. Do not sign an implementation-dependent map serialization.
+The exact RFC 8785 canonicalization and digest rules for the idempotency request are a contract-freeze gate. No signature or public-key proof is used in the initial v2 protocol.
 
 ### 15.3 Owner-session routes (Manager → Backend)
 
@@ -1002,7 +1002,7 @@ The `message` is safe for logs/UI and must not include secrets, SQL, stack trace
 | 404 | `RESOURCE_NOT_AVAILABLE` | Non-disclosing; reconcile only when route contract says resource may have been removed. |
 | 409 | `IDEMPOTENCY_KEY_REUSED`, `STALE_PROCESS_GENERATION`, `COMMAND_STATE_CONFLICT`, `INSTALLATION_REVOKED` | Code-specific behavior; never treat every 409 as equivalent. |
 | 410 | `ENROLLMENT_CHALLENGE_EXPIRED` | Start a new owner-authorized challenge; do not reuse old code. |
-| 422 | `INVALID_PROOF`, `CHILD_NOT_ASSIGNED` | Terminal for this request; do not retry unchanged. |
+| 422 | `CHILD_NOT_ASSIGNED` | Terminal for this request; do not retry unchanged. |
 | 429 | `RATE_LIMITED` | Respect `Retry-After`; bounded exponential backoff with jitter. |
 | 5xx | `INTERNAL_ERROR`, `TEMPORARILY_UNAVAILABLE` | Retry only idempotent operations with the same idempotency key and exact body. |
 
@@ -1012,9 +1012,9 @@ A 404/409 must not cause Agent to discard durable pending command state unless t
 
 The following items must be resolved before coding begins; the JSON above is a proposal, not a claim that these decisions are already approved:
 
-1. **Runtime proof-of-possession:** whether Ed25519 signs every Agent request or only enrollment. Bearer-only runtime authentication is simpler but has a larger credential-theft impact.
+1. **Runtime authentication:** bearer-only is selected for the initial v2 release; revisit proof-of-possession only with an independently protected hardware-backed key.
 2. **Credential encoding:** exact secret byte length, prefix, base64url canonical form, hashing algorithm and rotation overlap window.
-3. **Proof canonicalization:** exact RFC 8785 fields, domain-separation prefix, signature encoding and cross-language golden vectors.
+3. **Request canonicalization:** exact RFC 8785 fields, digest encoding and cross-language golden vectors.
 4. **Challenge policy:** entropy, TTL, one-time consumption, rate limits, maximum active challenges per Installation and recovery after a lost enrollment response.
 5. **Idempotency retention:** durable retention period and behavior after record expiry; do not silently permit an old key to create a second credential.
 6. **Child lifecycle:** whether owner child creation yields `requested` until Agent acknowledges local provisioning; exact desired/observed state transitions and deletion/revoke ordering.
@@ -1028,7 +1028,7 @@ The following items must be resolved before coding begins; the JSON above is a p
 ### 15.9 Required cross-language golden fixtures
 
 Before implementation is considered complete, add shared fixture files consumed by Backend TypeScript and Go tests for:
-- valid enrollment request, proof bytes, request digest and response;
+- valid enrollment request, canonical request bytes, request digest and response;
 - same idempotency key + same digest replay;
 - same key + changed digest rejection;
 - malformed/non-canonical UUID and base64url values;
@@ -1043,7 +1043,7 @@ Before implementation is considered complete, add shared fixture files consumed 
 - each registered error code and its required client action;
 - lost enrollment response followed by exact idempotent retry.
 
-Tests must assert exact serialized bytes where cryptographic signatures or digests depend on canonicalization. Do not duplicate hand-written expected JSON independently in TypeScript and Go; the fixture is the shared source.
+Tests must assert exact canonical request bytes and digest wherever idempotency depends on canonicalization. Do not duplicate hand-written expected JSON independently in TypeScript and Go; the fixture is the shared source.
 
 No runtime code, SQL, migrations, Manager UI, Agent installer, CI configuration, deployment or production resource was changed by this proposal.
 
@@ -1074,7 +1074,7 @@ This baseline is a source-code observation, not a statement about deployed secre
 
 Do not use a password KDF for a uniformly random 256-bit bearer token. The token is not a human password; the security property comes from high entropy and a one-way digest lookup. Do not derive the bearer token from another secret. Generate it independently using the operating system CSPRNG.
 
-The first v2 deployment does not use Ed25519 enrollment proof or per-request signatures. RFC 8032 remains a possible future extension only if a hardware-backed, non-exportable key provider with a separate protection boundary is selected and tested. RFC 8785 defines deterministic JSON canonicalization for the idempotency digest. Both RFCs are informational publications, not Internet Standards Track specifications.
+The first v2 deployment does not use Ed25519 enrollment proof or per-request signatures. A hardware-backed proof-of-possession extension is out of scope until a separate protection boundary is selected and tested. RFC 8785 defines deterministic JSON canonicalization for the idempotency digest. Both RFCs are informational publications, not Internet Standards Track specifications.
 
 ### 16.3 Exact enrollment request and durable client state
 
@@ -1100,7 +1100,7 @@ Backend must execute these steps in one PostgreSQL transaction with a documented
 5. If the key exists with a different digest, return `409 IDEMPOTENCY_KEY_REUSED`. Do not mutate the challenge or credential state.
 6. For a new key, require a valid, unexpired, unconsumed, unrevoked challenge; compare the submitted pairing-code digest in constant time; require the Installation to be eligible for enrollment.
 7. Insert the Installation credential row containing credential ID, Installation ID, bearer-secret digest, creation time and revocation state. Never store plaintext bearer secret.
-8. Insert the idempotency record containing key, canonical request digest, challenge ID, Installation ID, credential ID, result status and creation time. Do not store pairing code, bearer secret, private seed or signature as a reusable secret.
+8. Insert the idempotency record containing key, canonical request digest, challenge ID, Installation ID, credential ID, result status and creation time. Do not store pairing code or bearer secret as a reusable secret.
 9. Consume the challenge and append the audit event.
 10. Commit, then return the response. Any failure before commit rolls back credential creation, idempotency record and challenge consumption together.
 
@@ -1111,7 +1111,7 @@ The idempotency key must have a database-enforced uniqueness constraint. The tra
 ### 16.5 Agent durable persistence state machine
 
 Proposed local states:
-- `prepared`: secret, key pair, challenge, idempotency key, request digest and exact retry body have been written and fsynced; no network request sent yet.
+- `prepared`: bearer secret, challenge, idempotency key, request digest and exact retry body have been written and fsynced; no network request sent yet.
 - `request_in_flight`: request may have reached Backend; durable state remains sufficient to replay the exact request.
 - `enrolled`: response IDs verified and committed to local state; challenge code and enrollment retry body can be securely erased after the enrolled state is durably committed.
 - `recovery_required`: local state is incomplete, tampered, or inconsistent; do not silently generate a new credential or a new idempotency key.
@@ -1119,7 +1119,7 @@ Proposed local states:
 Persistence requirements:
 - Use a root-owned directory and restrictive permissions appropriate to the final installer threat model; reject symlinks and unexpected ownership.
 - Write a temporary file with mode `0600`, fsync the file, atomically install without overwriting an existing identity, then fsync the containing directory.
-- Keep the private seed and bearer secret out of diagnostic output and support bundles.
+- Keep the bearer secret out of diagnostic output and support bundles.
 - Do not erase the retry tuple on network timeout, connection reset, HTTP 5xx or malformed response. Retry the exact canonical request with the same key and same body.
 - After a confirmed idempotent success, atomically persist Installation ID and credential ID before removing the one-time pairing code and request material.
 - If the response is lost after Backend commit, the next retry returns the same logical enrollment result; it must not create a second credential.
@@ -1200,24 +1200,24 @@ These are repository source facts. They do not establish the host's actual insta
 |---|---|---|
 | Unprivileged local user, no Agent account access | Config directory is traversable but credential file is not readable; state directory is private. | Preserve ownership/mode checks; verify installation on supported distributions. |
 | Compromise of `psz-agent` process or UID | Attacker can read the bearer credential and state, impersonate Agent, poll/ack commands and control the one allowlisted Dedicated Server unit. | Treat as full compromise of that Installation credential; revoke/fence, rotate, investigate host and server process. |
-| Read-only theft of bearer token without private-key access | Bearer-only API accepts the token; token theft is sufficient for API impersonation. | TLS, strict credential isolation, rate limits, audit, revocation and rotation. |
-| Theft of an Ed25519 private key stored readable by the same Agent UID | Attacker can sign as Agent as well as use the bearer token. | A signature does not add an independent security boundary if both secrets are exposed to the same attacker. |
+| Read-only theft of bearer token without Agent UID/root access | Bearer-only API accepts the token; token theft is sufficient for API impersonation. | TLS, strict credential isolation, rate limits, audit, revocation and rotation. |
+| Theft of a hypothetical software signing key readable by the same Agent UID | A signature would not add an independent security boundary if both secrets were exposed to the same attacker. | Do not add same-UID software-only proof-of-possession to initial v2. |
 | Root compromise | Root can read config/state, alter binary/unit/sudoers, inspect or replace Agent and server processes. | Assume host and all Installations on it compromised; remote revocation is necessary but cannot restore host trust. |
 | Backend credential-store or application compromise | Attacker may authenticate as Agent if bearer digests are extracted only after obtaining the original token, but application-level compromise can bypass normal controls. | Separate DB roles, least privilege, audit, backup/restore and incident response; digest storage is not a defense against a fully compromised API runtime. |
 | Network interception without TLS endpoint compromise | TLS prevents passive credential disclosure when certificate validation remains enabled. | Keep HTTPS-only validation, reject redirects, never add insecure TLS options. |
 
-### 17.3 Ed25519 decision based on the actual boundary
+### 17.3 Bearer-only decision based on the actual boundary
 
-The current deployment has one service UID that must read the Agent credential to send API requests. A private key stored as a normal file readable by that same UID is exposed to the same compromised process/account. Therefore, per-request Ed25519 signatures with a same-UID software key do not materially protect against the primary Agent-process/UID compromise.
+The current deployment has one service UID that must read the Agent credential to send API requests. A second software key stored as a normal file readable by that same UID would be exposed to the same compromised process/account. Therefore, per-request signatures with a same-UID software key do not materially protect against the primary Agent-process/UID compromise.
 
-A public key stored in Backend does not by itself provide proof-of-possession. A signature only adds an independent factor when the private key is protected by a meaningfully separate boundary, such as a hardware-backed key with non-exportable operations and a host threat model that excludes arbitrary signing through the compromised Agent process. No such hardware-backed facility is currently evidenced in the repository or required by the supported host baseline.
+A signature only adds an independent factor when the signing key is protected by a meaningfully separate boundary, such as a hardware-backed key with non-exportable operations and a host threat model that excludes arbitrary signing through the compromised Agent process. No such hardware-backed facility is currently evidenced in the repository or required by the supported host baseline.
 
 **Recommendation for the first v2 deployment:**
 - Use one high-entropy, client-generated 256-bit bearer credential per Installation.
 - Transmit it only over validated HTTPS and store only its SHA-256 digest in Backend.
 - Persist it locally in the Agent-owned 0600 config/credential file and keep state in the Agent-owned 0700 directory.
-- Do not add a same-UID Ed25519 private key or per-request signature to the initial v2 protocol.
-- Remove the mandatory Ed25519 enrollment proof from §15/§16 initial v2 wire contract; the high-entropy, short-lived, one-time owner challenge plus TLS and transactional idempotency are the enrollment authorization mechanism.
+- Do not add a same-UID software private key or per-request signature to the initial v2 protocol.
+- Use the high-entropy, short-lived, one-time owner challenge plus TLS and transactional idempotency as the initial enrollment authorization mechanism.
 - Revisit proof-of-possession only if a supported hardware-backed/non-exportable key provider is selected and its operational availability, failure behavior and Agent API are tested.
 
 This is a design recommendation, not a change to existing v1. Existing v1 remains bearer-token based and unchanged.
