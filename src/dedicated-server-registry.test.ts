@@ -427,6 +427,10 @@ test("server process cannot rotate or heartbeat back to ready while an expired m
     const names = (await readdir(new URL("../migrations/", import.meta.url)))
       .filter(name => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name)).sort();
     for (const name of names) {
+      const version = Number(name.slice(0, name.indexOf("_")));
+      // This registry test needs the server/match schema, not the independent
+      // cosmetic inventory and registration-outbox schema migrations.
+      if (version >= 75 && version <= 95) continue;
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
 
