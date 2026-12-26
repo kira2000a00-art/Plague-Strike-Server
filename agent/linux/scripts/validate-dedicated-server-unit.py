@@ -297,7 +297,7 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
 
 def validate_systemd_version(output: str) -> int:
     first_line = output.splitlines()[0] if output.splitlines() else ""
-    match = re.match(r"^systemd\\s+(\\d+)(?:\\s|$)", first_line)
+    match = re.match(r"^systemd\s+(\d+)(?:\s|$)", first_line)
     if not match:
         fail(f"cannot parse systemd version output: {first_line!r}")
     version = int(match.group(1))
