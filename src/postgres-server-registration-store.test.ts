@@ -32,8 +32,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const first = await store.enqueue(input);
     assert.equal(first.status, "queued");
     registrationRequestId = first.command.registrationRequestId;
-    assert.match(first.command.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
-    assert.match(first.command.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.match(first.command.heartbeatTokenHash, /^[0-9a-f]{64}$/);
+    assert.match(first.command.admissionCredentialHash, /^[0-9a-f]{64}$/);
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
@@ -44,12 +44,10 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
-    assert.notEqual(persisted.rows[0]?.heartbeat_token_ciphertext, first.command.heartbeatToken);
-    assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
-    assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
-    assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
-    const heartbeatHash = createHash("sha256").update(first.command.heartbeatToken, "utf8").digest("hex");
-    const admissionHash = createHash("sha256").update(first.command.admissionCredential, "utf8").digest("hex");
+    assert.notEqual(persisted.rows[0]?.heartbeat_token_ciphertext, first.command.heartbeatTokenHash);
+    assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredentialHash);
+    const heartbeatHash = first.command.heartbeatTokenHash;
+    const admissionHash = first.command.admissionCredentialHash;
     assert.equal(persisted.rows[0]?.heartbeat_token_hash, heartbeatHash);
     assert.equal(persisted.rows[0]?.admission_credential_hash, admissionHash);
 
@@ -101,8 +99,8 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     const claimed = claimA[0] ?? claimB[0];
     assert.ok(claimed);
     assert.equal(claimed.registrationRequestId, registrationRequestId);
-    assert.equal(claimed.heartbeatToken, first.command.heartbeatToken);
-    assert.equal(claimed.admissionCredential, first.command.admissionCredential);
+    assert.equal(claimed.heartbeatTokenHash, first.command.heartbeatTokenHash);
+    assert.equal(claimed.admissionCredentialHash, first.command.admissionCredentialHash);
 
     const failed = await store.fail({
       registrationRequestId: claimed.registrationRequestId,
@@ -126,6 +124,12 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     });
     if (typeof provisioned === "string") throw new Error("Unexpected server registration conflict.");
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), true);
+    const bootstrapMaterial = await store.getBootstrapMaterial({
+      registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
+    });
+    assert.ok(bootstrapMaterial);
+    assert.match(bootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(bootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
