@@ -1216,3 +1216,87 @@ The RFC 8032 test vectors validate the Ed25519 primitive; they do not replace th
 HKDF is documented here as a standard-purpose KDF, but the proposed enrollment design does not need it because it generates independent random credentials and signing keys rather than deriving one from another.
 
 No runtime code, SQL, migrations, shared fixture files, Agent installer, Manager UI, CI configuration, deployment or production resource was changed by this cryptographic proposal.
+
+
+## 17. Linux Agent host threat-model assessment — 2026-12-26
+
+**Status: source-backed assessment and design recommendation; no runtime change.** This section evaluates the v2 cryptographic alternatives against the actual Linux Agent deployment boundary on the canonical Backend integration branch.
+
+### 17.1 Verified host boundary in current Agent source
+
+Inspected:
+- `agent/linux/scripts/install.sh` (blob `dcbf13c7a41d2580680bf9004d2b217633e93015`)
+- `agent/linux/systemd/psz-community-agent.service` (blob `c04de875693a6e4b135f3503524dd02c8aee1eed`)
+- `agent/linux/sudoers/psz-community-agent` (blob `87951fdd8f9c5d6d326655b1bc2784edcf742e26`)
+- `agent/linux/internal/agent/agent.go` (blob `07d185834740b4f688a3f08d4ac686dfd98b847e`)
+- `agent/linux/internal/agent/bootstrap.go` (blob `87f29ba858098411eec81d3016b5c5f17c501c00`)
+- Backend Agent handler/store (blobs `d3e48ce680df3b7d734a9b2715c9483bff6a0d2f` and `82e5aa6549db76e706c164c0338e0e73ee769a12`).
+
+Observed controls:
+- Installer creates a dedicated system account/group `psz-agent`, with `/usr/sbin/nologin`, locked password, no home directory and no supplementary groups (also validates pre-existing account policy).
+- Agent config directory is root-owned mode 0755; credential file is owned by `psz-agent` and mode 0600.
+- Agent state directory is owned by `psz-agent` and mode 0700; state file is required to be a regular file owned by the Agent UID with mode 0600.
+- systemd runs as `psz-agent`, uses `UMask=0077`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, `ProtectHome=true`, kernel/control-group protections, `LockPersonality=true`, `MemoryDenyWriteExecute=true`, and restricts address families to Unix/IPv4/IPv6.
+- The only sudo commands granted to `psz-agent` are start, stop, restart and read-only ActiveState/InvocationID inspection for the single fixed unit `psz-dedicated-server.service`. No arbitrary command, shell, unit name or path is accepted by the sudoers rules.
+- Go Agent pins the API URL to an HTTPS origin, requires TLS 1.2 or newer, disables redirects, and sends the bearer credential in the Authorization header.
+- Backend hashes the v1 bearer token with SHA-256 and checks credential revocation and server revocation during authentication.
+
+These are repository source facts. They do not establish the host's actual installed permissions, kernel configuration, systemd version, filesystem mount options, server-unit security or whether the host is compromised.
+
+### 17.2 Threats and impact
+
+| Threat / attacker capability | Impact under current host model | Required response |
+|---|---|---|
+| Unprivileged local user, no Agent account access | Config directory is traversable but credential file is not readable; state directory is private. | Preserve ownership/mode checks; verify installation on supported distributions. |
+| Compromise of `psz-agent` process or UID | Attacker can read the bearer credential and state, impersonate Agent, poll/ack commands and control the one allowlisted Dedicated Server unit. | Treat as full compromise of that Installation credential; revoke/fence, rotate, investigate host and server process. |
+| Read-only theft of bearer token without private-key access | Bearer-only API accepts the token; token theft is sufficient for API impersonation. | TLS, strict credential isolation, rate limits, audit, revocation and rotation. |
+| Theft of an Ed25519 private key stored readable by the same Agent UID | Attacker can sign as Agent as well as use the bearer token. | A signature does not add an independent security boundary if both secrets are exposed to the same attacker. |
+| Root compromise | Root can read config/state, alter binary/unit/sudoers, inspect or replace Agent and server processes. | Assume host and all Installations on it compromised; remote revocation is necessary but cannot restore host trust. |
+| Backend credential-store or application compromise | Attacker may authenticate as Agent if bearer digests are extracted only after obtaining the original token, but application-level compromise can bypass normal controls. | Separate DB roles, least privilege, audit, backup/restore and incident response; digest storage is not a defense against a fully compromised API runtime. |
+| Network interception without TLS endpoint compromise | TLS prevents passive credential disclosure when certificate validation remains enabled. | Keep HTTPS-only validation, reject redirects, never add insecure TLS options. |
+
+### 17.3 Ed25519 decision based on the actual boundary
+
+The current deployment has one service UID that must read the Agent credential to send API requests. A private key stored as a normal file readable by that same UID is exposed to the same compromised process/account. Therefore, per-request Ed25519 signatures with a same-UID software key do not materially protect against the primary Agent-process/UID compromise.
+
+A public key stored in Backend does not by itself provide proof-of-possession. A signature only adds an independent factor when the private key is protected by a meaningfully separate boundary, such as a hardware-backed key with non-exportable operations and a host threat model that excludes arbitrary signing through the compromised Agent process. No such hardware-backed facility is currently evidenced in the repository or required by the supported host baseline.
+
+**Recommendation for the first v2 deployment:**
+- Use one high-entropy, client-generated 256-bit bearer credential per Installation.
+- Transmit it only over validated HTTPS and store only its SHA-256 digest in Backend.
+- Persist it locally in the Agent-owned 0600 config/credential file and keep state in the Agent-owned 0700 directory.
+- Do not add a same-UID Ed25519 private key or per-request signature to the initial v2 protocol.
+- Remove the mandatory Ed25519 enrollment proof from §15/§16 initial v2 wire contract; the high-entropy, short-lived, one-time owner challenge plus TLS and transactional idempotency are the enrollment authorization mechanism.
+- Revisit proof-of-possession only if a supported hardware-backed/non-exportable key provider is selected and its operational availability, failure behavior and Agent API are tested.
+
+This is a design recommendation, not a change to existing v1. Existing v1 remains bearer-token based and unchanged.
+
+### 17.4 Credential compromise and recovery runbook requirements
+
+For any confirmed or suspected `psz-agent` UID or root compromise:
+1. Owner revokes the Installation credential(s) through an authenticated owner route from a trusted device/session.
+2. Backend commits the revocation fence; all subsequent requests with those credentials fail. In-flight mutation ordering must follow the common server/credential lock order.
+3. Owner marks affected child servers as requiring host re-attestation/re-enrollment; do not silently reactivate the old credential.
+4. Operator isolates the host from control-plane access, preserves required forensic evidence and investigates the Dedicated Server unit, Agent binary, systemd unit, sudoers file, config and state directory.
+5. Rebuild or re-attest the host from trusted installation artifacts; do not treat credential rotation alone as recovery from root compromise.
+6. Create a new Installation enrollment challenge and new credential only after the host trust decision. Do not reuse the old challenge, credential ID, idempotency key or local identity.
+7. Record the incident, affected Installation/children, credential IDs, revocation timestamp and recovery approval without logging bearer secrets.
+
+The Manager must display a clear compromised/revoked/re-enrollment-required state and must not offer a one-click credential reactivation.
+
+### 17.5 Additional host-hardening checks before rollout
+
+The current service unit already has substantial systemd hardening, but the following checks remain before calling the host boundary production-ready:
+- Verify actual Dedicated Server unit runs under a distinct unprivileged account and does not expose writable executable/unit/config paths to `psz-agent`.
+- Verify `psz-agent` cannot modify the Agent binary, systemd unit, sudoers policy, config directory or server unit.
+- Consider systemd `ProtectProc=invisible`, `ProcSubset=pid`, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `RestrictSUIDSGID=true` and syscall architecture restrictions only after confirming minimum supported systemd versions and running the existing install/rollback/systemd verification suite.
+- Confirm the service state directory and all parent directories are not writable by untrusted users and reject symlink substitution.
+- Add an explicit Agent self-update policy; the current fixed sudoers allowlist does not authorize self-update and should remain that way unless a separately reviewed updater is designed.
+- Add an operational alert for credential revocation, repeated authentication failures, unusual command activity and Installation heartbeat loss.
+- Verify backups and diagnostic bundles never contain credential files or bearer values.
+
+### 17.6 Decision record
+
+For the initial Installation v2 scope, the recommended baseline is **one random 256-bit bearer credential per Installation, HTTPS-only transport, digest-only Backend storage, strict local file permissions, transactional idempotent enrollment, and explicit credential rotation/revocation**. Do not add software-only Ed25519 proof-of-possession without an independent key-protection boundary.
+
+The v2 contract must be revised to reflect this decision before implementation. This assessment does not change v1, source code, SQL, migrations, fixtures, Manager, installer, systemd files, CI, deployment or production resources.
