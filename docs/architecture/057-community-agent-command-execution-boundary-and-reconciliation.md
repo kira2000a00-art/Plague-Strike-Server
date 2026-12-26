@@ -1,12 +1,14 @@
 # Community Agent Command Execution Boundary and Reconciliation
 
-Status: partially implemented on PR #90. Migration 063, Backend transitions, HTTP validation, Windows Agent execution-boundary acknowledgement, and PostgreSQL 19 migration/integration race tests are implemented. Operator reconciliation and real Windows host validation remain release blockers; the current race tests are focused cases, not a repeated stress test.
+Status: partially implemented on PR #90. Migration 063, Backend transitions, HTTP validation, Windows and Linux Agent execution-boundary acknowledgement, and PostgreSQL 19 migration/integration race tests are implemented. Operator reconciliation and real Windows host validation remain release blockers; the current race tests are focused cases, not a repeated stress test.
 
 Scope: Plague-Strike-Zombie Community Agent command lifecycle for Windows SCM operations. This proposal addresses the gap between Backend command state and the Agent's durable local execution journal.
 
 ## 1. Verified current behavior
 
-The current Windows Agent sequence for an accepted command is:
+The Windows and Linux Agents use the same execution-boundary protocol for accepted commands. The Windows Agent applies it before SCM operations; the Linux Agent applies it before systemd operations.
+
+The Windows Agent sequence for an accepted command is:
 
 1. Persist local phase `accepted`.
 2. Send Backend result state `running`.
@@ -17,7 +19,9 @@ The current Windows Agent sequence for an accepted command is:
 7. Only then invoke the fixed SCM controller operation.
 8. Persist `executed` or `failed`, then report the terminal result.
 
-The local `executing` write is the durable boundary before the SCM side effect. Backend `running` is sent before that boundary and therefore does not prove that the side effect has started.
+The Linux Agent follows the equivalent ordering: persist local `executing`, report `executing` to Backend, require an explicit `accepted` response, then invoke systemd. A `duplicate` response means the Backend boundary was already committed; because the Agent cannot prove whether the previous process performed the side effect, it records `execution_indeterminate` and does not invoke systemd. Unexpected or malformed execution-boundary responses also fail closed.
+
+The local `executing` write is the durable boundary before the service-manager side effect. Backend `running` is sent before that boundary and therefore does not prove that the side effect has started.
 
 Backend expires `queued`, `delivered`, and `accepted` rows at deadline, but changes expired `running` and `executing` rows to retained `execution_indeterminate`. The active lifecycle-command index covers `delivered`, `accepted`, `running`, `executing`, and `execution_indeterminate`. Same-delivery-generation terminal results are accepted from `running`, `executing`, and `execution_indeterminate`. The Agent never replays a locally `executing` operation after restart.
 
