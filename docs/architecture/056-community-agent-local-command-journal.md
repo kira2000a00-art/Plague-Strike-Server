@@ -10,7 +10,8 @@ Status: reusable local persistence module; not a Linux Agent daemon or process s
 - Updates use a temporary file in the same directory, fsync the file, atomically rename it over the command record, then fsync the directory.
 - Duplicate delivery of the same command ID and identical payload returns the existing journal record. Reuse of a command ID with a different payload is rejected.
 - The state machine is monotonic: `received -> accepted -> running -> succeeded|failed`. Rejected commands are terminal. An accepted or running operation can be moved to `reconciliation_required`.
-- On process restart, records left in `running` are automatically changed to `reconciliation_required`. The Agent must inspect the actual systemd/process state before deciding the final result; it must not blindly execute the operation again.
+- On process restart, records left in `running` are automatically changed to `reconciliation_required`.
+- Terminal records (`succeeded`, `failed`, `rejected`) are pruned after the configured retention period (default seven days; bounded from one minute to 90 days). Unfinished records are never pruned automatically. The Agent must inspect the actual systemd/process state before deciding the final result; it must not blindly execute the operation again.
 - `listUnfinished()` returns received, accepted, running and reconciliation-required records. A received record means the command was durably recorded but the acknowledgement may not have reached the backend; retry the acknowledgement before polling for more work.
 
 ## Required Agent execution order
