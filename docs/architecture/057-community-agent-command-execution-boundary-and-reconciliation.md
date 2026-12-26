@@ -108,6 +108,21 @@ The reconciliation workflow is not implemented and must not be approximated by d
 
 Schema gap confirmed during this review: the current `community_server_audit_events` table (migration 055) stores `actor_account_id`, `event_type`, `command_id`, `outcome_code`, and `occurred_at`, but has no dedicated evidence/reference field or separate reason field. Before implementing operator reconciliation, a forward-only migration and store/API contract must define bounded evidence references and a mandatory reason code; do not overload `outcome_code` with free-form evidence or mutate existing audit rows.
 
+### Status semantics gate — current implementation audit
+
+The database status CHECK constraint permits `cancelled`, but the current PostgreSQL Community Agent store and Agent HTTP handler contain no `cancelled` transition or operator-resolution path. Its presence in the constraint is not evidence that cancellation semantics are implemented.
+
+Do not map an operator's “confirmed not performed” decision to `cancelled` until the command lifecycle contract explicitly defines:
+- which actor may perform that transition;
+- whether the decision is valid only from `execution_indeterminate`;
+- how it is fenced against a concurrent late Agent terminal result;
+- whether the transition is immutable and idempotent;
+- how the audit event distinguishes operator cancellation from an Agent-originated outcome.
+
+Likewise, do not map “confirmed completed” directly to `succeeded` until the audit model can unambiguously preserve that the status was established by operator evidence rather than an Agent result. The current command status alone cannot represent that provenance.
+
+For now, the only safe implemented outcome for an unresolved command remains `execution_indeterminate`, with the lifecycle lock retained. A read-only inspection capability can be designed separately, but no resolution endpoint or terminal-state mapping is authorized by the current schema.
+
 ## 7. Migration and rollout requirements
 
 The migration and first runtime changes are implemented. Remaining rollout and verification requirements:
