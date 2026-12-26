@@ -421,7 +421,8 @@ async function main() {
         "current_players", "process_generation", "admission_credential_hash", "admission_credential_issued_at",
       ];
       const bootstrapServerInstanceSelectColumns = [
-        "server_instance_id", "status", "last_heartbeat_at", "process_generation", "heartbeat_token_hash",
+        "server_instance_id", "status", "last_heartbeat_at", "process_generation",
+        "heartbeat_token_hash", "admission_credential_hash",
       ];
       const matchmakingServerInstanceSelectColumns = [
         "server_instance_id", "provider_server_id", "region", "build_id", "max_players",
