@@ -379,3 +379,13 @@ No production database access, migration execution, deployment, paid infrastruct
 - Push run `51879498876` completed successfully. Both `verify` and `linux-community-agent` jobs completed with conclusion `success`.
 - PR #156 remains open Draft, based on PR #154 HEAD `5e755babdf9d2e81a929f55716534a72a0987fcc`; exactly two files added: root `AGENTS.md` and `agent/linux/AGENTS.md`.
 - No merge, production deployment, or migration was performed.
+
+
+### PR #144 allocation-deadline guard is already represented in canonical integration
+- PR #144: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/144
+- PR #144 head: `acfdb14a8e557772ecd6230ae4a803fab73bbafc`; it adds a deadline check to `completeAllocation()` and PostgreSQL tests for expired deadlines and expired worker-lease takeover.
+- Canonical integration's `src/postgres-matchmaking-match-store.ts` already checks `allocation_expires_at > clock_timestamp()` during completion. It additionally takes the per-match advisory lock, locks/checks the server row and heartbeat, and verifies the persisted ten-player roster before marking a match allocated.
+- Canonical integration's `src/postgres-matchmaking-match-store.test.ts` contains deadline-expiry assertions and a separate gated race test for allocator/failure serialization. This is not a direct byte-identical transplant of PR #144; the canonical implementation has additional lock-order and server-state invariants.
+- Do not cherry-pick PR #144's direct update over the canonical completion flow. Keep PR #144 open Draft pending broader cleanup; no merge/close action taken.
+- PR #145 builds on an older matchmaking branch and proposes a conflicting migration 057; its playlist migration is superseded by canonical migration 061. See the preceding PR #145 section.
+
