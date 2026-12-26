@@ -13,9 +13,10 @@ CREATE TABLE IF NOT EXISTS steam_openid_login_challenges (
   CHECK (expires_at <= created_at + INTERVAL '5 minutes')
 );
 
+-- The maintenance job also removes consumed challenges, so this index
+-- intentionally covers all rows rather than only unconsumed challenges.
 CREATE INDEX IF NOT EXISTS steam_openid_login_challenges_expiry_idx
-  ON steam_openid_login_challenges (expires_at)
-  WHERE consumed_at IS NULL;
+  ON steam_openid_login_challenges (expires_at);
 
 CREATE TABLE IF NOT EXISTS steam_openid_response_nonces (
   response_nonce TEXT PRIMARY KEY CHECK (length(response_nonce) BETWEEN 1 AND 255),
