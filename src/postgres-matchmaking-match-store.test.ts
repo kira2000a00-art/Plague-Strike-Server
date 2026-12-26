@@ -664,7 +664,7 @@ test("PostgreSQL forms only complete Mutation Wars 5v5 matches and fences alloca
           const client = await pool.connect();
           return {
             query: async (queryText: string, values?: (string | number | boolean)[]) => {
-              if (queryText.includes("matchmaking-account:") &&
+              if (queryText.includes("pg_try_advisory_xact_lock") &&
                   values?.[0] === "matchmaking-account:" + raceAccount) {
                 signalFormationLockAttempt();
               }
