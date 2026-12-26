@@ -65,7 +65,8 @@ function validateHeartbeat(value: CommunityAgentHeartbeatInput): void {
   }
   const telemetry = value.telemetry;
   if (telemetry !== undefined &&
-      (typeof telemetry !== "object" || telemetry === null ||
+      (typeof telemetry !== "object" || telemetry === null || Array.isArray(telemetry) ||
+       Object.keys(telemetry).some(key => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(key)) ||
        (telemetry.cpuPercent !== undefined && (!Number.isFinite(telemetry.cpuPercent) || telemetry.cpuPercent < 0 || telemetry.cpuPercent > 100)) ||
        (telemetry.memoryBytes !== undefined && (!Number.isSafeInteger(telemetry.memoryBytes) || telemetry.memoryBytes < 0)) ||
        (telemetry.diskFreeBytes !== undefined && (!Number.isSafeInteger(telemetry.diskFreeBytes) || telemetry.diskFreeBytes < 0)))) {
