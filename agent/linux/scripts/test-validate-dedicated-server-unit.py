@@ -183,7 +183,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
     def test_rejects_sudo_privileges_and_unverifiable_sudo_state(self) -> None:
         self.sudo_mock.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         self.assert_rejected({}, "has sudo privileges")
-        self.sudo_mock.write_text("#!/bin/sh\\nprintf 'sudo database error\\n' >&2\\nexit 1\\n", encoding="utf-8")
+        self.sudo_mock.write_text("#!/bin/sh\nprintf 'sudo database error\\n' >&2\nexit 1\n", encoding="utf-8")
         self.assert_rejected({}, "cannot prove that psz-server has no sudo privileges")
 
     def test_rejects_namespace_remapping(self) -> None:
