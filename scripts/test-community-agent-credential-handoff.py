@@ -80,6 +80,9 @@ class CredentialHandoffTests(unittest.TestCase):
             enrollment.validate_enrollment_response(201, {"Cache-Control": "private"}, body)
         with self.assertRaises(enrollment.EnrollmentError):
             enrollment.validate_enrollment_response(200, headers, body)
+        invalid_protocol = body.replace(b'"protocolVersion": 1', b'"protocolVersion": true')
+        with self.assertRaises(enrollment.EnrollmentError):
+            enrollment.validate_enrollment_response(201, headers, invalid_protocol)
         with self.assertRaises(enrollment.EnrollmentError):
             enrollment.validate_enrollment_response(201, headers, body + b" " * 20000)
 
