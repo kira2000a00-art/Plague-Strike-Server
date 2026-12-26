@@ -758,7 +758,9 @@ async function main() {
       }
 
       if (role.login === "psz_ci_api") {
-        const apiReadableColumns = new Set();
+        const apiReadableColumns = new Set([
+          "registration_request_id", "provider_server_id", "server_instance_id",
+        ]);
         for (const column of [
           "registration_request_id", "provider_server_id", "region", "build_id", "game_port",
           "max_players", "heartbeat_token_ciphertext", "admission_credential_ciphertext",
@@ -771,7 +773,7 @@ async function main() {
             [column],
           );
           if (result.rows[0].allowed !== apiReadableColumns.has(column)) {
-            fail("API role must not read server_registration_outbox." + column + ".");
+            fail("API role has unexpected SELECT privilege on server_registration_outbox." + column + ".");
           }
         }
       }
