@@ -130,6 +130,7 @@ jobs:
           (cd artifacts && sha256sum --check "$(basename "$archive").sha256")
           tar -tzf "$archive" | grep -F "psz-community-agent/dist/community-agent-daemon-main.js"
           tar -tzf "$archive" | grep -F "psz-community-agent/ops/systemd/psz-community-agent.service"
+          tar -tzf "$archive" | grep -F "psz-community-agent/ops/scripts/test-community-agent-systemd-integration.sh"
       - name: Run tests
         run: npm test
 
