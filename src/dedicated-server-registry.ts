@@ -76,10 +76,7 @@ async function cancelPendingServerRegistration(
   // Keep the same server-first lock order as registration completion. A worker
   // that has not committed completion must lose its lease once this server ends.
   await client.query(
-    "UPDATE server_registration_outbox SET status = 'dead_letter', worker_id = NULL, " +
-    "locked_by = NULL, locked_until = NULL, last_error_code = 'server_terminated', " +
-    "updated_at = clock_timestamp() WHERE registration_request_id = $1::uuid " +
-    "AND status IN ('pending', 'processing')",
+    "SELECT public.cancel_pending_server_registration($1::uuid)",
     [registrationRequestId],
   );
 }
@@ -622,7 +619,7 @@ export class PostgresDedicatedServerRegistry {
         "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
         "AND status IN ('allocated', 'in_progress')) AS unresolved_matches, " +
         "EXISTS (SELECT 1 FROM provider_provisioning_operations AS provisioning " +
-        "JOIN server_registration_outbox AS registration " +
+        "JOIN server_registration_lifecycle_identity AS registration " +
         "ON registration.registration_request_id = provisioning.registration_request_id " +
         "AND registration.provider_server_id = provisioning.provider_server_id " +
         "JOIN server_instances AS managed_server ON managed_server.server_instance_id = $1::uuid " +
