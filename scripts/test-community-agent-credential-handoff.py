@@ -147,6 +147,74 @@ class CredentialHandoffTests(unittest.TestCase):
         self.assertEqual(kwargs["input"], (token + "\n").encode("ascii"))
         self.assertEqual(args[0][-2:], ["--unit", "psz-community-agent.service"])
 
+
+    def test_atomic_replace_failure_before_rename_preserves_old_file_and_cleans_temp(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"old-token-value")
+            target.chmod(0o400)
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(handoff, "CREDENTIAL_PATH", target), patch.object(handoff.os, "fchown"), patch.object(
+                handoff.os, "replace", side_effect=OSError("injected rename failure")
+            ):
+                with self.assertRaises(OSError):
+                    handoff._atomic_replace(b"new-token-value")
+            self.assertEqual(target.read_bytes(), b"old-token-value")
+            self.assertEqual(
+                [p.name for p in directory.iterdir()],
+                ["COMMUNITY_AGENT_TOKEN"],
+            )
+
+    def test_directory_fsync_failure_after_rename_restores_previous_credential(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"old-token-value")
+            target.chmod(0o400)
+            real_fsync = os.fsync
+            calls = 0
+
+            def fail_first_directory_fsync(fd: int) -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("injected directory fsync failure")
+                real_fsync(fd)
+
+            with patch.object(handoff, "CREDENTIAL_DIR", directory), patch.object(handoff, "CREDENTIAL_PATH", target), patch.object(
+                handoff.os, "fchown"
+            ), patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+                handoff, "_read_existing_credential", return_value=b"old-token-value"
+            ), patch.object(handoff, "_validate_unit"), patch.object(
+                handoff, "_run_systemctl"
+            ) as systemctl, patch.object(handoff.os, "fsync", side_effect=fail_first_directory_fsync):
+                with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
+                    handoff.rotate("psz-community-agent.service", b"new-token-value")
+            self.assertEqual(target.read_bytes(), b"old-token-value")
+            systemctl.assert_not_called()
+            self.assertEqual(
+                [p.name for p in directory.iterdir()],
+                ["COMMUNITY_AGENT_TOKEN"],
+            )
+
+    def test_failed_credential_write_attempts_restore_even_before_restart(self) -> None:
+        writes: list[bytes] = []
+
+        def write_then_fail(data: bytes) -> None:
+            writes.append(data)
+            if len(writes) == 1:
+                raise OSError("injected write failure")
+
+        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+            handoff, "_read_existing_credential", return_value=b"o" * 32
+        ), patch.object(handoff, "_validate_unit"), patch.object(
+            handoff, "_atomic_replace", side_effect=write_then_fail
+        ), patch.object(handoff, "_run_systemctl") as systemctl:
+            with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
+                handoff.rotate("psz-community-agent.service", b"n" * 32)
+        self.assertEqual(writes, [b"n" * 32, b"o" * 32])
+        systemctl.assert_not_called()
+
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         writes: list[bytes] = []
