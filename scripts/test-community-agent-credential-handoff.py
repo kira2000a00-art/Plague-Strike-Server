@@ -73,20 +73,28 @@ class CredentialHandoffTests(unittest.TestCase):
             unrelated.write_text("lock")
             arbitrary = directory / ".COMMUNITY_AGENT_TOKEN.notes"
             arbitrary.write_text("keep")
-            permissive = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgi"
-            permissive.write_text("keep")
-            permissive.chmod(0o644)
-            symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgj"
-            symlink.symlink_to(unrelated)
             with patch.object(handoff, "CREDENTIAL_DIR", directory):
                 removed = handoff._cleanup_stale_temporary_files()
             self.assertEqual(removed, 1)
             self.assertFalse(stale.exists())
             self.assertTrue(unrelated.exists())
             self.assertTrue(arbitrary.exists())
-            self.assertTrue(permissive.exists())
+
+    def test_stale_cleanup_fails_closed_on_permissive_file_and_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            permissive = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgi"
+            permissive.write_text("keep")
+            permissive.chmod(0o644)
+            symlink = directory / ".COMMUNITY_AGENT_TOKEN.abcdefgh"
+            symlink.symlink_to(permissive)
+            with patch.object(handoff, "CREDENTIAL_DIR", directory):
+                with self.assertRaisesRegex(handoff.HandoffError, "unsafe stale temporary"):
+                    handoff._cleanup_stale_temporary_files()
+                permissive.unlink()
+                with self.assertRaisesRegex(handoff.HandoffError, "unsafe stale temporary"):
+                    handoff._cleanup_stale_temporary_files()
             self.assertTrue(symlink.is_symlink())
-            self.assertEqual(unrelated.read_text(), "lock")
 
     def test_unit_name_is_exact_and_credential_source_must_match(self) -> None:
         good = subprocess.CompletedProcess([], 0, stdout=handoff.CREDENTIAL_SPEC, stderr="")
