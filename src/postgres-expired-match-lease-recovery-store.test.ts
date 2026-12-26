@@ -40,6 +40,7 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
       "030_trusted_match_lifecycle_start_and_lease.sql",
       "031_trusted_match_completion_and_allocation_release.sql",
       "032_expired_match_recovery_scan_cursor.sql",
+      "074_expired_match_inspection_indexes.sql",
     ]) {
       await pool.query(await readFile(new URL("../migrations/" + name, import.meta.url), "utf8"));
     }
@@ -686,6 +687,24 @@ test("PostgreSQL recovery fails an expired match and atomically expires allocati
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
     await admin.end();
   }
+});
+
+test("expired match inspection uses separate bounded expiry scans", async () => {
+  let inspectedSql = "";
+  const pool = {
+    query: async (sql: string) => {
+      inspectedSql = sql;
+      return { rows: [{ count: "2" }] };
+    },
+  } as unknown as Pool;
+  const recovery = new PostgresExpiredMatchLeaseRecoveryStore(pool);
+
+  assert.equal(await recovery.inspectExpired(5), 2);
+  assert.match(inspectedSql, /status = 'in_progress' AND lease_expires_at <= clock_timestamp\\(\\)/);
+  assert.match(inspectedSql, /ORDER BY lease_expires_at, match_id LIMIT \\$1/);
+  assert.match(inspectedSql, /status = 'allocated' AND allocation_expires_at <= clock_timestamp\\(\\)/);
+  assert.match(inspectedSql, /ORDER BY allocation_expires_at, match_id LIMIT \\$1/);
+  assert.match(inspectedSql, /ORDER BY expires_at, match_id LIMIT \\$1/);
 });
 
 test("expired match recovery bounds its batch size", async () => {
