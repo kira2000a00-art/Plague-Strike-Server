@@ -111,7 +111,6 @@ export class CommunityAgentCommandJournal {
         throw new Error("Community Agent journal directory must be owned by the Agent user.");
       }
       await chmod(this.directory, 0o700);
-      this.initialized = true;
       const names = await readdir(this.directory);
       for (const name of names.filter(item => item.endsWith(".json")).sort()) {
         const commandId = name.slice(0, -5);
@@ -127,6 +126,7 @@ export class CommunityAgentCommandJournal {
           });
         }
       }
+      this.initialized = true;
     });
   }
 
