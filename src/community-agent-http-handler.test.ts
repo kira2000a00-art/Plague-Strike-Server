@@ -114,3 +114,49 @@ test("heartbeat stale-sequence response exposes the authenticated server sequenc
   assert.deepEqual(await response.json(), { error: "STALE_HEARTBEAT_SEQUENCE", lastAcceptedSequence: "41" });
   assert.equal(calls.length, 1);
 });
+
+
+test("heartbeat rejects malformed optional fields instead of silently dropping them", async () => {
+  const invalidFields: Array<Record<string, unknown>> = [
+    { serverBuild: 7 },
+    { currentMap: false },
+    { currentMode: [] },
+    { playerCount: "3" },
+    { telemetry: { cpuPercent: "20" } },
+    { telemetry: { memoryBytes: null } },
+    { telemetry: { diskFreeBytes: true } },
+  ];
+
+  for (const optionalFields of invalidFields) {
+    let heartbeatCalls = 0;
+    const store = {
+      async authenticateAgent() {
+        return { communityServerId: serverId, credentialId: "20000000-0000-4000-8000-000000000002" };
+      },
+      async consumeRateLimit() { return true; },
+      async heartbeat() {
+        heartbeatCalls += 1;
+        return { status: "accepted", serverTime: new Date().toISOString() };
+      },
+    } as unknown as PostgresCommunityAgentStore;
+    const handler = createCommunityAgentHttpHandler({
+      store, async authenticate() { return null; }, async verifyCsrf() { return false; },
+      allowedOrigins: ["https://owner.example"], getTrustedClientKey() { return "test-client"; },
+    });
+    const response = await handler(new Request("https://api.example/v1/community-agent/heartbeat", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        agentVersion: "1.0.0",
+        processGeneration: generation,
+        sequence: 9,
+        serverProcessState: "running",
+        ...optionalFields,
+      }),
+    }));
+
+    assert.equal(response.status, 400, JSON.stringify(optionalFields));
+    assert.equal(heartbeatCalls, 0, "invalid payload must not reach the store");
+  }
+});
