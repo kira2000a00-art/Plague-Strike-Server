@@ -283,3 +283,31 @@ PR #118 describes its baseline as the complete production index set from migrati
 - PR #112: retain as a potentially useful bounded maintenance-preview optimization; synthetic PostgreSQL 19 evidence is positive, but migration 066 must be renumbered/resolved and the code rebased onto the canonical integration base before adoption.
 - PR #113: keep as benchmark evidence only; do not infer production throughput from its single synthetic run.
 - PR #118: retain as negative benchmark evidence; do not add its candidate cursor indexes or split-branch rewrite.
+
+
+## PR #155 — integration-safe expired-match inspection optimization (2026-12-26)
+
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/155
+- Stacked base: PR #154 branch `integration/backend-full-with-steam-openid`, base SHA `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- Head branch: `fix/expired-match-inspection-074`.
+- Exact HEAD SHA: `8f5d041f80fe8f801bee457051237d9f7ff72942`.
+- PR state at audit: open, Draft, mergeable true, 3 changed files.
+- Exact push CI run `51879111408` is still in progress at the time of this note; `verify` and `linux-community-agent` jobs are both in progress. Do not mark the head verified until both complete successfully.
+
+### Scope
+- `src/postgres-expired-match-lease-recovery-store.ts`: changes only `inspectExpired()` to use two bounded top-N expiry branches with a final global limit.
+- `migrations/074_expired_match_inspection_indexes.sql`: replaces the old in-progress lease index with the matching (lease_expires_at, match_id) partial index and adds the allocated expiry partial index.
+- `src/postgres-expired-match-lease-recovery-store.test.ts`: adds a SQL-shape regression test and loads migration 074 in the current integration fixture.
+
+### Compatibility checks
+- PR #154 integration directory contains migrations 001-032, 054-065 and 073; it has no 066 or 074 at its current HEAD.
+- PR #154's existing recovery test fixture ends at migration 032. PR #112's separate fixture also loads `065_server_process_credential_rotations.sql`, which conflicts by version with PR #154's `065_community_server_owner_listing.sql`. PR #155 deliberately does not copy that unrelated fixture dependency.
+- PR #155 uses 074 after the current integration head's 073. Changed-file review of PRs #119-154 found no migration numbered above 073 (PR #145 proposes 057; PR #146/151 propose 073; PR #147/152/153/154 propose 065). Older gaps 067-072 remain unexplained in the migration registry; no target database has been inspected.
+- PR #155 changes no recovery-cursor query, claim algorithm, recoverOne transaction, worker lifecycle, or PR #111 cursor indexes.
+- PR #155 is a stacked PR. It is not intended to merge before its base PR #154 is integrated.
+
+### Benchmark interpretation
+PR #113's synthetic PostgreSQL 19 benchmark is evidence for the inspection query plus its matching indexes as a combined change on 500,000 synthetic rows. It does not isolate index-only contribution, prove production latency, or measure recovery worker throughput. The observed single-run timings are 20.261 ms legacy vs 1.280 ms bounded query; keep the result explicitly labeled synthetic.
+
+### Safety
+No production database access, migration execution, deployment, paid infrastructure, or merge occurred.
