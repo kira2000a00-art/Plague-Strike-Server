@@ -63,10 +63,29 @@ A successful exit confirms only that systemd reports the Agent unit active after
 - If the helper reports that rollback restart also failed, inspect the Agent unit with normal systemd diagnostics. Do not print or copy credential contents while debugging.
 - Never run the helper against a production host until the failure-injection matrix and disposable-host validation have passed.
 
+## Disposable systemd integration harness
+
+scripts/test-community-agent-systemd-integration.sh exercises the real systemd manager and the real helper without contacting the backend. It uses synthetic credentials and a temporary fixture unit. It verifies:
+
+- systemd loads the configured source through LoadCredential;
+- successful replacement restarts the fixture and the process confirms the loaded credential digest;
+- a deliberately rejected credential makes the fixture fail, after which the helper restores the previous credential bytes;
+- the fixture can be restarted after its expected digest is restored.
+
+This harness is destructive within its explicitly isolated paths. Run it only inside a disposable Linux VM with a working systemd system manager. Before running it, create the explicit opt-in marker:
+
+```sh
+printf '%s\\n' 'PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES' | sudo tee /etc/psz-community-agent-integration-test >/dev/null
+sudo chmod 0600 /etc/psz-community-agent-integration-test
+sudo bash scripts/test-community-agent-systemd-integration.sh
+```
+
+The harness refuses to run unless the marker is present, the process is root, systemd is reachable, and both its fixture unit name and fixed credential source path are unused. It does not create or use a backend pairing code. It writes only synthetic token values. It removes its fixture unit and synthetic credential on exit. Run only on a newly provisioned test VM; do not run on a production host or on the Oracle test VM without separate authorization.
+
 ## Required validation before production use
 
-- CI unit tests cover exact unit/source validation, private atomic replacement, restart rollback, systemctl timeout handling, HTTPS-origin validation, response no-store/schema validation, and malformed enrollment status. Further failure injection for malformed pairing codes, redirects, oversized responses, and interrupted host writes is still required.
-- Disposable Linux integration tests for successful enrollment/rotation, restart failure, inactive-after-restart, interrupted process, and systemd credential reload behavior.
+- CI unit tests cover exact unit/source validation, private atomic replacement, zero/partial writes, interruption cleanup, rename failure, directory fsync failure, restart rollback, systemctl timeout handling, HTTPS-origin validation, response no-store/schema validation, and malformed enrollment status.
+- The disposable systemd harness must be run on an isolated Linux VM and its result recorded before production use. It does not test backend authentication or true power-loss durability.
 - Confirm the backend accepts the new token and rejects the old token; confirm heartbeat and command polling recover.
 - Confirm the exact installed Agent unit and its effective credential property. No wildcard unit names are permitted.
 
