@@ -17,16 +17,14 @@ export interface ProvisionDedicatedServerCommand {
   buildId: string;
   gamePort: number;
   maxPlayers: number;
-  /** Generated and retained by the orchestrator so a lost response can be recovered. */
-  heartbeatToken: string;
-  /** Generated and retained by the orchestrator so a lost response can be recovered. */
-  admissionCredential: string;
+  /** SHA-256 digest of the heartbeat token; plaintext remains in the encrypted outbox. */
+  heartbeatTokenHash: string;
+  /** SHA-256 digest of the admission credential; plaintext remains in the encrypted outbox. */
+  admissionCredentialHash: string;
 }
 
 export interface ProvisionedDedicatedServer {
   serverInstanceId: string;
-  heartbeatToken: string;
-  admissionCredential: string;
   processGeneration: number;
   status: DedicatedServerStatus;
   registration: "created" | "replayed";
@@ -123,8 +121,8 @@ function validateProvisionCommand(command: ProvisionDedicatedServerCommand): voi
   if (!command || typeof command !== "object" ||
       typeof command.registrationRequestId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(command.registrationRequestId) ||
-      typeof command.heartbeatToken !== "string" || !HEARTBEAT_TOKEN_PATTERN.test(command.heartbeatToken) ||
-      typeof command.admissionCredential !== "string" || !ADMISSION_CREDENTIAL_PATTERN.test(command.admissionCredential) ||
+      typeof command.heartbeatTokenHash !== "string" || !/^[0-9a-f]{64}$/.test(command.heartbeatTokenHash) ||
+      typeof command.admissionCredentialHash !== "string" || !/^[0-9a-f]{64}$/.test(command.admissionCredentialHash) ||
       typeof command.providerServerId !== "string" ||
       !IDENTIFIER_PATTERN.test(command.providerServerId) ||
       !REGIONS.includes(command.region) ||
@@ -162,8 +160,8 @@ export class PostgresDedicatedServerRegistry {
   async provision(command: ProvisionDedicatedServerCommand): Promise<ProvisionedDedicatedServer | "registration_conflict"> {
     validateProvisionCommand(command);
     const serverInstanceId = randomUUID();
-    const heartbeatHash = hashToken(command.heartbeatToken);
-    const admissionHash = hashToken(command.admissionCredential);
+    const heartbeatHash = command.heartbeatTokenHash;
+    const admissionHash = command.admissionCredentialHash;
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -180,8 +178,6 @@ export class PostgresDedicatedServerRegistry {
         await client.query("COMMIT");
         return {
           serverInstanceId,
-          heartbeatToken: command.heartbeatToken,
-          admissionCredential: command.admissionCredential,
           processGeneration: 1,
           status: "provisioning",
           registration: "created",
@@ -228,8 +224,6 @@ export class PostgresDedicatedServerRegistry {
       await client.query("COMMIT");
       return {
         serverInstanceId: row.server_instance_id,
-        heartbeatToken: command.heartbeatToken,
-        admissionCredential: command.admissionCredential,
         processGeneration: 1,
         status: row.status,
         registration: "replayed",
