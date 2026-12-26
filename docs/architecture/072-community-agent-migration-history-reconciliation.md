@@ -173,3 +173,44 @@ Reviewed the exact PR #69 head `490556fed297b49f65cff2239f13e5ba73bf28db`, all m
 ### Review conclusion
 
 The source shows a deliberate, largely fail-closed inventory model with narrowly scoped grant-worker privileges and explicit Steam unlink/import serialization. This review does **not** certify migrations 046–066 as production-ready: there is no passing current-head CI evidence, no clean PostgreSQL 19 migration-chain run established here, and no target deployment ledger. PR #69 remains an unmerged Draft and its migrations must not be copied into the canonical Community Agent line by filename/version.
+
+
+## 14. Migration 056 legacy purchase-row failure scenario (2026-12-26)
+
+Re-opened the exact PR #69 migration and test source after the section 13 review.
+
+Migration `056_disable_unverified_purchase_inventory_grants.sql` performs two operations:
+
+1. Adds `player_inventory_items_purchase_origin_disabled` as `CHECK (origin <> 'purchase') NOT VALID`.
+2. Immediately runs `VALIDATE CONSTRAINT`.
+
+The existing PostgreSQL inventory Store test applies migration 056 before inserting its fixture rows, then verifies that a new direct `origin='purchase'` insert fails with SQLSTATE `23514`. This proves post-migration enforcement only. It does not prove the behavior when a legacy purchase-origin row already exists at migration time.
+
+### Required regression test
+
+Add a disposable-PostgreSQL integration test using a unique temporary schema:
+
+- Create the minimum `player_inventory_items` shape required by migration 056, including an existing row with `origin='purchase'`.
+- Begin an explicit transaction on one checked-out PoolClient.
+- Execute the actual migration SQL with only its schema qualification redirected to the temporary schema.
+- Assert that validation fails with check-violation SQLSTATE `23514`.
+- Roll back using the same PoolClient.
+- Assert that the pre-existing purchase row remains unchanged and that the newly added constraint is absent after rollback.
+- In a separate clean temporary schema, execute the migration in a transaction with no purchase-origin rows; assert it commits and a subsequent purchase-origin insert fails with `23514`.
+- Always clean up schemas through an admin connection in `finally`; never use the connected Render database for this test.
+
+This test must exercise the same transaction boundary as `runMigrations`, which applies each migration and its migration-ledger insert in one transaction. A test that executes the migration as an unwrapped multi-statement query would not establish rollback atomicity.
+
+### Operational preflight before any real rollout
+
+Even after the regression test passes, rollout requires a read-only preflight on the actual target database:
+
+```sql
+SELECT count(*) AS purchase_origin_rows
+FROM public.player_inventory_items
+WHERE origin = 'purchase';
+```
+
+If the count is non-zero, stop. Do not delete rows, rewrite provenance, or mark migration 056 applied. The product/commerce owner must define a reviewed disposition for historical rows first. The Render database inspected in this audit has no application tables and is not an eligible target for this preflight.
+
+No code or migration was changed in PR #69 during this review. This section records the exact missing test and safe acceptance criteria; CI has not run this proposed test.
