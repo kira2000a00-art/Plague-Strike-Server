@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -37,8 +37,10 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      heartbeat_token_hash: string | null; admission_credential_hash: string | null;
     }>(
-      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox WHERE registration_request_id = $1",
+      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext, heartbeat_token_hash, admission_credential_hash " +
+      "FROM server_registration_outbox WHERE registration_request_id = $1",
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
@@ -46,6 +48,40 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
     assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
     assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
+    const heartbeatHash = createHash("sha256").update(first.command.heartbeatToken, "utf8").digest("hex");
+    const admissionHash = createHash("sha256").update(first.command.admissionCredential, "utf8").digest("hex");
+    assert.equal(persisted.rows[0]?.heartbeat_token_hash, heartbeatHash);
+    assert.equal(persisted.rows[0]?.admission_credential_hash, admissionHash);
+
+    // Exercise the resumable application-level path used for pre-096 rows.
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = NULL, admission_credential_hash = NULL " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    assert.equal(await store.backfillSecretHashes(10), 1);
+    const backfilled = await pool.query<{ heartbeat_token_hash: string; admission_credential_hash: string }>(
+      "SELECT heartbeat_token_hash, admission_credential_hash FROM server_registration_outbox WHERE registration_request_id = $1::uuid",
+      [registrationRequestId],
+    );
+    assert.deepEqual(backfilled.rows[0], {
+      heartbeat_token_hash: heartbeatHash,
+      admission_credential_hash: admissionHash,
+    });
+
+    // A partially populated but incorrect digest must stop the backfill rather
+    // than be silently overwritten with a newly computed value.
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = NULL, admission_credential_hash = $2 " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, "0".repeat(64)],
+    );
+    await assert.rejects(store.backfillSecretHashes(10), /digest does not match/);
+    await pool.query(
+      "UPDATE server_registration_outbox SET heartbeat_token_hash = $2, admission_credential_hash = $3 " +
+      "WHERE registration_request_id = $1::uuid",
+      [registrationRequestId, heartbeatHash, admissionHash],
+    );
 
     const repeated = await store.enqueue(input);
     assert.equal(repeated.status, "existing");
