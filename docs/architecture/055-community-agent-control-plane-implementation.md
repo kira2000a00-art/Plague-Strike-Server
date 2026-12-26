@@ -19,7 +19,7 @@ All routes require HTTPS and JSON POST bodies.
 - `POST /v1/community-agent/pairing-challenges`: authenticated owner session; cookie sessions also require Origin and CSRF validation. Body: `serverLabel`. Returns a one-time `pszp_` pairing code.
 - `POST /v1/community-agent/enroll`: one-time pairing code redemption. Body: `protocolVersion: "1"`, `pairingCode`. Returns the Agent bearer credential once.
 - `POST /v1/community-agent/heartbeat`: Agent bearer credential; validates protocol version, process generation, sequence, process state and bounded optional telemetry.
-- `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command.
+- `POST /v1/community-agent/commands/poll`: Agent bearer credential; returns zero or one queued command. Existing clients that omit `waitSeconds` retain immediate polling. Clients may set `waitSeconds` from 0 to 25; the handler checks for commands at one-second intervals, exits on request cancellation, and permits only one concurrent poll per Agent credential.
 - `POST /v1/community-agent/commands/{commandId}/ack`: accepts or rejects a delivered command for the current process generation.
 - `POST /v1/community-agent/commands/{commandId}/result`: records running/succeeded/failed state and bounded diagnostic fields.
 
@@ -46,7 +46,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 ## Remaining release blockers
 
-1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
+1. The HTTP handler now supports opt-in bounded long polling (up to 25 seconds); the Agent client must request it explicitly. The current implementation checks PostgreSQL once per second and has not been load-tested.
 2. Owner command insertion exists in the store, but a user-facing authenticated HTTP route for queueing Start/Stop/Restart/Status commands is not yet wired.
 3. Agent credential revocation and rotation routes are not implemented.
 4. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
@@ -54,4 +54,4 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 6. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 7. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
 
-GitHub Actions were not run for this change. No build, type-check, integration-test or load-test success is claimed.
+CI status must be checked on the change that introduces this implementation. Passing CI does not establish production capacity or Agent-client compatibility.
