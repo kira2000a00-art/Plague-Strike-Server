@@ -102,3 +102,56 @@ func TestInterruptedExecutionIsReportedWithoutReplayAfterRestart(t *testing.T) {
   t.Fatalf("heartbeat did not publish a new process generation: %#v", heartbeatPayload)
  }
 }
+
+
+func TestStaleRunningJournalDuplicateExecutionBoundaryDoesNotReplaySystemd(t *testing.T) {
+ const serverID = "123e4567-e89b-42d3-a456-426614174000"
+ const commandID = "123e4567-e89b-42d3-a456-426614174001"
+ const generation = "123e4567-e89b-42d3-a456-426614174002"
+ var states []string
+ api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  defer r.Body.Close()
+  var payload map[string]any
+  if err := json.NewDecoder(r.Body).Decode(&payload); err != nil { t.Errorf("decode request: %v", err); w.WriteHeader(http.StatusBadRequest); return }
+  if strings.HasSuffix(r.URL.Path, "/result") {
+   state, _ := payload["state"].(string)
+   states = append(states, state)
+   if state == "executing" {
+    _ = json.NewEncoder(w).Encode(map[string]string{"status":"duplicate"})
+    return
+   }
+   if state == "execution_indeterminate" {
+    w.WriteHeader(http.StatusOK)
+    return
+   }
+   t.Errorf("unexpected result state %q", state)
+   w.WriteHeader(http.StatusConflict)
+   return
+  }
+  if strings.HasSuffix(r.URL.Path, "/heartbeat") {
+   _ = json.NewEncoder(w).Encode(map[string]any{"accepted":true,"serverTime":time.Now().UTC().Format(time.RFC3339Nano)})
+   return
+  }
+  t.Errorf("unexpected API path %s", r.URL.Path)
+  w.WriteHeader(http.StatusNotFound)
+ }))
+ defer api.Close()
+
+ systemd := &recoverySystemd{}
+ a := &Agent{
+  cfg: Config{StatePath: filepath.Join(t.TempDir(),"state","state.json"),CommunityServerID:serverID},
+  client: &Client{base:api.URL,token:"test-token",http:api.Client()},
+  systemd:systemd,
+  state:State{
+   Generation:generation,InvocationID:"current-invocation",
+   Pending:&PendingCommand{
+    Command:Command{CommandID:commandID,CommunityServerID:serverID,Operation:"server.restart",ProtocolVersion:1,ExpiresAt:time.Now().Add(time.Minute)},
+    Generation:generation,Phase:"running",
+   },
+  },
+ }
+ if err:=a.processPending(context.Background());err!=nil{t.Fatalf("recover stale running journal: %v",err)}
+ if systemd.executeCalls!=0{t.Fatalf("duplicate execution boundary replayed systemd operation %d times",systemd.executeCalls)}
+ if len(states)!=2||states[0]!="executing"||states[1]!="execution_indeterminate"{t.Fatalf("reported states = %v",states)}
+ if a.state.Pending!=nil||!a.state.done(commandID){t.Fatal("indeterminate command was not finalized in local journal")}
+}
