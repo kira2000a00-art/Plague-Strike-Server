@@ -85,7 +85,7 @@ function validateEntry(value: unknown, commandId: string): CommunityAgentJournal
          !["stopped", "starting", "running", "stopping", "failed", "unknown"].includes(entry.executionBaseline.state) ||
          !Number.isSafeInteger(entry.executionBaseline.mainPid) || entry.executionBaseline.mainPid < 0 ||
          typeof entry.executionBaseline.capturedAt !== "string" ||
-         !Number.isFinite(Date.parse(entry.executionBaseline.capturedAt)))) {
+         !Number.isFinite(Date.parse(entry.executionBaseline.capturedAt))))) {
     throw new Error("Community Agent journal record is malformed.");
   }
   validateCommand(entry.command);
