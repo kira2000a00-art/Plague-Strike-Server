@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import pwd
+import grp
 import re
 import shlex
 import stat
@@ -19,7 +21,7 @@ UNIT = "psz-dedicated-server.service"
 PROPERTIES = (
     "LoadState", "FragmentPath", "DropInPaths", "User", "Group",
     "ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
-    "EnvironmentFiles", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
+    "EnvironmentFiles", "WorkingDirectory", "ReadWritePaths", "SupplementaryGroups", "DynamicUser", "NoNewPrivileges", "ProtectSystem", "ProtectHome",
     "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
     "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
@@ -126,6 +128,67 @@ def validate_command_arguments(argv: str, property_name: str) -> None:
             fail(f"{property_name} references a missing configuration file: {candidate}")
 
 
+def validate_server_account() -> tuple[int, int]:
+    try:
+        account = pwd.getpwnam("psz-server")
+        group = grp.getgrnam("psz-server")
+    except KeyError:
+        fail("dedicated service account/group psz-server does not exist")
+    if account.pw_uid == 0 or account.pw_gid == 0:
+        fail("psz-server must not resolve to UID 0 or GID 0")
+    if account.pw_gid != group.gr_gid:
+        fail("psz-server primary group does not match the psz-server group")
+    if account.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin"):
+        fail("psz-server must use a non-login shell")
+    try:
+        agent = pwd.getpwnam("psz-agent")
+        if agent.pw_uid == account.pw_uid:
+            fail("psz-server and psz-agent must have distinct UIDs")
+    except KeyError:
+        pass
+    try:
+        groups = set(os.getgrouplist("psz-server", account.pw_gid))
+    except OSError as exc:
+        fail(f"cannot inspect psz-server supplementary groups: {exc}")
+    if groups != {account.pw_gid}:
+        fail("psz-server must not have supplementary group memberships")
+    if group.gr_mem:
+        fail("psz-server group must not contain supplementary users")
+    return account.pw_uid, account.pw_gid
+
+
+def secure_server_directory(raw_path: str, server_uid: int, server_gid: int, *, writable: bool) -> None:
+    if not raw_path.startswith("/") or raw_path == "/":
+        fail(f"invalid server directory path: {raw_path!r}")
+    path = Path(raw_path)
+    current = Path("/")
+    for part in path.parts[1:-1]:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            fail(f"server directory parent does not exist: {current}")
+        if stat.S_ISLNK(info.st_mode):
+            fail(f"symlink in server directory path: {current}")
+        if info.st_uid != 0 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            fail(f"server directory parent must be root-owned and not group/world-writable: {current}")
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        fail(f"server directory does not exist: {path}")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        fail(f"server path must be a real directory: {path}")
+    if writable:
+        if info.st_uid != server_uid or info.st_gid != server_gid:
+            fail(f"ReadWritePaths entry must be owned by psz-server: {path}")
+        if info.st_mode & stat.S_IWOTH:
+            fail(f"ReadWritePaths entry must not be world-writable: {path}")
+    elif info.st_uid not in (0, server_uid) or info.st_gid not in (0, server_gid):
+        fail(f"WorkingDirectory must be owned by root or psz-server: {path}")
+    if info.st_mode & stat.S_IWOTH:
+        fail(f"server directory must not be world-writable: {path}")
+
+
 def validate(raw: str, unit: str, unit_source: str = "") -> None:
     if unit != UNIT:
         fail(f"only the fixed unit {UNIT} is permitted")
@@ -134,6 +197,16 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         fail(f"unit is not loaded (LoadState={p['LoadState']!r})")
     if p["User"] != "psz-server" or p["Group"] != "psz-server":
         fail("Dedicated Server must run as User=psz-server and Group=psz-server")
+    if p["DynamicUser"].lower() != "no":
+        fail("DynamicUser must be disabled; use the pre-provisioned psz-server account")
+    if p["SupplementaryGroups"].strip():
+        fail("SupplementaryGroups must be empty")
+    server_uid, server_gid = validate_server_account()
+
+    if p["WorkingDirectory"]:
+        secure_server_directory(p["WorkingDirectory"], server_uid, server_gid, writable=False)
+    for writable_path in p["ReadWritePaths"].split():
+        secure_server_directory(writable_path, server_uid, server_gid, writable=True)
 
     secure_root_path(p["FragmentPath"])
     for dropin in p["DropInPaths"].split():
