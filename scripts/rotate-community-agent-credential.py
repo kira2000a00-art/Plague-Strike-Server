@@ -96,12 +96,15 @@ def _cleanup_stale_temporary_files() -> int:
                 or info.st_mode & 0o077
                 or info.st_size > 4096
             ):
-                continue
-            file_fd = os.open(
-                name,
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
-                dir_fd=directory_fd,
-            )
+                raise HandoffError("unsafe stale temporary credential path detected; manual inspection required")
+            try:
+                file_fd = os.open(
+                    name,
+                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                    dir_fd=directory_fd,
+                )
+            except OSError as exc:
+                raise HandoffError("stale temporary credential changed during validation") from exc
             try:
                 opened = os.fstat(file_fd)
                 if (
@@ -112,7 +115,7 @@ def _cleanup_stale_temporary_files() -> int:
                     or opened.st_mode & 0o077
                     or opened.st_size > 4096
                 ):
-                    continue
+                    raise HandoffError("stale temporary credential changed during validation")
             finally:
                 os.close(file_fd)
             os.unlink(name, dir_fd=directory_fd)
