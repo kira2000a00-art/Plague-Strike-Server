@@ -84,6 +84,20 @@ const TASKS = [
     predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
   },
   {
+    key: "steam_openid_login_challenges",
+    table: "steam_openid_login_challenges",
+    description: "Expired Steam OpenID browser challenges after a 24-hour investigation/retry grace period",
+    retention: "expires_at older than 24 hours",
+    predicate: "expires_at < clock_timestamp() - INTERVAL '24 hours'",
+  },
+  {
+    key: "steam_openid_response_nonces",
+    table: "steam_openid_response_nonces",
+    description: "Expired Steam OpenID provider response nonces",
+    retention: "expires_at before the database clock",
+    predicate: "expires_at < clock_timestamp()",
+  },
+  {
     key: "account_sessions",
     table: "account_sessions",
     description: "Expired or revoked sessions after a 30-day retention period",

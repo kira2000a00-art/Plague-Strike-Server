@@ -28,7 +28,7 @@ The reverse proxy must:
 - set a correct forwarding/client-address policy;
 - be the only network path to the API listener.
 
-Set `PUBLIC_ORIGIN` to the exact public HTTPS origin. Set `ALLOWED_ORIGINS` to the exact browser origins that are permitted by the application. `TRUSTED_PROXY_IPS` accepts exact IP addresses, not hostnames or CIDR ranges; populate it with the source addresses actually observed by the Node process. The application does not trust arbitrary forwarded headers as a public-origin source.
+Set `PUBLIC_ORIGIN` to the exact public HTTPS origin. Set `ALLOWED_ORIGINS` to the exact browser origins that are permitted by the application. For the Manager Steam OpenID flow, include `https://manager.plague-strike-zombie.com` in `ALLOWED_ORIGINS` and set `STEAM_OPENID_MANAGER_ORIGIN` to that same exact origin; the API config rejects a Manager origin that is not allowlisted. `TRUSTED_PROXY_IPS` accepts exact IP addresses, not hostnames or CIDR ranges; populate it with the source addresses actually observed by the Node process. The application does not trust arbitrary forwarded headers as a public-origin source.
 
 Firewall policy should allow public HTTPS to the reverse proxy and the minimum administrative access needed for operations. PostgreSQL should be reachable only from approved application/worker hosts or private network paths. Do not expose the database or Node loopback port to the public internet.
 
@@ -45,11 +45,12 @@ The required credential files are:
 - `STEAM_RATE_LIMIT_PEPPER`
 - `SESSION_RATE_LIMIT_PEPPER`
 - `ACCOUNT_LINK_RATE_LIMIT_PEPPER`
+- `COMMUNITY_AGENT_RATE_LIMIT_PEPPER`
 - `ADMISSION_GRANT_PRIVATE_KEY_PEM`
 - `ADMISSION_TOKEN_ENCRYPTION_KEY_BASE64`
 - `MATCHMAKER_SERVICE_SECRET`
 
-Create these source files under `/etc/plague-strike/credentials/`, owned by root and readable only by root (for example, mode `0600`). systemd's service manager reads the source files and makes credentials available to the service. Do not put these values in `api.env`, the application release directory, a client build, repository, issue, log or support attachment.
+Create all eleven required source files under `/etc/plague-strike/credentials/`, owned by root and readable only by root (for example, mode `0600`). systemd's service manager reads the source files and makes credentials available to the service. Do not put these values in `api.env`, the application release directory, a client build, repository, issue, log or support attachment.
 
 The official systemd `systemd.exec(5)` documentation warns that environment variables are not suitable for secrets because they may be exposed through D-Bus and inherited by child processes; it recommends systemd credentials for sensitive material: [systemd.exec — Environment and credentials](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 
@@ -78,8 +79,11 @@ Apply migrations as a separate controlled release step using the migration-owner
 1. build and test the exact release commit;
 2. run `npm run migrate -- status` against the intended database;
 3. inspect `npm run migrate -- plan`;
-4. apply pending migrations only under an approved change window and backup/recovery procedure;
-5. confirm migration status is clean.
+4. verify that every previously applied migration has a recorded version, name and matching SHA-256 checksum;
+5. apply pending migrations only under an approved change window and backup/recovery procedure;
+6. confirm migration status is clean.
+
+**Legacy-schema baseline rule:** if public database relations already exist but `schema_migrations` has no recorded migration rows, the runner now fails closed. It will not label the database as entirely pending and will not replay migrations against an existing schema. Do not create baseline rows by guessing or by marking every migration applied. First inspect the actual schema and historical deployment records, map the database to the exact migration files that produced it, verify each migration's effects and checksum, and prepare a separately reviewed baseline/adoption procedure. Until that evidence exists, do not run `migrate up` on that database.
 
 The systemd unit does not run migrations automatically. Do not put migration-owner credentials in the API environment file or API credential directory.
 
@@ -106,14 +110,14 @@ sudo install -d -o root -g root -m 0755 /etc/plague-strike
 sudo install -d -o root -g root -m 0700 /etc/plague-strike/credentials
 ```
 
-Install each release as root-owned files. Create the ten required credential source files in the credentials directory as root-owned files with restrictive permissions (for example, `0600`). Install the non-secret environment file at `/etc/plague-strike/api.env`, owned by root and readable by the service account (for example, `root:psz-api`, mode `0640`). Install the unit:
+Install each release as root-owned files. Create the eleven required credential source files in the credentials directory as root-owned files with restrictive permissions (for example, `0600`). Install the non-secret environment file at `/etc/plague-strike/api.env`, owned by root and readable by the service account (for example, `root:psz-api`, mode `0640`). Install the unit:
 
 ```sh
 sudo install -o root -g root -m 0644 ops/systemd/psz-api.service /etc/systemd/system/psz-api.service
 sudo systemctl daemon-reload
 ```
 
-The base unit requires all ten credential source files to exist. If an optional credential is needed, add it through a reviewed systemd drop-in and keep the source file root-owned. Do not start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
+The base unit requires all eleven credential source files to exist. If an optional credential is needed, add it through a reviewed systemd drop-in and keep the source file root-owned. Do not start the unit until the reverse proxy, database grants, migrations, secret injection and release contents have been independently reviewed.
 
 ## Service behavior
 

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createApiHttpApplication } from "./api-http-application.js";
 
 const binding = "a".repeat(64);
+const serverId = "10000000-0000-4000-8000-000000000001";
 function makeApp() {
   const calls: string[] = [];
   const app = createApiHttpApplication({
@@ -84,6 +85,16 @@ test("CORS preflight permits only configured origins, methods and headers", asyn
   assert.equal(response.headers.get("access-control-allow-origin"), "https://game.example");
   assert.equal(response.headers.get("access-control-allow-credentials"), "true");
   assert.match(response.headers.get("access-control-allow-headers") ?? "", /X-PSZ-CSRF/i);
+  const listingUpdate = await app(new Request("https://api.example/v1/community-servers/" + serverId + "/listing", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://game.example",
+      "access-control-request-method": "PUT",
+      "access-control-request-headers": "content-type, x-psz-csrf",
+    },
+  }));
+  assert.equal(listingUpdate.status, 204);
+  assert.match(listingUpdate.headers.get("access-control-allow-methods") ?? "", /PUT/);
   assert.equal((await app(new Request("https://api.example/v1/session/rotate", {
     method: "OPTIONS",
     headers: { origin: "https://game.example", "access-control-request-method": "DELETE" },
@@ -221,4 +232,68 @@ test("routes trusted Dedicated Server match lifecycle only when configured", asy
   const response = await configured(new Request("https://api.example/internal/matches/lifecycle", { method: "POST" }));
   assert.equal(await response.text(), "accepted");
   assert.equal(calls, 1);
+});
+
+test("routes owner community server listing through the Community Agent handler", async () => {
+  const calls: string[] = [];
+  const app = createApiHttpApplication({
+    allowedOrigins: ["https://manager.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response(),
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+    communityAgent: async request => {
+      calls.push(new URL(request.url).pathname);
+      return new Response(JSON.stringify({ servers: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const response = await app(new Request("https://api.example/v1/community-servers/owned", {
+    method: "GET",
+    headers: { origin: "https://manager.example" },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+  assert.deepEqual(await response.json(), { servers: [] });
+  const update = await app(new Request(`https://api.example/v1/community-servers/${serverId}/listing`, {
+    method: "PUT",
+    headers: { origin: "https://manager.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: false, address: null, gamePort: null, queryPort: null,
+      maxPlayers: null, region: "unknown", passwordProtected: false, tags: [],
+    }),
+  }));
+  assert.equal(update.status, 200);
+  assert.deepEqual(calls, ["/v1/community-servers/owned", `/v1/community-servers/${serverId}/listing`]);
+});
+
+
+test("routes Steam OpenID start and callback only when the runtime configures the handler", async () => {
+  const { app } = makeApp();
+  assert.equal((await app(new Request("https://api.example/v1/auth/steam/openid/start"))).status, 404);
+  const paths: string[] = [];
+  const configured = createApiHttpApplication({
+    allowedOrigins: ["https://game.example"],
+    authenticate: async () => null,
+    csrf: { issue: () => "unused" },
+    steamAuth: async () => new Response("ticket-auth"),
+    steamOpenId: async request => {
+      paths.push(new URL(request.url).pathname);
+      return new Response("openid");
+    },
+    sessions: async () => new Response(),
+    accountLinks: async () => new Response(),
+  });
+  assert.equal(await (await configured(new Request("https://api.example/v1/auth/steam/openid/start"))).text(), "openid");
+  const steamCallback = await configured(new Request("https://api.example/v1/auth/steam/openid/callback", {
+    headers: { origin: "https://steamcommunity.com" },
+  }));
+  assert.equal(await steamCallback.text(), "openid");
+  assert.equal(steamCallback.headers.get("access-control-allow-origin"), null);
+  assert.deepEqual(paths, [
+    "/v1/auth/steam/openid/start",
+    "/v1/auth/steam/openid/callback",
+  ]);
 });

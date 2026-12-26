@@ -16,6 +16,7 @@ export interface ServerEnvironment {
   host: string;
   publicOrigin: string;
   allowedOrigins: string[];
+  steamOpenIdManagerOrigin?: string;
   trustedProxyIps: string[];
   steamPublisherApiKey: string;
   steamAppId: number;
@@ -139,6 +140,14 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     .map((origin, index) => exactHttpsOrigin(origin, `ALLOWED_ORIGINS[${index}]`));
   if (allowedOrigins.length === 0) throw new Error("ALLOWED_ORIGINS must contain at least one HTTPS origin.");
 
+  const steamOpenIdManagerOriginRaw = optionalValue(env, "STEAM_OPENID_MANAGER_ORIGIN")?.trim();
+  const steamOpenIdManagerOrigin = steamOpenIdManagerOriginRaw
+    ? exactHttpsOrigin(steamOpenIdManagerOriginRaw, "STEAM_OPENID_MANAGER_ORIGIN")
+    : undefined;
+  if (steamOpenIdManagerOrigin && !allowedOrigins.includes(steamOpenIdManagerOrigin)) {
+    throw new Error("STEAM_OPENID_MANAGER_ORIGIN must also be present in ALLOWED_ORIGINS.");
+  }
+
   const trustedProxyIps = parseTrustedProxyAddresses(env.TRUSTED_PROXY_IPS);
   const steamAppId = positiveInteger(required(env, "STEAM_APP_ID"), "STEAM_APP_ID", 1, 2_147_483_647);
   const appleIdTokenAudience = optionalValue(env, "APPLE_ID_TOKEN_AUDIENCE")?.trim() || undefined;
@@ -218,6 +227,7 @@ export function parseServerEnvironment(env: NodeJS.ProcessEnv): ServerEnvironmen
     host: env.HOST?.trim() || "127.0.0.1",
     publicOrigin: exactHttpsOrigin(required(env, "PUBLIC_ORIGIN"), "PUBLIC_ORIGIN"),
     allowedOrigins,
+    ...(steamOpenIdManagerOrigin ? { steamOpenIdManagerOrigin } : {}),
     trustedProxyIps,
     steamPublisherApiKey: required(env, "STEAM_PUBLISHER_API_KEY"),
     steamAppId,

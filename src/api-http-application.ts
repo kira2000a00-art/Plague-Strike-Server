@@ -4,6 +4,7 @@ import type { SessionHttpHandlerDependencies } from "./session-http-handler.js";
 
 export interface ApiHttpApplicationDependencies {
   steamAuth(request: Request): Promise<Response>;
+  steamOpenId?(request: Request): Promise<Response>;
   mobileAuthApple?(request: Request): Promise<Response>;
   mobileAuthGoogle?(request: Request): Promise<Response>;
   sessions(request: Request): Promise<Response>;
@@ -51,7 +52,7 @@ function parseOrigins(values: readonly string[]): Set<string> {
   return result;
 }
 
-const ALLOWED_CORS_METHODS = new Set(["GET", "POST"]);
+const ALLOWED_CORS_METHODS = new Set(["GET", "POST", "PUT"]);
 const ALLOWED_CORS_HEADERS = new Set(["authorization", "content-type", "x-psz-csrf"]);
 
 function addCorsHeaders(response: Response, origin: string): Response {
@@ -78,7 +79,7 @@ function preflightResponse(request: Request, origin: string): Response {
     headers: {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
-      "Access-Control-Allow-Methods": "GET, POST",
+      "Access-Control-Allow-Methods": "GET, POST, PUT",
       "Access-Control-Allow-Headers": "Authorization, Content-Type, X-PSZ-CSRF",
       "Access-Control-Max-Age": "600",
       Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
@@ -97,13 +98,20 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
     const url = new URL(request.url);
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
 
+    const isSteamOpenIdCallback = request.method === "GET" &&
+      url.pathname === "/v1/auth/steam/openid/callback";
     const origin = request.headers.get("origin");
-    if (origin !== null && !allowedOrigins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+    const trustedSteamCallbackOrigin = isSteamOpenIdCallback && origin === "https://steamcommunity.com";
+    if (origin !== null && !allowedOrigins.has(origin) && !trustedSteamCallbackOrigin) {
+      return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+    }
     if (request.method === "OPTIONS") {
       if (origin === null) return json({ error: "ORIGIN_REQUIRED" }, 403);
       return preflightResponse(request, origin);
     }
-    const finish = (response: Response) => origin === null ? response : addCorsHeaders(response, origin);
+    const finish = (response: Response) => origin === null || isSteamOpenIdCallback
+      ? response
+      : addCorsHeaders(response, origin);
 
     if (url.pathname === "/health/ready") {
       if (request.method !== "GET") return finish(json({ error: "METHOD_NOT_ALLOWED" }, 405));
@@ -137,7 +145,7 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(json({ csrfToken: dependencies.csrf.issue(session.sessionBindingSecret) }, 200));
     }
 
-    if (url.pathname.startsWith("/v1/community-agent/")) {
+    if (url.pathname.startsWith("/v1/community-agent/") || url.pathname === "/v1/community-servers/owned" || /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(url.pathname)) {
       if (!dependencies.communityAgent) return finish(json({ error: "NOT_FOUND" }, 404));
       return finish(await dependencies.communityAgent(request));
     }
@@ -182,6 +190,10 @@ export function createApiHttpApplication(dependencies: ApiHttpApplicationDepende
       return finish(await dependencies.reservationIssue(request));
     }
 
+    if (url.pathname === "/v1/auth/steam/openid/start" || url.pathname === "/v1/auth/steam/openid/callback") {
+      if (!dependencies.steamOpenId) return finish(json({ error: "NOT_FOUND" }, 404));
+      return finish(await dependencies.steamOpenId(request));
+    }
     if (url.pathname === "/v1/auth/steam") return finish(await dependencies.steamAuth(request));
     if (url.pathname.startsWith("/v1/auth/apple")) {
       if (!dependencies.mobileAuthApple) return finish(json({ error: "NOT_FOUND" }, 404));

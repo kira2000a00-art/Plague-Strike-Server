@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import type { AuthenticatedSessionRequest } from "./session-http-handler.js";
-import type { CommunityAgentHeartbeat, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
+import type { CommunityAgentHeartbeat, CommunityServerRegion, PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
 
 const CODE = /^pszp_[A-Za-z0-9_-]{43}$/;
 const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
@@ -9,7 +10,7 @@ const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "heartbeat" | "poll" | "ack" | "result" | "owner_list" | "owner_update";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -56,6 +57,33 @@ function exactKeys(value: Record<string, unknown>, required: string[], optional:
   return required.every(key => Object.hasOwn(value, key)) &&
     keys.every(key => required.includes(key) || optional.includes(key));
 }
+
+function validPublicServerAddress(value: string): boolean {
+  if (value.length < 1 || value.length > 253 || value !== value.trim() ||
+      /[\s\u0000-\u001f\u007f/@?#]/.test(value)) return false;
+  const version = isIP(value);
+  if (version === 4) {
+    const octets = value.split(".").map(Number);
+    const [a, b, d] = octets;
+    if (a === undefined || b === undefined || d === undefined) return false;
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 2 || b === 168)) ||
+      (a === 198 && ((b === 18 || b === 19) || (b === 51 && d === 100))) ||
+      (a === 203 && b === 0 && d === 113));
+  }
+  if (version === 6) {
+    const normalized = value.toLowerCase();
+    return (normalized.startsWith("2") || normalized.startsWith("3")) &&
+      !/^2001:0*db8:/i.test(normalized) && !/^2001:0*10:/i.test(normalized);
+  }
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value)) return false;
+  const host = value.toLowerCase();
+  return !host.endsWith(".localhost") && !host.endsWith(".local") &&
+    !host.endsWith(".internal") && host !== "localhost";
+}
+
 function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
@@ -130,6 +158,8 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (url.protocol !== "https:") return json({ error: "HTTPS_REQUIRED" }, 400);
     const path = url.pathname;
     const route =
+      path === "/v1/community-servers/owned" ? "owner_list" :
+      /^\/v1\/community-servers\/[0-9a-f-]{36}\/listing$/i.test(path) ? "owner_listing_update" :
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
@@ -137,11 +167,81 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/ack$/i.test(path) ? "ack" :
       /^\/v1\/community-agent\/commands\/[0-9a-f-]{36}\/result$/i.test(path) ? "result" : null;
     if (!route) return json({ error: "NOT_FOUND" }, 404);
-    if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    if (route === "owner_list") {
+      if (request.method !== "GET") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "GET");
+        return response;
+      }
+    } else if (route === "owner_listing_update") {
+      if (request.method !== "PUT") {
+        const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+        response.headers.set("allow", "PUT");
+        return response;
+      }
+    } else if (request.method !== "POST") {
+      const response = json({ error: "METHOD_NOT_ALLOWED" }, 405);
+      response.headers.set("allow", "POST");
+      return response;
+    }
     const origin = request.headers.get("origin");
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+
+      if (route === "owner_listing_update") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        if (url.search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        const match = path.match(/^\/v1\/community-servers\/([0-9a-f-]{36})\/listing$/i);
+        const value = await readJson(request);
+        const regions = ["europe", "north_america", "south_america", "asia", "oceania", "middle_east", "africa", "unknown"];
+        if (!match || !UUID.test(match[1] ?? "") || !value ||
+            !exactKeys(value, ["enabled", "address", "gamePort", "queryPort", "maxPlayers", "region", "passwordProtected", "tags"]) ||
+            typeof value.enabled !== "boolean" ||
+            !(value.address === null || (typeof value.address === "string" && validPublicServerAddress(value.address))) ||
+            !(value.gamePort === null || (Number.isSafeInteger(value.gamePort) && Number(value.gamePort) >= 1 && Number(value.gamePort) <= 65535)) ||
+            !(value.queryPort === null || (Number.isSafeInteger(value.queryPort) && Number(value.queryPort) >= 1 && Number(value.queryPort) <= 65535)) ||
+            !(value.maxPlayers === null || (Number.isSafeInteger(value.maxPlayers) && Number(value.maxPlayers) >= 1 && Number(value.maxPlayers) <= 512)) ||
+            typeof value.region !== "string" || !regions.includes(value.region) ||
+            typeof value.passwordProtected !== "boolean" ||
+            !Array.isArray(value.tags) || value.tags.length > 32 ||
+            value.tags.some(tag => typeof tag !== "string" || !/^[A-Za-z0-9_-]{1,24}$/.test(tag)) ||
+            (value.enabled && (value.address === null || value.gamePort === null || value.maxPlayers === null))) {
+          return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        }
+        if (!(await rateLimit("owner_update", "account", owner.accountId, 30))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const updated = await dependencies.store.updateOwnerServerListing({
+          accountId: owner.accountId,
+          communityServerId: match[1]!,
+          listing: {
+            enabled: value.enabled,
+            address: value.address as string | null,
+            gamePort: value.gamePort as number | null,
+            queryPort: value.queryPort as number | null,
+            maxPlayers: value.maxPlayers as number | null,
+            region: value.region as CommunityServerRegion,
+            passwordProtected: value.passwordProtected,
+            tags: value.tags as string[],
+          },
+        });
+        if (!updated) return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+        return json({ updated: true }, 200);
+      }
+
+      if (route === "owner_list") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        if (url.search !== "") return json({ error: "INVALID_QUERY" }, 400);
+        if (!(await rateLimit("owner_list", "account", owner.accountId, 60))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const servers = await dependencies.store.listOwnerServers(owner.accountId);
+        return json({ servers }, 200);
+      }
+
       if (route === "pairing_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;

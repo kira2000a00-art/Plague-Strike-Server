@@ -23,6 +23,7 @@ async function main(): Promise<void> {
       pool,
       publicOrigin: config.publicOrigin,
       allowedOrigins: config.allowedOrigins,
+      ...(config.steamOpenIdManagerOrigin ? { steamOpenIdManagerOrigin: config.steamOpenIdManagerOrigin } : {}),
       steamPublisherApiKey: config.steamPublisherApiKey,
       steamAppId: config.steamAppId,
       ...(config.appleIdTokenAudience ? { appleIdTokenAudience: config.appleIdTokenAudience } : {}),

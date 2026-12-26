@@ -20,6 +20,8 @@ Each cleanup table is processed in batches of at most 1,000 rows, up to 100 batc
 | Service request nonces | Expiry timestamp plus 10-minute grace | Authentication rejects requests outside the configured clock-skew window; grace allows operational inspection. |
 | Steam/session/account-link rate-limit buckets | Window start older than 24 hours | Long after the largest configured one-hour rate-limit window. |
 | Account-link, account-unlink and Apple/Google login challenges | Expiry plus 24 hours | Challenges are single-use and already invalid after expiry; grace preserves recent troubleshooting context. |
+| Steam OpenID login challenges | Expiry plus 24 hours | One-use browser state remains available briefly for incident investigation after it becomes invalid. |
+| Steam OpenID provider response nonces | Until expiry timestamp | Replay protection is no longer needed after the nonce validity window closes. |
 | Account sessions and token history | Latest idle expiry, absolute expiry, or revocation older than 30 days | Session is unusable before deletion; token rows cascade with the session. |
 
 The 24-hour and 30-day windows are conservative operational defaults, not statutory retention advice. Revisit them before launch against the final privacy policy, legal requirements, support needs and incident-response policy.
