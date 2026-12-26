@@ -71,6 +71,11 @@ test("PostgreSQL Community Agent command delivery lease reclaims lost deliveries
       assert.ok(afterLease.rows[0]?.delivered_at instanceof Date);
       assert.ok(afterLease.rows[0].delivered_at.getTime() > Date.now() - 10_000,
         "redelivery must refresh delivered_at rather than preserve the expired lease");
+      await pool.query(
+        "UPDATE community_server_commands SET status = 'accepted', acknowledged_at = clock_timestamp() " +
+        "WHERE command_id = $1::uuid",
+        [lostDeliveryId],
+      );
 
       const generationBoundId = randomUUID();
       await pool.query(
