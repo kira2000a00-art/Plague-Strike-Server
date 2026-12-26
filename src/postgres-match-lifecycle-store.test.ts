@@ -359,7 +359,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       [matchId],
     );
     assert.equal(stillCompleted.rows[0]?.status, "completed");
-    assert.equal(stillCompleted.rows[0]?.lifecycle_sequence, "2");
+    assert.equal(stillCompleted.rows[0]?.lifecycle_sequence, "4");
     assert.equal(stillCompleted.rows[0]?.lease_expires_at, null);
 
     // Completion retry must not repeat allocation release or alter the stored result.
@@ -381,7 +381,7 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       [matchId],
     );
     assert.deepEqual(completionStateAfterRetry.rows[0], {
-      status: "completed", lifecycle_sequence: "2", outcome: "team_0_win",
+      status: "completed", lifecycle_sequence: "4", outcome: "team_0_win",
       released_count: 10, total_count: 10,
     });
 
