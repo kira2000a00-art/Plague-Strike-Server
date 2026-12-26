@@ -109,6 +109,15 @@ export async function runMigrations(
   try {
     await client.query("SELECT pg_advisory_lock(hashtext('plague-strike-schema-migrations'))");
     locked = true;
+    const trackingTable = await client.query<{ present: boolean }>(
+      "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS present",
+    );
+    if (!trackingTable.rows[0]?.present && await hasUntrackedPublicRelations(client)) {
+      throw new Error(
+        "Untracked public schema detected: application relations exist but schema_migrations has no recorded baseline. " +
+        "Refusing to report all migrations pending or apply them. Establish and verify a migration baseline first.",
+      );
+    }
     await client.query(`CREATE TABLE IF NOT EXISTS public.schema_migrations (
       version TEXT PRIMARY KEY,
       name TEXT NOT NULL,
