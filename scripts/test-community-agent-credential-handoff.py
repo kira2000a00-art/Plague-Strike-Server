@@ -86,6 +86,67 @@ class CredentialHandoffTests(unittest.TestCase):
         with self.assertRaises(enrollment.EnrollmentError):
             enrollment.validate_enrollment_response(201, headers, body + b" " * 20000)
 
+
+    def test_enrollment_posts_exact_contract_and_disables_redirects(self) -> None:
+        import json
+
+        pairing = "pszp_" + "c" * 43
+        token = "psza_" + "d" * 43
+        response_body = json.dumps({
+            "communityServerId": "10000000-0000-4000-8000-000000000001",
+            "credentialId": "20000000-0000-4000-8000-000000000002",
+            "agentCredential": token,
+            "protocolVersion": 1,
+        }).encode()
+        class FakeResponse:
+            status = 201
+            headers = {"Cache-Control": "no-store"}
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return None
+            def read(self, limit):
+                self.limit = limit
+                return response_body
+
+        class FakeOpener:
+            def open(self, request, timeout):
+                captured["request"] = request
+                captured["timeout"] = timeout
+                return FakeResponse()
+
+        captured = {}
+        with patch.object(enrollment.ssl, "create_default_context", return_value=object()), patch.object(
+            enrollment.urllib.request, "build_opener",
+            side_effect=lambda *handlers: (captured.update(handlers=handlers) or FakeOpener())
+        ):
+            self.assertEqual(enrollment.redeem("https://api.example.test", pairing), token)
+
+        request = captured["request"]
+        self.assertEqual(request.full_url, "https://api.example.test/v1/community-agent/enroll")
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(json.loads(request.data), {"protocolVersion": "1", "pairingCode": pairing})
+        self.assertEqual(captured["timeout"], 20)
+        self.assertTrue(any(isinstance(handler, enrollment.NoRedirect) for handler in captured["handlers"]))
+
+    def test_enrollment_rejects_bad_pairing_code_before_network(self) -> None:
+        with patch.object(enrollment.urllib.request, "build_opener") as build_opener:
+            with self.assertRaises(enrollment.EnrollmentError):
+                enrollment.redeem("https://api.example.test", "not-a-pairing-code")
+            build_opener.assert_not_called()
+
+    def test_handoff_passes_token_only_over_stdin(self) -> None:
+        token = "psza_" + "e" * 43
+        with patch.object(enrollment.os, "geteuid", return_value=0), patch.object(
+            enrollment.subprocess, "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+        ) as run:
+            enrollment.handoff(token, "psz-community-agent.service")
+        args, kwargs = run.call_args
+        self.assertNotIn(token, args[0])
+        self.assertEqual(kwargs["input"], (token + "\\n").encode("ascii"))
+        self.assertEqual(args[0][-2:], ["--unit", "psz-community-agent.service"])
+
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         writes: list[bytes] = []
