@@ -519,7 +519,7 @@ GRANT UPDATE (
 ) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
 REVOKE ALL ON TABLE public.provider_worker_instances FROM
   psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
-GRANT SELECT (worker_id) ON TABLE public.provider_worker_instances TO
+GRANT SELECT (worker_id, stopped_at) ON TABLE public.provider_worker_instances TO
   psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
 GRANT INSERT (
   worker_id, started_at, last_seen_at, stopped_at, health_status, last_error_code
