@@ -11,6 +11,13 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("validate-dedicated-server-unit.py")
+sys.path.insert(0, str(SCRIPT.parent))
+from importlib.util import module_from_spec, spec_from_file_location
+
+_spec = spec_from_file_location("psz_unit_validator", SCRIPT)
+assert _spec and _spec.loader
+_validator = module_from_spec(_spec)
+_spec.loader.exec_module(_validator)
 
 
 @unittest.skipUnless(os.geteuid() == 0, "run as root so fixture ownership matches a systemd host")
@@ -120,6 +127,12 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         result = self.run_validator(changes)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, result.stderr)
+
+    def test_systemctl_show_requests_empty_properties(self) -> None:
+        command = _validator.systemctl_show_command("psz-dedicated-server.service")
+        self.assertEqual(command[0:3], ["systemctl", "show", "--all"])
+        self.assertIn("--no-pager", command)
+        self.assertEqual(command[-1], "psz-dedicated-server.service")
 
     def test_accepts_root_controlled_unprivileged_hardened_unit(self) -> None:
         result = self.run_validator()
