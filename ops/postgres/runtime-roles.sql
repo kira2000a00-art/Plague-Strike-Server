@@ -532,18 +532,18 @@ REVOKE ALL ON TABLE public.provider_operations FROM psz_runtime_provider_operati
 REVOKE ALL (
   operation_id, server_instance_id, provider_server_id, operation_type, status, attempts,
   available_at, worker_id, locked_by, locked_until, last_error_code, created_at, updated_at,
-  completed_at, manual_retry_count, failure_attempts
+  completed_at, provider_confirmation_status, provider_confirmation_id, provider_confirmed_at
 ) ON TABLE public.provider_operations FROM PUBLIC,
   psz_runtime_api, psz_runtime_matchmaking_worker, psz_runtime_provider_operation_worker,
   psz_runtime_provisioning_worker, psz_runtime_server_registration_worker,
   psz_runtime_process_bootstrap_worker, psz_runtime_registration_backfill, psz_runtime_maintenance, psz_runtime_inventory_worker;
 GRANT SELECT (
   operation_id, server_instance_id, provider_server_id, operation_type, status, attempts,
-  available_at, locked_by, locked_until, created_at, failure_attempts
+  available_at, locked_by, locked_until, created_at
 ) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
 GRANT UPDATE (
   status, attempts, available_at, worker_id, locked_by, locked_until, last_error_code,
-  updated_at, completed_at, failure_attempts
+  updated_at, completed_at, provider_confirmation_status, provider_confirmation_id, provider_confirmed_at
 ) ON TABLE public.provider_operations TO psz_runtime_provider_operation_worker;
 REVOKE ALL ON TABLE public.provider_worker_instances FROM
   psz_runtime_provider_operation_worker, psz_runtime_server_registration_worker;
