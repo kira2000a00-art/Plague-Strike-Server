@@ -647,11 +647,11 @@ No runtime code, SQL, migration, Manager UI, Agent installer or deployment was c
 ### 15.2 Proposed enrollment sequence
 
 1. Owner creates an Installation through the owner-session API.
-2. Owner creates an enrollment challenge scoped to that Installation.
-3. Agent generates a random bearer credential and Ed25519 key pair locally; it durably persists the credential, private key, challenge ID, idempotency key and request digest before sending the enrollment request.
-4. Agent sends the exact idempotent enrollment request over validated HTTPS; no signature is used in the initial v2 protocol.
-5. Backend validates the owner-created challenge, Installation status and idempotency tuple in one transaction; stores only the bearer credential digest.
-6. Agent receives resource IDs and status, but no secret is returned by Backend.
+2. Owner creates a one-time, short-lived enrollment challenge scoped to that Installation.
+3. Agent receives the pairing code through a protected input channel, generates its credential ID, 256-bit bearer secret and idempotency key, then durably persists the exact retry request and digest before network I/O.
+4. Agent sends the enrollment request over validated HTTPS. Initial v2 uses no Ed25519 key, signature or proof-of-possession field.
+5. Backend validates challenge ownership, expiry, one-time status, pairing-code digest, Installation status and idempotency tuple in one transaction; it stores only the bearer credential digest.
+6. Agent receives resource IDs and status; Backend never returns the bearer secret.
 7. If the response is lost, Agent repeats the exact request with the same idempotency key and identical body. Backend returns the same durable result. Reuse of the key with a different body digest returns a conflict.
 
 The exact RFC 8785 canonicalization and digest rules for the idempotency request are a contract-freeze gate. No signature or public-key proof is used in the initial v2 protocol.
@@ -1074,7 +1074,7 @@ This baseline is a source-code observation, not a statement about deployed secre
 
 Do not use a password KDF for a uniformly random 256-bit bearer token. The token is not a human password; the security property comes from high entropy and a one-way digest lookup. Do not derive the bearer token from another secret. Generate it independently using the operating system CSPRNG.
 
-The first v2 deployment does not use Ed25519 enrollment proof or per-request signatures. A hardware-backed proof-of-possession extension is out of scope until a separate protection boundary is selected and tested. RFC 8785 defines deterministic JSON canonicalization for the idempotency digest. Both RFCs are informational publications, not Internet Standards Track specifications.
+The first v2 deployment does not use Ed25519 enrollment proof or per-request signatures. A hardware-backed proof-of-possession extension is out of scope until a separate protection boundary is selected and tested. RFC 8785 defines deterministic JSON canonicalization for the idempotency digest; it is an informational publication, not an Internet Standards Track specification.
 
 ### 16.3 Exact enrollment request and durable client state
 
