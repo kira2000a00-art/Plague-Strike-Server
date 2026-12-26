@@ -81,7 +81,8 @@ test("status allows a genuinely empty database and reports migrations pending", 
       throw new Error("Unexpected SQL in migration-runner test.");
     },
     release() {},
-  } as unknown as Pool;
+  };
+  const pool = { async connect() { return client; } } as unknown as Pool;
   const result = await inspectMigrations(pool, [
     { version: "001", name: "001_probe.sql", sql: "SELECT 1;" },
   ]);
