@@ -44,7 +44,6 @@ test("dedicated server registry provisions, authenticates heartbeats and marks s
     assert.equal(recoveredRegistration.registration, "replayed");
     assert.deepEqual(recoveredRegistration, { ...provisioned, registration: "replayed" });
     assert.equal(recoveredRegistration.serverInstanceId, provisioned.serverInstanceId);
-    assert.deepEqual(recoveredRegistration, provisioned);
     assert.equal(
       await registry.provision({ ...registrationCommand, admissionCredentialHash: createHash("sha256").update("pszproc_" + "T".repeat(43)).digest("hex") }),
       "registration_conflict",
