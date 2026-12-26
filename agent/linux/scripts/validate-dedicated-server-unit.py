@@ -26,7 +26,7 @@ PROPERTIES = (
     "PrivateTmp", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "LockPersonality", "MemoryDenyWriteExecute",
     "RestrictAddressFamilies", "CapabilityBoundingSet", "AmbientCapabilities",
-    "RestrictSUIDSGID", "UMask",
+    "RestrictSUIDSGID", "PermissionsStartOnly", "UMask",
 )
 COMMAND_PROPERTIES = ("ExecCondition", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost")
 CONFIG_SUFFIXES = (".ini", ".cfg", ".conf", ".json", ".yaml", ".yml", ".toml", ".env")
@@ -275,6 +275,7 @@ def validate(raw: str, unit: str, unit_source: str = "") -> None:
         "LockPersonality": "yes",
         "MemoryDenyWriteExecute": "yes",
         "RestrictSUIDSGID": "yes",
+        "PermissionsStartOnly": "no",
         "UMask": "0077",
     }
     for key, expected in required.items():
