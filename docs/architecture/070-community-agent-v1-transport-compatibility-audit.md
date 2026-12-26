@@ -68,7 +68,7 @@ Required correction: align the Go error decoder with the actual Backend envelope
 - This is a static source comparison; no Go command or Backend test was executed as part of this audit.
 - No VPS, live Backend, PostgreSQL 19 instance or Manager UI was exercised.
 - The Go Agent remains non-deployable until secure persistence, supervisor, durable command handling and recovery are implemented.
-- The one-Agent-to-many-server topology remains a proposal, not an approved product decision.
+- The one-Agent-to-many-server topology is the approved target architecture; the v2 API and runtime implementation remain proposed/not implemented.
 
 
 ## 6. Canonical PR #154 integration contract check (2026-12-26)
@@ -79,6 +79,6 @@ A separate check of the current canonical integration ref `integration/backend-f
 - `src/community-agent-http-handler.ts` accepts exactly those fields, creates the credential server-side, and returns `communityServerId`, `credentialId` and the plaintext `agentCredential`.
 - The Agent preflights the destination and writes a new mode-0600 config, but it does not persist a client-generated credential and idempotency key before the first request. If the Backend commits enrollment and the HTTP response is lost, the Agent cannot recover the same generated secret using the same request tuple.
 
-The owner-API branch's newer four-field enrollment request and digest-only credential storage are not wire-compatible with the current integration Agent. Do not transplant that handler alone or change only one side of the contract. The approved installation identity and 1:N server topology require the Backend schema, enrollment API, durable Agent retry state, installation proof-of-possession and Manager flow to be changed together.
+The owner-API branch's newer four-field enrollment request and digest-only credential storage are not wire-compatible with the current integration Agent. Do not transplant that handler alone or change only one side of the contract. The approved installation identity and 1:N server topology require the Backend schema, enrollment API, durable Agent retry state, installation-scoped bearer authentication, strict child scoping and Manager flow to be changed together. The initial v2 contract is bearer-only: it does not include Ed25519 enrollment proof, a software signing key or per-request signatures.
 
 This section records source inspection only; it is not a live Backend or VPS test.

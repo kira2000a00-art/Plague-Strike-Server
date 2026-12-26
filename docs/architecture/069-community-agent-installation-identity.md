@@ -36,16 +36,18 @@ Do not use a single identifier for both a VPS installation and a game-server ins
 Approved target model:
 
 1. **Agent installation** — one logical installation of the Agent on one VPS/host environment. Has a random UUID `installationId`, generated once and persisted locally. It is not derived from MAC address, hostname, CPU serial, disk serial, IP address or cloud provider metadata.
-2. **Installation key** — Agent-generated asymmetric key pair. Private key remains on the host in protected storage; Backend stores the public key. Enrollment and sensitive rebind/recovery operations require proof of possession, not merely knowledge of `installationId`.
+2. **Installation credential** — Agent-generated random 256-bit bearer secret. Backend stores only its SHA-256 digest; the credential authenticates one Installation over validated HTTPS.
 3. **Managed server instance** — one game-server process/configuration supervised by an installation. Each instance has its own `communityServerId`, owner-visible label, heartbeat/process generation and command lifecycle.
 4. **Owner account** — authorization remains attached to Backend session and server ownership. An installation ID or public key never transfers ownership.
 
 This topology allows one VPS Agent to supervise multiple game-server instances without pretending that every server process is a separate physical installation. The user has approved this as the target architecture. It is not implemented behavior.
 
+**Credential design clarification (supersedes the earlier asymmetric-key proposal):** the initial v2 release uses one high-entropy, Agent-generated bearer credential per Installation, transmitted only over validated HTTPS; Backend stores its SHA-256 digest. It does not use Ed25519 enrollment proof, a software signing key or per-request signatures. Revisit proof-of-possession only if a supported hardware-backed/non-exportable key provides an independent security boundary and is separately tested. See `community-agent-installation-v2-contract.md` §§16–17.
+
 ## 4. Enrollment and recovery invariants
 
-- Agent generates its installation UUID and asymmetric key pair locally.
-- Before first network request, Agent durably persists the installation UUID, private key, pairing code, enrollment idempotency key and generated credential in protected storage.
+- Agent generates its installation UUID and 256-bit bearer credential locally. The initial v2 design does not generate an asymmetric signing key.
+- Before the first network request, Agent durably persists the installation UUID, bearer credential, pairing code, exact enrollment request and idempotency key in protected storage. No private signing key is part of initial v2.
 - Backend binds the installation to the owner account established by the one-time pairing challenge. A caller-supplied owner/account ID is never trusted.
 - Repeated enrollment with the same idempotency key and exact same request returns the original result; a different request under the same key conflicts.
 - Repeating an enrollment after losing the HTTP response must not create a second installation or server record.
@@ -73,13 +75,13 @@ The approved topology is one Agent installation per VPS/host environment supervi
 
 This is a contract-level change from the current implementation, where an Agent credential maps directly to one `community_servers` row. The API and Store must be redesigned together: authenticate installation identity, then scope every operation to a child server instance. Preserve owner authorization, process generation, command idempotency and per-server audit scope. Do not add a compatibility shim that silently treats one installation as multiple independent credentials.
 
-Do not add a global unique constraint to a client-supplied installation UUID until the public key proof, owner scoping, transfer, revoked-state reuse and clone-reset semantics are specified.
+Do not add a global unique constraint to a client-supplied installation UUID until owner scoping, transfer, revoked-state reuse and clone-reset semantics are specified. Installation identity is not authenticated by a public-key proof in initial v2.
 
 ## 7. Implementation sequence and release gates
 
 - Update the Go client to the current enrollment contract and add tests for exact JSON request/response compatibility.
 - Implement protected durable storage before any enrollment request is sent.
-- Add installation identity and proof-of-possession verification.
+- Add installation identity and bearer-credential verification, durable enrollment idempotency and transactionally enforced child scoping. Do not add software-only proof-of-possession to initial v2.
 - Implement the approved one-Agent-to-many-server topology consistently across PostgreSQL, Backend API, Go Agent and Server Manager.
 - Add clone/reset and lost-disk recovery flows.
 - Test duplicate concurrent enrollment, same-key retry, conflicting-key retry, revoked installation, cross-owner attachment and PostgreSQL 19 constraints.
