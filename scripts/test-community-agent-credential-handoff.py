@@ -291,5 +291,66 @@ class CredentialHandoffTests(unittest.TestCase):
         self.assertEqual(writes, [(b"psza_" + b"n" * 43)])
 
 
+    def _run_atomic_replace_crash_subprocess(self, crash_on_fsync: int, expected_target: bytes, expect_temp: bool) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            target = directory / "COMMUNITY_AGENT_TOKEN"
+            target.write_bytes(b"old-token-value")
+            target.chmod(0o400)
+            child = r"""
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+module_path, directory, crash_on = sys.argv[1], sys.argv[2], int(sys.argv[3])
+spec = importlib.util.spec_from_file_location("crash_handoff", module_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.CREDENTIAL_DIR = Path(directory)
+module.CREDENTIAL_PATH = Path(directory) / "COMMUNITY_AGENT_TOKEN"
+os.fchown = lambda fd, uid, gid: None
+real_fsync = os.fsync
+calls = 0
+
+def crash_at_boundary(fd):
+    global calls
+    calls += 1
+    if calls == crash_on:
+        os._exit(77)
+    real_fsync(fd)
+
+os.fsync = crash_at_boundary
+module._atomic_replace(b"psza_" + b"x" * 43)
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", child, str(MODULE_PATH), str(directory), str(crash_on_fsync)],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 77, result.stderr.decode(errors="replace"))
+            self.assertEqual(target.read_bytes(), expected_target)
+            temporary_files = [p for p in directory.iterdir() if p.name.startswith(".COMMUNITY_AGENT_TOKEN.")]
+            self.assertEqual(bool(temporary_files), expect_temp)
+            if temporary_files:
+                self.assertEqual(len(temporary_files), 1)
+                self.assertEqual(stat.S_IMODE(temporary_files[0].stat().st_mode), 0o400)
+                self.assertEqual(temporary_files[0].read_bytes(), b"psza_" + b"x" * 43)
+
+    def test_process_exit_during_file_fsync_preserves_old_target_and_leaves_private_temp(self) -> None:
+        self._run_atomic_replace_crash_subprocess(
+            crash_on_fsync=1,
+            expected_target=b"old-token-value",
+            expect_temp=True,
+        )
+
+    def test_process_exit_after_rename_before_directory_fsync_leaves_new_target_visible(self) -> None:
+        self._run_atomic_replace_crash_subprocess(
+            crash_on_fsync=2,
+            expected_target=b"psza_" + b"x" * 43,
+            expect_temp=False,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
