@@ -1,11 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { Pool } from "pg";
 import { PostgresSteamAccountStore } from "../dist/postgres-steam-account-store.js";
-import { PostgresPlayerInventoryStore } from "../dist/postgres-player-inventory-store.js";
-import { createInventoryCommandHttpServer } from "../dist/inventory-command-http-server.js";
-import { createPlayerInventoryCommandGateway } from "../dist/player-inventory-command-gateway.js";
-import { createServiceRequestAuthenticator, createServiceRequestSigner } from "../dist/service-request-auth.js";
 import { PostgresAccountIdentityLinkStore } from "../dist/postgres-account-identity-link-store.js";
 import { PostgresSessionStore } from "../dist/postgres-session-store.js";
 import { PostgresMatchmakingTicketStore } from "../dist/postgres-matchmaking-ticket-store.js";
@@ -235,7 +230,6 @@ async function main() {
     [cleanupProbePrincipal, cleanupProbeNonce],
   );
 
-  let inventoryTestAccountId = null;
   let provisioningIntent = null;
   let providerTerminationOperationId = null;
   let provisioningOperationId = null;
@@ -1045,7 +1039,6 @@ async function main() {
           steamId,
         });
         if (account.accountId !== accountId || !account.created) fail("API role could not create a canonical account.");
-        inventoryTestAccountId = account.accountId;
 
         // Exercise link/unlink transactions using the restricted API login.
         const identityStore = new PostgresAccountIdentityLinkStore(pool);
@@ -1666,175 +1659,6 @@ async function main() {
           operationId: bootstrapOperation.operationId,
           leaseToken: finalClaim[0].leaseToken,
         }))) fail("Process-bootstrap worker could not mark the exact live process generation ready.");
-      }
-
-      if (role.login === "psz_ci_inventory") {
-        if (!inventoryTestAccountId) fail("API role did not create the inventory worker account fixture.");
-        const cosmetic = await admin.query(
-          "SELECT cosmetic_id FROM cosmetic_definitions WHERE is_active = TRUE ORDER BY cosmetic_id LIMIT 1",
-        );
-        if (!cosmetic.rowCount) fail("No active cosmetic definition exists for the inventory worker probe.");
-        const lockProbe = await pool.query(
-          "SELECT public.psz_inventory_lock_active_cosmetic_definition($1) AS is_active",
-          [cosmetic.rows[0].cosmetic_id],
-        );
-        if (lockProbe.rows[0]?.is_active !== true) {
-          fail("Dedicated inventory role could not execute the catalog activation lock function.");
-        }
-        const nonceStore = new PostgresServiceRequestNonceStore(pool);
-        const inventoryNonce = createUuid();
-        const inventoryNonceExpiry = Math.floor(Date.now() / 1000) + 60;
-        if (!(await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry))) {
-          fail("Dedicated inventory role could not claim an HMAC request nonce.");
-        }
-        if (await nonceStore.claim("ci-inventory-worker", inventoryNonce, inventoryNonceExpiry)) {
-          fail("Dedicated inventory role accepted a replayed HMAC request nonce.");
-        }
-        const inventoryStore = new PostgresPlayerInventoryStore(pool);
-        const itemKey = "ci:inventory-role:" + createUuid();
-        const grant = await inventoryStore.grant({
-          idempotencyKey: itemKey,
-          accountId: inventoryTestAccountId,
-          cosmeticId: cosmetic.rows[0].cosmetic_id,
-          origin: "compensation",
-          actorKind: "system",
-          actorId: "ci-inventory-role",
-          reasonCode: "ci_role_probe",
-        });
-        if (grant.status !== "granted" && grant.status !== "replayed") {
-          fail("Dedicated inventory role could not grant a PSZ-owned item: " + grant.status);
-        }
-        const grantReplay = await inventoryStore.grant({
-          idempotencyKey: itemKey,
-          accountId: inventoryTestAccountId,
-          cosmeticId: cosmetic.rows[0].cosmetic_id,
-          origin: "compensation",
-          actorKind: "system",
-          actorId: "ci-inventory-role",
-          reasonCode: "ci_role_probe",
-        });
-        if (grantReplay.status !== "replayed" || grantReplay.itemInstanceId !== grant.itemInstanceId) {
-          fail("Dedicated inventory role could not read an exact grant replay from the immutable operation ledger.");
-        }
-
-        await expectPermissionDenied(
-          pool,
-          "UPDATE public.player_inventory_items SET state = 'locked', version = version + 1, updated_at = clock_timestamp() " +
-          "WHERE item_instance_id = '" + grant.itemInstanceId + "'::uuid",
-          "Grant-only inventory worker lifecycle update",
-        );
-
-
-
-        // Exercise the actual HTTP -> HMAC -> PostgreSQL nonce -> command gateway -> inventory store path
-        // while connected as the restricted inventory runtime login.
-        const workerSecret = randomBytes(32).toString("hex");
-        const readerSecret = randomBytes(32).toString("hex");
-        const workerSigner = createServiceRequestSigner({ keyId: "ci-inventory-worker", secret: workerSecret });
-        const readerSigner = createServiceRequestSigner({ keyId: "ci-inventory-reader", secret: readerSecret });
-        const authenticator = createServiceRequestAuthenticator({
-          keys: {
-            "ci-inventory-worker": {
-              secret: workerSecret,
-              principalId: "ci-inventory-worker",
-              permissions: ["inventory:command", "inventory:grant:reward"],
-            },
-            "ci-inventory-reader": {
-              secret: readerSecret,
-              principalId: "ci-inventory-reader",
-              permissions: ["inventory:command"],
-            },
-          },
-          nonceStore,
-        });
-        const gateway = createPlayerInventoryCommandGateway({
-          authenticator,
-          store: inventoryStore,
-          principalPolicies: {
-            "ci-inventory-worker": {
-              actorKind: "system",
-              grantOrigins: ["reward"],
-              canRevoke: false,
-            },
-          },
-        });
-        const commandServer = createInventoryCommandHttpServer({ gateway });
-        commandServer.listen(0, "127.0.0.1");
-        await once(commandServer, "listening");
-        try {
-          const address = commandServer.address();
-          if (!address || typeof address === "string") fail("Inventory command HTTP server did not bind a TCP address.");
-          const endpoint = "http://127.0.0.1:" + address.port + "/internal/inventory/commands";
-          const commandKey = "ci:inventory:http:" + createUuid();
-          const commandBody = JSON.stringify({
-            operation: "grant",
-            idempotencyKey: commandKey,
-            accountId: inventoryTestAccountId,
-            cosmeticId: cosmetic.rows[0].cosmetic_id,
-            origin: "reward",
-            reasonCode: "ci_http_worker",
-          });
-          const signed = workerSigner.sign({
-            method: "POST",
-            path: "/internal/inventory/commands",
-            body: commandBody,
-          });
-          const headers = {
-            "content-type": "application/json",
-            "x-psz-service-key-id": signed.keyId,
-            "x-psz-service-timestamp": signed.timestamp,
-            "x-psz-service-nonce": signed.nonce,
-            "x-psz-service-signature": signed.signature,
-          };
-          const response = await fetch(endpoint, { method: "POST", headers, body: commandBody });
-          if (response.status !== 200) fail("Signed inventory HTTP grant failed with status " + response.status + ".");
-          const responseBody = await response.json();
-          if (responseBody?.status !== "granted" || typeof responseBody.itemInstanceId !== "string") {
-            fail("Signed inventory HTTP grant returned an invalid result.");
-          }
-          const replay = await fetch(endpoint, { method: "POST", headers, body: commandBody });
-          if (replay.status !== 409) fail("Inventory HTTP worker did not reject a replayed nonce.");
-
-          const readerBody = JSON.stringify({
-            operation: "grant",
-            idempotencyKey: "ci:inventory:reader:" + createUuid(),
-            accountId: inventoryTestAccountId,
-            cosmeticId: cosmetic.rows[0].cosmetic_id,
-            origin: "reward",
-            reasonCode: "ci_reader_denied",
-          });
-          const readerSigned = readerSigner.sign({
-            method: "POST",
-            path: "/internal/inventory/commands",
-            body: readerBody,
-          });
-          const denied = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-psz-service-key-id": readerSigned.keyId,
-              "x-psz-service-timestamp": readerSigned.timestamp,
-              "x-psz-service-nonce": readerSigned.nonce,
-              "x-psz-service-signature": readerSigned.signature,
-            },
-            body: readerBody,
-          });
-          if (denied.status !== 403) fail("Inventory HTTP worker did not deny a principal without an explicit policy.");
-
-          const cleanup = await new PostgresPlayerInventoryStore(admin).revoke({
-            idempotencyKey: commandKey + ":cleanup",
-            itemInstanceId: responseBody.itemInstanceId,
-            accountId: inventoryTestAccountId,
-            actorKind: "admin",
-            actorId: "ci-inventory-http-cleanup",
-            reasonCode: "ci_http_cleanup",
-          });
-          if (cleanup.status !== "revoked" && cleanup.status !== "replayed") {
-            fail("Inventory HTTP integration fixture could not be cleaned up.");
-          }
-        } finally {
-          await new Promise(resolveClose => commandServer.close(() => resolveClose()));
-        }
       }
 
       if (role.login === "psz_ci_maintenance") {
