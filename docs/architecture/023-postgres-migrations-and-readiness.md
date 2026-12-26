@@ -2,7 +2,7 @@
 
 ## Explicit migration commands
 
-The API process never applies schema changes at startup. Apply migrations as a separate deployment step. The repository currently tracks 45 SQL migration files: 001–032, 054–065 and 073. The numbering gaps 033–053 and 066–072 are not explained by the current repository tree; see [Legacy PostgreSQL migration-baseline audit](../runbooks/legacy-postgres-migration-baseline-audit.md) before evaluating an existing database.
+The API process never applies schema changes at startup. Apply migrations as a separate deployment step. The repository currently tracks 45 SQL migration files: 001–032, 054–065 and 073. The numbering gaps are partly explained by parallel, unmerged PRs proposing competing migrations with duplicate version numbers; versions 067–072 remain unresolved in the reviewed PR history. See [Legacy PostgreSQL migration-baseline audit](../runbooks/legacy-postgres-migration-baseline-audit.md) before evaluating an existing database.
 
 - `npm run migrate -- plan` — list pending/applied migrations without modifying the database.
 - `npm run migrate -- status` — inspect migration state.
