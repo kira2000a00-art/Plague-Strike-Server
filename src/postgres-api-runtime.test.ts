@@ -353,7 +353,7 @@ test("runtime redeems a signed grant only for the Dedicated Server identity boun
         async query(sql: string) {
           sqlCalls.push(sql);
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
-          if (sql.includes("SELECT process_generation, status FROM server_instances")) {
+          if (sql.includes("FROM server_instances WHERE server_instance_id::text = $1 FOR UPDATE")) {
             return { rows: [{ process_generation: "1", status: "allocated" }], rowCount: 1 };
           }
           if (sql.includes("UPDATE admission_reservations")) {
