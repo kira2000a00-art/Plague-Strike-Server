@@ -323,3 +323,30 @@ No production database access, migration execution, deployment, paid infrastruct
 - PR #155 compare against PR #154 base remains exactly 7 commits ahead, 0 behind, and exactly 3 changed files. PR #154 base HEAD is still `5e755babdf9d2e81a929f55716534a72a0987fcc`.
 - CI passed, but no live PostgreSQL plan/latency benchmark was run on this branch. PR #113's benchmark remains the only performance evidence and is synthetic.
 - Decision remains: retain PR #155 as a tested Draft stacked on PR #154; do not merge until base integration is deliberately handled. No production migration/deployment.
+
+
+## Integration branch ancestry and AGENTS guidance PR #156 (2026-12-26)
+
+### PR #147 / #148 / #152 relationship to PR #154
+- PR #154 HEAD: `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- PR #147 HEAD: `e0f9d6e35dae8027505fba82c12c8330e5d00566`; compare PR #147 head -> PR #154 head reports `ahead`, 81 commits ahead, 0 behind.
+- PR #148 HEAD: `11e92429e7df9dd1efdcb547061cb3e9cb6c62bb`; compare PR #148 head -> PR #154 head reports `ahead`, 92 commits ahead, 0 behind.
+- PR #152 HEAD: `10684787685f2a73cb9c177884be60b3e3ec2d68`; compare PR #152 head -> PR #154 head reports `ahead`, 59 commits ahead, 0 behind.
+- These comparisons establish that PR #154 descends from those three heads. Their owner-listing and Agent enrollment code is already in the #154 integration line; they are not separate additions to transplant again. Do not close the older PRs automatically; they remain open Drafts pending deliberate cleanup.
+
+### PR #149 / #150 AGENTS documents
+- PR #149 adds only root `AGENTS.md` on top of PR #148.
+- PR #150 adds only `agent/linux/AGENTS.md` on top of PR #149.
+- Neither docs commit is in PR #154. Compare PR #150 head `2e8f38996317f3429d12d3c5d666d57f70508d31` -> PR #154 head reports diverged (PR #154 is 92 commits ahead and lacks the two docs commits). No push CI runs were returned for exact PR #149/#150 heads.
+- Reviewed key claims against PR #154 source: root package dependencies and workflow; Linux `bootstrap.go`, terminal input, systemd unit and sudoers. Enrollment preflights output directory/destination before the HTTP request, uses TLS 1.2 minimum, disables redirects, bounds response bytes, and writes a new mode-0600 config. The fixed unit and sudoers allowlist agree.
+- PR #149/#150 are not safe to merge wholesale into the PR #154 line because their branch history is stacked on #148; carry only the two documentation files onto the canonical integration head.
+
+### PR #156 — clean AGENTS documentation integration
+- PR: https://github.com/kira2000a00-art/Plague-Strike-Server/pull/156
+- Base: `integration/backend-full-with-steam-openid`, base SHA `5e755babdf9d2e81a929f55716534a72a0987fcc`.
+- Head branch: `fix/backend-agents-guidance`; exact HEAD `93925b1facb5d87411b9c54c5ced121af48e9be5`.
+- State: open Draft; mergeable true at last check; exactly 2 changed files; compare reports 2 commits ahead, 0 behind.
+- Files: root `AGENTS.md` and `agent/linux/AGENTS.md`. No runtime code or migration changes.
+- Exact push CI run `51879498876` was in progress at the time of this registry update. Do not call it passed until completed successfully at the exact HEAD.
+- PR #156 carries only the two reviewed documents onto the PR #154 integration head, avoiding unrelated branch history from #149/#150.
+- No production deployment, migration, or database action occurred.
