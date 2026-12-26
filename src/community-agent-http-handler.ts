@@ -195,12 +195,18 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ["protocolVersion", "agentVersion", "processGeneration", "sequence", "serverProcessState"],
           ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry"]) ||
           value.protocolVersion !== 1 ||
+          (value.serverBuild !== undefined && typeof value.serverBuild !== "string") ||
+          (value.currentMap !== undefined && typeof value.currentMap !== "string") ||
+          (value.currentMode !== undefined && typeof value.currentMode !== "string") ||
+          (value.playerCount !== undefined && typeof value.playerCount !== "number") ||
           (value.telemetry !== undefined &&
             (typeof value.telemetry !== "object" || value.telemetry === null || Array.isArray(value.telemetry)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const telemetry = (value.telemetry ?? {}) as Record<string, unknown>;
-        if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName))) {
+        if (Object.keys(telemetry).some(keyName =>
+          !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName) ||
+          typeof telemetry[keyName] !== "number")) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const heartbeat: CommunityAgentHeartbeat = {
