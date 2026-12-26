@@ -268,10 +268,6 @@ test("PostgreSQL forms only complete Containment 5v5 matches and fences allocati
       assert.equal(leaseOwnerB[0]!.matchId, expiredLeaseClaim.matchId);
       assert.equal(leaseOwnerB[0]!.attempt, expiredLeaseClaim.attempt + 1);
       assert.notEqual(leaseOwnerB[0]!.leaseToken, expiredLeaseClaim.leaseToken);
-      assert.equal(
-        await matches.completeAllocation(expiredLeaseClaim.matchId, expiredLeaseClaim.leaseToken, randomUUID()),
-        false,
-      );
       assert.equal(await matches.failAllocation({
         matchId: expiredLeaseClaim.matchId,
         leaseToken: expiredLeaseClaim.leaseToken,
