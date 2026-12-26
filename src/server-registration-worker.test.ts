@@ -97,7 +97,14 @@ test("worker shutdown aborts in-flight registration and releases the lease for r
 });
 
 test("shutdown remains retryable even if the API reports a permanent error during cancellation", async () => {
-  const { store, calls } = fakeStore();
+  const { store: baseStore, calls } = fakeStore();
+  const store = {
+    ...baseStore,
+    async fail(args: unknown) {
+      calls.push({ method: "fail", args: [args] });
+      return "retry_scheduled" as const;
+    },
+  };
   const controller = new AbortController();
   const result = await processServerRegistrationBatch({
     store,
