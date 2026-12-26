@@ -58,7 +58,9 @@ test("poll reclaims an unacknowledged delivery after its lease and redelivers th
   const reclaimIndex = statements.findIndex(item =>
     item.sql.includes("SET status = 'queued', delivered_at = NULL") &&
     item.sql.includes("delivered_at <= clock_timestamp() - interval '60 seconds'") &&
-    item.sql.includes("delivered_process_generation IS DISTINCT FROM $2::uuid"));
+    item.sql.includes("delivered_process_generation IS DISTINCT FROM $2::uuid") &&
+    item.sql.includes("delivered_at = NULL") &&
+    item.sql.includes("delivered_process_generation = NULL"));
   const selectIndex = statements.findIndex(item =>
     item.sql.startsWith("SELECT command_id, community_server_id"));
   const deliverIndex = statements.findIndex(item =>
