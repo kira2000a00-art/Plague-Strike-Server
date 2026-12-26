@@ -305,8 +305,20 @@ export class PostgresCommunityAgentStore {
       await client.query(
         "UPDATE community_server_commands SET status = 'expired', completed_at = clock_timestamp(), " +
         "last_transition_at = clock_timestamp() WHERE community_server_id = $1::uuid " +
-        "AND status = 'queued' AND expires_at <= clock_timestamp()",
+        "AND status IN ('queued','delivered','accepted','running') AND expires_at <= clock_timestamp()",
         [identity.communityServerId],
+      );
+      // A delivered command is only considered received after the Agent durably
+      // records it and acknowledges it. Reclaim after a bounded response window,
+      // or immediately when a new fenced process generation takes over.
+      await client.query(
+        "UPDATE community_server_commands SET status = 'queued', delivered_at = NULL, " +
+        "delivered_process_generation = NULL, last_transition_at = clock_timestamp() " +
+        "WHERE community_server_id = $1::uuid AND status = 'delivered' " +
+        "AND expires_at > clock_timestamp() AND (" +
+        "delivered_process_generation IS DISTINCT FROM $2::uuid OR " +
+        "delivered_at <= clock_timestamp() - interval '60 seconds')",
+        [identity.communityServerId, processGeneration],
       );
       const queued = await client.query<{
         command_id: string; community_server_id: string; idempotency_key: string;
