@@ -53,8 +53,17 @@ class CredentialHandoffTests(unittest.TestCase):
         writes: list[bytes] = []
         with patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
-                handoff.rotate("psz-community-agent.service", b"n" * 32)
-        self.assertEqual(writes, [b"n" * 32, b"o" * 32])
+                handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
+        self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
+
+
+    def test_helper_rejects_malformed_bearer_token_before_touching_host(self) -> None:
+        with patch.object(handoff.os, "geteuid", return_value=0), patch.object(
+            handoff, "_read_existing_credential"
+        ) as read_existing:
+            with self.assertRaisesRegex(handoff.HandoffError, "invalid format"):
+                handoff.rotate("psz-community-agent.service", b"not-a-token")
+        read_existing.assert_not_called()
 
     def test_systemctl_timeout_is_reported_as_failure_for_rollback(self) -> None:
         with patch.object(handoff.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl", "restart"], 75)):
@@ -211,16 +220,16 @@ class CredentialHandoffTests(unittest.TestCase):
             handoff, "_atomic_replace", side_effect=write_then_fail
         ), patch.object(handoff, "_run_systemctl") as systemctl:
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
-                handoff.rotate("psz-community-agent.service", b"n" * 32)
-        self.assertEqual(writes, [b"n" * 32, b"o" * 32])
+                handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
+        self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
         systemctl.assert_not_called()
 
     def test_successful_restart_keeps_replacement(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         writes: list[bytes] = []
         with patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", return_value=result):
-            handoff.rotate("psz-community-agent.service", b"n" * 32)
-        self.assertEqual(writes, [b"n" * 32])
+            handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
+        self.assertEqual(writes, [(b"psza_" + b"n" * 43)])
 
 
 if __name__ == "__main__":
