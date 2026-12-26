@@ -1,0 +1,42 @@
+[Unit]
+Description=Plague-Strike-Zombie Community Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=psz-agent
+Group=psz-agent
+WorkingDirectory=/opt/plague-strike-agent/current
+EnvironmentFile=/etc/plague-strike/community-agent.env
+LoadCredential=COMMUNITY_AGENT_TOKEN:/etc/plague-strike/credentials/COMMUNITY_AGENT_TOKEN
+StateDirectory=psz-community-agent
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node /opt/plague-strike-agent/current/dist/community-agent-daemon-main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=1024
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=psz-community-agent
+
+[Install]
+WantedBy=multi-user.target
