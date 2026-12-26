@@ -106,6 +106,27 @@ The installed service must run as `psz-agent:psz-agent`, without an interactive 
 
 Do not add firewall, SSH, provider-credential, host-inventory, or unrelated host-management behavior without a separately reviewed requirement.
 
+## Dedicated Server systemd preflight contract
+
+The Agent installer must not grant its fixed sudoers permission to manage the Dedicated Server until the effective host unit has passed the fail-closed security preflight.
+
+The preflight implementation is being developed separately in PR #159. Until that PR is integrated, do not describe the validator as present in this branch or assume the installer enforces these checks.
+
+When integrating or modifying that implementation, preserve these requirements:
+
+- Inspect the effective `psz-dedicated-server.service` and its drop-ins using machine-readable systemd properties. Use `systemctl show --all` so empty properties are included; reject incomplete or unparseable output.
+- Require systemd 242 or newer. The policy requires `RestrictSUIDSGID=`, available since systemd 242.
+- Require `User=psz-server` and `Group=psz-server`. The account must be non-root, non-login, separate from `psz-agent`, have no supplementary groups or extra primary-group members, and have no sudo privileges.
+- Keep the unit fragment, drop-ins, command executables, referenced configuration files and EnvironmentFiles root-controlled, regular where applicable, non-symlink and not group/world-writable.
+- Require absolute executable paths for every effective ExecCondition/ExecStart/ExecStartPre/ExecStartPost/ExecReload/ExecStop/ExecStopPost command. Reject privileged systemd command prefixes and `PermissionsStartOnly=yes`.
+- Constrain WorkingDirectory and ReadWritePaths. Explicit writable server paths must be real directories owned by `psz-server:psz-server`; do not silently broaden writable paths.
+- Reject implicit RuntimeDirectory/StateDirectory/CacheDirectory/LogsDirectory/ConfigurationDirectory grants and namespace/path remapping until their effects are explicitly reviewed.
+- Preserve the required systemd sandboxing, restricted address families, empty capability sets, and restrictive umask.
+- Keep the preflight read-only. It must reject a non-compliant host unit, not rewrite or repair it.
+- Run the preflight before installation grants the Agent sudoers access. The isolated installer test bypass must remain gated by explicit test-only variables and must not be available to normal installation.
+
+The validator's fixture tests and CI do not prove compatibility with an actual Dedicated Server unit. The repository may not contain the host's real unit or its installed paths. Before declaring host compatibility, inspect the actual unit and drop-ins on a disposable Linux host, run `systemd-analyze verify`, run the validator, and review the real executable/configuration path graph. The validator cannot prove safety of files opened dynamically by the game server after launch.
+
 ## Verification
 
 Run from `agent/linux/`:
