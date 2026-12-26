@@ -271,8 +271,8 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
       released_count: number; total_count: number;
     }>(
       "SELECT match.status, match.lifecycle_sequence, result.outcome, " +
-      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id AND status = 'released') AS released_count, " +
-      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id) AS total_count " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text AND status = 'released') AS released_count, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text) AS total_count " +
       "FROM matchmaking_matches AS match JOIN matchmaking_match_results AS result USING (match_id) " +
       "WHERE match.match_id = $1::uuid",
       [matchId],
