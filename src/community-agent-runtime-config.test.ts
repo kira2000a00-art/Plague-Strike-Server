@@ -98,7 +98,8 @@ test("runtime config rejects credential symlinks and unsafe credential file mode
     );
 
     await rm(join(directory, "COMMUNITY_AGENT_TOKEN"));
-    await writeFile(join(directory, "COMMUNITY_AGENT_TOKEN"), token, { mode: 0o620 });
+    await writeFile(join(directory, "COMMUNITY_AGENT_TOKEN"), token, { mode: 0o600 });
+    await chmod(join(directory, "COMMUNITY_AGENT_TOKEN"), 0o620);
     await assert.rejects(
       loadCommunityAgentRuntimeConfig({ ...base, CREDENTIALS_DIRECTORY: directory }),
       /COMMUNITY_AGENT_CREDENTIAL_UNSAFE/,
