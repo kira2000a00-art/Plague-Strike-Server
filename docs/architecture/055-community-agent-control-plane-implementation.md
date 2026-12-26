@@ -35,6 +35,7 @@ All routes require HTTPS and JSON POST bodies.
 - Agent credentials are scoped to one community server and checked against active credential/server rows.
 - Heartbeats are serialized per server; sequence numbers must increase within a generation. A previously retired generation cannot become current again.
 - Command polling uses a transaction and `FOR UPDATE SKIP LOCKED`; delivery records the process generation.
+- Unacknowledged `delivered` commands are reclaimed to `queued` after a 60-second delivery lease, or immediately when a new process generation takes over. Expired commands in queued/delivered/accepted/running states are terminally expired during polling.
 - Acknowledgement and result transitions are checked against the active credential, current process generation, command state and expiry.
 - Owner command insertion checks account ownership and idempotency. `server.update` is rejected until signed-artifact verification and rollback exist.
 - Rate-limit buckets are PostgreSQL-backed and keyed with a dedicated pepper; deployment must install the new systemd credential.
@@ -53,7 +54,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 1. Long polling is opt-in and capped at 25 seconds. It checks PostgreSQL once per second and has not been load-tested; reverse-proxy idle timeouts and a distributed single-poll lease across API replicas remain unverified. The Agent client must issue only one poll at a time per credential. A 25-second server wait requires the upstream reverse proxy and client timeout to exceed 25 seconds; the deployment-specific proxy timeout has not yet been verified.
 2. Agent credential revocation and rotation routes are not implemented.
-3. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
+3. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented. The Agent must persist a command ID before acknowledging it, deduplicate repeated deliveries by command ID, and retry an acknowledgement if its HTTP response is lost; without this Agent-side durable behavior, duplicate side effects cannot be ruled out.
 4. Agent-side command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled; the owner HTTP route currently accepts only empty parameter objects.
 5. The current heartbeat interval is fixed in the handler rather than centrally configurable.
 6. Concurrency, replay, migration, PostgreSQL 19 integration and load tests must pass in a real Node/PostgreSQL environment before release.
