@@ -68,7 +68,7 @@ function validateEntry(value: unknown, commandId: string): CommunityAgentJournal
       typeof entry.updatedAt !== "string" || !Number.isFinite(Date.parse(entry.updatedAt)) ||
       (entry.resultCode !== undefined && (typeof entry.resultCode !== "string" || !RESULT_CODE.test(entry.resultCode))) ||
       (entry.safeMessage !== undefined && (typeof entry.safeMessage !== "string" || entry.safeMessage.length > 1000 ||
-        /[\\u0000-\\u001f\\u007f]/.test(entry.safeMessage)))) {
+        /[\u0000-\u001f\u007f]/.test(entry.safeMessage)))) {
     throw new Error("Community Agent journal record is malformed.");
   }
   validateCommand(entry.command);
