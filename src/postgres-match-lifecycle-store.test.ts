@@ -234,6 +234,20 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
+    const stateAfterStaleProcess = await pool.query<{
+      status: string; lifecycle_sequence: string; active_allocations: number;
+    }>(
+      "SELECT match.status, match.lifecycle_sequence, " +
+      "(SELECT COUNT(*)::int FROM match_allocations WHERE match_id = match.match_id::text " +
+      "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations " +
+      "FROM matchmaking_matches AS match WHERE match.match_id = $1::uuid",
+      [matchId],
+    );
+    assert.equal(stateAfterStaleProcess.rows[0]?.status, "in_progress");
+    assert.equal(stateAfterStaleProcess.rows[0]?.lifecycle_sequence, "3");
+    assert.equal(stateAfterStaleProcess.rows[0]?.active_allocations, 10,
+      "a stale process generation must not mutate the match or its player leases");
+
     // Expired player-allocation leases must not be revived by a late renewal.
     // The match-level lease mirrors this allocation lease; both are expired here.
     // Restore the rows afterward so completion checks can run against a valid match.
