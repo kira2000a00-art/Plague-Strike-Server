@@ -325,6 +325,7 @@ export class PostgresServerRegistrationStore {
       throw new TypeError("Secret hash backfill batch size must be from 1 to 500.");
     }
     const client = await this.pool.connect();
+    let releaseError: Error | undefined;
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -370,10 +371,16 @@ export class PostgresServerRegistrationStore {
       await client.query("COMMIT");
       return selected.rowCount ?? 0;
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError instanceof Error
+          ? rollbackError
+          : new Error("Registration digest backfill rollback failed.");
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 
