@@ -144,7 +144,7 @@ class CredentialHandoffTests(unittest.TestCase):
             enrollment.handoff(token, "psz-community-agent.service")
         args, kwargs = run.call_args
         self.assertNotIn(token, args[0])
-        self.assertEqual(kwargs["input"], (token + "\\n").encode("ascii"))
+        self.assertEqual(kwargs["input"], (token + "\n").encode("ascii"))
         self.assertEqual(args[0][-2:], ["--unit", "psz-community-agent.service"])
 
     def test_successful_restart_keeps_replacement(self) -> None:
