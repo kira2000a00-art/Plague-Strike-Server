@@ -110,12 +110,13 @@ test("rotation pairing redemption returns the replacement token for the existing
     agentCredential: token,
     protocolVersion: 1,
   });
-  assert.deepEqual(calls.find(x => x.method === "redeemPairingChallenge")?.args[0], {
+  const redemption = calls.find(x => x.method === "redeemPairingChallenge")?.args[0] as {
+    codeDigest: string; communityServerId: string; credentialId: string; tokenDigest: string;
+  };
+  assert.match(redemption.communityServerId, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(redemption, {
     codeDigest: createHash("sha256").update(pairingCode, "utf8").digest("hex"),
-    communityServerId: assert.match(
-      String((calls.find(x => x.method === "redeemPairingChallenge")?.args[0] as { communityServerId: string }).communityServerId),
-      /^[0-9a-f-]{36}$/i,
-    ) && (calls.find(x => x.method === "redeemPairingChallenge")?.args[0] as { communityServerId: string }).communityServerId,
+    communityServerId: redemption.communityServerId,
     credentialId,
     tokenDigest: "b".repeat(64),
   });
