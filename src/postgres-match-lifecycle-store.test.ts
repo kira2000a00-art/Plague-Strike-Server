@@ -205,6 +205,36 @@ test("PostgreSQL match lifecycle starts and renews all ten player leases atomica
     });
     assert.deepEqual(stale, { status: "stale_process" });
 
+    // An expired player-allocation lease must not be revived by a late renewal.
+    // Restore the rows afterward so the independent completion/idempotency checks
+    // below can continue against a valid in-progress match.
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() - interval '1 second' " +
+      "WHERE match_id = $1 AND status = 'allocated'",
+      [matchId],
+    );
+    await pool.query(
+      "UPDATE matchmaking_matches SET lease_expires_at = clock_timestamp() - interval '1 second' " +
+      "WHERE match_id = $1::uuid",
+      [matchId],
+    );
+    const lateRenewal = await store.recordLifecycleEvent(heartbeatToken, processCredential, {
+      matchId, event: "renew", processGeneration: 1, sequence: 2,
+    });
+    assert.deepEqual(lateRenewal, { status: "match_conflict" },
+      "an expired match lease must not be resurrected by a late lifecycle renewal");
+
+    await pool.query(
+      "UPDATE match_allocations SET expires_at = clock_timestamp() + interval '120 seconds' " +
+      "WHERE match_id = $1 AND status = 'allocated'",
+      [matchId],
+    );
+    await pool.query(
+      "UPDATE matchmaking_matches SET lease_expires_at = clock_timestamp() + interval '120 seconds' " +
+      "WHERE match_id = $1::uuid",
+      [matchId],
+    );
+
     // Simulate the HTTP acknowledgement being lost after PostgreSQL COMMIT.
     // The first request commits completion but the adapter throws before the
     // handler can return 200; the exact retry must be accepted idempotently.
