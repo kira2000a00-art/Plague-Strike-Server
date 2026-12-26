@@ -124,12 +124,12 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     });
     if (typeof provisioned === "string") throw new Error("Unexpected server registration conflict.");
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), true);
-    const bootstrapMaterial = await store.getBootstrapMaterial({
+    const completedBootstrapMaterial = await store.getBootstrapMaterial({
       registrationRequestId, serverInstanceId: provisioned.serverInstanceId, processGeneration: 1,
     });
-    assert.ok(bootstrapMaterial);
-    assert.match(bootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
-    assert.match(bootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
+    assert.ok(completedBootstrapMaterial);
+    assert.match(completedBootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(completedBootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     assert.equal(await store.complete(registrationRequestId, recovered[0]!.leaseToken, provisioned.serverInstanceId), false);
     const summary = await store.getSummary();
     assert.equal(summary.completed, 1);
