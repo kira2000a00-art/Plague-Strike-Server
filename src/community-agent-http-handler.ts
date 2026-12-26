@@ -27,7 +27,7 @@ function waitForPollTick(signal: AbortSignal): Promise<boolean> {
 }
 
 type AgentIdentity = { communityServerId: string; credentialId: string };
-type RateAction = "pairing_create" | "pairing_redeem" | "command_create" | "heartbeat" | "poll" | "ack" | "result";
+type RateAction = "pairing_create" | "pairing_redeem" | "command_create" | "credential_revoke" | "heartbeat" | "poll" | "ack" | "result";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -149,6 +149,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     const path = url.pathname;
     const route =
       path === "/v1/community-agent/pairing-challenges" ? "pairing_create" :
+      /^\/v1\/community-agent\/servers\/[0-9a-f-]{36}\/credentials\/revoke$/i.test(path) ? "credential_revoke" :
       /^\/v1\/community-agent\/servers\/[0-9a-f-]{36}\/commands$/i.test(path) ? "owner_command_create" :
       path === "/v1/community-agent/enroll" ? "enroll" :
       path === "/v1/community-agent/heartbeat" ? "heartbeat" :
@@ -161,6 +162,26 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
     if (origin !== null && !origins.has(origin)) return json({ error: "ORIGIN_NOT_ALLOWED" }, 403);
 
     try {
+      if (route === "credential_revoke") {
+        const owner = await authenticateOwner(request);
+        if (owner instanceof Response) return owner;
+        const serverId = path.match(/^\/v1\/community-agent\/servers\/([0-9a-f-]{36})\/credentials\/revoke$/i)?.[1];
+        if (!serverId || !UUID.test(serverId)) return json({ error: "INVALID_SERVER_ID" }, 400);
+        const value = await readJson(request);
+        if (!value || !exactKeys(value, [])) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        const key = clientKey(request);
+        if (!(await rateLimit("credential_revoke", "account", owner.accountId, 3)) ||
+            !(await rateLimit("credential_revoke", "client", key, 20))) {
+          return json({ error: "RATE_LIMITED" }, 429);
+        }
+        const status = await dependencies.store.revokeAgentCredential({
+          accountId: owner.accountId,
+          communityServerId: serverId,
+        });
+        if (status === "not_found") return json({ error: "COMMUNITY_SERVER_NOT_FOUND" }, 404);
+        return json({ status }, 200);
+      }
+
       if (route === "owner_command_create") {
         const owner = await authenticateOwner(request);
         if (owner instanceof Response) return owner;
