@@ -249,12 +249,16 @@ test("process bootstrap replays lost secret/start responses and requires a fresh
       bootstrap, registrations, provider, workerId: randomUUID(), operationId: bootstrapOperationId, limit: 1,
     });
     assert.equal(delivered.secretsDelivered, 1);
-    const expectedCredentials = await registrations.getBootstrapMaterial({
+    const bootstrapMaterial = await registrations.getBootstrapMaterial({
       registrationRequestId: requestId,
       serverInstanceId,
       processGeneration: 1,
     });
-    assert.ok(expectedCredentials);
+    assert.ok(bootstrapMaterial);
+    const expectedCredentials = {
+      heartbeatToken: bootstrapMaterial.heartbeatToken,
+      admissionCredential: bootstrapMaterial.admissionCredential,
+    };
     assert.deepEqual(provider.getDeliveredCredentials(serverInstanceId, 1), expectedCredentials);
     await pool.query(
       "UPDATE server_instances SET status = 'offline' WHERE server_instance_id = $1::uuid",
