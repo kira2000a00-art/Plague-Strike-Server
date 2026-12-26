@@ -168,3 +168,48 @@ The Linux Agent is an initial implementation, not production-certified. A passin
 Do not claim Windows support, signed update support, arbitrary configuration management, Steam/Valve query integration, public listing ownership, firewall management, or production VPS compatibility unless those features are separately implemented and verified.
 
 Keep this document synchronized with actual code, tests, systemd/sudoers policy, installer behavior and the protocol specification. Prefer updating obsolete statements over accumulating contradictory guidance.
+
+## UE Dedicated Server host integration contract (not yet implemented)
+
+The Go Community Agent and the Backend lifecycle library are separate processes/components. Do not imply that the Go Agent itself embeds the UE lifecycle client. A future UE 5.8 Linux Dedicated Server host adapter must be designed and tested as a separate integration.
+
+Before writing a production `psz-dedicated-server.service`, obtain and verify all of the following from the actual Linux server build and packaging output:
+
+- Exact Linux executable path and ELF architecture; do not infer the filename from the project/module name.
+- Exact startup arguments and required environment/config files, established by a successful manual launch of that build.
+- Required shared-library/runtime dependencies and their resolved paths.
+- The server's expected working directory and every directory it must write (logs, saves, crash reports, runtime state); classify read-only content separately.
+- Network bind addresses, game/query ports and protocols, plus any additional ports actually used by the build.
+- Shutdown behavior and a measured graceful-stop window; do not invent a `TimeoutStopSec` or force-kill policy.
+- Whether the build runs as a foreground process and whether it forks/daemonizes. The unit must track the real server process, not a wrapper that exits early.
+- A reliable local readiness signal and a way to distinguish startup failure from a slow startup.
+- The UE-side authoritative source for match state, connected-player count and final match outcome.
+
+The eventual systemd unit must use `Type=exec` or another explicitly justified foreground process model, an absolute root-controlled executable, fixed reviewed arguments, `User=psz-server`, `Group=psz-server`, explicit writable paths and the security properties enforced by the PR #159 validator. Do not populate `ExecStart`, `WorkingDirectory`, `ReadWritePaths`, ports or environment files with guessed values. Keep secrets out of command-line arguments, ordinary environment variables, user-data and systemd unit text.
+
+### Lifecycle Agent integration requirements
+
+The Backend lifecycle library in `src/dedicated-server-lifecycle-agent.ts` is a reusable TypeScript-side client, not a UE plugin and not part of the Go VPS Agent. A UE host adapter must not copy its protocol behavior informally. First define a language-neutral protocol fixture and verify wire compatibility.
+
+The UE host adapter must:
+
+- Receive the heartbeat bearer and process admission credential through a separately reviewed protected local secret-delivery mechanism; never embed them in the binary, command line, ordinary logs or crash diagnostics.
+- Bind credentials to the exact server identity and process generation issued by the Backend bootstrap flow.
+- Send heartbeat and match lifecycle requests only to the configured HTTPS API origin, with certificate/hostname validation, bounded timeouts and bounded response parsing.
+- Maintain monotonic heartbeat and per-match lifecycle sequence numbers; retry an ambiguous response with the same idempotency sequence rather than inventing a new event.
+- Derive server state and connected-player count from authoritative UE server state, never client-provided telemetry.
+- Call match start only after the authoritative match has started, and completion only after the server has finalized its result. Do not let a client decide winners, scores or rewards.
+- On control-plane loss, stop new admissions and raise an operational health signal; do not fabricate successful heartbeats or silently alter an active match result.
+- Treat process restart as a new process generation and use the Backend's credential rotation/bootstrap workflow. Do not reuse in-memory sequence state across generations.
+
+### Required verification before enabling a real unit
+
+1. Build the actual UE 5.8 Linux Dedicated Server target and record its artifact identity/hash, architecture and dependency report.
+2. Launch it manually under the intended non-root `psz-server` identity with the exact proposed arguments and directories.
+3. Verify bind/listen behavior, readiness, graceful shutdown, restart and crash behavior.
+4. Generate the unit from only those observed values; run `systemd-analyze verify` and the PR #159 preflight against the effective unit including drop-ins.
+5. Run a disposable-host test for service start/stop/restart/status, Agent command handling, secret delivery, Backend heartbeat, match lifecycle, control-plane outage and process-generation rotation.
+6. Preserve logs/test evidence and verify no credential appears in process arguments, environment dumps, journals or crash reports.
+
+Until these inputs and tests exist, the correct state is **integration contract defined; UE host adapter and production unit not implemented**. A fixture-only validator CI pass is not evidence that the eventual UE binary is compatible with the unit.
+
