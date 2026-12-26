@@ -11,7 +11,7 @@ This document turns the approved installation identity and multi-server topology
 | Entity | Identity | Owns / scopes |
 |---|---|---|
 | Owner account | Backend-authenticated account ID | Ownership of installations and child servers |
-| Agent installation | Random UUID `installationId` plus an Ed25519 public key | One Agent installation on one VPS/host environment |
+| Agent installation | Random UUID `installationId` | One Agent installation on one VPS/host environment |
 | Installation credential | Random 256-bit bearer secret; Backend stores SHA-256 digest only | Authenticates one installation |
 | Managed server instance | Existing `communityServerId` UUID | One game-server configuration/process lifecycle |
 | Process generation | Random UUID per child process generation | Fences stale process reports and commands |
@@ -38,8 +38,6 @@ Required logical fields:
 - `installation_id UUID PRIMARY KEY`
 - `owner_account_id TEXT NOT NULL`
 - `display_name TEXT NOT NULL` — mutable label, not an identity input
-- `public_key BYTEA NOT NULL` — Ed25519 public key, exact 32-byte encoding
-- `key_algorithm TEXT NOT NULL CHECK (key_algorithm = 'ed25519')`
 - `protocol_version SMALLINT NOT NULL`
 - `state TEXT NOT NULL` — initially `active` or `revoked`
 - `created_at TIMESTAMPTZ NOT NULL`
@@ -49,7 +47,6 @@ Required logical fields:
 Required constraints:
 - unique pair `(installation_id, owner_account_id)` for composite child ownership references;
 - revoked state and `revoked_at` must agree;
-- public-key length and algorithm are checked;
 - installation ownership is immutable in ordinary Agent operations. Transfer is a separate owner-authorized workflow.
 
 ### 2.2 `community_agent_credentials`
@@ -99,49 +96,32 @@ Their existing per-`community_server_id` idempotency, process-generation and aud
 
 Endpoint: `POST /v2/community-agent/enroll`.
 
-The owner first creates a short-lived one-time pairing challenge through an authenticated Manager/Backend session. The pairing challenge binds to the owner account on the Backend. It does not create a child server.
+The owner first creates a short-lived, one-time pairing challenge through an authenticated Manager/Backend session. The challenge is bound to the owner and target Installation. It does not create a child server.
 
 Before the first network request, Agent must durably persist:
 - generated `installationId`;
-- Ed25519 private/public key pair;
-- generated 32-byte random `agentCredential`;
+- generated 32-byte random bearer credential;
 - UUID `enrollmentIdempotencyKey`;
-- pairing code;
-- exact serialized request or all fields needed to reproduce byte-identical request semantics.
+- pairing challenge ID and one-time pairing code;
+- exact serialized request and SHA-256 idempotency digest.
 
-The private key and bearer credential must be stored in a protected local state file/secret store. On Linux, use a dedicated service account, restrictive directory permissions and file mode 0600; ensure atomic write, fsync and directory fsync before sending the request. Never overwrite an existing enrolled identity during ordinary bootstrap. After a confirmed successful response, atomically replace the pending state with the enrolled state and remove the pairing code and any no-longer-needed enrollment request material; fsync the replacement and parent directory. Do not claim secure physical erasure on flash storage.
-
-Request JSON (exact keys; no owner/account ID):
-
+Request JSON (exact keys; no owner/account ID, public key or signature):
 ```json
 {
   "protocolVersion": 2,
-  "installationId": "UUID",
-  "enrollmentIdempotencyKey": "UUID",
-  "pairingCode": "pszp_...",
-  "agentCredential": "psza_...",
-  "keyAlgorithm": "ed25519",
-  "publicKey": "base64url-encoded-32-byte-public-key",
-  "proof": "base64url-encoded-64-byte-Ed25519-signature"
+  "challengeId": "UUID",
+  "pairingCode": "pszv_<43-char-base64url>",
+  "idempotencyKey": "UUID",
+  "credentialId": "UUID",
+  "credentialSecret": "pszi_<43-char-base64url>"
 }
 ```
 
-Proof-of-possession input is UTF-8 bytes of the following exact newline-delimited canonical string, with no trailing newline:
+The Agent generates `credentialId`, `idempotencyKey` and the 32-byte bearer secret independently using the operating system CSPRNG. The pairing code and bearer secret must be stored only in protected local state, never in logs, shell history, telemetry or error messages. Use a protected input channel; do not pass long-lived secrets as command-line arguments. On Linux, use the dedicated Agent account, restrictive directory permissions, mode 0600, atomic write, file fsync and directory fsync before sending the request. Never overwrite an existing enrolled identity during ordinary bootstrap.
 
-```
-psz-agent-enroll-v2
-2
-{installationId-lowercase}
-{enrollmentIdempotencyKey-lowercase}
-{lowercase-hex-SHA256(pairingCode-UTF8)}
-{lowercase-hex-SHA256(agentCredential-UTF8)}
-{lowercase-hex-SHA256(publicKey-raw-32-bytes)}
-```
-
-Backend verifies the signature against the supplied Ed25519 public key before creating records. Backend derives owner identity exclusively from the valid pairing challenge. Backend stores only the credential digest and public key.
+Enrollment authorization is the owner-created, high-entropy, short-lived, one-time pairing challenge delivered over validated HTTPS. Initial v2 does not use Ed25519 enrollment proof or per-request signatures. Backend stores only SHA-256 of the exact ASCII credential token, including its prefix; it never stores the plaintext bearer secret.
 
 Successful response (201 on first creation; 200 on exact idempotent retry):
-
 ```json
 {
   "protocolVersion": 2,
@@ -151,15 +131,15 @@ Successful response (201 on first creation; 200 on exact idempotent retry):
 }
 ```
 
-The response never returns the bearer secret: Agent generated and persisted it before the request. Agent must verify the returned IDs match its durable pending state before marking enrollment complete. It then atomically transitions local state from pending to enrolled, removes the one-time pairing code from the active state, and fsyncs the state file and containing directory before reporting enrollment complete to the service manager.
+The response never returns the bearer secret: Agent generated and persisted it before the request. Agent verifies returned IDs against durable pending state before marking enrollment complete. It then atomically transitions local state from pending to enrolled, removes the one-time pairing code and no-longer-needed request material, and fsyncs the replacement and parent directory before reporting completion. Do not claim secure physical erasure on flash storage.
 
 Failure semantics:
-- invalid/expired/consumed challenge without matching idempotency record: 401;
-- same idempotency key with different canonical request digest: 409;
-- malformed fields/signature: 400;
+- invalid/expired/consumed challenge without matching idempotency record: stable non-disclosing 401/409 according to the final error registry;
+- same idempotency key with different canonical request digest: 409 `IDEMPOTENCY_KEY_REUSED`;
+- malformed fields or non-canonical encoding: 400;
 - revoked owner/installation or policy denial: explicit 403/409;
 - transient Backend/database failure: 5xx; Agent retains the exact pending tuple and retries with bounded backoff.
-- Do not delete pending local state on timeout, connection reset, 5xx or malformed response. The owner must explicitly reset/revoke if local state is lost.
+- Do not delete pending local state on timeout, connection reset, 5xx or malformed response. Owner must explicitly revoke/reset if local state is lost.
 
 ## 4. Owner creates child server instances separately
 
@@ -206,7 +186,7 @@ Canonical lock order for operations touching these rows is: installation row →
 ## 6. Linux Agent runtime contract
 
 The Agent process is installation-scoped. It owns:
-- installation ID, private key and bearer credential;
+- installation ID and bearer credential;
 - one supervisor registry for zero or more child server instances;
 - reconciliation loop for the Backend's assigned child list;
 - per-child process generation, heartbeat sequence, process state and command execution state.
@@ -239,7 +219,7 @@ Manager must not expose private keys, bearer credentials, token digests or pairi
 
 - Installation revoke is irreversible for that installation identity. Re-enrollment after local identity loss creates a new installation after explicit owner action.
 - Revocation transaction marks installation revoked, revokes active credentials, and fences/marks child servers unavailable. Every Agent operation checks installation state, so delayed propagation cannot authorize work.
-- Credential rotation requires proof of possession of the installation private key plus owner-session authorization (or a separately approved recovery flow). Old credential is fenced atomically when the new credential becomes active.
+- Credential rotation requires owner-session authorization plus a separately specified Agent-side durable replacement workflow. No installation private key is required in the initial bearer-only design. Old credential is fenced atomically when the new credential becomes active.
 - No implicit owner transfer. Transfer requires explicit old-owner authorization and new-owner acceptance, with a separately audited transaction.
 - Concurrent exact enrollment retries return one result; conflicting retries do not consume another pairing challenge.
 - Concurrent child creation must enforce owner/install relationship at database level.
@@ -268,7 +248,7 @@ No production migration is authorized by this document.
 ## 10. Required verification matrix
 
 ### Enrollment and cryptography
-- valid Ed25519 proof succeeds; wrong key, malformed key, altered pairing code, altered token and altered installation ID fail;
+- valid one-time challenge and pairing code enroll; wrong/expired/consumed challenge, altered pairing code, altered credential digest and altered Installation ID fail;
 - exact same idempotency request after response loss returns the original IDs and never creates a second installation;
 - same idempotency key with any changed field conflicts;
 - concurrent duplicate requests create exactly one installation and credential;
@@ -294,9 +274,9 @@ No production migration is authorized by this document.
 ## 11. Implementation gates
 
 This specification is ready for cross-layer review only. Before implementation:
-- review the exact enrollment signature canonicalization in both Go and Node test vectors;
+- approve the exact canonical enrollment request digest and Go/Node shared fixtures;
 - approve the local secret-storage and identity-reset model;
-- agree whether installation public-key proof is required for credential rotation and recovery, and finalize the owner recovery UX;
+- finalize the owner-authorized credential rotation and recovery UX;
 - finalize the child configuration delivery contract;
 - reconcile migration history and baseline evidence;
 - prepare API compatibility and staged rollout plan.
@@ -315,7 +295,7 @@ Audited against the Backend/Go Agent source on PR #154's integration branch, `in
 | `src/community-agent-http-handler.ts` — `AgentIdentity` | `{ communityServerId, credentialId }` | Authentication result becomes `{ installationId, credentialId }`; child ID comes from each child-scoped route. |
 | Same file — route dispatch | `/v1/community-agent/enroll`, `heartbeat`, `commands/poll`, command `ack/result` routes | Add separate v2 routes. Do not silently reinterpret v1 paths or v1 payloads. |
 | Same file — pairing create | `POST /v1/community-agent/pairing-challenges` accepts `serverLabel` | Pairing challenge must bind to an owner and installation-enrollment intent, not pre-create a child server. Define a v2 owner-session route/payload. |
-| Same file — enrollment | Requires exact body `{ protocolVersion: "1", pairingCode }`; Backend generates token and returns `communityServerId`, `credentialId`, `agentCredential` | Accept numeric protocol version 2 and the installation ID, idempotency key, Agent-generated credential, Ed25519 public key/algorithm and proof. Return IDs/state only; never return the bearer secret. |
+| Same file — enrollment | Requires exact body `{ protocolVersion: "1", pairingCode }`; Backend generates token and returns `communityServerId`, `credentialId`, `agentCredential` | Accept numeric protocol version 2, challenge ID, idempotency key, Agent-generated credential ID and bearer secret. No public key or proof in the initial bearer-only contract. Return IDs/state only; never return the bearer secret. |
 | Same file — heartbeat/poll/ACK/result | Child is inferred from authenticated credential; no child ID in route | Use explicit `/v2/community-agent/instances/{communityServerId}/...` routes and validate installation-child membership in the same transaction as the operation. |
 | Same file — owner server API | Existing owner list and public-listing update routes are server-scoped | Add owner-session-authorized installation creation/listing and child creation/lifecycle operations. Keep owner routes distinct from Agent bearer-authenticated routes. |
 
@@ -351,8 +331,8 @@ The implementation is concentrated in `agent/linux/internal/agent/agent.go` (not
 Required Go Agent delta:
 
 1. Replace the single-server config with installation identity/credential/key material plus a validated child-instance registry.
-2. Implement durable pending enrollment state before the first request: generated installation UUID, Ed25519 keypair, generated bearer credential, idempotency UUID, pairing challenge and reproducible request data. Persist atomically with file and directory fsync before network I/O.
-3. Implement exact v2 proof canonicalization and shared Go/Node test vectors. Do not hand-roll two independently interpreted canonical formats.
+2. Implement durable pending enrollment state before the first request: generated installation UUID, generated bearer credential, idempotency UUID, pairing challenge and reproducible request data. Persist atomically with file and directory fsync before network I/O.
+3. Implement exact v2 request canonicalization/digest and shared Go/Node test vectors. Do not hand-roll two independently interpreted canonical formats.
 4. On timeout, connection reset, 5xx or malformed response, retain the exact pending tuple and retry; never generate a new credential/key/idempotency key for the same pending enrollment.
 5. On successful response, verify installation/credential IDs against pending state, then atomically transition to enrolled state and remove pairing material from active state.
 6. Create a supervisor/reconciliation loop. Keep heartbeat sequence, process generation, systemd invocation, pending command and completion journal independently per child.
@@ -366,7 +346,7 @@ Required Go Agent delta:
 |---|---|---|
 | Protocol version | Enrollment body uses string `"1"`; runtime messages use numeric `1` | Numeric `2` consistently; reject ambiguous/coerced versions. |
 | Enrollment secret | Backend creates and returns plaintext bearer token once | Agent creates and persists bearer secret before request; Backend stores digest only. |
-| Proof of possession | No installation key/proof in v1 | Ed25519 proof over the exact canonical enrollment tuple. |
+| Proof of possession | No installation key/proof in v1 | Owner-created one-time pairing challenge plus HTTPS and transactional idempotency. |
 | Retry after response loss | No durable enrollment idempotency tuple in the v1 contract | Same key + same digest returns original IDs; same key + changed digest returns 409. |
 | Child addressing | Implicit through credential | Explicit child ID on every child-scoped operation. |
 | Child discovery | No installation child-list/reconciliation endpoint | Bounded, paginated installation-scoped child list. |
@@ -378,7 +358,7 @@ V1 must remain an explicitly separate compatibility surface during a staged roll
 
 **A. Contract freeze (no runtime changes):**
 - Freeze exact v2 request/response schemas, route methods, status/error mapping and pagination bounds.
-- Freeze Go/Node Ed25519 canonicalization test vectors and digest encoding.
+- Freeze Go/Node canonical request digest test vectors and encoding.
 - Freeze local secret storage, identity reset and per-child systemd unit provisioning model.
 - Define v1/v2 negotiation and rollback behavior.
 
@@ -397,13 +377,13 @@ V1 must remain an explicitly separate compatibility surface during a staged roll
 
 **D. Go Agent:**
 - Add durable enrollment state machine and retry-safe v2 enrollment.
-- Add installation credential/key storage and rotation/revoke handling.
+- Add installation credential storage and rotation/revoke handling.
 - Add child registry, reconciliation and per-child supervisor/state.
 - Add explicit child-scoped heartbeat/poll/ACK/result client calls.
 - Add constrained multi-unit installer, systemd and sudoers support.
 
 **E. Verification and rollout:**
-- Add shared crypto golden vectors and negative tests.
+- Add shared canonicalization/digest golden fixtures and negative tests.
 - Add PostgreSQL 19 tests for idempotency, membership, constraints, lock ordering, revocation and concurrent child operations.
 - Add Go tests for fsync/atomic persistence, lost-response retry, multiple children, child isolation and per-child restart fencing.
 - Run full CI on the exact combined Backend/Agent commit; then test against a disposable PostgreSQL 19 database and a disposable Linux VPS before considering any live rollout.
@@ -1054,7 +1034,7 @@ Before implementation is considered complete, add shared fixture files consumed 
 - malformed/non-canonical UUID and base64url values;
 - wrong protocol type (`"2"`, `2.0`, `null`);
 - duplicate and unknown JSON keys;
-- invalid Ed25519 signature, wrong public-key length and wrong proof domain;
+- invalid pairing code, malformed credential encoding and changed request digest;
 - expired, consumed and wrong-Installation challenge;
 - bearer credential digest match/mismatch and revoked credential;
 - child ID belonging to another Installation;
@@ -1181,8 +1161,7 @@ RFC 8785 canonicalization fixtures and project-specific digest, persistence and 
 
 ### 16.9 Sources and scope
 
-- RFC 8032, *Edwards-Curve Digital Signature Algorithm (EdDSA)*: https://www.rfc-editor.org/rfc/rfc8032.html
-- RFC 8785, *JSON Canonicalization Scheme (JCS)*: https://www.rfc-editor.org/rfc/rfc8785.html
+- - RFC 8785, *JSON Canonicalization Scheme (JCS)*: https://www.rfc-editor.org/rfc/rfc8785.html
 - RFC 5869, *HMAC-based Extract-and-Expand Key Derivation Function (HKDF)*: https://www.rfc-editor.org/rfc/rfc5869.html
 
 HKDF is documented here as a standard-purpose KDF, but the proposed enrollment design does not need it because it generates independent random credentials and signing keys rather than deriving one from another.
@@ -1269,7 +1248,7 @@ The current service unit already has substantial systemd hardening, but the foll
 
 ### 17.6 Decision record
 
-For the initial Installation v2 scope, the recommended baseline is **one random 256-bit bearer credential per Installation, HTTPS-only transport, digest-only Backend storage, strict local file permissions, transactional idempotent enrollment, and explicit credential rotation/revocation**. Do not add software-only Ed25519 proof-of-possession without an independent key-protection boundary.
+For the initial Installation v2 scope, the recommended baseline is **one random 256-bit bearer credential per Installation, HTTPS-only transport, digest-only Backend storage, strict local file permissions, transactional idempotent enrollment, and explicit credential rotation/revocation**. Do not add software-only one-time challenge-of-possession without an independent key-protection boundary.
 
 The v2 contract must be revised to reflect this decision before implementation. This assessment does not change v1, source code, SQL, migrations, fixtures, Manager, installer, systemd files, CI, deployment or production resources.
 
