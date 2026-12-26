@@ -157,6 +157,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
+        timeout-minutes: 30
         run: npm test
 
       - name: Verify non-superuser migrations and PostgreSQL runtime role boundaries
