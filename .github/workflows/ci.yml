@@ -123,6 +123,7 @@ jobs:
 
       - name: Package standalone Community Agent release
         run: |
+          bash -n scripts/test-community-agent-systemd-integration.sh
           npm run package:community-agent
           archive="artifacts/psz-community-agent-0.1.0.tar.gz"
           test -s "$archive"
