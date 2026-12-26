@@ -71,6 +71,11 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
             "EnvironmentFiles": f"{{ path={self.env} (ignore_errors=no) }}",
             "WorkingDirectory": str(self.data_dir),
             "ReadWritePaths": str(self.data_dir),
+            "RuntimeDirectory": "",
+            "StateDirectory": "",
+            "CacheDirectory": "",
+            "LogsDirectory": "",
+            "ConfigurationDirectory": "",
             "SupplementaryGroups": "",
             "DynamicUser": "no",
             "PrivateUsers": "no",
@@ -142,6 +147,8 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
     def test_rejects_writable_executable(self) -> None:
         self.executable.chmod(0o775)
         self.assert_rejected({}, "group/world-writable")
+        self.executable.chmod(0o4755)
+        self.assert_rejected({}, "setuid/setgid")
 
     def test_rejects_symlink_executable(self) -> None:
         target = self.bin / "real-server"
@@ -189,6 +196,7 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
 
     def test_rejects_namespace_remapping(self) -> None:
         self.assert_rejected({"RootDirectory": "/srv/chroot"}, "RootDirectory")
+        self.assert_rejected({"StateDirectory": "psz-server"}, "StateDirectory")
         self.assert_rejected({"PrivateUsers": "yes"}, "PrivateUsers")
         self.assert_rejected({"MountAPIVFS": "yes"}, "MountAPIVFS")
 
