@@ -51,7 +51,7 @@ Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 sec
 
 ## Remaining release blockers
 
-1. Long polling is opt-in and capped at 25 seconds. It checks PostgreSQL once per second and has not been load-tested; reverse-proxy idle timeouts and a distributed single-poll lease across API replicas remain unverified. The Agent client must issue only one poll at a time per credential.
+1. Long polling is opt-in and capped at 25 seconds. It checks PostgreSQL once per second and has not been load-tested; reverse-proxy idle timeouts and a distributed single-poll lease across API replicas remain unverified. The Agent client must issue only one poll at a time per credential. A 25-second server wait requires the upstream reverse proxy and client timeout to exceed 25 seconds; the deployment-specific proxy timeout has not yet been verified.
 2. Agent credential revocation and rotation routes are not implemented.
 3. Agent binary, secure local credential storage, durable command deduplication and process supervision are not implemented.
 4. Agent-side command parameter schemas and signed server update artifacts/rollback are not implemented. `server.update` remains disabled; the owner HTTP route currently accepts only empty parameter objects.
