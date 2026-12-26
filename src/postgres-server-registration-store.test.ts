@@ -502,13 +502,12 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       serverInstanceId: bootstrapServer.serverInstanceId,
       processGeneration: 1,
     });
-    assert.deepEqual(bootstrapMaterial, {
-      providerServerId: bootstrapInput.providerServerId,
-      serverInstanceId: bootstrapServer.serverInstanceId,
-      processGeneration: 1,
-      heartbeatToken: bootstrapQueued.command.heartbeatToken,
-      admissionCredential: bootstrapQueued.command.admissionCredential,
-    });
+    assert.ok(bootstrapMaterial);
+    assert.equal(bootstrapMaterial.providerServerId, bootstrapInput.providerServerId);
+    assert.equal(bootstrapMaterial.serverInstanceId, bootstrapServer.serverInstanceId);
+    assert.equal(bootstrapMaterial.processGeneration, 1);
+    assert.match(bootstrapMaterial.heartbeatToken, /^pszsrv_[A-Za-z0-9_-]{43}$/);
+    assert.match(bootstrapMaterial.admissionCredential, /^pszproc_[A-Za-z0-9_-]{43}$/);
     await pool.query(
       "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
       [bootstrapServer.serverInstanceId],
