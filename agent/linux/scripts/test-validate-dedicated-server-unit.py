@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import pwd
 import grp
 import shutil
@@ -129,8 +130,8 @@ class DedicatedServerUnitValidatorTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
 
     def test_systemd_version_contract(self) -> None:
-        self.assertEqual(_validator.validate_systemd_version("systemd 249 (249.11-0ubuntu3)\\n+PAM"), 249)
-        self.assertEqual(_validator.validate_systemd_version("systemd 255 (255.4)\\n+PAM"), 255)
+        self.assertEqual(_validator.validate_systemd_version("systemd 249 (249.11-0ubuntu3)\n+PAM"), 249)
+        self.assertEqual(_validator.validate_systemd_version("systemd 255 (255.4)\n+PAM"), 255)
         with self.assertRaises(_validator.ValidationError):
             _validator.validate_systemd_version("systemd 248 (248.3)")
         with self.assertRaises(_validator.ValidationError):
