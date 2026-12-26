@@ -15,7 +15,7 @@ Status: reusable protocol client with mocked-fetch tests; not a running Linux da
 - Heartbeat sequence numbers increase for every attempt, including attempts whose response is lost. Gaps are allowed by the backend; this avoids retrying a sequence that may already have committed.
 - Poll responses are limited to zero or one command. Unsupported operations, malformed identifiers, invalid timestamps and invalid protocol fields are rejected.
 - HTTP errors expose only a bounded server error code and status, not request credentials or response internals.
-- Retries/backoff are deliberately owned by the daemon loop, not hidden inside this transport client.
+- The client rejects overlapping poll requests and overlapping heartbeat requests within one instance. Retries/backoff are deliberately owned by the daemon loop, not hidden inside this transport client.
 
 ## Required integration order
 
