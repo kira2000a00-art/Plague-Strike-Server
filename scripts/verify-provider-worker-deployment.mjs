@@ -7,6 +7,7 @@ const envPath = new URL("../ops/systemd/provider-worker.env.example", import.met
 const switchPath = new URL("./switch-provider-worker-release.sh", import.meta.url);
 const apiUnitPath = new URL("../ops/systemd/psz-api.service", import.meta.url);
 const apiEnvPath = new URL("../ops/systemd/api.env.example", import.meta.url);
+const apiDeploymentDocPath = new URL("../docs/architecture/049-api-linux-systemd-deployment.md", import.meta.url);
 const apiSwitchPath = new URL("./switch-api-release.sh", import.meta.url);
 const provisioningUnitPath = new URL("../ops/systemd/psz-provider-provisioning-worker.service", import.meta.url);
 const provisioningEnvPath = new URL("../ops/systemd/provisioning-worker.env.example", import.meta.url);
@@ -18,6 +19,7 @@ const releaseSwitch = await readFile(switchPath, "utf8");
 const deploymentDoc = await readFile(new URL("../docs/architecture/035-provider-worker-linux-systemd-deployment.md", import.meta.url), "utf8");
 const apiUnit = await readFile(apiUnitPath, "utf8");
 const apiEnv = await readFile(apiEnvPath, "utf8");
+const apiDeploymentDoc = await readFile(apiDeploymentDocPath, "utf8");
 const apiReleaseSwitch = await readFile(apiSwitchPath, "utf8");
 const provisioningUnit = await readFile(provisioningUnitPath, "utf8");
 const provisioningEnv = await readFile(provisioningEnvPath, "utf8");
@@ -171,14 +173,17 @@ for (const [expression, message] of [
 ]) requireLine(apiUnit, expression, message);
 
 for (const [expression, message] of [
+  [/The base unit requires all eleven credential source files to exist\./, "API deployment guide must list all eleven required credentials"],
+  [/Legacy-schema baseline rule/, "API migration guide must explain fail-closed legacy schema handling"],
+]) requireLine(apiDeploymentDoc, expression, message);
+
+for (const [expression, message] of [
   [/^HOST=127\.0\.0\.1$/m, "API example must bind to loopback by default"],
   [/^PORT=8080$/m, "API example must use the documented local listener port"],
   [/^DATABASE_SSL=true$/m, "API example must explicitly enable PostgreSQL TLS"],
   [/^PUBLIC_ORIGIN=https:\/\/api\.example\.com$/m, "API example must declare an exact HTTPS public origin"],
   [/^ALLOWED_ORIGINS=https:\/\/game\.example\.com,https:\/\/manager\.plague-strike-zombie\.com$/m, "API example must allow the game and Manager browser origins"],
   [/^STEAM_OPENID_MANAGER_ORIGIN=https:\/\/manager\.plague-strike-zombie\.com$/m, "API example must configure the Manager origin for Steam OpenID"],
-  [/The base unit requires all eleven credential source files to exist\./, "API deployment guide must list all eleven required credentials"],
-  [/Legacy-schema baseline rule/, "API migration guide must explain fail-closed legacy schema handling"],
   [/^TRUSTED_PROXY_IPS=127\.0\.0\.1,::1$/m, "API example must document exact local proxy source addresses"],
   [/^STEAM_APP_ID=REPLACE_WITH_NUMERIC_STEAM_APP_ID$/m, "API example must keep the AppID as a placeholder"],
   [/^MATCHMAKER_SERVICE_KEY_ID=matchmaker-v1$/m, "API example must declare the required matchmaker service key ID"],
