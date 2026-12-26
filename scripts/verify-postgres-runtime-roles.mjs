@@ -1183,7 +1183,7 @@ async function main() {
             accountId: queuedAccountId,
             requestId: "ci-match-" + createUuid(),
             region: "europe",
-            playlist: "mutation-wars",
+            playlist: "containment",
             buildId: "ci-role-probe",
           });
           if (queued.status !== "created") fail("API role could not enqueue a 5v5 matchmaking test ticket.");
@@ -1192,7 +1192,7 @@ async function main() {
           accountId,
           requestId: "ci-" + createUuid(),
           region: "europe",
-          playlist: "mutation_wars",
+          playlist: "containment",
           buildId: "ci-role-probe",
         });
         if (ticket.status !== "created") fail("API role could not enqueue a matchmaking ticket.");
