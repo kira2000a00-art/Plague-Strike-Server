@@ -111,8 +111,8 @@ export async function createDedicatedServerProviderAdapter({ signal }) {
       buildId: "psz-test",
       gamePort: 27015,
       maxPlayers: 16,
-      heartbeatToken: "pszsrv_" + randomBytes(32).toString("base64url"),
-      admissionCredential: "pszproc_" + randomBytes(32).toString("base64url"),
+      heartbeatTokenHash: "c".repeat(64),
+      admissionCredentialHash: "d".repeat(64),
     });
     if (typeof server === "string") throw new Error("Server registration conflicted unexpectedly.");
     serverIds.push(server.serverInstanceId);
