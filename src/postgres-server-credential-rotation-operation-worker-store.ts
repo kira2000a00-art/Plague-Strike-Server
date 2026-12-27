@@ -49,6 +49,19 @@ export interface LoadCredentialRotationEnvelopeInput {
   leaseToken: string;
   leaseEpoch: bigint;
 }
+export interface SettleCredentialRotationOperationFailureInput {
+  operationId: string;
+  workerId: string;
+  leaseToken: string;
+  leaseEpoch: bigint;
+  errorCode: string;
+  retryable: boolean;
+  retryDelaySeconds: number;
+  maxAttempts: number;
+}
+export type CredentialRotationOperationFailureOutcome =
+  | "retry_scheduled" | "dead_letter" | "recovery_required" | "lease_lost";
+
 export interface PersistCredentialRotationReceiptInput {
   operationId: string; workerId: string; leaseToken: string; leaseEpoch: bigint;
   action: CredentialRotationReceiptAction; receipt: Uint8Array; nowUnixSeconds?: number;
@@ -617,6 +630,53 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
     } finally {
       client.release();
     }
+  }
+
+
+  /**
+   * Releases a failed operation under its exact lease. Once an envelope exists,
+   * an ambiguous helper call may already have taken effect, so exhaustion or a
+   * permanent error moves the operation to recovery_required rather than dead-letter.
+   */
+  async settleFailure(
+    input: SettleCredentialRotationOperationFailureInput,
+  ): Promise<CredentialRotationOperationFailureOutcome> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        input.leaseEpoch > 9223372036854775807n ||
+        !/^[a-z0-9][a-z0-9_.-]{0,127}$/.test(input.errorCode) ||
+        typeof input.retryable !== "boolean" ||
+        !Number.isSafeInteger(input.retryDelaySeconds) || input.retryDelaySeconds < 1 ||
+        input.retryDelaySeconds > 86400 ||
+        !Number.isSafeInteger(input.maxAttempts) || input.maxAttempts < 1 || input.maxAttempts > 100) {
+      throw new TypeError("Credential rotation failure settlement input is invalid.");
+    }
+
+    const result = await this.pool.query<{ status: CredentialRotationOperationFailureOutcome }>(
+      "UPDATE server_credential_rotation_operations SET " +
+      "status = CASE " +
+      "WHEN $5::boolean AND attempts < $6::integer THEN 'retry_wait' " +
+      "WHEN phase = 'prepared' AND delivery_envelope IS NULL THEN 'dead_letter' " +
+      "ELSE 'recovery_required' END, " +
+      "failure_attempts = failure_attempts + 1, " +
+      "available_at = CASE WHEN $5::boolean AND attempts < $6::integer " +
+      "THEN clock_timestamp() + ($7::integer * INTERVAL '1 second') ELSE available_at END, " +
+      "last_error_code = $8, worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+      "dead_lettered_at = CASE WHEN (NOT $5::boolean OR attempts >= $6::integer) " +
+      "AND phase = 'prepared' AND delivery_envelope IS NULL " +
+      "THEN COALESCE(dead_lettered_at, clock_timestamp()) ELSE dead_lettered_at END, " +
+      "recovery_required_at = CASE WHEN NOT ($5::boolean AND attempts < $6::integer) " +
+      "AND NOT (phase = 'prepared' AND delivery_envelope IS NULL) " +
+      "THEN COALESCE(recovery_required_at, clock_timestamp()) ELSE recovery_required_at END, " +
+      "updated_at = clock_timestamp() " +
+      "WHERE operation_id = $1 AND status = 'processing' AND worker_id = $2::uuid " +
+      "AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+      "AND locked_until > clock_timestamp() " +
+      "RETURNING status",
+      [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString(),
+        input.retryable, input.maxAttempts, input.retryDelaySeconds, input.errorCode],
+    );
+    return result.rows[0]?.status ?? "lease_lost";
   }
 
 
