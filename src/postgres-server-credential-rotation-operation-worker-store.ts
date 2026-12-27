@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
-import { verifyCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
+import { parseCredentialRotationDeliveryEnvelope, verifyCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
 import { verifyCredentialRotationHelperReceipt, type CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -43,6 +43,12 @@ export interface PersistCredentialRotationEnvelopeInput {
   nowUnixSeconds?: number;
 }
 
+export interface LoadCredentialRotationEnvelopeInput {
+  operationId: string;
+  workerId: string;
+  leaseToken: string;
+  leaseEpoch: bigint;
+}
 export interface PersistCredentialRotationReceiptInput {
   operationId: string; workerId: string; leaseToken: string; leaseEpoch: bigint;
   action: CredentialRotationReceiptAction; receipt: Uint8Array; nowUnixSeconds?: number;
@@ -306,6 +312,61 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
    * Verifies and durably records one PSZR v1 receipt. Receipt metadata and the
    * phase transition are committed in the same lease-fenced UPDATE.
    */
+  /**
+   * Loads the immutable PSZH bytes after a worker restart or lease takeover.
+   * Expiry is intentionally not re-evaluated here: an exact helper-journal replay
+   * must be able to recover the original receipt after a response was lost.
+   */
+  async loadEnvelope(input: LoadCredentialRotationEnvelopeInput): Promise<PersistedCredentialRotationEnvelope> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        input.leaseEpoch > 9223372036854775807n) {
+      throw new TypeError("Credential rotation envelope load input is invalid.");
+    }
+    const result = await this.pool.query<{
+      operation_id: string; server_instance_id: string; expected_process_generation: string;
+      target_process_generation: string; recipient_helper_key_id: string; phase: CredentialRotationOperationPhase;
+      delivery_envelope: Buffer | null; delivery_envelope_sha256: string | null;
+      delivery_envelope_issued_at_unix_seconds: string | null;
+      delivery_envelope_expires_at_unix_seconds: string | null; backend_signing_key_id: string | null;
+    }>(
+      "SELECT operation_id, server_instance_id, expected_process_generation, target_process_generation," +
+      " recipient_helper_key_id, phase, delivery_envelope, delivery_envelope_sha256," +
+      " delivery_envelope_issued_at_unix_seconds, delivery_envelope_expires_at_unix_seconds, backend_signing_key_id" +
+      " FROM server_credential_rotation_operations WHERE operation_id = $1 AND status = 'processing'" +
+      " AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint" +
+      " AND locked_until > clock_timestamp()",
+      [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
+    );
+    const row = result.rows[0];
+    if (!row || !row.delivery_envelope || !row.delivery_envelope_sha256 ||
+        row.delivery_envelope_issued_at_unix_seconds === null ||
+        row.delivery_envelope_expires_at_unix_seconds === null || !row.backend_signing_key_id) {
+      throw new Error("Credential rotation envelope is unavailable under the current worker lease.");
+    }
+    const envelope = Buffer.from(row.delivery_envelope);
+    const digest = createHash("sha256").update(envelope).digest("hex");
+    const persistedDigest = row.delivery_envelope_sha256.trim();
+    const parsed = parseCredentialRotationDeliveryEnvelope(envelope);
+    if (!/^[0-9a-f]{64}$/.test(persistedDigest) || persistedDigest !== digest ||
+        parsed.operationId !== row.operation_id || parsed.serverInstanceId !== row.server_instance_id ||
+        parsed.expectedProcessGeneration !== BigInt(row.expected_process_generation) ||
+        parsed.targetProcessGeneration !== BigInt(row.target_process_generation) ||
+        parsed.recipientHelperKeyId !== row.recipient_helper_key_id ||
+        parsed.backendSigningKeyId !== row.backend_signing_key_id ||
+        parsed.issuedAtUnixSeconds !== BigInt(row.delivery_envelope_issued_at_unix_seconds) ||
+        parsed.expiresAtUnixSeconds !== BigInt(row.delivery_envelope_expires_at_unix_seconds)) {
+      throw new Error("Persisted credential rotation envelope failed its immutable digest or operation binding check.");
+    }
+    return {
+      operationId: row.operation_id, envelope, envelopeSha256: digest,
+      issuedAtUnixSeconds: parsed.issuedAtUnixSeconds,
+      expiresAtUnixSeconds: parsed.expiresAtUnixSeconds,
+      backendSigningKeyId: parsed.backendSigningKeyId,
+      alreadyPersisted: true,
+    };
+  }
+
   async persistReceipt(input: PersistCredentialRotationReceiptInput): Promise<PersistedCredentialRotationHelperReceipt> {
     if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
         typeof input.leaseEpoch !== 'bigint' || input.leaseEpoch < 1n || input.leaseEpoch > 9223372036854775807n ||
