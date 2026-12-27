@@ -22,7 +22,7 @@ export type CredentialRotationHandoffResult =
   | { status: "accepted"; targetProcessGeneration: number }
   | { status: "lease_lost" }
   | { status: "rejected"; reason: "server_terminated" | "generation_conflict" | "generation_exhausted" }
-  | { status: "deferred"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" };
+  | { status: "deferred"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" }\n  | { status: "dead_letter"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ERROR_CODE = /^[a-z0-9][a-z0-9_.-]{0,127}$/;
@@ -122,7 +122,7 @@ export class PostgresServerCredentialRotationWorkerStore {
         locked_until: Date | null;
         lease_epoch: string;
       }>(
-        "SELECT status, expected_process_generation, worker_id, locked_by, locked_until, lease_epoch" +
+        "SELECT status, expected_process_generation, worker_id, locked_by, locked_until," +\n        " (locked_until > clock_timestamp()) AS lease_valid, lease_epoch" +
         " FROM server_credential_rotation_requests WHERE operation_id = $1::uuid FOR UPDATE",
         [request.operationId],
       );
@@ -130,7 +130,7 @@ export class PostgresServerCredentialRotationWorkerStore {
       if (!server || !row || row.status !== "processing" ||
           row.expected_process_generation !== String(request.expectedProcessGeneration) ||
           row.locked_by !== request.leaseToken || Number(row.lease_epoch) !== request.leaseEpoch ||
-          !row.locked_until || new Date(row.locked_until).getTime() <= Date.now()) {
+          !row.lease_valid) {
         await client.query("ROLLBACK");
         return { status: "lease_lost" };
       }
@@ -146,15 +146,18 @@ export class PostgresServerCredentialRotationWorkerStore {
         return { status: "rejected", reason } as const;
       };
       const defer = async (reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable") => {
-        await client.query(
-          "UPDATE server_credential_rotation_requests SET status = 'retry_wait'," +
+        const update = await client.query<{ status: "retry_wait" | "dead_letter" }>(
+          "UPDATE server_credential_rotation_requests SET" +
+          " status = CASE WHEN attempts >= $4 THEN 'dead_letter' ELSE 'retry_wait' END," +
           " available_at = clock_timestamp() + ($2 * INTERVAL '1 second')," +
           " worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = $3" +
-          " WHERE operation_id = $1::uuid",
-          [request.operationId, retryDelaySeconds, reason],
+          " WHERE operation_id = $1::uuid RETURNING status",
+          [request.operationId, retryDelaySeconds, reason, maxAttempts],
         );
         await client.query("COMMIT");
-        return { status: "deferred", reason } as const;
+        return update.rows[0]?.status === "dead_letter"
+          ? { status: "dead_letter", reason } as const
+          : { status: "deferred", reason } as const;
       };
 
       if (!server) return await reject("server_terminated");
