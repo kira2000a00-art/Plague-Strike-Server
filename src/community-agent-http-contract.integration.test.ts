@@ -117,8 +117,26 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
 
   for (const invalidOptionalField of [
     { playerCount: "0" },
+    { playerCount: -1 },
+    { playerCount: 1.5 },
+    { playerCount: 513 },
     { serverBuild: 123 },
+    { serverBuild: "bad build" },
+    { currentMap: "map with spaces" },
+    { currentMode: "mode/invalid" },
+    { agentVersion: "invalid version" },
+    { processGeneration: "not-a-uuid" },
+    { sequence: -1 },
+    { sequence: 1.5 },
+    { serverProcessState: "online" },
     { telemetry: { cpuPercent: "4.5" } },
+    { telemetry: { cpuPercent: 101 } },
+    { telemetry: { cpuPercent: -0.1 } },
+    { telemetry: { memoryBytes: 1.5 } },
+    { telemetry: { memoryBytes: -1 } },
+    { telemetry: { diskFreeBytes: 1.5 } },
+    { telemetry: { diskFreeBytes: -1 } },
+    { telemetry: { unexpectedMetric: 1 } },
   ]) {
     const response = await handler(new Request("https://api.example.test/v1/community-agent/heartbeat", {
       method: "POST",
@@ -138,6 +156,7 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
   }
+  assert.equal(transitions.filter(transition => transition === "heartbeat").length, 1);
 });
 
 

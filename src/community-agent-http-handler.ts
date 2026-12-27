@@ -7,6 +7,11 @@ const CODE = /^pszp_[A-Za-z0-9_-]{43}$/;
 const TOKEN = /^psza_[A-Za-z0-9_-]{43}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ACCOUNT = /^[A-Za-z0-9._:-]{1,256}$/;
+const AGENT_VERSION = /^[A-Za-z0-9._+-]{1,64}$/;
+const BUILD = /^[A-Za-z0-9._+-]{1,64}$/;
+const MAP = /^[A-Za-z0-9._-]{1,96}$/;
+const MODE = /^[A-Za-z0-9._-]{1,48}$/;
+const PROCESS_STATES = new Set(["stopped", "starting", "running", "stopping", "failed", "unknown"]);
 const MAX_BODY_BYTES = 16 * 1024;
 
 const MAX_POLL_WAIT_SECONDS = 25;
@@ -279,17 +284,27 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ["protocolVersion", "agentVersion", "processGeneration", "sequence", "serverProcessState"],
           ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry"]) ||
           value.protocolVersion !== 1 ||
-          (value.serverBuild !== undefined && typeof value.serverBuild !== "string") ||
-          (value.currentMap !== undefined && typeof value.currentMap !== "string") ||
-          (value.currentMode !== undefined && typeof value.currentMode !== "string") ||
-          (value.playerCount !== undefined && typeof value.playerCount !== "number") ||
+          typeof value.agentVersion !== "string" || !AGENT_VERSION.test(value.agentVersion) ||
+          typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
+          !Number.isSafeInteger(value.sequence) || (value.sequence as number) < 0 ||
+          typeof value.serverProcessState !== "string" || !PROCESS_STATES.has(value.serverProcessState) ||
+          (value.serverBuild !== undefined && (typeof value.serverBuild !== "string" || !BUILD.test(value.serverBuild))) ||
+          (value.currentMap !== undefined && (typeof value.currentMap !== "string" || !MAP.test(value.currentMap))) ||
+          (value.currentMode !== undefined && (typeof value.currentMode !== "string" || !MODE.test(value.currentMode))) ||
+          (value.playerCount !== undefined &&
+            (!Number.isSafeInteger(value.playerCount) || (value.playerCount as number) < 0 || (value.playerCount as number) > 512)) ||
           (value.telemetry !== undefined &&
             (typeof value.telemetry !== "object" || value.telemetry === null || Array.isArray(value.telemetry)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const telemetry = (value.telemetry ?? {}) as Record<string, unknown>;
         if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName)) ||
-            Object.values(telemetry).some(metric => typeof metric !== "number")) {
+            (telemetry.cpuPercent !== undefined &&
+              (!Number.isFinite(telemetry.cpuPercent) || (telemetry.cpuPercent as number) < 0 || (telemetry.cpuPercent as number) > 100)) ||
+            (telemetry.memoryBytes !== undefined &&
+              (!Number.isSafeInteger(telemetry.memoryBytes) || (telemetry.memoryBytes as number) < 0)) ||
+            (telemetry.diskFreeBytes !== undefined &&
+              (!Number.isSafeInteger(telemetry.diskFreeBytes) || (telemetry.diskFreeBytes as number) < 0))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const heartbeat: CommunityAgentHeartbeat = {
