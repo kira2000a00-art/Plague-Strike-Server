@@ -11,6 +11,7 @@ const AGENT_VERSION = /^[A-Za-z0-9._+-]{1,64}$/;
 const BUILD = /^[A-Za-z0-9._+-]{1,64}$/;
 const MAP = /^[A-Za-z0-9._-]{1,96}$/;
 const MODE = /^[A-Za-z0-9._-]{1,48}$/;
+const RESULT_CODE = /^[a-z0-9_]{1,64}$/;
 const PROCESS_STATES = new Set(["stopped", "starting", "running", "stopping", "failed", "unknown"]);
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -369,7 +370,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
         if (!value || !exactKeys(value, ["processGeneration", "state"], ["reasonCode"]) ||
             typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
             (value.state !== "accepted" && value.state !== "rejected") ||
-            (value.reasonCode !== undefined && typeof value.reasonCode !== "string")) {
+            (value.reasonCode !== undefined && (typeof value.reasonCode !== "string" || !RESULT_CODE.test(value.reasonCode)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const status = await dependencies.store.acknowledgeCommand({
@@ -387,7 +388,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
       if (!value || !exactKeys(value, ["processGeneration", "state"], ["resultCode", "safeMessage"]) ||
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
-          (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
+          (value.resultCode !== undefined && (typeof value.resultCode !== "string" || !RESULT_CODE.test(value.resultCode))) ||
           (value.safeMessage !== undefined && (typeof value.safeMessage !== "string" || value.safeMessage.length > 1000 || /[\u0000-\u001f\u007f]/.test(value.safeMessage))) ||
           (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
           (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
