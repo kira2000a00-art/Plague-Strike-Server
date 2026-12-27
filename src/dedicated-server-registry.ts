@@ -437,6 +437,12 @@ export class PostgresDedicatedServerRegistry {
       // on the operation, but keep the registry non-ready until the worker atomically
       // finalizes both rows. Lock order remains server row -> operation row.
       if (heartbeat.status === "ready") {
+        // Keep older/test schemas operational during staged migration rollout.
+        // If the rotation subsystem is not installed, no rotation can be active.
+        const rotationSchema = await client.query<{ installed: boolean }>(
+          "SELECT to_regclass('server_credential_rotation_operations') IS NOT NULL AS installed",
+        );
+        if (rotationSchema.rows[0]?.installed === true) {
         const rotation = await client.query<{
           operation_id: string;
           target_process_generation: string;
@@ -474,6 +480,7 @@ export class PostgresDedicatedServerRegistry {
           // Offline remains offline; all other non-allocator-owned states remain
           // non-allocatable until the rotation worker performs finalization.
           if (!allocatorOwned) nextStatus = server.status === "offline" ? "offline" : "starting";
+        }
         }
       }
 
