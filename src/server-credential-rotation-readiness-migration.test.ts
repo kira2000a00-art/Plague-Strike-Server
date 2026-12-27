@@ -160,6 +160,77 @@ test("PostgreSQL 19 enforces strictly increasing post-inspection ready heartbeat
     assert.deepEqual(staleState.rows[0], {
       phase: "start_requested", operation_status: "processing", server_status: "starting",
     });
+
+    // Exercise the serialization point shared by heartbeat() and finalizeReadiness():
+    // heartbeat owns the server row first, advances its sequence, then finalization waits.
+    const raceServerId = randomUUID();
+    const raceOperationId = randomUUID();
+    const raceWorkerId = randomUUID();
+    const raceLeaseId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances (server_instance_id, status, process_generation, heartbeat_sequence, current_players) " +
+      "VALUES ($1, 'starting', 8, 51, 0)",
+      [raceServerId],
+    );
+    await pool.query(
+      "INSERT INTO server_credential_rotation_operations " +
+      "(operation_id, server_instance_id, target_process_generation, phase, status, worker_id, locked_by, " +
+      "lease_epoch, locked_until, helper_inspection_id, helper_inspection_heartbeat_sequence, " +
+      "helper_inspection_target_generation, helper_inspection_observed_generation, " +
+      "helper_inspection_process_state, helper_inspection_healthy, helper_inspection_ready_heartbeat_sequence) " +
+      "VALUES ($1, $2, 8, 'start_requested', 'processing', $3, $4, 7, " +
+      "clock_timestamp() + interval '2 minutes', 'inspection-race', 50, 8, 8, 'running', TRUE, 51)",
+      [raceOperationId, raceServerId, raceWorkerId, raceLeaseId],
+    );
+
+    const heartbeatClient = await pool.connect();
+    try {
+      await heartbeatClient.query("BEGIN");
+      await heartbeatClient.query(
+        "SELECT server_instance_id FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [raceServerId],
+      );
+      await heartbeatClient.query(
+        "UPDATE server_instances SET heartbeat_sequence = 52, status = 'starting' WHERE server_instance_id = $1::uuid",
+        [raceServerId],
+      );
+
+      const finalization = store.finalizeReadiness({
+        operationId: raceOperationId, workerId: raceWorkerId, leaseToken: raceLeaseId, leaseEpoch: 7n,
+      });
+      let finalizerWaiting = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const waiting = await admin.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " +
+          "AND wait_event_type = 'Lock' AND query LIKE '%FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE%') AS waiting",
+        );
+        if (waiting.rows[0]?.waiting === true) {
+          finalizerWaiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      assert.equal(finalizerWaiting, true, "finalizer must wait behind the heartbeat's server-row lock");
+      await heartbeatClient.query("COMMIT");
+      await assert.rejects(finalization, /Latest registry heartbeat/);
+    } catch (error) {
+      await heartbeatClient.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      heartbeatClient.release();
+    }
+
+    const raceState = await pool.query<{
+      phase: string; operation_status: string; server_status: string; heartbeat_sequence: string;
+    }>(
+      "SELECT operation.phase, operation.status AS operation_status, server.status AS server_status, " +
+      "server.heartbeat_sequence FROM server_credential_rotation_operations operation " +
+      "JOIN server_instances server USING (server_instance_id) WHERE operation.operation_id = $1",
+      [raceOperationId],
+    );
+    assert.deepEqual(raceState.rows[0], {
+      phase: "start_requested", operation_status: "processing", server_status: "starting", heartbeat_sequence: "52",
+    });
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
