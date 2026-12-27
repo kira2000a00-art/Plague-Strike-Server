@@ -190,7 +190,7 @@ function decryptAtRest(input: CredentialRotationEnvelopeInput): Buffer {
 }
 
 /** Creates the canonical signed PSZH v1 envelope; plaintext exists only in this call's memory. */
-export function createCredentialRotationDeliveryEnvelope(input: CredentialRotationEnvelopeInput): Buffer {
+export function createCredentialRotationDeliveryEnvelope(input: CredentialRotationEnvelopeInput): { envelope: Buffer; envelopeDigest: string } {
   const now = input.nowUnixSeconds ?? Math.floor(Date.now() / 1000);
   const recipientKeyId = keyId(input.recipientHelperKeyId);
   const signingKeyId = keyId(input.backendSigningKeyId);
@@ -200,7 +200,7 @@ export function createCredentialRotationDeliveryEnvelope(input: CredentialRotati
       input.expiresAtUnixSeconds <= now || input.expiresAtUnixSeconds <= input.issuedAtUnixSeconds ||
       input.expiresAtUnixSeconds - input.issuedAtUnixSeconds > MAX_TTL_SECONDS ||
       input.targetProcessGeneration !== input.expectedProcessGeneration + 1n ||
-      input.expectedProcessGeneration < 0n || input.targetProcessGeneration < 1n ||
+      input.expectedProcessGeneration < 0n || input.targetProcessGeneration < 1n ||\n      input.expectedProcessGeneration > 9223372036854775806n || input.targetProcessGeneration > 9223372036854775807n ||
       !(input.recipientHpkePublicKey instanceof Uint8Array) || input.recipientHpkePublicKey.byteLength !== 32 ||
       typeof input.backendSigningPrivateKeyPem !== "string" || !input.backendSigningPrivateKeyPem.includes("PRIVATE KEY")) return fail();
 
@@ -224,7 +224,7 @@ export function createCredentialRotationDeliveryEnvelope(input: CredentialRotati
     ]);
     const signature = sign(null, Buffer.concat([SIGNATURE_DOMAIN, unsigned]), createPrivateKey(input.backendSigningPrivateKeyPem));
     if (signature.length !== 64) return fail();
-    return Buffer.concat([unsigned, signature]);
+    const envelope = Buffer.concat([unsigned, signature]);\n    return { envelope, envelopeDigest: createHash("sha256").update(envelope).digest("hex") };
   } finally {
     plain.fill(0);
   }
@@ -243,7 +243,7 @@ export function parseCredentialRotationDeliveryEnvelope(bytes: Uint8Array): Pars
   if (!take(4).equals(Buffer.from("PSZH", "ascii"))) return fail();
   if (read16() !== VERSION || read16() !== KEM_ID || read16() !== KDF_ID || read16() !== AEAD_ID || read16() !== 0) return fail();
   const issued = read64(), expires = read64(), expected = read64(), target = read64();
-  const operationId = uuidText(take(16)), serverInstanceId = uuidText(take(16));
+  const operationId = uuidText(take(16)), serverInstanceId = uuidText(take(16));\n  uuidBytes(operationId); uuidBytes(serverInstanceId);
   const recipientHelperKeyId = readId(), backendSigningKeyId = readId();
   const enc = Buffer.from(take(32));
   const cipherLength = read32();
@@ -266,7 +266,7 @@ export function verifyCredentialRotationDeliveryEnvelope(input: {
 }): ParsedCredentialRotationEnvelope {
   const parsed = parseCredentialRotationDeliveryEnvelope(input.envelope);
   const now = BigInt(input.nowUnixSeconds ?? Math.floor(Date.now() / 1000));
-  if (parsed.serverInstanceId !== input.expectedServerInstanceId ||
+  if (parsed.backendSigningKeyId !== input.expectedBackendSigningKeyId ||\n      parsed.serverInstanceId !== input.expectedServerInstanceId ||
       parsed.recipientHelperKeyId !== input.expectedRecipientHelperKeyId ||
       parsed.expectedProcessGeneration !== input.expectedProcessGeneration ||
       parsed.issuedAtUnixSeconds > now + BigInt(CLOCK_SKEW_SECONDS) ||
