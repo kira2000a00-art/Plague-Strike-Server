@@ -54,7 +54,7 @@ The Dedicated Server process receives only its own admission credential through 
 
 ## Durable database contract and migration 057 design
 
-**Migration file name reserved for this design:** `migrations/057_server_credential_rotation_operations.sql`. The SQL file has not been created or executed. This section is the schema contract to review before writing it.
+**Migration file name reserved for this design:** `migrations/057_server_credential_rotation_and_helper_enrollment.sql`. The SQL file has not been created or executed. This migration must create the enrollment trust records as well as the rotation operation table: rotation cannot pin or verify helper keys if the backend has nowhere durable to store enrolled public keys.
 
 ### Relationship to existing schema
 
@@ -69,7 +69,7 @@ Existing conventions to preserve:
 
 ### Proposed table columns
 
-Create one table, `server_credential_rotation_operations`, with the following columns and types:
+Create three related tables in migration 057: `server_credential_helper_enrollment_tokens`, `server_credential_helper_keys`, and `server_credential_rotation_operations`. The first two are required because the current schema has no verified storage for single-use VPS helper enrollment challenges or the helper's public-key history. Do not reuse Community Agent pairing tables or bearer credentials.
 
 | Column | Type / rule | Purpose |
 |---|---|---|
@@ -93,7 +93,7 @@ Create one table, `server_credential_rotation_operations`, with the following co
 | `lease_epoch` | `BIGINT NOT NULL DEFAULT 0 CHECK (>= 0)` | Monotonic fencing counter incremented on every claim/takeover. |
 | `process_fenced_receipt_id` | bounded `TEXT` nullable | Opaque helper receipt identity. |
 | `process_fenced_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
-| `process_fenced_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
+| `process_fenced_receipt_sequence` | `BIGINT` nullable, >= 0 | Per-operation helper journal sequence. |
 | `secrets_staged_receipt_id` | bounded `TEXT` nullable | Durable stage receipt identity. |
 | `secrets_staged_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
 | `secrets_staged_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
@@ -111,6 +111,37 @@ Create one table, `server_credential_rotation_operations`, with the following co
 | `cancelled_at` | `TIMESTAMPTZ` nullable | Set only for safe pre-fence cancellation. |
 
 The receipt columns store receipt identifiers, digests and sequence numbers, not plaintext secrets or arbitrary helper response JSON. The service verifies the signed canonical receipt against the pinned helper key before writing these values. The exact canonical receipt format and signature input are protocol implementation prerequisites.
+
+### Helper enrollment tables
+
+**`server_credential_helper_enrollment_tokens`** — one-time server-bound enrollment challenge:
+
+- `enrollment_id UUID PRIMARY KEY`.
+- `server_instance_id UUID NOT NULL REFERENCES server_instances ON DELETE RESTRICT`.
+- `token_hash CHAR(64) NOT NULL UNIQUE` with lowercase SHA-256 CHECK; the raw token is returned once and never stored.
+- `challenge_nonce_hash CHAR(64) NOT NULL` with the same digest CHECK; challenge nonce is one-use and never stored in plaintext.
+- `expires_at TIMESTAMPTZ NOT NULL`, `consumed_at TIMESTAMPTZ`, `revoked_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()`.
+- CHECK that `consumed_at` and `revoked_at` cannot both be non-null, and `expires_at > created_at`.
+- Partial index for unconsumed/unrevoked tokens by `(server_instance_id, expires_at)`; unique token hash prevents duplicate issuance.
+- Token consumption and insertion of the pending public keys happen in one transaction after token, challenge, signature and proof-of-possession validation. Concurrent redemption must consume exactly once.
+
+**`server_credential_helper_keys`** — public-key history for the root helper, separate from Community Agent credentials:
+
+- `server_instance_id UUID NOT NULL REFERENCES server_instances ON DELETE RESTRICT`.
+- `key_id TEXT NOT NULL` bounded identifier; `key_purpose TEXT NOT NULL CHECK IN ('hpke_x25519', 'receipt_ed25519')`.
+- `algorithm TEXT NOT NULL` constrained to the exact algorithm allowed for the purpose.
+- `public_key BYTEA NOT NULL` with exact length validation for the selected algorithm; private keys are never stored.
+- `public_key_sha256 CHAR(64) NOT NULL` lowercase hex fingerprint.
+- `status TEXT NOT NULL CHECK IN ('pending', 'active', 'retired', 'revoked')`.
+- `created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()`, plus nullable `activated_at`, `retired_at`, `revoked_at`.
+- Composite primary key `(server_instance_id, key_id, key_purpose)`; CHECK that lifecycle timestamps match the status.
+- Partial unique index on `(server_instance_id, key_purpose)` where status is `active`: exactly one active HPKE key and one active receipt-signing key per server.
+- Index on `(server_instance_id, status, key_purpose)` for enrollment and rotation lookup.
+- Key replacement inserts new pending keys, verifies proof of possession and test delivery, activates new keys and retires old keys transactionally. Do not overwrite key rows; preserve key history.
+
+The rotation operation table must pin the exact `recipient_helper_key_id` and `helper_signing_key_id` used when the operation is prepared. Add `recipient_helper_key_purpose` fixed to `hpke_x25519` and `helper_signing_key_purpose` fixed to `receipt_ed25519`, with composite foreign keys to `server_credential_helper_keys(server_instance_id, key_id, key_purpose)`. This prevents an operation from silently following a later key replacement. Before registry commit, the worker must reject a pinned key that has been revoked; retired keys may be accepted only for an already prepared operation under an explicit rotation policy.
+
+Enrollment challenges are one-use and time-bound. The backend must not mark a key active merely because an Agent reports it; activation requires cryptographic proof of possession by the helper and successful test-envelope round trip.
 
 ### Separate protocol phase from queue status
 
@@ -252,7 +283,7 @@ Require systemd 250 or later for the documented `systemd-creds encrypt` workflow
 
 ## Helper journal, receipts and replay protection
 
-The local journal is durable across helper restarts and records operation ID, server ID, target generation, envelope digest, phase, monotonic receipt sequence, helper key ID and timestamps. It never records plaintext credentials or private keys.
+The local journal is durable across helper restarts and records operation ID, server ID, target generation, envelope digest, phase, per-operation monotonic receipt sequence, helper key ID and timestamps. Receipt sequence numbers increase across the phases of one operation; they are not a global helper counter requiring a separate global sequence table. It never records plaintext credentials or private keys.
 
 - Same operation ID + same envelope digest: return the existing receipt/state; do not repeat a non-idempotent side effect.
 - Same operation ID + different digest: reject as conflict.
