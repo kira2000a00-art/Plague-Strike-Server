@@ -43,6 +43,10 @@ Claims use `FOR UPDATE SKIP LOCKED`, expiring leases and fencing tokens. Deliver
 
 A provider process reporting ready is not sufficient by itself. The registry requires the provider-managed bootstrap operation to contain a persisted start receipt for the exact `process_generation` before an authenticated `ready` heartbeat can promote the server to `ready`. An earlier ready heartbeat is accepted as telemetry but leaves the server `starting`, which is not allocatable. The worker also requires the provider to report the expected generation ready and the registry to have a fresh authenticated heartbeat. The registry may already have advanced from `ready` to `allocated`, `in_match` or `draining` if matchmaking or an operator action wins the race after the ready heartbeat; those allocator-owned states are accepted as proof that the server passed through ready. The heartbeat is authenticated with the independently provisioned heartbeat bearer and process admission credential. A stale or replaced process generation cannot complete bootstrap.
 
+## Relationship to credential rotation
+
+Initial bootstrap is not reused for subsequent credential rotation. The separate durable rotation contract, including process fencing, helper enrollment, encrypted candidate retention, HPKE delivery, systemd credential activation and recovery, is documented in [057 — Durable Dedicated Server admission-credential rotation](057-durable-admission-credential-rotation.md). The rotation workflow is designed but not implemented.
+
 ## Production boundaries
 
 - No actual provider adapter or secret manager is included.
