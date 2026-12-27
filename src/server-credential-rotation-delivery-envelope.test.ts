@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  createDecipheriv, createHmac, createPublicKey,
+  createDecipheriv, createHash, createHmac, createPublicKey,
   diffieHellman, generateKeyPairSync,
 } from "node:crypto";
 import { test } from "node:test";
@@ -102,15 +102,15 @@ test("PSZH v1 envelope is canonical, signed and HPKE-decryptable by the pinned h
     expectedCredentialHash: protectedCandidate.credentialHash,
   });
   const parsed = verifyCredentialRotationDeliveryEnvelope({
-    envelope, backendSigningPublicKeyPem: signingPublicPem, expectedServerInstanceId: SERVER,
+    envelope: envelope.envelope, backendSigningPublicKeyPem: signingPublicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: SERVER,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
   });
-  assert.equal(parsed.backendSigningKeyId, SIGNING_KEY_ID);
+  assert.equal(parsed.backendSigningKeyId, SIGNING_KEY_ID);\n  assert.equal(envelope.envelopeDigest, createHash("sha256").update(envelope.envelope).digest("hex"));
   assert.equal(parsed.targetProcessGeneration, 8n);
   assert.equal(openEnvelope({
     recipientPrivateKey: recipient.privateKey, recipientPublicKey: recipientRaw, envelope: parsed,
   }).toString("utf8"), candidate);
-  assert.deepEqual(parseCredentialRotationDeliveryEnvelope(envelope).envelopeBytes, envelope);
+  assert.deepEqual(parseCredentialRotationDeliveryEnvelope(envelope.envelope).envelopeBytes, envelope.envelope);
   operationalKek.fill(0);
 });
 
@@ -133,18 +133,18 @@ test("PSZH v1 rejects signature tampering, truncation, wrong server and expired 
     operationalKek: kek, wrappedDek: protectedCandidate.wrappedDek,
     candidateCiphertext: protectedCandidate.candidateCiphertext, expectedCredentialHash: protectedCandidate.credentialHash,
   });
-  const tampered = Buffer.from(envelope); tampered[20] ^= 1;
+  const tampered = Buffer.from(envelope.envelope); tampered[20] ^= 1;
   assert.throws(() => verifyCredentialRotationDeliveryEnvelope({
-    envelope: tampered, backendSigningPublicKeyPem: publicPem, expectedServerInstanceId: SERVER,
+    envelope: tampered, backendSigningPublicKeyPem: publicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: SERVER,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
   }));
-  assert.throws(() => parseCredentialRotationDeliveryEnvelope(envelope.subarray(0, -1)));
+  assert.throws(() => parseCredentialRotationDeliveryEnvelope(envelope.envelope.subarray(0, -1)));
   assert.throws(() => verifyCredentialRotationDeliveryEnvelope({
-    envelope, backendSigningPublicKeyPem: publicPem, expectedServerInstanceId: OP,
+    envelope: envelope.envelope, backendSigningPublicKeyPem: publicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: OP,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
   }));
   assert.throws(() => verifyCredentialRotationDeliveryEnvelope({
-    envelope, backendSigningPublicKeyPem: publicPem, expectedServerInstanceId: SERVER,
+    envelope: envelope.envelope, backendSigningPublicKeyPem: publicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: SERVER,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_101,
   }));
   kek.fill(0);
