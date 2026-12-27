@@ -59,14 +59,15 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-      FROM server_credential_helper_keys key_row
-     WHERE key_row.server_instance_id = OLD.server_instance_id
-       AND key_row.key_id = OLD.helper_signing_key_id
-       AND key_row.key_purpose = 'receipt_ed25519'
-       AND key_row.status = 'active'
-  ) THEN
+  PERFORM 1
+    FROM server_credential_helper_keys key_row
+   WHERE key_row.server_instance_id = OLD.server_instance_id
+     AND key_row.key_id = OLD.helper_signing_key_id
+     AND key_row.key_purpose = 'receipt_ed25519'
+     AND key_row.status = 'active'
+   FOR SHARE;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'helper receipt signing key must remain active while receipt is persisted'
       USING ERRCODE = '23514';
   END IF;
