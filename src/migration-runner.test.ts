@@ -148,6 +148,22 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          recipient_helper_key_id, helper_signing_key_id)
         VALUES ($1, $2, 0, 1, repeat('2', 64), decode('01', 'hex'),
                 decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
+      const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
+      await testClient.query(insertOperation, [cancelledOperationId, serverId, hpkeKeyId, signingKeyId]);
+      await testClient.query(
+        `UPDATE server_credential_rotation_operations
+         SET status = 'cancelled', cancelled_at = clock_timestamp()
+         WHERE operation_id = $1`,
+        [cancelledOperationId],
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
+          [cancelledOperationId],
+        ),
+        "23514",
+        "cancelled operations cannot be reopened",
+      );
       await expectPgError(
         () => testClient.query(insertOperation, [operationId, serverId, pendingHpkeKeyId, signingKeyId]),
         "23514",
@@ -234,22 +250,6 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "an operation cannot be marked ready before all required phases and receipts",
       );
 
-      const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
-      await testClient.query(insertOperation, [cancelledOperationId, serverId, hpkeKeyId, signingKeyId]);
-      await testClient.query(
-        `UPDATE server_credential_rotation_operations
-         SET status = 'cancelled', cancelled_at = clock_timestamp()
-         WHERE operation_id = $1`,
-        [cancelledOperationId],
-      );
-      await expectPgError(
-        () => testClient.query(
-          "UPDATE server_credential_rotation_operations SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
-          [cancelledOperationId],
-        ),
-        "23514",
-        "cancelled operations cannot be reopened",
-      );
     } finally {
       await testClient.query("ROLLBACK");
       testClient.release();
