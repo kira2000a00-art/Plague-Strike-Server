@@ -557,13 +557,14 @@ test("credential rotation worker atomically hands off a fenced inbox lease into 
   const hpkeKeyId = "rotation-hpke-" + randomUUID();
   const signingKeyId = "rotation-sign-" + randomUUID();
   const kek = randomBytes(32);
+  const heartbeatHash = randomBytes(32).toString("hex");
   try {
     await pool.query(
       `INSERT INTO server_instances
         (server_instance_id, provider_server_id, region, build_id, game_port,
          max_players, current_players, heartbeat_token_hash, process_generation, status)
-       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, repeat('a', 64), 1, 'offline')`,
-      [serverId, "rotation-worker-provider-" + randomUUID(), 27121],
+       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, $4, 1, 'offline')`,
+      [serverId, "rotation-worker-provider-" + randomUUID(), 27121, heartbeatHash],
     );
     await pool.query(
       `INSERT INTO server_credential_helper_keys
