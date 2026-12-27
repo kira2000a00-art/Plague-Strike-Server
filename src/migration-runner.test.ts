@@ -138,6 +138,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       const operationId = "57000000-0000-4000-8000-000000000004";
+      const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
       const operationValues = [
         operationId, serverId, hpkeKeyId, signingKeyId,
       ];
