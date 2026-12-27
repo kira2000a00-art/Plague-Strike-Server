@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: PARTIAL IMPLEMENTATION.** Migrations 057–059, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, PSZH v1 binary envelope builder/verifier and PostgreSQL envelope persistence, PSZR v1 parser/verifier and lease-fenced receipt persistence are authored on this branch. The current PostgreSQL 19 CI run #4874 passed type-check, production build, all tests and disposable-database backup/restore. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: PARTIAL IMPLEMENTATION.** Migrations 057–060, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, PSZH v1 binary envelope builder/verifier and PostgreSQL envelope persistence, PSZR v1 parser/verifier and lease-fenced receipt persistence, and the initial atomic registry-commit store method are authored on this branch. PSZR receipt-guard PostgreSQL 19 CI run #4880 passed type-check, production build, all tests and disposable-database backup/restore. Atomic registry-commit unit tests are now added; CI verification is pending. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -487,7 +487,17 @@ Certificate issuance, renewal, revocation distribution, and CA private-key custo
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
-### PostgreSQL receipt write guard (migration 060)
+### Atomic registry commit store
+
+**File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `commitRegistry()`.
+
+The store uses one PostgreSQL transaction and locks the operation row under its exact worker ID, opaque lease token, lease epoch and unexpired deadline. It then locks the authoritative `server_instances` row and pinned active helper receipt-signing key. Commit is permitted only from `secrets_staged`, at the exact expected generation, for an offline/provisioning zero-player server, after initial provider bootstrap readiness where applicable, and with no active allocations, reservations or unresolved matches.
+
+The transaction updates `server_instances.admission_credential_hash`, `process_generation`, heartbeat sequence and credential issue timestamp, then advances the operation to `registry_committed` with the same lease fence. A lost lease or failed phase update rolls back both registry and operation changes. A retry after a lost response returns idempotent success only when the operation phase and server generation/digest already agree. The method never loads or returns the plaintext candidate.
+
+Current tests cover SQL transaction ordering, exact lease predicates, idempotent recovery after commit, and rollback when the server is busy. A live PostgreSQL 19 integration test invoking this method is still required before treating registry commit as fully verified.
+
+PostgreSQL receipt write guard (migration 060)
 
 **File:** `migrations/060_server_credential_rotation_receipt_lease_guard.sql`.
 
