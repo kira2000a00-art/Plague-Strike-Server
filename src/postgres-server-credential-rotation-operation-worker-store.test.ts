@@ -149,8 +149,9 @@ test("PSZH persistence validates signature and stores exact bytes behind the ful
   assert.equal(calls, 2);
 });
 
-test("PSZH persistence accepts byte-identical retry and rejects conflicting or unfenced writes", async () => {
+test("PSZH persistence accepts byte-identical retry only under the same live lease and rejects conflicts", async () => {
   const fixture = makeEnvelope();
+  let fallbackSelect = "";
   const stored = {
     operation_id: OP, server_instance_id: SERVER, phase: "prepared",
     delivery_envelope: fixture.envelope, delivery_envelope_sha256: fixture.envelopeDigest,
@@ -162,6 +163,7 @@ test("PSZH persistence accepts byte-identical retry and rejects conflicting or u
     query: async (sql: string) => {
       if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER, expected_process_generation: "7", recipient_helper_key_id: HELPER_KEY_ID }] };
       if (sql.startsWith("UPDATE")) return { rows: [] };
+      fallbackSelect = sql;
       return { rows: [stored] };
     },
   } as unknown as Pool;
@@ -169,6 +171,10 @@ test("PSZH persistence accepts byte-identical retry and rejects conflicting or u
   const retry = await store.persistEnvelope(leaseInput(fixture.envelope, fixture.publicPem));
   assert.equal(retry.alreadyPersisted, true);
   assert.deepEqual(retry.envelope, fixture.envelope);
+  assert.match(fallbackSelect, /worker_id = \\$3::uuid/);
+  assert.match(fallbackSelect, /locked_by = \\$4::uuid/);
+  assert.match(fallbackSelect, /lease_epoch = \\$5::bigint/);
+  assert.match(fallbackSelect, /locked_until > clock_timestamp\\(\\)/);
 
   const replacement = makeEnvelope({ privatePem: fixture.privatePem, publicPem: fixture.publicPem });
   await assert.rejects(() => store.persistEnvelope(leaseInput(replacement.envelope, fixture.publicPem)),
