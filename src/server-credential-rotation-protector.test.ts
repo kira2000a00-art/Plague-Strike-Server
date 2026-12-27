@@ -9,7 +9,7 @@ import {
 function aad(operationId: string, serverInstanceId: string, targetGeneration: number, purpose: "candidate" | "dek"): Buffer {
   return Buffer.from([
     "psz-credential-rotation-v1", operationId, serverInstanceId, String(targetGeneration), purpose,
-  ].join("\\0"), "utf8");
+  ].join("\0"), "utf8");
 }
 function decrypt(key: Uint8Array, payload: Uint8Array, associatedData: Buffer): Buffer {
   const bytes = Buffer.from(payload);
