@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { PostgresServerCredentialRotationOperationWorkerStore } from "./postgres-server-credential-rotation-operation-worker-store.js";
+import type { CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
 import { createCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
 import { createAdmissionCredentialCandidate, protectCredentialCandidate } from "./server-credential-rotation-protector.js";
 
@@ -209,4 +210,130 @@ test("PSZH persistence rejects invalid signature before attempting the database 
   const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
   await assert.rejects(() => store.persistEnvelope(leaseInput(tampered, fixture.publicPem)));
   assert.equal(updateAttempted, false);
+});
+
+
+const RECEIPT_KEY_ID = "helper-ed25519-receipt";
+const RECEIPT_DOMAIN = Buffer.from("psz-credential-rotation-helper-receipt-signature-v1\\0", "ascii");
+const receiptKeys = generateKeyPairSync("ed25519");
+const receiptPublicRaw = Buffer.from(receiptKeys.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+function receiptU16(value: number): Buffer { const b = Buffer.alloc(2); b.writeUInt16BE(value); return b; }
+function receiptU64(value: bigint): Buffer { const b = Buffer.alloc(8); b.writeBigUInt64BE(value); return b; }
+function receiptId(value: string): Buffer { const b = Buffer.from(value, "ascii"); return Buffer.concat([receiptU16(b.length), b]); }
+function makeHelperReceipt(action: CredentialRotationReceiptAction, sequence: bigint, actionDigest: string): Buffer {
+  const actionCode = { process_fenced: 1, secrets_staged: 2, credential_activated: 3, start_requested: 4 }[action];
+  const unsigned = Buffer.concat([
+    Buffer.from("PSZR", "ascii"), receiptU16(1), Buffer.from([actionCode, 0]), receiptU16(0),
+    receiptU64(BigInt(NOW - 5)), receiptU64(sequence), receiptU64(7n), receiptU64(8n), receiptU64(7n),
+    Buffer.from(OP.replaceAll("-", ""), "hex"), Buffer.from(SERVER.replaceAll("-", ""), "hex"),
+    Buffer.from(actionDigest, "hex"), receiptId(`receipt-${sequence}`), receiptId(RECEIPT_KEY_ID),
+  ]);
+  return Buffer.concat([unsigned, sign(null, Buffer.concat([RECEIPT_DOMAIN, unsigned]), receiptKeys.privateKey)]);
+}
+function receiptState(overrides: Record<string, unknown> = {}) {
+  return {
+    server_instance_id: SERVER, expected_process_generation: "7", target_process_generation: "8",
+    phase: "prepared", delivery_envelope_sha256: "a".repeat(64),
+    helper_signing_key_id: RECEIPT_KEY_ID, helper_receipt_public_key: receiptPublicRaw,
+    helper_receipt_key_status: "active",
+    process_fenced_receipt_id: null, process_fenced_receipt_digest: null, process_fenced_receipt_sequence: null,
+    secrets_staged_receipt_id: null, secrets_staged_receipt_digest: null, secrets_staged_receipt_sequence: null,
+    credential_activated_receipt_id: null, credential_activated_receipt_digest: null, credential_activated_receipt_sequence: null,
+    start_requested_receipt_id: null, start_requested_receipt_digest: null, start_requested_receipt_sequence: null,
+    ...overrides,
+  };
+}
+function receiptLeaseInput(action: CredentialRotationReceiptAction, receipt: Buffer) {
+  return { operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n, action, receipt, nowUnixSeconds: NOW };
+}
+
+test("PSZR process-fenced receipt is verified and phase plus receipt metadata persist atomically under the live lease", async () => {
+  const receipt = makeHelperReceipt("process_fenced", 1n, "0".repeat(64));
+  let updateSql = "";
+  let updateValues: unknown[] = [];
+  const pool = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith("SELECT operation.server_instance_id")) return { rows: [receiptState()] };
+      if (sql.startsWith("UPDATE")) { updateSql = sql; updateValues = values; return { rows: [{ phase: "process_fenced" }] }; }
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.persistReceipt(receiptLeaseInput("process_fenced", receipt));
+  assert.equal(result.phase, "process_fenced");
+  assert.equal(result.alreadyPersisted, false);
+  assert.equal(result.receiptId, "receipt-1");
+  assert.equal(result.receiptDigest, createHash("sha256").update(receipt).digest("hex"));
+  assert.match(updateSql, /phase = \\$6/);
+  assert.match(updateSql, /process_fenced_receipt_id = \\$7/);
+  assert.match(updateSql, /worker_id = \\$2::uuid/);
+  assert.match(updateSql, /locked_by = \\$3::uuid/);
+  assert.match(updateSql, /lease_epoch = \\$4::bigint/);
+  assert.match(updateSql, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(updateSql, /key_row.status = 'active'/);
+  assert.deepEqual(updateValues.slice(0, 6), [OP, WORKER, LEASE, "4", "prepared", "process_fenced"]);
+  assert.equal(updateValues[8], "1");
+});
+
+test("PSZR staged receipt binds the immutable envelope digest and requires the previous sequence", async () => {
+  const receipt = makeHelperReceipt("secrets_staged", 2n, "a".repeat(64));
+  let updateSql = "";
+  let updateValues: unknown[] = [];
+  const pool = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith("SELECT operation.server_instance_id")) return {
+        rows: [receiptState({ phase: "process_fenced", process_fenced_receipt_id: "receipt-1",
+          process_fenced_receipt_digest: "b".repeat(64), process_fenced_receipt_sequence: "1" })],
+      };
+      if (sql.startsWith("UPDATE")) { updateSql = sql; updateValues = values; return { rows: [{ phase: "secrets_staged" }] }; }
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.persistReceipt(receiptLeaseInput("secrets_staged", receipt));
+  assert.equal(result.phase, "secrets_staged");
+  assert.match(updateSql, /secrets_staged_receipt_id = \\$7/);
+  assert.match(updateSql, /process_fenced_receipt_sequence = \\$10::bigint/);
+  assert.equal(updateValues[9], "1");
+});
+
+test("PSZR receipt persistence recognizes the exact previously verified receipt without advancing twice", async () => {
+  const receipt = makeHelperReceipt("process_fenced", 1n, "0".repeat(64));
+  const digest = createHash("sha256").update(receipt).digest("hex");
+  let updateAttempted = false;
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT operation.server_instance_id")) return {
+        rows: [receiptState({ phase: "process_fenced", process_fenced_receipt_id: "receipt-1",
+          process_fenced_receipt_digest: digest, process_fenced_receipt_sequence: "1" })],
+      };
+      if (sql.startsWith("UPDATE")) updateAttempted = true;
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.persistReceipt(receiptLeaseInput("process_fenced", receipt));
+  assert.equal(result.alreadyPersisted, true);
+  assert.equal(result.phase, "process_fenced");
+  assert.equal(updateAttempted, false);
+});
+
+test("PSZR invalid signatures and stale leases cannot advance the durable operation phase", async () => {
+  const valid = makeHelperReceipt("process_fenced", 1n, "0".repeat(64));
+  const tampered = Buffer.from(valid); tampered[20] ^= 1;
+  let updateAttempted = false;
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT operation.server_instance_id")) return { rows: [receiptState()] };
+      if (sql.startsWith("UPDATE")) updateAttempted = true;
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.persistReceipt(receiptLeaseInput("process_fenced", tampered)));
+  assert.equal(updateAttempted, false);
+
+  const stalePool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const staleStore = new PostgresServerCredentialRotationOperationWorkerStore(stalePool);
+  await assert.rejects(() => staleStore.persistReceipt(receiptLeaseInput("process_fenced", valid)), /lease lost/);
 });
