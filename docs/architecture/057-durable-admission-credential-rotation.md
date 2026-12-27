@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store passed PostgreSQL 19 CI in run #4778. The inbox-to-operation worker and candidate encryption implementation passed PostgreSQL 19 CI in run #4806. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: PARTIAL IMPLEMENTATION.** Migration 057 and 058, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, and PSZH v1 binary envelope builder/verifier are authored and have passed PostgreSQL 19 CI. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -442,9 +442,9 @@ The helper's X25519 private key and Ed25519 private key are distinct. Do not ass
 
 ### Binary envelope implementation status
 
-**Implemented in source, not yet wired into the rotation phase worker:** `src/server-credential-rotation-delivery-envelope.ts` provides PSZH v1 encoding, RFC 9180 HPKE Base-mode sealing, Ed25519 signing, strict parsing, signature verification and freshness/server/key/generation checks. It unwraps the per-operation DEK and decrypts the at-rest candidate using the existing protector AAD, verifies the stored SHA-256 digest and candidate format, seals the candidate to the pinned helper X25519 public key, and clears plaintext/DEK buffers after use. The module does not perform HTTP delivery, read signing keys from environment, or change operation phases.
+**Implemented in source and verified by CI; not yet wired into the rotation phase worker:** `src/server-credential-rotation-delivery-envelope.ts` provides PSZH v1 encoding, RFC 9180 HPKE Base-mode sealing, Ed25519 signing, strict parsing, signature verification and freshness/server/key/generation checks. It unwraps the per-operation DEK and decrypts the at-rest candidate using the existing protector AAD, verifies the stored SHA-256 digest and candidate format, seals the candidate to the pinned helper X25519 public key, and clears plaintext/DEK buffers after use. The module does not perform HTTP delivery, read signing keys from environment, or change operation phases.
 
-Tests in `src/server-credential-rotation-delivery-envelope.test.ts` cover helper-side HPKE decryption of a generated envelope, Ed25519 verification, canonical parse round-trip, signature tampering, truncation, wrong server binding and expiry. These tests are source-level coverage; the current CI result must be checked before treating them as passed. A real independent helper implementation and RFC 9180 test-vector interoperability are still required before production use.
+Tests in `src/server-credential-rotation-delivery-envelope.test.ts` cover helper-side HPKE decryption of a generated envelope, Ed25519 verification and signing-key ID pinning, canonical parse round-trip, envelope digest, signature tampering, truncation, wrong server binding and expiry. The full CI run #4821 passed: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52098987116`. A real independent helper implementation and RFC 9180 test-vector interoperability are still required before production use.
 
 ## Root helper and systemd contract
 
@@ -528,7 +528,7 @@ A lease takeover must not invalidate a side effect already accepted by the helpe
 2. Execute the authored migration 057 against a disposable PostgreSQL 19 database and add migration/store tests; do not modify migrations 022 or 027.
 3. Implement the PostgreSQL rotation store and concurrency/transaction tests.
 4. Replace the direct registry mutation endpoint with an idempotent durable-operation API; do not return a newly generated credential from an unjournaled path.
-5. Implement the credential worker, envelope signing/HPKE delivery and helper enrollment contract.
+5. Implement the operation-phase delivery worker that retrieves the pinned helper public key, loads the backend signing identity, calls the PSZH v1 envelope component, and persists delivery receipts under lease/phase fencing; then implement helper enrollment and transport.
 6. Implement the root helper and systemd integration behind a disabled-by-default feature gate.
 7. Run PostgreSQL 19 migration, recovery, protocol and real VPS systemd tests.
 8. Enable production rotation only after review and explicit operational approval.
