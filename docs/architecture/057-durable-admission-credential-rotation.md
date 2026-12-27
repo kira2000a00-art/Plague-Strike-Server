@@ -501,7 +501,7 @@ The bundle is initially absent. It may be written only in a separate UPDATE afte
 
 The schema does not claim that arbitrary bytes are a valid PSZH envelope: strict PSZH parser/signature verification remains an application responsibility before persistence and again before transport. The backend signing private key is not stored in this row. The persisted key ID is metadata only.
 
-Migration 059 is additive; migrations 057 and 058 are not modified. The new SQL and migration-runner PostgreSQL 19 assertions are committed. CI verification is pending; the migration has not been applied to an operational database.
+Migration 059 is additive; migrations 057 and 058 are not modified. The new SQL and migration-runner PostgreSQL 19 assertions passed full CI run #4839: PostgreSQL 19 migration application, TypeScript strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52100314812`. The migration has not been applied to an operational database.
 
 ### Operation-phase worker claim store status
 
