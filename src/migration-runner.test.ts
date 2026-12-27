@@ -531,6 +531,7 @@ test("durable credential rotation request store preserves idempotency and single
     }), { status: "already_pending" });
     assert.deepEqual(await store.enqueue({
       ...input,
+      operationId: "58000000-0000-4000-8000-000000000015",
       serverInstanceId: "58000000-0000-4000-8000-000000000099",
     }), { status: "not_found" });
     assert.deepEqual(await store.enqueue({
