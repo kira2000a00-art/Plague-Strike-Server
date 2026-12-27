@@ -131,8 +131,3 @@ See `src/provider-operation-worker-config.ts` for its complete required and opti
 - A concrete provider secret-manager adapter, paid resources, production deployment and Unreal Engine Dedicated Server launch/join remain unimplemented and require separate approval. The process bootstrap orchestration is provider-neutral and tested only with a fake adapter.
 - Matchmaking ticket intake is session-authenticated, account-bound, idempotent and rate-limited. The trusted worker forms only Mutation Wars 5v5 matches from ten distinct, unexpired tickets with identical region/build; team slots are cryptographically shuffled and split 5+5. The worker hands the immutable roster to the existing atomic allocator with durable retries. No other playlist, parties, MMR/skill, latency scoring, region fallback, disconnect/reconnect lifecycle or UE travel is implemented.
 - CI tests use disposable PostgreSQL and test adapters. They do not prove production provider behavior, production secret management, Unreal Engine Dedicated Server startup or player join.
-
-## Repository agent instructions and consolidated status
-
-- `AGENTS.md`: mandatory repository-scoped instructions for contributors and coding agents, including security, provider reuse, migration safety and verification rules.
-- `docs/architecture/057-psz-backend-technical-passport.md`: consolidated backend architecture and implementation-status snapshot. It distinguishes repository code from deployed services, designed features and unverified integrations.
