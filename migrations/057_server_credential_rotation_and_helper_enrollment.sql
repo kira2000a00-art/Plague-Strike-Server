@@ -335,6 +335,57 @@ CREATE TABLE server_credential_rotation_operations (
     )
 );
 
+-- A rotation may only be prepared against the server's current generation and active helper keys.
+-- The row lock serializes preparation against registry generation changes.
+CREATE FUNCTION validate_server_credential_rotation_operation_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  current_generation BIGINT;
+  hpke_key_status TEXT;
+  signing_key_status TEXT;
+BEGIN
+  SELECT process_generation
+    INTO current_generation
+    FROM server_instances
+    WHERE server_instance_id = NEW.server_instance_id
+    FOR UPDATE;
+
+  IF current_generation IS NULL OR current_generation <> NEW.expected_process_generation THEN
+    RAISE EXCEPTION 'server credential rotation expected process generation is stale'
+      USING ERRCODE = '23514';
+  END IF;
+
+  SELECT status
+    INTO hpke_key_status
+    FROM server_credential_helper_keys
+    WHERE server_instance_id = NEW.server_instance_id
+      AND key_id = NEW.recipient_helper_key_id
+      AND key_purpose = 'hpke_x25519';
+
+  SELECT status
+    INTO signing_key_status
+    FROM server_credential_helper_keys
+    WHERE server_instance_id = NEW.server_instance_id
+      AND key_id = NEW.helper_signing_key_id
+      AND key_purpose = 'receipt_ed25519';
+
+  IF hpke_key_status IS DISTINCT FROM 'active'
+     OR signing_key_status IS DISTINCT FROM 'active' THEN
+    RAISE EXCEPTION 'server credential rotation requires active helper encryption and signing keys'
+      USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER server_credential_rotation_operation_insert_guard
+  BEFORE INSERT ON server_credential_rotation_operations
+  FOR EACH ROW
+  EXECUTE FUNCTION validate_server_credential_rotation_operation_insert();
+
 CREATE UNIQUE INDEX server_credential_rotation_one_unresolved_per_server_idx
   ON server_credential_rotation_operations (server_instance_id)
   WHERE status IN ('pending', 'processing', 'retry_wait', 'dead_letter', 'recovery_required');
