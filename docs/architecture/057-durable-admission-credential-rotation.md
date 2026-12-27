@@ -2,13 +2,13 @@
 
 ## Status and scope
 
-**Status: DESIGNED — NOT IMPLEMENTED.** This document defines the target protocol and database contract for rotating an official Dedicated Server admission credential after its initial process bootstrap. It is not evidence that the worker, VPS helper, enrollment protocol, schema migration, or production integration exists.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and is authored but awaits CI validation. The Credential Worker, VPS helper, enrollment runtime, rotation API, and production integration remain `NOT IMPLEMENTED`. SQL authoring and disposable CI tests are in scope; applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
 The initial process bootstrap remains governed by [036 — Dedicated Server process bootstrap and readiness](036-dedicated-server-process-bootstrap.md). Rotation is a separate durable workflow. The existing endpoint `POST /internal/servers/{serverInstanceId}/rotate-admission-credential` is a legacy direct registry mutation and is not a complete implementation of this protocol.
 
-No migration, code change, deployment, or production credential operation is authorized by this design document.
+No operational database migration, merge, deployment, or production credential operation is authorized by this design document.
 
 ## Verified repository baseline
 
