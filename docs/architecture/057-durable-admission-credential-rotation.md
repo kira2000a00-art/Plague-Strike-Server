@@ -440,6 +440,53 @@ The helper's X25519 private key and Ed25519 private key are distinct. Do not ass
 - A test envelope and signed receipt must succeed before the recipient key becomes active.
 - Key replacement requires proof by the current signing key and proof of possession by the new key, followed by a test delivery. If the old key is lost, use a controlled operator re-enrollment flow after fencing the old process/key; do not trust a replacement key solely because the Agent delivered it.
 
+### PSZR v1 signed helper receipt contract
+
+The helper receipt is a binary protocol, not JSON. All multibyte integers are unsigned big-endian. UUID fields are the 16 raw bytes of canonical UUID hex digits in display/network order. The Ed25519 signature is the final 64 bytes and covers the exact preceding bytes.
+
+| Order | Field | Encoding / rule |
+|---:|---|---|
+| 1 | Magic | 4 ASCII bytes `PSZR` |
+| 2 | Version | u16 = 1 |
+| 3 | Action | u8: 1 `process_fenced`, 2 `secrets_staged`, 3 `credential_activated`, 4 `start_requested` |
+| 4 | Result | u8 = 0 (success only; failures use authenticated transport error schema, not success receipts) |
+| 5 | Flags | u16 = 0; other values rejected |
+| 6 | Issued-at | u64 Unix seconds UTC |
+| 7 | Sequence | u64, strictly increasing per operation journal |
+| 8 | Expected generation | u64 |
+| 9 | Target generation | u64; must equal expected + 1 |
+| 10 | Observed generation | u64; generation of the process state the helper acted against |
+| 11 | Operation ID | 16-byte UUID |
+| 12 | Server instance ID | 16-byte UUID |
+| 13 | Action-context digest | 32 raw SHA-256 bytes; all zero for `process_fenced`, PSZH envelope SHA-256 for `secrets_staged`, `credential_activated` and `start_requested` |
+| 14 | Receipt ID | u16 byte length (1–128), then canonical ASCII `[A-Za-z0-9._:-]+` |
+| 15 | Helper signing key ID | Same length and character rules |
+| 16 | Signature | 64-byte Ed25519 signature |
+
+Signature input is exactly `ASCII("psz-credential-rotation-helper-receipt-signature-v1") || 0x00 || receipt_bytes[0..signature_offset)`. No decoded/re-serialized representation is signed. The receipt digest persisted by the backend is SHA-256 over the complete binary receipt, including signature.
+
+The helper emits a receipt only after the corresponding local journal transition is durable. The receipt's `sequence` is monotonic within one operation journal: the first successful action starts at 1, each distinct next phase increments it, and a replay of the same operation/action returns the exact same receipt bytes and sequence. Reusing an operation ID with different action inputs or a different PSZH envelope digest is a conflict. Sequence values must increase across the four persisted actions; PostgreSQL migration 057 already enforces this ordering.
+
+`observed_generation` identifies the generation the helper actually observed while performing the action. For the four pre-ready actions above, it must equal the operation's expected generation; a ready observation is not a receipt action in v1 and is verified through a separate signed inspection contract before the backend marks the operation ready. This prevents a receipt from claiming that a process was already running the target generation merely because a start request was accepted.
+
+#### Receipt verification and replay rules
+
+Backend verification order: strict parse and exact-length/trailing-byte rejection; version/action/result/flags; expected helper key ID; Ed25519 signature against the operation's pinned `receipt_ed25519` public key; exact operation/server/generation/action/digest binding; issue-time freshness; sequence greater than the last previously persisted receipt sequence for this operation. Time rules match the envelope policy: reject `issued_at > now + 30s` and `issued_at < now - 300s`. There is no receipt expiry field: the signature proves a historical durable result, and operation/lease state determines whether that result may advance backend state. A repeated exact receipt after a lost database response is accepted only while the database phase is still immediately before that action and the sequence is greater than the previously persisted phase receipt. Once committed, a duplicate is recognized as already completed and cannot advance another phase.
+
+The backend must not trust receipt IDs, sequence numbers, action names, generation values or digests from an HTTP response until signature verification succeeds. It stores only receipt ID, SHA-256 digest and sequence in the matching migration 057 columns; it does not store arbitrary helper response bodies or secret material.
+
+#### Backend ↔ helper transport authentication
+
+The helper API is reachable only over a dedicated private network path and HTTPS with TLS 1.3 mutual authentication. Both peers validate certificate chains against a dedicated credential-rotation CA trust bundle, verify validity dates and key usage/EKU, and require an exact URI SAN identity:
+- backend client: `spiffe://psz/backend/credential-rotation-worker`;
+- helper server: `spiffe://psz/server-helper/<server_instance_id>`, where the UUID is the operation's exact target server.
+
+The helper rejects a backend client certificate with any other URI SAN. The backend rejects a helper certificate whose URI SAN does not exactly match the operation's server ID. Do not disable certificate verification, fall back to public Internet TLS, accept hostname-only identity, or use the Community Agent bearer credential as transport authentication. TLS identity authenticates the connected peer; the signed PSZR receipt independently authenticates the durable operation result. The helper's Ed25519 signing key remains distinct from its TLS private key and HPKE private key.
+
+Certificate issuance, renewal, revocation distribution, and CA private-key custody are separate PKI lifecycle work and remain unimplemented. Until that PKI and helper endpoint exist, no live transport call is permitted.
+
+**Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest and clock bounds. The codec/verifier does not perform HTTP transport or write operation phase state.
+
 ### Operation-phase worker claim store status
 
 **Implemented as a claim-only persistence boundary; not yet a delivery worker.** `src/postgres-server-credential-rotation-operation-worker-store.ts` claims prepared/retryable operations and expired processing leases with `FOR UPDATE SKIP LOCKED`, a fresh per-claim `locked_by` token and incremented BIGINT `lease_epoch`. It returns immutable operation identity, encrypted candidate material, pinned helper public keys and their lifecycle states. It does not return plaintext, call the helper, verify receipts, or advance an operation phase. Retired pinned public keys remain observable for policy decisions; revoked keys must prevent new external delivery and route the operation to controlled recovery rather than silently substituting a different key.
