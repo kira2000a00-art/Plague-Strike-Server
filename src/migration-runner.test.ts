@@ -104,6 +104,20 @@ test("migration runner applies ordered migrations once and rejects checksum drif
                  clock_timestamp() + interval '5 minutes')`,
         [serverId],
       );
+      await testClient.query(
+        "UPDATE server_credential_helper_enrollment_tokens SET consumed_at = clock_timestamp() WHERE enrollment_id = '57000000-0000-4000-8000-000000000003'",
+      );
+      await expectPgError(
+        () => testClient.query(
+          `INSERT INTO server_credential_helper_enrollment_tokens
+            (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
+           VALUES ('57000000-0000-4000-8000-000000000007', $1, repeat('8', 64), repeat('1', 64),
+                   clock_timestamp() + interval '5 minutes')`,
+          [serverId],
+        ),
+        "23505",
+        "an enrollment challenge nonce cannot be reused after token consumption",
+      );
 
       await expectPgError(
         () => testClient.query(
@@ -128,9 +142,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       await testClient.query(insertOperation, operationValues);
 
       await expectPgError(
-        () => testClient.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
+        () => testClient.query(
+          `INSERT INTO server_credential_rotation_operations
+            (operation_id, server_instance_id, expected_process_generation,
+             target_process_generation, admission_credential_hash, candidate_ciphertext,
+             wrapped_dek, encryption_key_id, encryption_version,
+             recipient_helper_key_id, helper_signing_key_id)
+           VALUES ($1, $2, 1, 2, repeat('4', 64), decode('03', 'hex'),
+                   decode('04', 'hex'), 'test-kek-v1', 1, $3, $4)`,
+          ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId],
+        ),
         "23505",
-        "a server cannot have two unresolved credential rotations",
+        "a server cannot have two unresolved credential rotations even for a different target generation",
       );
 
       await expectPgError(
