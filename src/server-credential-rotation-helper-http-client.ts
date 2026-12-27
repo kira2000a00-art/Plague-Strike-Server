@@ -1,5 +1,6 @@
 import { X509Certificate, createPrivateKey } from "node:crypto";
-import { request as httpsRequest, Agent, type IncomingMessage } from "node:https";
+import { request as httpsRequest, Agent } from "node:https";
+import type { IncomingMessage } from "node:http";
 import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import type { CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
 
@@ -45,7 +46,7 @@ export interface CredentialRotationHelperHttpClientConfig {
   backendClientCertificatePem: string | Buffer;
   backendClientPrivateKeyPem: string | Buffer;
   timeoutMs?: number;
-  nowUnixMilliseconds?: number;
+  nowUnixMilliseconds?: () => number;
 }
 
 export interface CredentialRotationHelperActionInput {
