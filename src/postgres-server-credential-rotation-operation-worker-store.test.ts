@@ -214,7 +214,7 @@ test("PSZH persistence rejects invalid signature before attempting the database 
 
 
 const RECEIPT_KEY_ID = "helper-ed25519-receipt";
-const RECEIPT_DOMAIN = Buffer.from("psz-credential-rotation-helper-receipt-signature-v1\\0", "ascii");
+const RECEIPT_DOMAIN = Buffer.from("psz-credential-rotation-helper-receipt-signature-v1\0", "ascii");
 const receiptKeys = generateKeyPairSync("ed25519");
 const receiptPublicRaw = Buffer.from(receiptKeys.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
 function receiptU16(value: number): Buffer { const b = Buffer.alloc(2); b.writeUInt16BE(value); return b; }
