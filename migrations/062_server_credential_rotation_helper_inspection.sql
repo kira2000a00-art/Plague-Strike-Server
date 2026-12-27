@@ -104,11 +104,13 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
+  -- The backend receipt time is assigned by PostgreSQL, never supplied by the worker.
+  NEW.helper_inspection_received_at := clock_timestamp();
+
   IF NEW.helper_inspection_target_generation IS DISTINCT FROM NEW.target_process_generation
      OR NEW.helper_inspection_observed_generation IS DISTINCT FROM NEW.target_process_generation
      OR NEW.helper_inspection_process_state IS DISTINCT FROM 'running'
-     OR NEW.helper_inspection_healthy IS DISTINCT FROM TRUE
-     OR NEW.helper_inspection_received_at IS DISTINCT FROM clock_timestamp() THEN
+     OR NEW.helper_inspection_healthy IS DISTINCT FROM TRUE THEN
     RAISE EXCEPTION 'Helper inspection must confirm a healthy running process at the exact target generation'
       USING ERRCODE = '23514';
   END IF;
