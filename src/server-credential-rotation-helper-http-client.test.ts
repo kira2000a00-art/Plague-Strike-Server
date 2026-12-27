@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage } from "node:https";
+import type { TLSSocket } from "node:tls";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -231,5 +234,156 @@ test("helper HTTP client rejects redirects, wrong media types and oversized PSZR
     assert.equal(requestCount, 3);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+
+const mtlsFixture = JSON.parse(readFileSync(
+  new URL("./test-fixtures/credential-rotation-mtls.json", import.meta.url), "utf8",
+)) as {
+  caCertificatePem: string;
+  backendClientCertificatePem: string;
+  backendClientPrivateKeyPem: string;
+  helperServerCertificatePem: string;
+  helperServerPrivateKeyPem: string;
+};
+
+async function startMutualTlsHelper(response: {
+  status?: number; contentType?: string; contentEncoding?: string; body?: Buffer;
+} = {}) {
+  const observed: { path?: string; body?: Buffer; tls?: string; peerSan?: string; headers?: IncomingMessage["headers"] } = {};
+  const server = createServer({
+    cert: mtlsFixture.helperServerCertificatePem,
+    key: mtlsFixture.helperServerPrivateKeyPem,
+    ca: mtlsFixture.caCertificatePem,
+    requestCert: true,
+    rejectUnauthorized: true,
+    minVersion: "TLSv1.3",
+    maxVersion: "TLSv1.3",
+  }, (request, reply) => {
+    const socket = request.socket as TLSSocket;
+    observed.path = request.url;
+    observed.tls = socket.getProtocol() ?? undefined;
+    observed.peerSan = socket.getPeerCertificate().subjectaltname;
+    observed.headers = request.headers;
+    const chunks: Buffer[] = [];
+    request.on("data", chunk => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      observed.body = Buffer.concat(chunks);
+      if (response.contentType !== undefined) reply.setHeader("Content-Type", response.contentType);
+      else reply.setHeader("Content-Type", "application/vnd.psz.pszr-v1");
+      if (response.contentEncoding !== undefined) reply.setHeader("Content-Encoding", response.contentEncoding);
+      reply.statusCode = response.status ?? 200;
+      reply.end(response.body ?? Buffer.from("PSZR-test-receipt"));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "::", () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return {
+    server,
+    observed,
+    origin: `https://localhost:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    }),
+  };
+}
+
+function validMtlsConfig(origin: string, serverId = SERVER_ID) {
+  return {
+    resolveHelperOrigin: () => origin,
+    caBundlePem: mtlsFixture.caCertificatePem,
+    backendClientCertificatePem: mtlsFixture.backendClientCertificatePem,
+    backendClientPrivateKeyPem: mtlsFixture.backendClientPrivateKeyPem,
+    timeoutMs: 5_000,
+    nowUnixMilliseconds: () => Date.parse("2026-12-27T12:00:00.000Z"),
+  };
+}
+
+test("helper HTTP client sends exact PSZH bytes over TLS 1.3 mTLS and returns raw PSZR bytes", async () => {
+  const helper = await startMutualTlsHelper();
+  try {
+    const envelope = Buffer.from([0x50, 0x53, 0x5a, 0x48, 0x00, 0xff, 0x10]);
+    const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+    const receipt = await client.performAction({
+      operationId: OPERATION_ID, serverInstanceId: SERVER_ID,
+      action: "secrets_staged", envelope,
+    });
+    assert.deepEqual(receipt, Buffer.from("PSZR-test-receipt"));
+    assert.equal(helper.observed.path,
+      `/v1/credential-rotations/${OPERATION_ID}/actions/secrets-staged`);
+    assert.deepEqual(helper.observed.body, envelope);
+    assert.equal(helper.observed.tls, "TLSv1.3");
+    assert.ok(helper.observed.peerSan?.includes("URI:spiffe://psz/backend/credential-rotation-worker"));
+    assert.equal(helper.observed.headers?.["content-type"], "application/vnd.psz.pszh-v1");
+    assert.equal(helper.observed.headers?.accept, "application/vnd.psz.pszr-v1");
+    assert.equal(helper.observed.headers?.["cache-control"], "no-store");
+  } finally {
+    await helper.close();
+  }
+});
+
+test("helper HTTP client rejects a helper certificate whose SPIFFE identity names another server", async () => {
+  const helper = await startMutualTlsHelper();
+  try {
+    const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+    await assert.rejects(
+      () => client.performAction({
+        operationId: OPERATION_ID,
+        serverInstanceId: "123e4567-e89b-12d3-a456-426614174002",
+        action: "process_fenced", envelope: Buffer.from("PSZH"),
+      }),
+      error => error instanceof CredentialRotationHelperTransportError &&
+        error.code === "tls_identity_rejected",
+    );
+  } finally {
+    await helper.close();
+  }
+});
+
+test("helper HTTP client rejects redirects, wrong media types and encoded receipt bodies", async () => {
+  const cases = [
+    { status: 302, contentType: "application/vnd.psz.pszr-v1" },
+    { status: 200, contentType: "application/json" },
+    { status: 200, contentType: "application/vnd.psz.pszr-v1", contentEncoding: "gzip" },
+  ];
+  for (const response of cases) {
+    const helper = await startMutualTlsHelper(response);
+    try {
+      const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+      await assert.rejects(
+        () => client.performAction({
+          operationId: OPERATION_ID, serverInstanceId: SERVER_ID,
+          action: "process_fenced", envelope: Buffer.from("PSZH"),
+        }),
+        error => error instanceof CredentialRotationHelperTransportError &&
+          (error.code === "helper_http_rejected" || error.code === "invalid_helper_response"),
+      );
+    } finally {
+      await helper.close();
+    }
+  }
+});
+
+test("helper HTTP client rejects receipt bodies above the protocol size bound", async () => {
+  const helper = await startMutualTlsHelper({
+    body: Buffer.alloc(2_049), contentType: "application/vnd.psz.pszr-v1",
+  });
+  try {
+    const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+    await assert.rejects(
+      () => client.performAction({
+        operationId: OPERATION_ID, serverInstanceId: SERVER_ID,
+        action: "process_fenced", envelope: Buffer.from("PSZH"),
+      }),
+      error => error instanceof CredentialRotationHelperTransportError &&
+        error.code === "helper_response_too_large",
+    );
+  } finally {
+    await helper.close();
   }
 });
