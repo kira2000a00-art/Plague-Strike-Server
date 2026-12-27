@@ -145,6 +145,8 @@ test("PSZH persistence validates signature and stores exact bytes behind the ful
   assert.match(updateSql, /lease_epoch = \$5::bigint/);
   assert.match(updateSql, /locked_until > clock_timestamp\(\)/);
   assert.match(updateSql, /delivery_envelope IS NULL/);
+  assert.match(updateSql, /hpke\\.key_purpose = 'hpke_x25519' AND hpke\\.status = 'active'/);
+  assert.match(updateSql, /receipt\\.key_purpose = 'receipt_ed25519' AND receipt\\.status = 'active'/);
   assert.deepEqual(updateValues.slice(0, 5), [OP, SERVER, WORKER, LEASE, "4"]);
   assert.equal(calls, 2);
 });
