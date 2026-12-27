@@ -136,6 +136,14 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "23514",
         "enrolled helper public-key material cannot be overwritten",
       );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_helper_keys SET status = 'retired' WHERE server_instance_id = $1 AND key_id = $2",
+          [serverId, pendingHpkeKeyId],
+        ),
+        "23514",
+        "pending helper keys cannot skip activation before retirement",
+      );
 
       const operationId = "57000000-0000-4000-8000-000000000004";
       const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
@@ -266,6 +274,22 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         ),
         "23514",
         "a recorded helper receipt is immutable",
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET candidate_ciphertext = decode('ff', 'hex') WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "the encrypted credential candidate is immutable",
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET phase = 'registry_committed' WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "rotation phases cannot skip required external actions",
       );
 
       await expectPgError(
