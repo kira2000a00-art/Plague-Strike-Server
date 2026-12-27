@@ -218,12 +218,23 @@ class CredentialHandoffTests(unittest.TestCase):
     def test_failed_restart_restores_previous_credential(self) -> None:
         results = [
             subprocess.CompletedProcess([], 1, stdout="", stderr="failed"),
-            subprocess.CompletedProcess([], 3, stdout="", stderr="inactive"),
             subprocess.CompletedProcess([], 0, stdout="", stderr=""),
         ]
         writes: list[bytes] = []
-        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results):
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results), patch.object(handoff, "_wait_until_active", return_value=True):
             with self.assertRaisesRegex(handoff.HandoffError, "previous credential was restored"):
+                handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
+        self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
+
+
+    def test_failed_rollback_activation_is_reported(self) -> None:
+        results = [
+            subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+        ]
+        writes: list[bytes] = []
+        with patch.object(handoff, "_handoff_lock", return_value=nullcontext()), patch.object(handoff, "_cleanup_stale_temporary_files", return_value=0), patch.object(handoff.os, "geteuid", return_value=0), patch.object(handoff, "_read_existing_credential", return_value=b"o" * 32), patch.object(handoff, "_validate_unit"), patch.object(handoff, "_atomic_replace", side_effect=lambda value: writes.append(value)), patch.object(handoff, "_run_systemctl", side_effect=results), patch.object(handoff, "_wait_until_active", side_effect=[False, False]):
+            with self.assertRaisesRegex(handoff.HandoffError, "rollback restart also failed"):
                 handoff.rotate("psz-community-agent.service", (b"psza_" + b"n" * 43))
         self.assertEqual(writes, [(b"psza_" + b"n" * 43), b"o" * 32])
 
