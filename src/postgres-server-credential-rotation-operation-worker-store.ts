@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { verifyCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
+import { parseCredentialRotationHelperReceipt, verifyCredentialRotationHelperReceipt, type CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -42,6 +43,20 @@ export interface PersistCredentialRotationEnvelopeInput {
   nowUnixSeconds?: number;
 }
 
+export interface PersistCredentialRotationReceiptInput {
+  operationId: string; workerId: string; leaseToken: string; leaseEpoch: bigint;
+  action: CredentialRotationReceiptAction; receipt: Uint8Array; nowUnixSeconds?: number;
+}
+export interface PersistedCredentialRotationHelperReceipt {
+  operationId: string; action: CredentialRotationReceiptAction; receiptId: string;
+  receiptDigest: string; sequence: bigint; phase: CredentialRotationOperationPhase; alreadyPersisted: boolean;
+}
+const RECEIPT_ACTION_STORAGE = {
+  process_fenced: { expectedPhase: 'prepared', nextPhase: 'process_fenced', idColumn: 'process_fenced_receipt_id', digestColumn: 'process_fenced_receipt_digest', sequenceColumn: 'process_fenced_receipt_sequence', previousSequenceColumn: null },
+  secrets_staged: { expectedPhase: 'process_fenced', nextPhase: 'secrets_staged', idColumn: 'secrets_staged_receipt_id', digestColumn: 'secrets_staged_receipt_digest', sequenceColumn: 'secrets_staged_receipt_sequence', previousSequenceColumn: 'process_fenced_receipt_sequence' },
+  credential_activated: { expectedPhase: 'registry_committed', nextPhase: 'credential_activated', idColumn: 'credential_activated_receipt_id', digestColumn: 'credential_activated_receipt_digest', sequenceColumn: 'credential_activated_receipt_sequence', previousSequenceColumn: 'secrets_staged_receipt_sequence' },
+  start_requested: { expectedPhase: 'credential_activated', nextPhase: 'start_requested', idColumn: 'start_requested_receipt_id', digestColumn: 'start_requested_receipt_digest', sequenceColumn: 'start_requested_receipt_sequence', previousSequenceColumn: 'credential_activated_receipt_sequence' },
+} as const;
 export interface PersistedCredentialRotationEnvelope {
   operationId: string;
   envelope: Buffer;
@@ -274,5 +289,107 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       backendSigningKeyId: row.backend_signing_key_id!, alreadyPersisted: true,
     };
   }
+  /**
+   * Verifies and durably records one PSZR v1 receipt. Receipt metadata and the
+   * phase transition are committed in the same lease-fenced UPDATE.
+   */
+  async persistReceipt(input: PersistCredentialRotationReceiptInput): Promise<PersistedCredentialRotationHelperReceipt> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== 'bigint' || input.leaseEpoch < 1n || input.leaseEpoch > 9223372036854775807n ||
+        !(input.receipt instanceof Uint8Array) || input.receipt.byteLength < 1 || input.receipt.byteLength > 2048 ||
+        !Object.hasOwn(RECEIPT_ACTION_STORAGE, input.action)) {
+      throw new TypeError('Credential rotation receipt persistence input is invalid.');
+    }
+    const fields = RECEIPT_ACTION_STORAGE[input.action];
+    const stateSql =
+      'SELECT operation.server_instance_id, operation.expected_process_generation, operation.target_process_generation, operation.phase, operation.delivery_envelope_sha256,' +
+      ' operation.process_fenced_receipt_id, operation.process_fenced_receipt_digest, operation.process_fenced_receipt_sequence,' +
+      ' operation.secrets_staged_receipt_id, operation.secrets_staged_receipt_digest, operation.secrets_staged_receipt_sequence,' +
+      ' operation.credential_activated_receipt_id, operation.credential_activated_receipt_digest, operation.credential_activated_receipt_sequence,' +
+      ' operation.start_requested_receipt_id, operation.start_requested_receipt_digest, operation.start_requested_receipt_sequence,' +
+      ' operation.helper_signing_key_id, receipt_key.public_key AS helper_receipt_public_key, receipt_key.status AS helper_receipt_key_status' +
+      ' FROM server_credential_rotation_operations AS operation JOIN server_credential_helper_keys AS receipt_key' +
+      ' ON receipt_key.server_instance_id = operation.server_instance_id AND receipt_key.key_id = operation.helper_signing_key_id' +
+      ' AND receipt_key.key_purpose = \'receipt_ed25519\'' +
+      ' WHERE operation.operation_id = $1 AND operation.status = \'processing\' AND operation.worker_id = $2::uuid' +
+      ' AND operation.locked_by = $3::uuid AND operation.lease_epoch = $4::bigint AND operation.locked_until > clock_timestamp()';
+    const stateResult = await this.pool.query<{
+      server_instance_id: string; expected_process_generation: string; target_process_generation: string;
+      phase: CredentialRotationOperationPhase; delivery_envelope_sha256: string | null;
+      helper_signing_key_id: string; helper_receipt_public_key: Buffer; helper_receipt_key_status: string;
+      process_fenced_receipt_id: string | null; process_fenced_receipt_digest: string | null; process_fenced_receipt_sequence: string | null;
+      secrets_staged_receipt_id: string | null; secrets_staged_receipt_digest: string | null; secrets_staged_receipt_sequence: string | null;
+      credential_activated_receipt_id: string | null; credential_activated_receipt_digest: string | null; credential_activated_receipt_sequence: string | null;
+      start_requested_receipt_id: string | null; start_requested_receipt_digest: string | null; start_requested_receipt_sequence: string | null;
+    }>(stateSql, [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()]);
+    const state = stateResult.rows[0];
+    if (!state) throw new Error('Credential rotation receipt lease lost.');
+    if (state.helper_receipt_public_key.byteLength !== 32 || !/^[A-Za-z0-9._:-]{1,128}$/.test(state.helper_signing_key_id)) {
+      throw new Error('Pinned credential rotation helper receipt key is invalid.');
+    }
+    const receipt = Buffer.from(input.receipt);
+    const parsed = parseCredentialRotationHelperReceipt(receipt);
+    const receiptDigest = createHash('sha256').update(receipt).digest('hex');
+    const currentReceiptId = state[fields.idColumn];
+    const currentReceiptDigest = state[fields.digestColumn]?.trim() ?? null;
+    const currentReceiptSequence = state[fields.sequenceColumn];
+    const previousSequenceText = fields.previousSequenceColumn ? state[fields.previousSequenceColumn] : null;
+    const minimumSequenceExclusive = previousSequenceText === null ? 0n : BigInt(previousSequenceText);
+    const expectedActionContextDigest = input.action === 'process_fenced' ? '0'.repeat(64) : state.delivery_envelope_sha256?.trim();
+    if (!expectedActionContextDigest) throw new Error('Credential rotation PSZH envelope digest is missing before helper receipt.');
+    const verified = verifyCredentialRotationHelperReceipt({
+      receipt, helperReceiptPublicKey: state.helper_receipt_public_key,
+      expectedHelperSigningKeyId: state.helper_signing_key_id, expectedAction: input.action,
+      expectedOperationId: input.operationId, expectedServerInstanceId: state.server_instance_id,
+      expectedProcessGeneration: BigInt(state.expected_process_generation),
+      expectedTargetProcessGeneration: BigInt(state.target_process_generation),
+      expectedObservedProcessGeneration: BigInt(state.expected_process_generation),
+      expectedActionContextDigest, minimumSequenceExclusive, nowUnixSeconds: input.nowUnixSeconds,
+    });
+    if (currentReceiptId !== null || currentReceiptDigest !== null || currentReceiptSequence !== null) {
+      if (currentReceiptId === verified.receiptId && currentReceiptDigest === receiptDigest &&
+          currentReceiptSequence !== null && BigInt(currentReceiptSequence) === verified.sequence) {
+        return { operationId: input.operationId, action: input.action, receiptId: verified.receiptId, receiptDigest,
+          sequence: verified.sequence, phase: state.phase, alreadyPersisted: true };
+      }
+      throw new Error('Credential rotation helper receipt conflicts with an immutable persisted receipt.');
+    }
+    if (state.phase !== fields.expectedPhase || state.helper_receipt_key_status !== 'active') {
+      throw new Error('Credential rotation receipt phase or helper key lifecycle conflict.');
+    }
+    if (input.action !== 'process_fenced' && !/^[0-9a-f]{64}$/.test(expectedActionContextDigest)) {
+      throw new Error('Credential rotation envelope digest is invalid.');
+    }
+    const updateSql =
+      'UPDATE server_credential_rotation_operations SET phase = $6, ' + fields.idColumn + ' = $7, ' +
+      fields.digestColumn + ' = $8, ' + fields.sequenceColumn + ' = $9, updated_at = clock_timestamp()' +
+      ' WHERE operation_id = $1 AND status = \'processing\' AND worker_id = $2::uuid AND locked_by = $3::uuid' +
+      ' AND lease_epoch = $4::bigint AND locked_until > clock_timestamp() AND phase = $5' +
+      ' AND ' + fields.idColumn + ' IS NULL AND ' + fields.digestColumn + ' IS NULL AND ' + fields.sequenceColumn + ' IS NULL' +
+      ' AND delivery_envelope IS NOT NULL' +
+      ' AND EXISTS (SELECT 1 FROM server_credential_helper_keys key_row WHERE key_row.server_instance_id = server_credential_rotation_operations.server_instance_id' +
+      ' AND key_row.key_id = server_credential_rotation_operations.helper_signing_key_id AND key_row.key_purpose = \'receipt_ed25519\' AND key_row.status = \'active\')' +
+      (fields.previousSequenceColumn ? ' AND ' + fields.previousSequenceColumn + ' = $10::bigint' : ' AND $10::bigint = 0') +
+      ' RETURNING phase';
+    const updated = await this.pool.query<{ phase: CredentialRotationOperationPhase }>(updateSql,
+      [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString(), fields.expectedPhase,
+       fields.nextPhase, verified.receiptId, receiptDigest, verified.sequence.toString(), minimumSequenceExclusive.toString()]);
+    if (updated.rows.length === 1) return { operationId: input.operationId, action: input.action,
+      receiptId: verified.receiptId, receiptDigest, sequence: verified.sequence, phase: updated.rows[0].phase, alreadyPersisted: false };
+    const retrySql = 'SELECT phase, ' + fields.idColumn + ' AS receipt_id, ' + fields.digestColumn + ' AS receipt_digest, ' +
+      fields.sequenceColumn + ' AS receipt_sequence FROM server_credential_rotation_operations WHERE operation_id = $1' +
+      ' AND status = \'processing\' AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint' +
+      ' AND locked_until > clock_timestamp()';
+    const retryState = await this.pool.query<{ phase: CredentialRotationOperationPhase; receipt_id: string | null; receipt_digest: string | null; receipt_sequence: string | null }>(
+      retrySql, [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()]);
+    const retry = retryState.rows[0];
+    if (retry?.receipt_id === verified.receiptId && retry.receipt_digest?.trim() === receiptDigest &&
+        retry.receipt_sequence !== null && BigInt(retry.receipt_sequence) === verified.sequence) {
+      return { operationId: input.operationId, action: input.action, receiptId: verified.receiptId, receiptDigest,
+        sequence: verified.sequence, phase: retry.phase, alreadyPersisted: true };
+    }
+    throw new Error('Credential rotation receipt lease lost or phase transition conflict.');
+  }
+
 
 }
