@@ -345,6 +345,9 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       expectedObservedProcessGeneration: BigInt(state.expected_process_generation),
       expectedActionContextDigest, minimumSequenceExclusive, nowUnixSeconds: input.nowUnixSeconds,
     });
+    if (verified.sequence > 9223372036854775807n) {
+      throw new Error("Credential rotation helper receipt sequence exceeds PostgreSQL BIGINT.");
+    }
     if (currentReceiptId !== null || currentReceiptDigest !== null || currentReceiptSequence !== null) {
       if (currentReceiptId === verified.receiptId && currentReceiptDigest === receiptDigest &&
           currentReceiptSequence !== null && BigInt(currentReceiptSequence) === verified.sequence) {
