@@ -161,6 +161,32 @@ def _validate_unit(unit: str) -> None:
     if result.returncode != 0:
         raise HandoffError("systemd could not inspect the requested unit")
     configured = set(result.stdout.split())
+    if "[unprintable]" in result.stdout:
+        # Newer systemd versions redact LoadCredential in "show" output.
+        # Inspect the merged unit text instead; never treat a redacted value
+        # as proof that the expected credential source is configured.
+        cat_result = _run_systemctl("cat", "--no-pager", unit)
+        if cat_result.returncode != 0:
+            raise HandoffError("systemd could not inspect the requested unit configuration")
+        configured = set()
+        in_service = False
+        for raw_line in cat_result.stdout.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_service = line == "[Service]"
+                continue
+            if not in_service or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() != "LoadCredential":
+                continue
+            entries = value.strip().split()
+            if not entries:
+                configured.clear()
+            else:
+                configured.update(entries)
     if CREDENTIAL_SPEC not in configured:
         raise HandoffError(
             "requested unit does not load COMMUNITY_AGENT_TOKEN from the expected credential path"
