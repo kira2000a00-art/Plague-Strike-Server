@@ -322,6 +322,14 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "23514",
         "cancelled request idempotency tombstones cannot be reopened",
       );
+      await expectPgError(
+        () => testClient.query(
+          "DELETE FROM server_credential_rotation_requests WHERE operation_id = $1",
+          [leaseTestRequestId],
+        ),
+        "23514",
+        "request idempotency tombstones cannot be deleted",
+      );
 
       const cancellationServerId = "57000000-0000-4000-8000-000000000009";
       await testClient.query(
