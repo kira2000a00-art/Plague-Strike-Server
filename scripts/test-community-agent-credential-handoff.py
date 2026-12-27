@@ -107,6 +107,36 @@ class CredentialHandoffTests(unittest.TestCase):
             with self.assertRaises(handoff.HandoffError):
                 handoff._validate_unit("psz-community-agent.service")
 
+    def test_unit_validation_falls_back_when_systemd_redacts_load_credential(self) -> None:
+        redacted = subprocess.CompletedProcess([], 0, stdout="LoadCredential=[unprintable]", stderr="")
+        unit_config = subprocess.CompletedProcess(
+            [], 0,
+            stdout=(
+                "# /etc/systemd/system/psz-community-agent.service\n"
+                "[Unit]\nDescription=fixture\n"
+                "[Service]\n"
+                f"LoadCredential={handoff.CREDENTIAL_SPEC}\n"
+            ),
+            stderr="",
+        )
+        with patch.object(handoff, "_run_systemctl", side_effect=[redacted, unit_config]):
+            handoff._validate_unit("psz-community-agent.service")
+
+    def test_unit_validation_honors_empty_load_credential_reset(self) -> None:
+        redacted = subprocess.CompletedProcess([], 0, stdout="LoadCredential=[unprintable]", stderr="")
+        unit_config = subprocess.CompletedProcess(
+            [], 0,
+            stdout=(
+                "[Service]\n"
+                f"LoadCredential={handoff.CREDENTIAL_SPEC}\n"
+                "LoadCredential=\n"
+            ),
+            stderr="",
+        )
+        with patch.object(handoff, "_run_systemctl", side_effect=[redacted, unit_config]):
+            with self.assertRaises(handoff.HandoffError):
+                handoff._validate_unit("psz-community-agent.service")
+
     def test_atomic_replace_writes_private_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
