@@ -118,7 +118,7 @@ The receipt columns store receipt identifiers, digests and sequence numbers, not
 
 **PostgreSQL 19 execution status:** the repository CI workflow provisions `postgres:19` and runs `npm test` with `DATABASE_URL`, but its push branch filter does not include `docs/durable-admission-credential-rotation`. The workflow does include pull requests targeting `main`. No workflow run exists for the current branch head. Do not add a push trigger or dispatch a run without explicit approval because this consumes the repository's Actions allowance. The safe test command, when an isolated PostgreSQL 19 database is available, is `DATABASE_URL=postgres://… npm test`; the migration runner test applies migrations in that disposable database and rolls back only its migration-057 fixture transaction.
 
-**Current branch implementation status:** the SQL migration file is authored and the existing PostgreSQL migration integration test now exercises its schema, unique constraints, lease invariant, receipt immutability, phase monotonicity and cancellation finality. The test explicitly requires PostgreSQL 19 and rolls back its fixtures. Neither the migration nor the test has been executed in this environment; the CI workflow has PostgreSQL 19 configured, but this branch has not had a CI run.
+**Current branch implementation status:** the SQL migration file is authored and the existing PostgreSQL migration integration test now exercises its schema, unique constraints, lease invariant, receipt immutability, phase monotonicity and cancellation finality. The test explicitly requires PostgreSQL 19 and rolls back its fixtures. Its cases distinguish the per-server unresolved-operation index from per-generation uniqueness and verify that a consumed enrollment challenge nonce cannot be reused. Neither the migration nor the test has been executed in this environment; the CI workflow has PostgreSQL 19 configured, but this branch has not had a CI run.
 
 ### Helper enrollment tables
 
@@ -127,10 +127,10 @@ The receipt columns store receipt identifiers, digests and sequence numbers, not
 - `enrollment_id UUID PRIMARY KEY`.
 - `server_instance_id UUID NOT NULL REFERENCES server_instances ON DELETE RESTRICT`.
 - `token_hash CHAR(64) NOT NULL UNIQUE` with lowercase SHA-256 CHECK; the raw token is returned once and never stored.
-- `challenge_nonce_hash CHAR(64) NOT NULL` with the same digest CHECK; challenge nonce is one-use and never stored in plaintext.
+- `challenge_nonce_hash CHAR(64) NOT NULL UNIQUE` with the same digest CHECK; challenge nonce is globally one-use and never stored in plaintext.
 - `expires_at TIMESTAMPTZ NOT NULL`, `consumed_at TIMESTAMPTZ`, `revoked_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()`.
 - CHECK that `consumed_at` and `revoked_at` cannot both be non-null, and `expires_at > created_at`.
-- Partial index for unconsumed/unrevoked tokens by `(server_instance_id, expires_at)`; unique token hash prevents duplicate issuance.
+- Partial unique index on `server_instance_id` for unconsumed/unrevoked tokens; a separate partial expiry index supports cleanup. Unique token and challenge-nonce hashes prevent replay.
 - Token consumption and insertion of the pending public keys happen in one transaction after token, challenge, signature and proof-of-possession validation. Concurrent redemption must consume exactly once.
 
 **`server_credential_helper_keys`** — public-key history for the root helper, separate from Community Agent credentials:
