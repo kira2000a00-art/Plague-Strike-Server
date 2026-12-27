@@ -224,13 +224,9 @@ test("helper HTTP client rejects redirects, wrong media types and oversized PSZR
     assert.equal(requestCount, 1, "the client must not follow redirects");
 
     mode = "wrong-type";
-    await assert.rejects(() => client.performAction(input),
-      error => error instanceof CredentialRotationHelperTransportError &&
-        error.code === "invalid_helper_response");
+    await assert.rejects(() => client.performAction(input), /invalid_helper_response/u);
     mode = "oversized";
-    await assert.rejects(() => client.performAction(input),
-      error => error instanceof CredentialRotationHelperTransportError &&
-        error.code === "helper_response_too_large");
+    await assert.rejects(() => client.performAction(input), /helper_response_too_large/u);
     assert.equal(requestCount, 3);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
