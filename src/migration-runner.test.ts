@@ -52,7 +52,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
           (server_instance_id, provider_server_id, region, build_id, game_port,
            max_players, heartbeat_token_hash, process_generation)
          VALUES ($1, 'migration-057-test-provider', 'europe', 'test-build', 27015,
-                 16, repeat('a', 64), 0)`,
+                 16, repeat('0', 64), 0)`,
         [serverId],
       );
 
