@@ -173,10 +173,10 @@ test("PSZH persistence accepts byte-identical retry only under the same live lea
   const retry = await store.persistEnvelope(leaseInput(fixture.envelope, fixture.publicPem));
   assert.equal(retry.alreadyPersisted, true);
   assert.deepEqual(retry.envelope, fixture.envelope);
-  assert.match(fallbackSelect, /worker_id = \\$3::uuid/);
-  assert.match(fallbackSelect, /locked_by = \\$4::uuid/);
-  assert.match(fallbackSelect, /lease_epoch = \\$5::bigint/);
-  assert.match(fallbackSelect, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(fallbackSelect, /worker_id = \$3::uuid/);
+  assert.match(fallbackSelect, /locked_by = \$4::uuid/);
+  assert.match(fallbackSelect, /lease_epoch = \$5::bigint/);
+  assert.match(fallbackSelect, /locked_until > clock_timestamp\(\)/);
 
   const replacement = makeEnvelope({ privatePem: fixture.privatePem, publicPem: fixture.publicPem });
   await assert.rejects(() => store.persistEnvelope(leaseInput(replacement.envelope, fixture.publicPem)),
