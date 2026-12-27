@@ -37,8 +37,10 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      admission_credential_hash: string | null;
     }>(
-      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox WHERE registration_request_id = $1",
+      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext, admission_credential_hash " +
+      "FROM server_registration_outbox WHERE registration_request_id = $1",
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
@@ -46,6 +48,20 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
     assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
     assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
+    assert.equal(persisted.rows[0]?.admission_credential_hash, null,
+      "nullable hash must preserve compatibility with outbox rows created before hash population");
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1",
+      [registrationRequestId, "a".repeat(64)],
+    );
+    await assert.rejects(
+      pool.query(
+        "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1",
+        [registrationRequestId, "A".repeat(64)],
+      ),
+      { code: "23514" },
+      "migration 095 must reject non-lowercase or non-hex SHA-256 representations",
+    );
 
     const repeated = await store.enqueue(input);
     assert.equal(repeated.status, "existing");
