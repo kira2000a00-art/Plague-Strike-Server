@@ -13,7 +13,7 @@ function aad(operationId: string, serverInstanceId: string, targetGeneration: nu
     serverInstanceId,
     String(targetGeneration),
     purpose,
-  ].join("\\0"), "utf8");
+  ].join("\0"), "utf8");
 }
 
 function encrypt(key: Uint8Array, plaintext: Uint8Array, associatedData: Buffer): Buffer {
