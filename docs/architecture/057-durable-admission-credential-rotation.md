@@ -485,6 +485,14 @@ The helper rejects a backend client certificate with any other URI SAN. The back
 
 Certificate issuance, renewal, revocation distribution, and CA private-key custody are separate PKI lifecycle work and remain unimplemented. Until that PKI and helper endpoint exist, no live transport call is permitted.
 
+#### Durable envelope reload after worker restart
+
+The operation store exposes `loadEnvelope()`. It retrieves the exact immutable PSZH bytes only while the caller holds the current operation lease (worker ID, opaque `locked_by`, lease epoch and unexpired deadline). It recomputes SHA-256 and checks the parsed envelope's operation/server IDs, expected/target generations, pinned HPKE key ID, backend signing key ID and persisted issued/expiry metadata before returning bytes.
+
+The reload path deliberately does not reject an expired envelope solely because its first-delivery TTL has elapsed. This is required for exact helper-journal recovery: after a lost response, a replacement worker must resend the original byte-identical envelope so the helper can return the original action receipt. The helper must still reject a first-time action using an expired envelope. The reload method does not create a new envelope or extend its expiry.
+
+Mocked-store tests cover exact byte recovery, digest tampering and stale-lease rejection. PostgreSQL integration coverage for this new reload method is not yet present.
+
 #### Helper action HTTP contract — designed, runtime not implemented
 
 The backend-to-helper API uses one operation-scoped action endpoint:
