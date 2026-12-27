@@ -76,6 +76,16 @@ jobs:
             echo "systemd-analyze verify failed with exit status $verify_status"
             exit "$verify_status"
           fi
+      - name: Run disposable Community Agent systemd credential integration test
+        run: |
+          marker=/etc/psz-community-agent-integration-test
+          echo 'PLAGUE_STRIKE_ZOMBIE_DISPOSABLE_VM=YES' | sudo tee "$marker" >/dev/null
+          sudo chown root:root "$marker"
+          sudo chmod 0600 "$marker"
+          cleanup() { sudo rm -f "$marker"; }
+          trap cleanup EXIT
+          sudo bash "$GITHUB_WORKSPACE/scripts/test-community-agent-systemd-integration.sh"
+
       - name: Verify Community Agent systemd unit syntax and referenced paths
         run: |
           if ! getent passwd psz-agent >/dev/null; then
@@ -123,12 +133,14 @@ jobs:
 
       - name: Package standalone Community Agent release
         run: |
+          bash -n scripts/test-community-agent-systemd-integration.sh
           npm run package:community-agent
           archive="artifacts/psz-community-agent-0.1.0.tar.gz"
           test -s "$archive"
           (cd artifacts && sha256sum --check "$(basename "$archive").sha256")
           tar -tzf "$archive" | grep -F "psz-community-agent/dist/community-agent-daemon-main.js"
           tar -tzf "$archive" | grep -F "psz-community-agent/ops/systemd/psz-community-agent.service"
+          tar -tzf "$archive" | grep -F "psz-community-agent/ops/scripts/test-community-agent-systemd-integration.sh"
       - name: Run tests
         run: npm test
 
