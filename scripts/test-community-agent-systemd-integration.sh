@@ -96,6 +96,10 @@ write_fixture_unit "$(hash_token "$TOKEN_OLD")"
 systemctl start "$UNIT"
 systemctl is-active --quiet "$UNIT" || fail "fixture unit did not start with the initial credential"
 
+# Update the fixture expectation before rotating, so the restarted process
+# accepts TOKEN_NEW rather than deliberately rejecting the successful path.
+write_fixture_unit "$(hash_token "$TOKEN_NEW")"
+
 printf '%s\n' "$TOKEN_NEW" | python3 "$HELPER" --unit "$UNIT"
 [[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "helper did not install the replacement credential"
 systemctl is-active --quiet "$UNIT" || fail "fixture unit is not active after credential reload"
