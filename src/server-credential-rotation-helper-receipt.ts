@@ -104,7 +104,7 @@ function rawEd25519Public(raw: Uint8Array): KeyObject {
  * Signature input = domain || 0x00 || every preceding byte.
  */
 export function parseCredentialRotationHelperReceipt(receipt: Uint8Array): ParsedCredentialRotationHelperReceipt {
-  if (!(receipt instanceof Uint8Array) || receipt.byteLength < 4+2+1+1+2+40+48+32+2+1+2+1+64) return fail();
+  if (!(receipt instanceof Uint8Array) || receipt.byteLength < 4+2+1+1+2+40+32+32+2+1+2+1+64) return fail();
   const b=Buffer.from(receipt); let p=0;
   if (!b.subarray(0,4).equals(MAGIC)) return fail(); p+=4;
   const version=b.readUInt16BE(p); p+=2;
@@ -136,7 +136,7 @@ export function verifyCredentialRotationHelperReceipt(
   if (!/^[0-9a-f]{64}$/.test(input.expectedActionContextDigest) ||
       input.expectedProcessGeneration < 0n ||
       input.expectedTargetProcessGeneration !== input.expectedProcessGeneration+1n ||
-      input.expectedObservedProcessGeneration < 0n ||
+      input.expectedObservedProcessGeneration !== input.expectedProcessGeneration ||
       input.minimumSequenceExclusive < 0n ||
       !/^[A-Za-z0-9._:-]{1,128}$/.test(input.expectedHelperSigningKeyId)) return fail();
   const parsed=parseCredentialRotationHelperReceipt(input.receipt);
