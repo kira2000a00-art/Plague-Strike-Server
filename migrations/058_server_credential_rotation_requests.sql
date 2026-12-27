@@ -133,6 +133,25 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
+  IF NEW.status = 'processing' AND OLD.status <> 'processing' THEN
+    IF NEW.lease_epoch <> OLD.lease_epoch + 1
+       OR NEW.attempts <> OLD.attempts + 1
+       OR NEW.locked_until <= clock_timestamp() THEN
+      RAISE EXCEPTION 'claiming a rotation request must advance attempt and lease epoch with a future lease'
+        USING ERRCODE = '23514';
+    END IF;
+  ELSIF NEW.status = 'processing' AND OLD.status = 'processing'
+    AND ROW(NEW.worker_id, NEW.locked_by, NEW.lease_epoch)
+        IS DISTINCT FROM ROW(OLD.worker_id, OLD.locked_by, OLD.lease_epoch) THEN
+    IF OLD.locked_until > clock_timestamp()
+       OR NEW.lease_epoch <> OLD.lease_epoch + 1
+       OR NEW.attempts <> OLD.attempts + 1
+       OR NEW.locked_until <= clock_timestamp() THEN
+      RAISE EXCEPTION 'rotation request lease takeover requires expiry and a new fenced lease epoch'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
   IF NEW.status <> OLD.status AND NOT (
     (OLD.status = 'pending' AND NEW.status IN ('processing', 'rejected', 'cancelled', 'dead_letter'))
     OR (OLD.status = 'processing' AND NEW.status IN ('accepted', 'rejected', 'retry_wait', 'dead_letter'))
