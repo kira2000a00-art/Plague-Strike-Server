@@ -7,6 +7,7 @@ import type {
   RotateAdmissionCredentialCommand,
 } from "./dedicated-server-registry.js";
 import type { createServiceRequestAuthenticator } from "./service-request-auth.js";
+import type { PostgresServerCredentialRotationRequestStore } from "./postgres-server-credential-rotation-request-store.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 const REGIONS = new Set<DedicatedServerRegion>([
@@ -80,6 +81,24 @@ function parseRegistration(value: unknown): ProvisionDedicatedServerCommand | nu
   return record as unknown as ProvisionDedicatedServerCommand;
 }
 
+interface CreateCredentialRotationRequestCommand {
+  operationId: string;
+  expectedProcessGeneration: number;
+}
+
+function parseCredentialRotationRequest(value: unknown): CreateCredentialRotationRequestCommand | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).sort().join(",") !== "expectedProcessGeneration,operationId" ||
+      typeof record.operationId !== "string" || !SERVER_ID.test(record.operationId) ||
+      !Number.isSafeInteger(record.expectedProcessGeneration) ||
+      (record.expectedProcessGeneration as number) < 0 ||
+      (record.expectedProcessGeneration as number) >= Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+  return record as unknown as CreateCredentialRotationRequestCommand;
+}
+
 function parseCredentialRotation(value: unknown): RotateAdmissionCredentialCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -112,6 +131,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
   registry: Pick<PostgresDedicatedServerRegistry, "provision" | "markStale" | "markDraining" | "markTerminated" | "rotateAdmissionCredential">;
   operations: Pick<PostgresProviderOperationStore, "retryDeadLetter" | "getSummary">;
   workers?: Pick<PostgresProviderWorkerRegistry, "getSummary">;
+  rotationRequests?: Pick<PostgresServerCredentialRotationRequestStore, "enqueue">;
   staleAfterSeconds: number;
   provisioningTimeoutSeconds: number;
 }) {
@@ -148,7 +168,7 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
     const path = url.pathname + url.search;
     const route = url.pathname;
     let permission: string;
-    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "retry_operation" | "operation_summary" | "worker_summary";
+    let action: "register" | "sweep" | "drain" | "terminate" | "rotate_credential" | "rotation_request" | "retry_operation" | "operation_summary" | "worker_summary";
     let serverInstanceId: string | undefined;
     let operationId: string | undefined;
     if (route === "/internal/servers/register") {
@@ -170,12 +190,14 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         permission = "server:maintenance";
         action = "retry_operation";
       } else {
-        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential)$/.exec(route);
+        const serverMatch = /^\/internal\/servers\/([0-9a-f-]{36})\/(drain|terminate|rotate-admission-credential|credential-rotation-requests)$/.exec(route);
         if (!serverMatch || !SERVER_ID.test(serverMatch[1]!)) return json({ error: "NOT_FOUND" }, 404);
         serverInstanceId = serverMatch[1]!;
         action = serverMatch[2] === "rotate-admission-credential"
           ? "rotate_credential"
-          : serverMatch[2] as "drain" | "terminate";
+          : serverMatch[2] === "credential-rotation-requests"
+            ? "rotation_request"
+            : serverMatch[2] as "drain" | "terminate";
         permission = action === "drain" ? "server:drain"
           : action === "terminate" ? "server:terminate" : "server:credential:rotate";
       }
@@ -202,6 +224,32 @@ export function createDedicatedServerControlHttpHandler(dependencies: {
         if (provisioned === "registration_conflict") return json({ error: "REGISTRATION_CONFLICT" }, 409);
         const { registration, ...response } = provisioned;
         return json(response, registration === "created" ? 201 : 200);
+      }
+      if (action === "rotation_request") {
+        const command = parseCredentialRotationRequest(parsed);
+        if (!command) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+        if (!dependencies.rotationRequests) return json({ error: "SERVER_CONTROL_UNAVAILABLE" }, 503);
+        const result = await dependencies.rotationRequests.enqueue({
+          serverInstanceId: serverInstanceId!,
+          operationId: command.operationId,
+          expectedProcessGeneration: command.expectedProcessGeneration,
+        });
+        if (result.status === "not_found") return json({ error: "SERVER_NOT_FOUND" }, 404);
+        if (result.status === "generation_conflict") {
+          return json({ error: "SERVER_PROCESS_GENERATION_CONFLICT" }, 409);
+        }
+        if (result.status === "idempotency_conflict") {
+          return json({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
+        }
+        if (result.status === "already_pending") return json({ error: "ROTATION_ALREADY_PENDING" }, 409);
+        const state = result.request;
+        return json({
+          status: result.status === "queued" ? "queued" : state.requestStatus,
+          operationId: state.operationId,
+          serverInstanceId: state.serverInstanceId,
+          ...(state.operationStatus ? { operationStatus: state.operationStatus } : {}),
+          ...(state.phase ? { phase: state.phase } : {}),
+        }, result.status === "queued" || (state.requestStatus !== "rejected" && state.requestStatus !== "cancelled") ? 202 : 409);
       }
       if (action === "rotate_credential") {
         const command = parseCredentialRotation(parsed);
