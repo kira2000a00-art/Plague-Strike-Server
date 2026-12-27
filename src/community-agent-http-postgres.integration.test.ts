@@ -17,7 +17,7 @@ test("PostgreSQL-backed Community Agent enrollment, heartbeat, poll, ACK and res
     const pool = new Pool({
       connectionString: databaseUrl,
       max: 6,
-      options: " -c search_path=" + schema,
+      options: "-c search_path=" + schema,
     });
 
     try {
