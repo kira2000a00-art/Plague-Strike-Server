@@ -117,7 +117,7 @@ async function startMutualTlsHelper(response: {
     observed.peerSan = socket.getPeerCertificate().subjectaltname;
     observed.headers = request.headers;
     const chunks: Buffer[] = [];
-    request.on("data", chunk => chunks.push(Buffer.from(chunk)));
+    request.on("data", (chunk: Buffer | string) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
       observed.body = Buffer.concat(chunks);
       if (response.contentType !== undefined) reply.setHeader("Content-Type", response.contentType);
@@ -253,3 +253,5 @@ test("helper HTTP client rejects receipt bodies above the protocol size bound", 
     await helper.close();
   }
 });
+
+// Test-only TLS fixtures are isolated from production certificate configuration.
