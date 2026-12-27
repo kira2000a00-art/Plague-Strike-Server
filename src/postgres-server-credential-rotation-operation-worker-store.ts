@@ -217,6 +217,14 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       " AND phase = 'prepared' AND worker_id = $3::uuid AND locked_by = $4::uuid" +
       " AND lease_epoch = $5::bigint AND locked_until > clock_timestamp()" +
       " AND delivery_envelope IS NULL" +
+      " AND EXISTS (SELECT 1 FROM server_credential_helper_keys hpke" +
+      " WHERE hpke.server_instance_id = server_credential_rotation_operations.server_instance_id" +
+      " AND hpke.key_id = server_credential_rotation_operations.recipient_helper_key_id" +
+      " AND hpke.key_purpose = 'hpke_x25519' AND hpke.status = 'active')" +
+      " AND EXISTS (SELECT 1 FROM server_credential_helper_keys receipt" +
+      " WHERE receipt.server_instance_id = server_credential_rotation_operations.server_instance_id" +
+      " AND receipt.key_id = server_credential_rotation_operations.helper_signing_key_id" +
+      " AND receipt.key_purpose = 'receipt_ed25519' AND receipt.status = 'active')" +
       " RETURNING operation_id, delivery_envelope, delivery_envelope_sha256," +
       " delivery_envelope_issued_at_unix_seconds, delivery_envelope_expires_at_unix_seconds, backend_signing_key_id",
       [input.operationId, parsed.serverInstanceId, input.workerId, input.leaseToken,
