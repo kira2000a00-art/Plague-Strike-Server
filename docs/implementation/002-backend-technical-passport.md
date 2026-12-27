@@ -80,16 +80,16 @@ The internal PSZ account is the canonical account identity. External provider su
 | Provider | What this snapshot establishes | Important limit |
 |---|---|---|
 | Steam ticket | Ticket verifier and Steam login runtime wiring are present | Requires valid Steam AppID/API configuration and live provider verification |
-| Steam OpenID 2.0 | Verifier, challenge store and browser-auth HTTP route are integrated in the source integration line | No live Steam round-trip is claimed |
-| Apple | OIDC ID-token verifier and optional runtime audience configuration exist | Runtime availability depends on configuration; no authorization-code exchange/refresh-token storage is established here |
-| Google | OIDC ID-token verifier and optional runtime audience configuration exist | Runtime availability depends on configuration |
+| Steam OpenID 2.0 | Verifier, PostgreSQL challenge/response-nonce stores and browser-auth HTTP handler are implemented | Runtime route is composed only when `STEAM_OPENID_MANAGER_ORIGIN` is configured and also allowed; no live Steam round-trip is claimed |
+| Apple | OIDC ID-token verifier and native/browser login + account-linking composition are implemented when an audience is configured | Uses pinned Apple issuer/JWKS and ES256; no authorization-code exchange or refresh-token storage is established here |
+| Google | OIDC ID-token verifier and native/browser login + account-linking composition are implemented when an audience is configured | Uses pinned Google issuer/JWKS and RS256; no authorization-code exchange or refresh-token storage is established here |
 | EOS | EOS identity is represented in parts of the provider-neutral contract/schema | No EOS admission/login verifier is wired into this runtime snapshot |
 
 Do not interpret a provider name in a grant schema, identity preference list, interface or architecture document as proof that its authentication flow is enabled. EOS Auth/Connect, Friends, Lobbies, Sessions, Voice/RTC and EAC must be evaluated against the actual required platform flow before building duplicate systems; this snapshot does not establish EOS runtime integration.
 
 ### 5.3 Session controls
 
-The session subsystem uses opaque random tokens, stores token digests rather than reusable plaintext tokens, and supports expiry, rotation and revocation. Browser cookie mutations are subject to Origin/CSRF controls. PostgreSQL-backed rate limiting exists for selected authentication/session/linking operations. Exact lifetime and race behavior must be read from the relevant implementation and architecture documents rather than inferred from this summary.
+The session subsystem issues 256-bit random opaque bearer tokens with the `pszs_` prefix and stores SHA-256 digests, not reusable plaintext tokens. Defaults in `src/session-service.ts` are a 24-hour idle lifetime and a 30-day absolute lifetime; idle extension never passes the absolute expiry. Rotation is serialized transactionally in PostgreSQL, retires the previous token digest and permits only one concurrent rotation. Reuse of a consumed/rotated token revokes the active session. Sessions also support explicit revocation and expired-session cleanup. The lifetime values are configurable within validated bounds. Browser cookie mutations are subject to Origin/CSRF controls; the authenticator rejects requests presenting both cookie and Bearer credentials. PostgreSQL-backed rate limiting exists for selected authentication/session/linking operations. These are source-level behaviors, not evidence of production session configuration or live multi-instance testing.
 
 ## 6. Admission and Dedicated Server trust
 
