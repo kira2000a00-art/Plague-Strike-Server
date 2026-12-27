@@ -39,3 +39,6 @@ $$;
 
 COMMENT ON FUNCTION enforce_server_credential_rotation_ready_heartbeat() IS
   'Allows only strictly increasing post-inspection ready heartbeat markers under the unchanged live operation lease; finalization must match the latest registry heartbeat sequence.';
+
+COMMENT ON COLUMN server_credential_rotation_operations.helper_inspection_ready_heartbeat_sequence IS
+  'Latest authenticated zero-player ready heartbeat sequence strictly after durable Helper inspection; finalization requires exact equality with the current registry heartbeat sequence.';
