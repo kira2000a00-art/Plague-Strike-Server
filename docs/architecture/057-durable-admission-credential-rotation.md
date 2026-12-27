@@ -487,6 +487,16 @@ Certificate issuance, renewal, revocation distribution, and CA private-key custo
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
+### PSZH envelope persistence store
+
+**File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `persistEnvelope()`.
+
+The store accepts the PSZH bytes and the backend signing public key, verifies the PSZH signature and its expected backend key ID, helper key ID, server instance ID and expected process generation, and computes SHA-256 over the exact bytes before persistence. It then performs one conditional UPDATE fenced by operation ID, server ID, `status='processing'`, `phase='prepared'`, worker UUID, current `locked_by` lease token, exact `lease_epoch`, and an unexpired `locked_until`; it also requires `delivery_envelope IS NULL`. The UPDATE stores bytes, digest, issue/expiry timestamps and backend signing key ID atomically.
+
+If the UPDATE returns no row, the store reads the durable envelope. It returns an idempotent success only when every stored byte and metadata value matches the submitted verified envelope. A different envelope, absent envelope, wrong server or stale lease is rejected; it never overwrites an existing envelope. The exact retry can be recognized after the operation has advanced, but PSZH verification still enforces its delivery freshness window: an expired envelope is not considered eligible for a new network send. A worker must not regenerate a new envelope for that same operation.
+
+Tests exercise successful fenced persistence, required SQL lease predicates, byte-identical retry, different-envelope conflict, missing stored envelope and rejection of tampered signatures before the write. These tests are committed; CI run #4845 is in progress and verification remains pending until it completes.
+
 ### Migration 059 — durable PSZH envelope storage
 
 **File:** `migrations/059_server_credential_rotation_envelope_storage.sql`.
