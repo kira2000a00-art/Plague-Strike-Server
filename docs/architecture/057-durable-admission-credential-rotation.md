@@ -745,3 +745,9 @@ The method verifies the unchanged live worker lease using PostgreSQL's clock, `p
 The operation transition to `phase='ready'/status='ready'` and the registry transition to `status='ready'` are committed together. Any failed predicate or failed conditional update rolls back both. A retry after a completed commit returns an idempotent result only when the operation and registry already agree on the target generation and ready state.
 
 Store tests were added for server-before-operation lock order, atomic dual-row updates, and rejection when the registry heartbeat has advanced beyond the recorded ready heartbeat. These tests have been authored but have not yet been confirmed by CI. The latest push-triggered CI run must complete before this code is described as verified.
+
+## Verification record — CI #4956
+
+The heartbeat schema-compatibility guard and corrected inspection persistence test were verified by **Server Directory CI #4956**. Type-check, production build, all tests, and the disposable PostgreSQL 19 backup/restore job completed successfully.
+
+A separate PostgreSQL 19 integration test has now been added for migrations 063–064. It exercises the database trigger's strictly increasing marker rule and rejects marker updates under an expired operation lease. That new test is pending its own CI run; it is not yet marked verified.
