@@ -199,7 +199,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
            target_process_generation, admission_credential_hash, candidate_ciphertext,
            wrapped_dek, encryption_key_id, encryption_version,
            recipient_helper_key_id, helper_signing_key_id)
-         VALUES ($1, $2, 1, 2, repeat('6', 64), decode('07', 'hex'),
+         VALUES ($1, $2, 0, 1, repeat('6', 64), decode('07', 'hex'),
                  decode('08', 'hex'), 'test-kek-v1', 1, $3, $4)`,
         [cancelledOperationId, cancellationServerId, hpkeKeyId, signingKeyId],
       );
