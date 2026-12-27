@@ -222,7 +222,9 @@ export class CredentialRotationHelperHttpClient {
             ));
             return;
           }
-          if (contentType(response) !== RECEIPT_CONTENT_TYPE) {
+          if (contentType(response) !== RECEIPT_CONTENT_TYPE ||
+              (typeof response.headers["content-encoding"] === "string" &&
+                response.headers["content-encoding"].trim().toLowerCase() !== "identity")) {
             response.resume();
             finish(new CredentialRotationHelperTransportError("invalid_helper_response"));
             return;
