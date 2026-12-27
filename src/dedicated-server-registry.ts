@@ -453,20 +453,23 @@ export class PostgresDedicatedServerRegistry {
         );
         const activeRotation = rotation.rows[0];
         if (activeRotation) {
+          const reportedReadySequence = BigInt(heartbeat.sequence);
+          const previousReadySequence = activeRotation.helper_inspection_ready_heartbeat_sequence === null
+            ? null
+            : BigInt(activeRotation.helper_inspection_ready_heartbeat_sequence);
           if (heartbeat.currentPlayers === 0 &&
-              BigInt(heartbeat.sequence) > BigInt(activeRotation.helper_inspection_heartbeat_sequence)) {
-            if (activeRotation.helper_inspection_ready_heartbeat_sequence === null) {
-              await client.query(
-                "UPDATE server_credential_rotation_operations " +
-                "SET helper_inspection_ready_heartbeat_sequence = $2::bigint, updated_at = clock_timestamp() " +
-                "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
-                "AND helper_inspection_id IS NOT NULL " +
-                "AND helper_inspection_ready_heartbeat_sequence IS NULL " +
-                "AND locked_until > clock_timestamp() " +
-                "AND helper_inspection_heartbeat_sequence < $2::bigint",
-                [activeRotation.operation_id, heartbeat.sequence],
-              );
-            }
+              reportedReadySequence > BigInt(activeRotation.helper_inspection_heartbeat_sequence) &&
+              (previousReadySequence === null || reportedReadySequence > previousReadySequence)) {
+            await client.query(
+              "UPDATE server_credential_rotation_operations " +
+              "SET helper_inspection_ready_heartbeat_sequence = $2::bigint, updated_at = clock_timestamp() " +
+              "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
+              "AND helper_inspection_id IS NOT NULL " +
+              "AND (helper_inspection_ready_heartbeat_sequence IS NULL OR helper_inspection_ready_heartbeat_sequence < $2::bigint) " +
+              "AND locked_until > clock_timestamp() " +
+              "AND helper_inspection_heartbeat_sequence < $2::bigint",
+              [activeRotation.operation_id, heartbeat.sequence],
+            );
           }
           // Offline remains offline; all other non-allocator-owned states remain
           // non-allocatable until the rotation worker performs finalization.
