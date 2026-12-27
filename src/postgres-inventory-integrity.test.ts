@@ -208,8 +208,8 @@ test(
       }
     } finally {
       await pool.end();
-      if (roleCreated) await admin.query('DROP ROLE IF EXISTS "' + role.replaceAll('"', '""') + '"');
       await admin.query('DROP SCHEMA IF EXISTS "' + schema.replaceAll('"', '""') + '" CASCADE');
+      if (roleCreated) await admin.query('DROP ROLE IF EXISTS "' + role.replaceAll('"', '""') + '"');
       await admin.end();
     }
   },
