@@ -158,6 +158,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         VALUES ($1, $2, 0, 1, repeat('2', 64), decode('01', 'hex'),
                 decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
 
+      const leaseRotationRequest = async (requestId: string): Promise<void> => {
+        await testClient.query(
+          `UPDATE server_credential_rotation_requests
+           SET status = 'processing', attempts = attempts + 1, lease_epoch = lease_epoch + 1,
+               worker_id = '58000000-0000-4000-8000-000000000001',
+               locked_by = '58000000-0000-4000-8000-000000000002',
+               locked_until = clock_timestamp() + interval '2 minutes'
+           WHERE operation_id = $1`,
+          [requestId],
+        );
+      };
+
       const createLeasedRotationRequest = async (
         requestId: string,
         requestServerId: string,
@@ -169,15 +181,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
            VALUES ($1, $2, $3)`,
           [requestId, requestServerId, expectedGeneration],
         );
-        await testClient.query(
-          `UPDATE server_credential_rotation_requests
-           SET status = 'processing', attempts = 1, lease_epoch = 1,
-               worker_id = '58000000-0000-4000-8000-000000000001',
-               locked_by = '58000000-0000-4000-8000-000000000002',
-               locked_until = clock_timestamp() + interval '2 minutes'
-           WHERE operation_id = $1`,
-          [requestId],
-        );
+        await leaseRotationRequest(requestId);
       };
 
       const acceptRotationRequest = async (requestId: string): Promise<void> => {
@@ -209,7 +213,39 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "a rotation cannot be prepared against a stale process generation",
       );
 
-      await createLeasedRotationRequest(operationId, serverId, 0);
+      await testClient.query(
+        `INSERT INTO server_credential_rotation_requests
+          (operation_id, server_instance_id, expected_process_generation)
+         VALUES ($1, $2, 0)`,
+        [operationId, serverId],
+      );
+      await expectPgError(
+        () => testClient.query(
+          `INSERT INTO server_credential_rotation_requests
+            (operation_id, server_instance_id, expected_process_generation)
+           VALUES ('58000000-0000-4000-8000-000000000003', $1, 0)`,
+          [serverId],
+        ),
+        "23505",
+        "only one unresolved rotation request may exist per server",
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_requests SET server_instance_id = '57000000-0000-4000-8000-000000000009' WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "rotation request server and idempotency identity are immutable",
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_requests SET status = 'accepted', accepted_at = clock_timestamp() WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "a request cannot be accepted before its matching operation exists",
+      );
+      await leaseRotationRequest(operationId);
       await testClient.query(insertOperation, operationValues);
       await acceptRotationRequest(operationId);
 
