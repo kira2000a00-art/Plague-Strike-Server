@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
+import { PostgresServerCredentialRotationOperationWorkerStore } from "./postgres-server-credential-rotation-operation-worker-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -21,10 +22,18 @@ test("PostgreSQL 19 enforces strictly increasing post-inspection ready heartbeat
   try {
     await pool.query(
       "CREATE TABLE server_credential_rotation_operations (" +
-      "operation_id UUID PRIMARY KEY, target_process_generation BIGINT NOT NULL, " +
+      "operation_id UUID PRIMARY KEY, server_instance_id UUID, target_process_generation BIGINT NOT NULL, " +
       "phase TEXT NOT NULL, status TEXT NOT NULL, worker_id UUID, locked_by UUID, " +
-      "lease_epoch BIGINT NOT NULL, locked_until TIMESTAMPTZ, " +
+      "lease_epoch BIGINT NOT NULL, locked_until TIMESTAMPTZ, ready_at TIMESTAMPTZ, " +
       "helper_inspection_id TEXT, helper_inspection_heartbeat_sequence BIGINT, " +
+      "helper_inspection_target_generation BIGINT, helper_inspection_observed_generation BIGINT, " +
+      "helper_inspection_process_state TEXT, helper_inspection_healthy BOOLEAN, " +
+      "updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
+    );
+    await pool.query(
+      "CREATE TABLE server_instances (" +
+      "server_instance_id UUID PRIMARY KEY, status TEXT NOT NULL, process_generation BIGINT NOT NULL, " +
+      "heartbeat_sequence BIGINT NOT NULL, current_players INTEGER NOT NULL, " +
       "updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
     );
     for (const name of [
@@ -80,6 +89,77 @@ test("PostgreSQL 19 enforces strictly increasing post-inspection ready heartbeat
       [operationId],
     );
     assert.equal(saved.rows[0]?.helper_inspection_ready_heartbeat_sequence, "21");
+
+    const serverId = randomUUID();
+    const readyOperationId = randomUUID();
+    const readyWorkerId = randomUUID();
+    const readyLeaseId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances (server_instance_id, status, process_generation, heartbeat_sequence, current_players) " +
+      "VALUES ($1, 'starting', 8, 31, 0)",
+      [serverId],
+    );
+    await pool.query(
+      "INSERT INTO server_credential_rotation_operations " +
+      "(operation_id, server_instance_id, target_process_generation, phase, status, worker_id, locked_by, " +
+      "lease_epoch, locked_until, helper_inspection_id, helper_inspection_heartbeat_sequence, " +
+      "helper_inspection_target_generation, helper_inspection_observed_generation, " +
+      "helper_inspection_process_state, helper_inspection_healthy, helper_inspection_ready_heartbeat_sequence) " +
+      "VALUES ($1, $2, 8, 'start_requested', 'processing', $3, $4, 5, " +
+      "clock_timestamp() + interval '2 minutes', 'inspection-ready', 30, 8, 8, 'running', TRUE, 31)",
+      [readyOperationId, serverId, readyWorkerId, readyLeaseId],
+    );
+
+    const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+    const finalized = await store.finalizeReadiness({
+      operationId: readyOperationId, workerId: readyWorkerId, leaseToken: readyLeaseId, leaseEpoch: 5n,
+    });
+    assert.equal(finalized.alreadyFinalized, false);
+    const readyState = await pool.query<{ phase: string; operation_status: string; server_status: string }>(
+      "SELECT operation.phase, operation.status AS operation_status, server.status AS server_status " +
+      "FROM server_credential_rotation_operations operation " +
+      "JOIN server_instances server USING (server_instance_id) WHERE operation.operation_id = $1",
+      [readyOperationId],
+    );
+    assert.deepEqual(readyState.rows[0], {
+      phase: "ready", operation_status: "ready", server_status: "ready",
+    });
+    const retried = await store.finalizeReadiness({
+      operationId: readyOperationId, workerId: readyWorkerId, leaseToken: readyLeaseId, leaseEpoch: 5n,
+    });
+    assert.equal(retried.alreadyFinalized, true);
+
+    const staleServerId = randomUUID();
+    const staleOperationId = randomUUID();
+    const staleWorkerId = randomUUID();
+    const staleLeaseId = randomUUID();
+    await pool.query(
+      "INSERT INTO server_instances (server_instance_id, status, process_generation, heartbeat_sequence, current_players) " +
+      "VALUES ($1, 'starting', 8, 42, 0)",
+      [staleServerId],
+    );
+    await pool.query(
+      "INSERT INTO server_credential_rotation_operations " +
+      "(operation_id, server_instance_id, target_process_generation, phase, status, worker_id, locked_by, " +
+      "lease_epoch, locked_until, helper_inspection_id, helper_inspection_heartbeat_sequence, " +
+      "helper_inspection_target_generation, helper_inspection_observed_generation, " +
+      "helper_inspection_process_state, helper_inspection_healthy, helper_inspection_ready_heartbeat_sequence) " +
+      "VALUES ($1, $2, 8, 'start_requested', 'processing', $3, $4, 6, " +
+      "clock_timestamp() + interval '2 minutes', 'inspection-stale', 40, 8, 8, 'running', TRUE, 41)",
+      [staleOperationId, staleServerId, staleWorkerId, staleLeaseId],
+    );
+    await assert.rejects(() => store.finalizeReadiness({
+      operationId: staleOperationId, workerId: staleWorkerId, leaseToken: staleLeaseId, leaseEpoch: 6n,
+    }), /Latest registry heartbeat/);
+    const staleState = await pool.query<{ phase: string; operation_status: string; server_status: string }>(
+      "SELECT operation.phase, operation.status AS operation_status, server.status AS server_status " +
+      "FROM server_credential_rotation_operations operation " +
+      "JOIN server_instances server USING (server_instance_id) WHERE operation.operation_id = $1",
+      [staleOperationId],
+    );
+    assert.deepEqual(staleState.rows[0], {
+      phase: "start_requested", operation_status: "processing", server_status: "starting",
+    });
   } finally {
     await pool.end();
     await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
