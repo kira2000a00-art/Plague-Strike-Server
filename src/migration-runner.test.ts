@@ -245,6 +245,11 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "23514",
         "a request cannot be accepted before its matching operation exists",
       );
+      await expectPgError(
+        () => testClient.query(insertOperation, operationValues),
+        "23514",
+        "an operation cannot be created from an unclaimed inbox request",
+      );
       await leaseRotationRequest(operationId);
       await testClient.query(insertOperation, operationValues);
       await acceptRotationRequest(operationId);
