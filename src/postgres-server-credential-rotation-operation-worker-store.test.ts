@@ -511,3 +511,60 @@ test("PSZH reload rejects a missing or stale worker lease without returning enve
   }), /unavailable under the current worker lease/);
 });
 
+
+
+test("operation failure settlement schedules a fenced retry and releases the current lease", async () => {
+  let sql = "";
+  let values: unknown[] = [];
+  const pool = {
+    query: async (query: string, params: unknown[]) => {
+      sql = query; values = params;
+      return { rows: [{ status: "retry_scheduled" }] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const outcome = await store.settleFailure({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    errorCode: "helper_transport_failed", retryable: true, retryDelaySeconds: 30, maxAttempts: 12,
+  });
+  assert.equal(outcome, "retry_scheduled");
+  assert.match(sql, /status = 'processing'/);
+  assert.match(sql, /worker_id = \\$2::uuid/);
+  assert.match(sql, /locked_by = \\$3::uuid/);
+  assert.match(sql, /lease_epoch = \\$4::bigint/);
+  assert.match(sql, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(sql, /failure_attempts = failure_attempts \+ 1/);
+  assert.match(sql, /delivery_envelope IS NULL/);
+  assert.match(sql, /worker_id = NULL, locked_by = NULL, locked_until = NULL/);
+  assert.deepEqual(values, [OP, WORKER, LEASE, "4", true, 12, 30, "helper_transport_failed"]);
+});
+
+test("operation failure settlement distinguishes safe pre-envelope dead-letter from post-envelope recovery", async () => {
+  const outcomes = ["dead_letter", "recovery_required"] as const;
+  const returned: string[] = [];
+  for (const status of outcomes) {
+    const pool = {
+      query: async () => ({ rows: [{ status }] }),
+    } as unknown as Pool;
+    const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+    returned.push(await store.settleFailure({
+      operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+      errorCode: "receipt_signature_invalid", retryable: false, retryDelaySeconds: 30, maxAttempts: 12,
+    }));
+  }
+  assert.deepEqual(returned, ["dead_letter", "recovery_required"]);
+});
+
+test("operation failure settlement reports lease loss without changing an operation", async () => {
+  let sql = "";
+  const pool = {
+    query: async (query: string) => { sql = query; return { rows: [] }; },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const outcome = await store.settleFailure({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    errorCode: "helper_timeout", retryable: true, retryDelaySeconds: 30, maxAttempts: 12,
+  });
+  assert.equal(outcome, "lease_lost");
+  assert.match(sql, /locked_until > clock_timestamp\\(\\)/);
+});
