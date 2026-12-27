@@ -67,7 +67,7 @@ The canonical PSZ PlayerID remains the game's account identity. Provider IDs are
 
 ## Repository and operational safety
 
-- Work on a dedicated feature/documentation branch and open a pull request to `main) for review. Do not commit directly to `main`.
+- Work on a dedicated feature/documentation branch and open a pull request to `main` for review. Do not commit directly to `main`.
 - Do not modify the user's working integration branch as part of an unrelated task.
 - Do not merge pull requests, deploy, provision infrastructure, rotate production secrets, apply production migrations, alter DNS/firewall rules or incur paid costs without explicit user approval.
 - Do not claim a 100k+ concurrent-player capacity, production readiness, recovery objective or anti-cheat effectiveness without reproducible measurements and documented evidence.
