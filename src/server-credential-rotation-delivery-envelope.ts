@@ -1,6 +1,6 @@
 import {
-  createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey,
-  diffieHellman, generateKeyPairSync, randomBytes, sign, verify,
+  createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey,
+  diffieHellman, generateKeyPairSync, sign, verify, type KeyObject,
 } from "node:crypto";
 
 const VERSION = 1;
@@ -81,14 +81,8 @@ function lengthPrefixed16(value: Buffer): Buffer {
   return Buffer.concat([u16(value.length), value]);
 }
 function hmacSha256(key: Uint8Array, data: Uint8Array): Buffer {
-  const { createHmac } = requireCryptoHmac();
   return createHmac("sha256", key).update(data).digest();
 }
-function requireCryptoHmac(): typeof import("node:crypto") {
-  // Static module namespace access keeps all cryptographic primitives in node:crypto.
-  return cryptoModule;
-}
-import * as cryptoModule from "node:crypto";
 
 function hkdfExtract(salt: Uint8Array, ikm: Uint8Array): Buffer {
   return hmacSha256(salt.byteLength ? salt : Buffer.alloc(32), ikm);
@@ -114,7 +108,7 @@ function x25519Public(raw: Uint8Array) {
   if (!(raw instanceof Uint8Array) || raw.byteLength !== 32) return fail();
   return createPublicKey({ key: Buffer.concat([RAW_X25519_SPKI_PREFIX, Buffer.from(raw)]), format: "der", type: "spki" });
 }
-function rawX25519Public(key: ReturnType<typeof generateKeyPairSync>["public"]): Buffer {
+function rawX25519Public(key: KeyObject): Buffer {
   const der = key.export({ format: "der", type: "spki" });
   if (der.length !== RAW_X25519_SPKI_PREFIX.length + 32 ||
       !der.subarray(0, RAW_X25519_SPKI_PREFIX.length).equals(RAW_X25519_SPKI_PREFIX)) return fail();
