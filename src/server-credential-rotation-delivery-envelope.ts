@@ -266,12 +266,13 @@ export function parseCredentialRotationDeliveryEnvelope(bytes: Uint8Array): Pars
 /** Verifies sender signature and freshness before a helper attempts HPKE decryption. */
 export function verifyCredentialRotationDeliveryEnvelope(input: {
   envelope: Uint8Array; backendSigningPublicKeyPem: string; expectedBackendSigningKeyId: string;
-  expectedServerInstanceId: string; expectedRecipientHelperKeyId: string;
+  expectedOperationId: string; expectedServerInstanceId: string; expectedRecipientHelperKeyId: string;
   expectedProcessGeneration: bigint; nowUnixSeconds?: number;
 }): ParsedCredentialRotationEnvelope {
   const parsed = parseCredentialRotationDeliveryEnvelope(input.envelope);
   const now = BigInt(input.nowUnixSeconds ?? Math.floor(Date.now() / 1000));
   if (parsed.backendSigningKeyId !== input.expectedBackendSigningKeyId ||
+      parsed.operationId !== input.expectedOperationId ||
       parsed.serverInstanceId !== input.expectedServerInstanceId ||
       parsed.recipientHelperKeyId !== input.expectedRecipientHelperKeyId ||
       parsed.expectedProcessGeneration !== input.expectedProcessGeneration ||
