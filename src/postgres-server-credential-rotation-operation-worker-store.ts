@@ -244,7 +244,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       [input.operationId],
     );
     const row = existing.rows[0];
-    if (!row || row.server_instance_id !== parsed.serverInstanceId || row.phase !== "prepared" ||
+    if (!row || row.server_instance_id !== parsed.serverInstanceId ||
         !row.delivery_envelope || !row.delivery_envelope.equals(envelope) ||
         row.delivery_envelope_sha256?.trim() !== digest ||
         row.delivery_envelope_issued_at_unix_seconds === null ||
