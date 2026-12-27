@@ -141,6 +141,10 @@ test("Community Agent HTTP client rejects malformed protocol responses and inval
   await assert.rejects(client.poll(26), /wait must be from 0 to 25/);
   await assert.rejects(client.heartbeat({ ...heartbeat, playerCount: -1 }), /Invalid Community Agent heartbeat snapshot/);
   await assert.rejects(client.acknowledge(commandId, "accepted", "INVALID CODE"), /Invalid Community Agent acknowledgement/);
+  await assert.rejects(client.reportResult({ commandId, state: "failed", safeMessage: 123 as unknown as string }), /Invalid Community Agent command result/);
+  for (const safeMessage of ["\t", "\n", "\r", "\u0000", "x".repeat(1001)]) {
+    await assert.rejects(client.reportResult({ commandId, state: "failed", safeMessage }), /Invalid Community Agent command result/);
+  }
 });
 
 test("Community Agent HTTP client requires exact HTTPS origin and valid credentials", () => {

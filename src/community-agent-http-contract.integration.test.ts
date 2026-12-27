@@ -186,3 +186,36 @@ test("Community Agent result endpoint rejects unsupported timestamps instead of 
 
   assert.equal(resultCalls, 0);
 });
+
+
+test("Community Agent result endpoint rejects unsafe or oversized safeMessage before store access", async () => {
+  const token = "psza_" + "d".repeat(43);
+  const identity = { communityServerId: randomUUID(), credentialId: randomUUID() };
+  const commandId = randomUUID();
+  let resultCalls = 0;
+  const store = {
+    async authenticateAgent(value: string) { return value === token ? identity : null; },
+    async consumeRateLimit() { return true; },
+    async reportCommandResult() { resultCalls += 1; return "updated" as const; },
+  } as unknown as PostgresCommunityAgentStore;
+  const handler = createCommunityAgentHttpHandler({
+    store,
+    async authenticate() { return null; },
+    async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example.test"],
+    getTrustedClientKey() { return "safe-message-test"; },
+  });
+  for (const safeMessage of ["\t", "\n", "\r", "\u0000", "x".repeat(1001)]) {
+    const response = await handler(new Request(`https://api.example.test/v1/community-agent/commands/${commandId}/result`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ processGeneration: randomUUID(), state: "failed", safeMessage }),
+    }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+  assert.equal(resultCalls, 0);
+});

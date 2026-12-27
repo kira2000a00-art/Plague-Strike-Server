@@ -215,7 +215,7 @@ export class CommunityAgentHttpClient {
   }): Promise<"accepted" | "duplicate"> {
     if (!UUID.test(input.commandId) || !["running", "succeeded", "failed"].includes(input.state) ||
         (input.resultCode !== undefined && !RESULT_CODE.test(input.resultCode)) ||
-        (input.safeMessage !== undefined && (input.safeMessage.length > 1000 || /[\u0000-\u001f\u007f]/.test(input.safeMessage)))) {
+        (input.safeMessage !== undefined && (typeof input.safeMessage !== "string" || input.safeMessage.length > 1000 || /[\u0000-\u001f\u007f]/.test(input.safeMessage)))) {
       throw new TypeError("Invalid Community Agent command result.");
     }
     const payload = await this.post("/v1/community-agent/commands/" + input.commandId.toLowerCase() + "/result", {
