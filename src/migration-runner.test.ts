@@ -29,6 +29,20 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     // A rollback keeps the shared CI database clean for the remaining test suite.
     await pool.query("BEGIN");
     try {
+      const expectPgError = async (
+        query: () => Promise<unknown>,
+        code: string,
+        message: string,
+      ): Promise<void> => {
+        await pool.query("SAVEPOINT migration_057_expected_error");
+        try {
+          await assert.rejects(query(), { code }, message);
+        } finally {
+          await pool.query("ROLLBACK TO SAVEPOINT migration_057_expected_error");
+          await pool.query("RELEASE SAVEPOINT migration_057_expected_error");
+        }
+      };
+
       const serverId = "57000000-0000-4000-8000-000000000001";
       const hpkeKeyId = "test-hpke-key";
       const signingKeyId = "test-signing-key";
@@ -58,15 +72,15 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          VALUES ($1, $2, repeat('d', 64), repeat('e', 64), clock_timestamp() + interval '5 minutes')`,
         [enrollmentId, serverId],
       );
-      await assert.rejects(
-        pool.query(
+      await expectPgError(
+        () => pool.query(
           `INSERT INTO server_credential_helper_enrollment_tokens
             (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
            VALUES ('57000000-0000-4000-8000-000000000003', $1, repeat('f', 64), repeat('1', 64),
                    clock_timestamp() + interval '5 minutes')`,
           [serverId],
         ),
-        { code: "23505" },
+        "23505",
         "only one unconsumed, unrevoked enrollment token may exist per server",
       );
 
@@ -83,18 +97,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
                 decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
       await pool.query(insertOperation, operationValues);
 
-      await assert.rejects(
-        pool.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
-        { code: "23505" },
+      await expectPgError(
+        () => pool.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
+        "23505",
         "a server cannot have two unresolved credential rotations",
       );
 
-      await assert.rejects(
-        pool.query(
+      await expectPgError(
+        () => pool.query(
           "UPDATE server_credential_rotation_operations SET status = 'processing' WHERE operation_id = $1",
           [operationId],
         ),
-        { code: "23514" },
+        "23514",
         "processing status requires a complete worker lease",
       );
 
@@ -107,20 +121,20 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          WHERE operation_id = $1`,
         [operationId],
       );
-      await assert.rejects(
-        pool.query(
+      await expectPgError(
+        () => pool.query(
           "UPDATE server_credential_rotation_operations SET phase = 'prepared' WHERE operation_id = $1",
           [operationId],
         ),
-        { code: "23514" },
+        "23514",
         "rotation phases cannot move backwards",
       );
-      await assert.rejects(
-        pool.query(
+      await expectPgError(
+        () => pool.query(
           "UPDATE server_credential_rotation_operations SET process_fenced_receipt_id = 'replacement' WHERE operation_id = $1",
           [operationId],
         ),
-        { code: "23514" },
+        "23514",
         "a recorded helper receipt is immutable",
       );
 
@@ -132,12 +146,12 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          WHERE operation_id = $1`,
         [cancelledOperationId],
       );
-      await assert.rejects(
-        pool.query(
+      await expectPgError(
+        () => pool.query(
           "UPDATE server_credential_rotation_operations SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
           [cancelledOperationId],
         ),
-        { code: "23514" },
+        "23514",
         "cancelled operations cannot be reopened",
       );
     } finally {
