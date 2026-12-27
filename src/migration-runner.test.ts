@@ -299,8 +299,13 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
       await testClient.query(
         `UPDATE server_credential_rotation_requests
-         SET status = 'cancelled', cancelled_at = clock_timestamp(),
-             worker_id = NULL, locked_by = NULL, locked_until = NULL
+         SET status = 'retry_wait', worker_id = NULL, locked_by = NULL, locked_until = NULL
+         WHERE operation_id = $1`,
+        [leaseTestRequestId],
+      );
+      await testClient.query(
+        `UPDATE server_credential_rotation_requests
+         SET status = 'cancelled', cancelled_at = clock_timestamp()
          WHERE operation_id = $1`,
         [leaseTestRequestId],
       );
