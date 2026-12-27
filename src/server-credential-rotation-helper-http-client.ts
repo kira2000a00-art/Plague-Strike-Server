@@ -188,7 +188,11 @@ export class CredentialRotationHelperHttpClient {
     }
 
     const expectedHelperUriSan = `spiffe://psz/server-helper/${input.serverInstanceId}`;
-    const agent = createAgent(this.config, expectedHelperUriSan, this.nowUnixMilliseconds());
+    const nowUnixMilliseconds = this.nowUnixMilliseconds();
+    if (!Number.isSafeInteger(nowUnixMilliseconds)) {
+      throw new CredentialRotationHelperTransportError("invalid_client_identity");
+    }
+    const agent = createAgent(this.config, expectedHelperUriSan, nowUnixMilliseconds);
     const url = new URL(
       `/v1/credential-rotations/${input.operationId}/actions/${ACTION_PATH[input.action]}`,
       origin,
