@@ -405,6 +405,89 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "processing status requires a complete worker lease",
       );
 
+      // Migration 059: the exact PSZH envelope is stored once under a live operation lease.
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET delivery_envelope = decode('50535a48', 'hex') WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "partial envelope bundles are rejected",
+      );
+      await testClient.query(
+        `UPDATE server_credential_rotation_operations
+         SET status = 'processing', attempts = attempts + 1, lease_epoch = lease_epoch + 1,
+             worker_id = '58000000-0000-4000-8000-000000000021',
+             locked_by = '58000000-0000-4000-8000-000000000022',
+             locked_until = clock_timestamp() + interval '2 minutes'
+         WHERE operation_id = $1`,
+        [operationId],
+      );
+      const persistedEnvelope = Buffer.from("PSZH-test-envelope-bytes", "ascii");
+      const persistedEnvelopeDigest = "a".repeat(64);
+      await testClient.query(
+        `UPDATE server_credential_rotation_operations
+         SET delivery_envelope = $2,
+             delivery_envelope_sha256 = $3,
+             delivery_envelope_issued_at_unix_seconds = 1800000000,
+             delivery_envelope_expires_at_unix_seconds = 1800000300,
+             backend_signing_key_id = 'backend-ed25519-v1'
+         WHERE operation_id = $1`,
+        [operationId, persistedEnvelope, persistedEnvelopeDigest],
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET delivery_envelope = decode('00', 'hex') WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "a persisted PSZH envelope cannot be replaced after a timeout or retry",
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_operations SET delivery_envelope_expires_at_unix_seconds = 1800000301 WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "envelope metadata is immutable together with its bytes",
+      );
+      await expectPgError(
+        () => testClient.query(
+          `UPDATE server_credential_rotation_operations
+           SET status = 'retry_wait', worker_id = NULL, locked_by = NULL, locked_until = NULL,
+               delivery_envelope_sha256 = repeat('z', 64)
+           WHERE operation_id = $1`,
+          [operationId],
+        ),
+        "23514",
+        "invalid envelope digests are rejected by the storage constraint",
+      );
+      await testClient.query(
+        `UPDATE server_credential_rotation_operations
+         SET status = 'retry_wait', worker_id = NULL, locked_by = NULL, locked_until = NULL
+         WHERE operation_id = $1`,
+        [operationId],
+      );
+      const storedEnvelope = await testClient.query<{
+        delivery_envelope: Buffer; delivery_envelope_sha256: string;
+        delivery_envelope_issued_at_unix_seconds: string;
+        delivery_envelope_expires_at_unix_seconds: string;
+        backend_signing_key_id: string;
+      }>(
+        `SELECT delivery_envelope, delivery_envelope_sha256,
+                delivery_envelope_issued_at_unix_seconds,
+                delivery_envelope_expires_at_unix_seconds, backend_signing_key_id
+         FROM server_credential_rotation_operations WHERE operation_id = $1`,
+        [operationId],
+      );
+      assert.deepEqual(storedEnvelope.rows[0], {
+        delivery_envelope: persistedEnvelope,
+        delivery_envelope_sha256: persistedEnvelopeDigest,
+        delivery_envelope_issued_at_unix_seconds: "1800000000",
+        delivery_envelope_expires_at_unix_seconds: "1800000300",
+        backend_signing_key_id: "backend-ed25519-v1",
+      });
+
       await testClient.query(
         `UPDATE server_credential_rotation_operations
          SET phase = 'process_fenced',
