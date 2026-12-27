@@ -1,6 +1,6 @@
 # Community Agent host credential handoff
 
-Status: implementation draft. The HTTPS enrollment client and atomic replacement helper are covered by CI unit tests, but neither is validated on a live Linux host. Do not treat this as a production enrollment or recovery procedure until disposable-host checks pass.
+Status: implementation draft. CI runs the disposable integration harness on a GitHub-hosted Ubuntu VM with a real systemd system manager. This validates the helper's systemd credential reload, successful rotation, failed-start rollback, and recovery against synthetic credentials. It does not validate backend authentication or the Oracle test VM.
 
 ## Scope
 
@@ -28,12 +28,12 @@ scripts/rotate-community-agent-credential.py:
 
 1. Accepts the new token only from stdin; the token is not an argument and is never printed.
 2. Requires root and an existing root-owned credential file with no group/other permissions. This intentionally refuses initial enrollment; it is rotation-only.
-3. Checks that the exact requested systemd unit is a valid .service name and that its effective LoadCredential property contains the exact credential name and source path.
+3. Checks that the exact requested systemd unit is a valid .service name and that its effective LoadCredential configuration contains the exact credential name and source path. If systemd redacts the property in `systemctl show`, the helper inspects the merged unit configuration from `systemctl cat` and honors empty list resets.
 4. Acquires an exclusive `flock` lock on the persistent root-owned `.COMMUNITY_AGENT_TOKEN.lock` file. Concurrent helper invocations serialize before reading or changing the credential.
 5. While holding the lock, removes only stale temporary files matching the exact `mkstemp` name pattern, and only after validating that each candidate is a regular file owned by the effective user, has no group/other permissions, and is no larger than 4096 bytes. Symlinks, unexpected names, permissive files, and non-regular files are left untouched.
 6. Writes a temporary file in the credential directory, sets owner root:root and mode 0400, writes all bytes, calls fsync, atomically renames it over the source, and fsyncs the directory.
-7. Restarts only the exact unit passed with --unit, then checks that it is active.
-8. If restart or activation fails, atomically restores the previous credential from memory and attempts to restart the same unit again. It reports rollback failure without exposing either token.
+7. Restarts only the exact unit passed with --unit, then requires it to remain active for a two-second stabilization window; an immediate process exit is treated as activation failure.
+8. If restart or activation fails, atomically restores the previous credential from memory and attempts to restart the same unit again. Rollback is also checked through the stabilization window, and failure is reported without exposing either token.
 
 The helper does not invoke a shell, interpolate command strings, accept token data in command-line arguments, or write a backup copy of the secret.
 
@@ -69,12 +69,12 @@ A successful exit confirms only that systemd reports the Agent unit active after
 
 ## Disposable systemd integration harness
 
-scripts/test-community-agent-systemd-integration.sh exercises the real systemd manager and the real helper without contacting the backend. The standalone Agent release package includes this harness at `ops/scripts/test-community-agent-systemd-integration.sh` alongside the credential helper, so the disposable-host test can be run from the unpacked release package. It uses synthetic credentials and a temporary fixture unit. It verifies:
+scripts/test-community-agent-systemd-integration.sh exercises the real systemd manager and the real helper without contacting the backend. CI executes it on a disposable GitHub-hosted Ubuntu 26.04 VM (systemd 259). The standalone Agent release package includes this harness at `ops/scripts/test-community-agent-systemd-integration.sh` alongside the credential helper, so the test can also be run from an unpacked release package. It uses synthetic credentials and temporary fixture units. It verifies:
 
 - systemd loads the configured source through LoadCredential;
 - successful replacement restarts the fixture and the process confirms the loaded credential digest;
-- a deliberately rejected credential makes the fixture fail, after which the helper restores the previous credential bytes;
-- the fixture can be restarted after its expected digest is restored.
+- a deliberately failing fixture unit forces restart failure; the helper restores the previous credential bytes and reports that the failure fixture could not be recovered;
+- the original fixture can still be restarted with the restored credential.
 
 This harness is destructive within its explicitly isolated paths. Run it only inside a disposable Linux VM with a working systemd system manager. Before running it, create the explicit opt-in marker:
 
@@ -89,7 +89,7 @@ The harness refuses to run unless the marker is present, the process is root, sy
 ## Required validation before production use
 
 - CI unit tests cover exact unit/source validation, private atomic replacement, zero/partial writes, interruption cleanup, abrupt-process-exit boundaries, exclusive lock behavior, stale-temp cleanup allowlisting and symlink/permissive-file rejection, rename failure, directory fsync failure, restart rollback, systemctl timeout handling, HTTPS-origin validation, response no-store/schema validation, and malformed enrollment status.
-- The disposable systemd harness must be run on an isolated Linux VM and its result recorded before production use. It does not test backend authentication or true power-loss durability.
+- The disposable systemd harness passed in CI run #52029221204 on a GitHub-hosted Ubuntu 26.04 VM with systemd 259. The Oracle test VM runs Ubuntu 24.04.5 and remains untested; do not install or run the Agent there without separate authorization. The harness does not test backend authentication or true power-loss durability.
 - Confirm the backend accepts the new token and rejects the old token; confirm heartbeat and command polling recover.
 - Confirm the exact installed Agent unit and its effective credential property. No wildcard unit names are permitted.
 
