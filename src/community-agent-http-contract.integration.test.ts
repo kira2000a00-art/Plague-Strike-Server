@@ -205,7 +205,7 @@ test("Community Agent result endpoint rejects unsafe or oversized safeMessage be
     allowedOrigins: ["https://owner.example.test"],
     getTrustedClientKey() { return "safe-message-test"; },
   });
-  for (const safeMessage of ["\\t", "\\n", "\\r", "\\u0000", "x".repeat(1001)]) {
+  for (const safeMessage of ["\t", "\n", "\r", "\u0000", "x".repeat(1001)]) {
     const response = await handler(new Request(`https://api.example.test/v1/community-agent/commands/${commandId}/result`, {
       method: "POST",
       headers: {
