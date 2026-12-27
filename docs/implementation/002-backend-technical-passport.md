@@ -176,11 +176,28 @@ Worker commands are declared in `package.json`, including provider operations, s
 
 ## 9. Community Server Directory and Community Agent
 
-The Community Server Directory is separate from official match allocation. The repository includes Valve server-list integration, normalized directory contracts, refresh orchestration, last-known-good snapshot handling and a read-only API. The integration line adds owner-scoped listing routes.
+### 9.1 Community Server Directory boundary
 
-The server-side Community Agent control plane includes pairing/enrollment and authenticated heartbeat/command protocol handling. The Linux Agent material in this integration line includes a one-time enrollment bootstrap utility. It must not be represented as a complete deployed Linux daemon: local durable command execution, systemd supervision, credential rotation/revocation UI, installation on a real VPS and process-control verification belong to separate work and/or later PR stacks.
+The current `src/directory.ts` contains validation for the project's normalized `PSServer` record and in-memory filtering/sorting (region, map, game mode, empty/full, free slots and sort order). It does not fetch Valve/Steam server-list data, query community servers, refresh a directory, persist a last-known-good snapshot or expose a public directory API in this integration line. No Valve query provider or upstream server-list adapter was found in the source tree.
 
-The Community Agent implementation-status document records its specific routes and remaining blockers: `docs/architecture/055-community-agent-control-plane-implementation.md`.
+Migration 065 and the Community Agent handler implement an **owner-scoped listing configuration**, not a public server browser. An authenticated owner can list their own servers with `GET /v1/community-servers/owned` and update listing metadata with `PUT /v1/community-servers/{communityServerId}/listing`. Listings default to hidden. The owner-configured address is not taken from untrusted Agent heartbeat data. The schema has constraints for address/ports/player capacity/region/tags and a partial index for listed, non-revoked, running servers. However, no public read endpoint or discovery ingestion/query pipeline is present here. Do not describe this as a completed public Community Server Directory.
+
+### 9.2 Community Agent control plane and Linux daemon
+
+The Backend includes PostgreSQL-backed one-time pairing/enrollment, digest-only Agent credential storage, credential authentication, heartbeat sequence/process-generation fencing, immediate command polling, command ACK/result transitions, owner-scoped server listing configuration and rate limiting. Routes include pairing challenge creation, enrollment, heartbeat, poll, ACK/result, owner list and owner listing update. Owner authentication uses the existing session/CSRF boundary; Agent routes use scoped bearer credentials. Command delivery is bound to a process generation and delivery lease. Heartbeat/poll defaults are 15 seconds/3 seconds; command lifetime is 120 seconds and delivery lease 30 seconds. These are code defaults, not load-tested capacity guarantees.
+
+A Linux Go 1.23+ Agent daemon is present, beyond a one-time enrollment helper. It has a systemd service unit, guarded installer/rollback scripts, a dedicated unprivileged account, narrow sudoers permissions, HTTPS-only client (TLS 1.2 minimum, redirects disabled), heartbeat/poll loop, durable local command journal and fixed systemd unit controller. It accepts only `server.start`, `server.stop`, `server.restart` and `server.status.refresh` with empty parameters; it does not execute arbitrary shell commands or Backend-provided executable paths. Local state/config files require owner-controlled mode 0600, and interrupted execution is reported as indeterminate rather than blindly replayed. Installer and Go tests exist. This proves repository implementation and test coverage only, not installation or successful operation on a real VPS.
+
+### 9.3 Remaining Community Agent and directory blockers
+
+- The Backend poll endpoint responds immediately; the designed 25-second long-poll is not implemented.
+- The store has an owner-command insertion method with ownership checks, idempotency and audit event, but there is no authenticated HTTP route to invoke it. Therefore owner Start/Stop/Restart/Status commands are not yet exposed through the API.
+- Agent credential revocation/rotation HTTP routes are absent.
+- `server.update` is deliberately rejected until signed artifact verification and rollback exist.
+- Public server-browser endpoint, Valve server-list/query provider, refresh pipeline, persistent snapshot/last-known-good behavior, configuration editing and firewall management are absent from this integration line.
+- The exact API/Agent contract has not been verified end-to-end against a deployed Backend and real Linux VPS. No production deployment, real process-control result, load test or production recovery exercise is established.
+
+Implementation status and historical CI evidence are documented in `docs/architecture/055-community-agent-control-plane-implementation.md`. Its cited successful runs validate earlier PR SHAs and must not be represented as CI for this passport update or as real-VPS validation.
 
 ## 10. PostgreSQL migration inventory and safety
 
