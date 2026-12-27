@@ -845,6 +845,15 @@ test("credential rotation registry commit atomically activates the staged candid
       [operationId],
     );
 
+    await assert.rejects(
+      () => pool.query(
+        "UPDATE server_credential_rotation_operations SET phase = 'registry_committed' WHERE operation_id = $1",
+        [operationId],
+      ),
+      { code: "23514" },
+      "PostgreSQL must reject the registry phase marker until the server row has the exact candidate digest and target generation",
+    );
+
     const committed = await operationStore.commitRegistry({
       operationId, workerId: operationWorkerId,
       leaseToken: operationLease.leaseToken, leaseEpoch: operationLease.leaseEpoch,
