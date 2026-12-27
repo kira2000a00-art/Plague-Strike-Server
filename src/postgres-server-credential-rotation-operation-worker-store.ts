@@ -243,8 +243,10 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
     }>(
       "SELECT operation_id, server_instance_id, phase, delivery_envelope, delivery_envelope_sha256," +
       " delivery_envelope_issued_at_unix_seconds, delivery_envelope_expires_at_unix_seconds, backend_signing_key_id" +
-      " FROM server_credential_rotation_operations WHERE operation_id = $1",
-      [input.operationId],
+      " FROM server_credential_rotation_operations WHERE operation_id = $1 AND server_instance_id = $2" +
+      " AND status = 'processing' AND worker_id = $3::uuid AND locked_by = $4::uuid" +
+      " AND lease_epoch = $5::bigint AND locked_until > clock_timestamp()",
+      [input.operationId, parsed.serverInstanceId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
     );
     const row = existing.rows[0];
     const persistedDigest = row?.delivery_envelope_sha256?.trim();
