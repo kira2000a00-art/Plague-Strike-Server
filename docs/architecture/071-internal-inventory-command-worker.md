@@ -1,8 +1,12 @@
 # 071 — Internal inventory command worker
 
-## Status
+## Status — proposed design only; no implementation in this PR
 
-Repository implementation and CI coverage are present. This is not a deployed service. The systemd unit, non-secret environment example, and runtime-role grants are templates; no production login, HMAC credential, role membership, service enablement, or production database change has been performed.
+This document specifies a target internal worker boundary. It is not an implemented service in PR #165 or its base PR #164.
+
+At the audited heads, the repository does not contain the inventory worker HTTP adapter, command gateway, inventory store, PostgreSQL runtime-role SQL script, systemd unit, or worker deployment templates described below. PR #165 changes SQL migrations, documentation, tests, and CI configuration; it does not add those runtime components. The presence of inventory migrations does not imply that a process can use them.
+
+All sections below describe requirements for a future implementation and staging review. Statements about request handling, HMAC authorization, PostgreSQL permissions, credentials, systemd behavior, and CI coverage are design requirements, not claims that code or tests currently exist. Do not provision credentials, grant a runtime login, enable a service, or expose an endpoint on the basis of this document alone.
 
 ## Process boundary
 
