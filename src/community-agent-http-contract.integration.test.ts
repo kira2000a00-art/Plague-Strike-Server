@@ -117,8 +117,24 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
 
   for (const invalidOptionalField of [
     { playerCount: "0" },
+    { playerCount: -1 },
+    { playerCount: 513 },
+    { playerCount: 1.5 },
     { serverBuild: 123 },
+    { serverBuild: "x".repeat(65) },
+    { currentMap: "invalid map" },
+    { currentMode: "invalid mode" },
+    { agentVersion: "invalid version" },
+    { sequence: -1 },
+    { sequence: 1.5 },
+    { serverProcessState: "paused" },
     { telemetry: { cpuPercent: "4.5" } },
+    { telemetry: { cpuPercent: -0.1 } },
+    { telemetry: { cpuPercent: 100.1 } },
+    { telemetry: { memoryBytes: -1 } },
+    { telemetry: { memoryBytes: 1.5 } },
+    { telemetry: { diskFreeBytes: -1 } },
+    { telemetry: { diskFreeBytes: 1.5 } },
   ]) {
     const response = await handler(new Request("https://api.example.test/v1/community-agent/heartbeat", {
       method: "POST",
