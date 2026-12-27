@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The Credential Worker, VPS helper, enrollment runtime, rotation API, and production integration remain `NOT IMPLEMENTED`. SQL authoring and disposable CI tests are in scope; applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store are authored and awaiting final CI validation. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -283,7 +283,7 @@ Responses:
 - `409 ROTATION_ALREADY_PENDING` when another unresolved request/operation already owns the server.
 - `400 INVALID_REQUEST_BODY` for extra fields, malformed UUIDs or invalid generation values.
 
-The handler is wired into the PostgreSQL API runtime. The legacy direct-rotation endpoint remains separate and unchanged; the new route only queues intent and does not perform rotation.
+The handler is wired into the PostgreSQL API runtime. The legacy direct-rotation endpoint remains separate and unchanged; the new route only queues intent and does not perform rotation. API handler tests cover strict body parsing, the permission gate, queue acceptance, idempotent state retrieval and conflict mapping. PostgreSQL integration tests exercise the store's idempotency, generation and single-flight behavior.
 
 #### Migration 058 database enforcement
 
