@@ -373,7 +373,7 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
           !["running", "succeeded", "failed"].includes(String(value.state)) ||
           (value.resultCode !== undefined && typeof value.resultCode !== "string") ||
-          (value.safeMessage !== undefined && typeof value.safeMessage !== "string") ||
+          (value.safeMessage !== undefined && (typeof value.safeMessage !== "string" || value.safeMessage.length > 1000 || /[\u0000-\u001f\u007f]/.test(value.safeMessage))) ||
           (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt)))) ||
           (value.completedAt !== undefined && (typeof value.completedAt !== "string" || !Number.isFinite(Date.parse(value.completedAt))))) {
         return json({ error: "INVALID_REQUEST_BODY" }, 400);
