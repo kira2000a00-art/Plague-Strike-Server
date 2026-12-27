@@ -168,11 +168,14 @@ test("Community Agent HTTP handler rejects oversized, malformed and non-UTF-8 JS
     authorization: "Bearer " + token,
     "content-type": "application/json",
   };
-  const oversized = await handler(new Request(endpoint, {
+  const oversizedRequest = new Request(endpoint, {
     method: "POST",
     headers,
     body: " ".repeat(16 * 1024 + 1),
-  }));
+  });
+  // Exercise the streaming byte counter rather than relying on Content-Length.
+  assert.equal(oversizedRequest.headers.has("content-length"), false);
+  const oversized = await handler(oversizedRequest);
   assert.equal(oversized.status, 400);
   assert.deepEqual(await oversized.json(), { error: "INVALID_REQUEST_BODY" });
 
