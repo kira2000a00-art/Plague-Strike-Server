@@ -26,7 +26,7 @@ function extract(salt: Uint8Array, ikm: Uint8Array): Buffer {
   return hmac(salt.length ? salt : Buffer.alloc(32), ikm);
 }
 function expand(prk: Uint8Array, info: Uint8Array, length: number): Buffer {
-  let t: Buffer = Buffer.alloc(0); const blocks: Buffer[] = [];
+  let t: Buffer<ArrayBufferLike> = Buffer.alloc(0); const blocks: Buffer[] = [];
   for (let i = 1; Buffer.concat(blocks).length < length; i++) {
     t = hmac(prk, Buffer.concat([t, Buffer.from(info), Buffer.from([i])]));
     blocks.push(t);
