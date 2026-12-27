@@ -21,7 +21,7 @@ export interface CredentialRotationCandidateMaterial {
 export type CredentialRotationHandoffResult =
   | { status: "accepted"; targetProcessGeneration: number }
   | { status: "lease_lost" }
-  | { status: "rejected"; reason: "server_terminated" | "generation_conflict" | "generation_exhausted" }
+  | { status: "rejected"; reason: "server_terminated" | "generation_conflict" | "generation_exhausted" | "rotation_already_pending" }
   | { status: "deferred"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" }
   | { status: "dead_letter"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" };
 
@@ -146,7 +146,7 @@ export class PostgresServerCredentialRotationWorkerStore {
         return { status: "lease_lost" };
       }
 
-      const reject = async (reason: "server_terminated" | "generation_conflict" | "generation_exhausted") => {
+      const reject = async (reason: "server_terminated" | "generation_conflict" | "generation_exhausted" | "rotation_already_pending") => {
         await client.query(
           "UPDATE server_credential_rotation_requests SET status = 'rejected', rejected_at = clock_timestamp()," +
           " worker_id = NULL, locked_by = NULL, locked_until = NULL," +
@@ -176,6 +176,15 @@ export class PostgresServerCredentialRotationWorkerStore {
       const generation = BigInt(server.process_generation);
       if (generation !== BigInt(request.expectedProcessGeneration)) return await reject("generation_conflict");
       if (generation >= 9223372036854775806n) return await reject("generation_exhausted");
+
+      const existingOperation = await client.query(
+        "SELECT 1 FROM server_credential_rotation_operations" +
+        " WHERE server_instance_id = $1::uuid" +
+        " AND status IN ('pending', 'processing', 'retry_wait', 'dead_letter', 'recovery_required')" +
+        " LIMIT 1",
+        [request.serverInstanceId],
+      );
+      if (existingOperation.rowCount) return await reject("rotation_already_pending");
 
       if ((server.status !== "provisioning" && server.status !== "offline") || server.current_players !== 0) {
         return await defer("server_busy");
