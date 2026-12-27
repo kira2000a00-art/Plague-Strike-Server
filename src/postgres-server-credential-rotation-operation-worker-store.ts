@@ -196,6 +196,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       envelope,
       backendSigningPublicKeyPem: input.backendSigningPublicKeyPem,
       expectedBackendSigningKeyId: input.expectedBackendSigningKeyId,
+      expectedOperationId: input.operationId,
       expectedServerInstanceId: pinned.server_instance_id,
       expectedRecipientHelperKeyId: pinned.recipient_helper_key_id,
       expectedProcessGeneration: BigInt(pinned.expected_process_generation),
