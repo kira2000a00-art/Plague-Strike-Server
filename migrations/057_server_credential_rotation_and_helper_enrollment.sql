@@ -362,14 +362,16 @@ BEGIN
     FROM server_credential_helper_keys
     WHERE server_instance_id = NEW.server_instance_id
       AND key_id = NEW.recipient_helper_key_id
-      AND key_purpose = 'hpke_x25519';
+      AND key_purpose = 'hpke_x25519'
+    FOR SHARE;
 
   SELECT status
     INTO signing_key_status
     FROM server_credential_helper_keys
     WHERE server_instance_id = NEW.server_instance_id
       AND key_id = NEW.helper_signing_key_id
-      AND key_purpose = 'receipt_ed25519';
+      AND key_purpose = 'receipt_ed25519'
+    FOR SHARE;
 
   IF hpke_key_status IS DISTINCT FROM 'active'
      OR signing_key_status IS DISTINCT FROM 'active' THEN
