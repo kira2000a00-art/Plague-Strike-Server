@@ -12,7 +12,6 @@ import {
 import { createAdmissionCredentialCandidate, protectCredentialCandidate } from "./server-credential-rotation-protector.js";
 
 const X25519_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
-const SIG_PREFIX = Buffer.from("psz-credential-rotation-envelope-signature-v1\0", "ascii");
 const INFO_PREFIX = Buffer.from("psz-credential-rotation-hpke-v1\0", "ascii");
 const AAD_PREFIX = Buffer.from("psz-credential-rotation-envelope-aad-v1\0", "ascii");
 const OP = "3f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10";
@@ -105,7 +104,8 @@ test("PSZH v1 envelope is canonical, signed and HPKE-decryptable by the pinned h
     envelope: envelope.envelope, backendSigningPublicKeyPem: signingPublicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: SERVER,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
   });
-  assert.equal(parsed.backendSigningKeyId, SIGNING_KEY_ID);\n  assert.equal(envelope.envelopeDigest, createHash("sha256").update(envelope.envelope).digest("hex"));
+  assert.equal(parsed.backendSigningKeyId, SIGNING_KEY_ID);
+  assert.equal(envelope.envelopeDigest, createHash("sha256").update(envelope.envelope).digest("hex"));
   assert.equal(parsed.targetProcessGeneration, 8n);
   assert.equal(openEnvelope({
     recipientPrivateKey: recipient.privateKey, recipientPublicKey: recipientRaw, envelope: parsed,
