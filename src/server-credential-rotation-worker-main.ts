@@ -31,6 +31,7 @@ async function main(): Promise<void> {
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   let pool: Pool | undefined;
+  let operationalKek: Uint8Array | undefined;
   try {
     const databaseUrl = required("DATABASE_URL");
     const database = new URL(databaseUrl);
@@ -41,7 +42,7 @@ async function main(): Promise<void> {
     if (ssl !== "true" && ssl !== "false") throw new Error("DATABASE_SSL must be true or false.");
     const ca = process.env.DATABASE_SSL_CA?.trim();
     if (ca && ssl !== "true") throw new Error("DATABASE_SSL_CA requires DATABASE_SSL=true.");
-    const operationalKek = parseKek(required("SERVER_CREDENTIAL_ROTATION_OPERATIONAL_KEK_BASE64"));
+    operationalKek = parseKek(required("SERVER_CREDENTIAL_ROTATION_OPERATIONAL_KEK_BASE64"));
     const encryptionKeyId = required("SERVER_CREDENTIAL_ROTATION_ENCRYPTION_KEY_ID");
     if (!/^[A-Za-z0-9._:-]{1,128}$/.test(encryptionKeyId)) throw new Error("Credential rotation encryption key ID is invalid.");
     pool = new Pool({
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
+    operationalKek?.fill(0);
     if (pool) await pool.end();
   }
 }
