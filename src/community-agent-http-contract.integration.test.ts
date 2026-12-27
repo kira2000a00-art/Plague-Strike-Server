@@ -238,3 +238,60 @@ test("Community Agent result endpoint rejects unsafe or oversized safeMessage be
   }
   assert.equal(resultCalls, 0);
 });
+
+
+test("Community Agent ACK and result endpoints reject malformed result codes before store access", async () => {
+  const token = "psza_" + "f".repeat(43);
+  const identity = { communityServerId: randomUUID(), credentialId: randomUUID() };
+  const processGeneration = randomUUID();
+  const commandId = randomUUID();
+  let ackCalls = 0;
+  let resultCalls = 0;
+  const handler = createCommunityAgentHttpHandler({
+    store: {
+      async authenticateAgent(value: string) { return value === token ? identity : null; },
+      async consumeRateLimit() { return true; },
+      async acknowledgeCommand() { ackCalls += 1; return "updated" as const; },
+      async reportCommandResult() { resultCalls += 1; return "updated" as const; },
+    } as unknown as PostgresCommunityAgentStore,
+    async authenticate() { return null; },
+    async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example.test"],
+    getTrustedClientKey() { return "result-code-contract-test"; },
+  });
+
+  for (const reasonCode of ["UpperCase", "has-hyphen", "has space", "x".repeat(65)]) {
+    const response = await handler(new Request(
+      `https://api.example.test/v1/community-agent/commands/${commandId}/ack`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ processGeneration, state: "rejected", reasonCode }),
+      },
+    ));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+
+  for (const resultCode of ["UpperCase", "has-hyphen", "has space", "x".repeat(65)]) {
+    const response = await handler(new Request(
+      `https://api.example.test/v1/community-agent/commands/${commandId}/result`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ processGeneration, state: "failed", resultCode }),
+      },
+    ));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+
+  assert.equal(ackCalls, 0);
+  assert.equal(resultCalls, 0);
+});
