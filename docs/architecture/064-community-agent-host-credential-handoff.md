@@ -90,6 +90,7 @@ The harness refuses to run unless the marker is present, the process is root, sy
 
 - CI unit tests cover exact unit/source validation, private atomic replacement, zero/partial writes, interruption cleanup, abrupt-process-exit boundaries, exclusive lock behavior, stale-temp cleanup allowlisting and symlink/permissive-file rejection, rename failure, directory fsync failure, restart rollback, systemctl timeout handling, HTTPS-origin validation, response no-store/schema validation, and malformed enrollment status.
 - The disposable systemd harness passed in CI run #52029221204 on a GitHub-hosted Ubuntu 26.04 VM with systemd 259. The Oracle test VM runs Ubuntu 24.04.5 and remains untested; do not install or run the Agent there without separate authorization. The harness does not test backend authentication or true power-loss durability.
+- `src/community-agent-http-postgres.integration.test.ts` exercises the real HTTP handler and Agent HTTP client against PostgreSQL 19: owner pairing challenge, enrollment, heartbeat, owner command creation, poll, ACK, running/succeeded result, and duplicate result handling. This is an isolated integration test, not a live deployed-backend smoke test.
 - Confirm the backend accepts the new token and rejects the old token; confirm heartbeat and command polling recover.
 - Confirm the exact installed Agent unit and its effective credential property. No wildcard unit names are permitted.
 
