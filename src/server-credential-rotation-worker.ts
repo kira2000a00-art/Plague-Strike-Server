@@ -40,7 +40,7 @@ export async function processCredentialRotationRequestBatch(input: {
     throw new TypeError("Credential rotation worker configuration is invalid.");
   }
 
-  const requests = await input.store.claim({ workerId: input.workerId, limit, leaseSeconds });
+  const requests = await input.store.claim({ workerId: input.workerId, limit, leaseSeconds, maxAttempts });
   const result: CredentialRotationWorkerBatchResult = {
     claimed: requests.length, accepted: 0, rejected: 0, deferred: 0,
     deadLettered: 0, leaseLost: 0, failed: 0,
