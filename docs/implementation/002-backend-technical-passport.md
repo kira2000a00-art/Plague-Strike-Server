@@ -1,0 +1,212 @@
+# Plague-Strike-Zombie Backend — Technical Passport
+
+**Document type:** implementation snapshot and navigation index  
+**Snapshot branch:** `fix/backend-agents-guidance` plus its base integration line `integration/backend-full-with-steam-openid`  
+**Snapshot commit:** `3016e4db1f4cca2390e1f0a022dec7d316287e3b` (this document's parent branch)  
+**Status:** documentation snapshot; not a production-readiness declaration  
+**Scope:** Backend source and the Linux Community Agent enrollment bootstrap present in this integration line. Later, separate, unmerged PR stacks are not silently treated as part of this snapshot.
+
+## 1. How to read this document
+
+This passport summarizes the code and contracts in one reviewable integration snapshot. It does not replace the detailed architecture specifications, repository instructions, execution plan, migrations, or tests.
+
+Status vocabulary:
+
+- **Implemented in snapshot** — source, route composition, worker, migration or configuration is present in this branch.
+- **CI-verified** — a stated CI run completed successfully against the exact commit being discussed. A test mentioned in a PR description is not enough if the run is still pending or belongs to an earlier SHA.
+- **Designed / contract only** — a document or interface exists, but the real external integration or runtime is absent.
+- **Not implemented / not verified** — no evidence in this snapshot establishes the capability.
+- **Production deployed** — requires separate live-environment evidence; this passport does not claim any production deployment.
+
+The root `AGENTS.md` and `agent/linux/AGENTS.md` remain the developer/agent instruction sources. This file does not duplicate or replace them.
+
+## 2. Snapshot provenance and scope boundary
+
+The integration line combines the owner-scoped Community Server listing API, Linux Agent one-time enrollment bootstrap, Steam OpenID browser authentication, API/runtime composition, and migration-runner safety changes.
+
+The PR metadata for the source integration line identifies head `5e755babdf9d2e81a929f55716534a72a0987fcc`; PR #154's description also contains an older source-head value. The documentation branch carrying the existing repository guidance is based on the PR #154 integration head and has snapshot commit `3016e4db1f4cca2390e1f0a022dec7d316287e3b`. Use GitHub branch/commit metadata, not stale prose in older PR descriptions, when selecting the exact source revision.
+
+The repository default branch `main` is not equivalent to this integration snapshot. At the time of this review it pointed to `04da1c6a6df0c30056512924701aff6dd377946d`, which predates the integration work summarized here.
+
+This passport deliberately excludes unrelated open PR stacks unless they are explicitly integrated into this snapshot. In particular, do not infer that a separate Windows Agent, a full Linux Agent daemon, newer migration proposals, cosmetic/inventory work, or later Community Agent hardening PRs are included merely because their branches exist.
+
+## 3. Technology and runtime
+
+| Area | Evidence in this snapshot | Status |
+|---|---|---|
+| Backend runtime | Node.js 22, TypeScript 5.x, ECMAScript modules | Implemented |
+| HTTP server | Node built-in `node:http`; no Express/Fastify dependency in `package.json` | Implemented |
+| PostgreSQL | PostgreSQL 19 target; `pg` 8.23.x driver | Implemented |
+| JWT / JOSE | `jose` 6.x for signed admission grants and token verification | Implemented |
+| Redis | No Redis client or Redis dependency in `package.json` | Not implemented in this snapshot |
+| Linux enrollment utility | Go 1.23 bootstrap CLI under `agent/linux` | Implemented as enrollment bootstrap only |
+| Unreal Engine integration | `ue-client-reference/` is reference code, not a compiled UE project | Not integrated / not device-tested |
+
+Primary dependency and script source: `package.json`. The API creates a shared PostgreSQL pool, performs a startup `SELECT 1`, composes the runtime, starts the HTTP listener, and closes the listener and pool on SIGINT/SIGTERM. PostgreSQL TLS verification is enabled when `DATABASE_SSL=true`; configuration must be set appropriately by the deployment operator.
+
+The repository uses explicit commands for type-checking, build, tests, migrations, maintenance and workers. Services do not automatically apply database migrations at startup.
+
+## 4. Logical service boundaries
+
+The implementation is a modular Node.js backend, not a deployed microservice fleet.
+
+| Subsystem | Main implementation surface | Responsibility |
+|---|---|---|
+| API process and composition | `src/server.ts`, `src/server-config.ts`, `src/postgres-api-runtime.ts`, `src/api-http-application.ts` | Configuration, PostgreSQL pool, HTTP listener, runtime wiring |
+| Accounts and sessions | `src/steam-auth-service.ts`, `src/session-service.ts`, `src/postgres-session-store.ts` | Provider-authenticated account resolution, opaque sessions, rotation/revocation |
+| Platform identity linking | `src/account-identity-linking.ts`, related PostgreSQL stores and HTTP handlers | Session-bound provider-proof link/unlink; canonical PSZ account mapping |
+| Steam OpenID | `src/steam-openid-verifier.ts`, `src/steam-openid-http-handler.ts`, challenge store | Browser-based Steam OpenID 2.0 verification |
+| Mobile OIDC | `src/mobile-auth-service.ts`, `src/oidc-id-token-verifier.ts` | Conditional Apple/Google ID-token verification when audiences are configured |
+| Player admission | `src/player-admission-http-handler.ts`, `src/reservation-issuer.ts`, `src/jose-admission.ts` | Issue signed, short-lived, account- and server-bound admission grants |
+| Dedicated Server admission | `src/dedicated-server-admission-http-handler.ts`, `src/postgres-admission-store.ts` | Verify and atomically consume a one-time reservation |
+| Server registry and lifecycle | `src/dedicated-server-registry.ts`, heartbeat/control/lifecycle handlers | Registration, heartbeat, process generation, drain/termination controls and trusted match lifecycle |
+| Matchmaking | `src/postgres-matchmaking-ticket-store.ts`, `src/postgres-matchmaking-match-store.ts`, worker entry point | Queue tickets, match formation and allocation handoff |
+| Provider operations | `src/postgres-provider-operation-store.ts`, provider worker | Durable provider-operation outbox, leases and retries |
+| Provider provisioning | `src/postgres-provider-provisioning-store.ts`, provisioning worker | Provider-neutral provisioning intents and reconciliation contract |
+| Server registration/bootstrap | registration and process-bootstrap stores/workers | Durable registration and credential/start/readiness orchestration |
+| Community Agent control plane | `src/postgres-community-agent-store.ts`, `src/community-agent-http-handler.ts` | Pairing, enrollment, Agent authentication, heartbeat and command protocol endpoints |
+| Community server directory | directory adapters, refresh service, HTTP handler and owner-listing route | Separate community-operated server listing; not the official match fleet |
+
+The Community Server Directory and official Dedicated Server allocation are separate products and trust domains.
+
+## 5. Authentication, identity and sessions
+
+### 5.1 Canonical account model
+
+The internal PSZ account is the canonical account identity. External provider subjects are linked identities; email is not a safe account-merge key. Account linking requires an authenticated PSZ session and proof from the provider being linked. Identity ownership conflicts must not silently merge accounts.
+
+### 5.2 Provider capability status
+
+| Provider | What this snapshot establishes | Important limit |
+|---|---|---|
+| Steam ticket | Ticket verifier and Steam login runtime wiring are present | Requires valid Steam AppID/API configuration and live provider verification |
+| Steam OpenID 2.0 | Verifier, challenge store and browser-auth HTTP route are integrated in the source integration line | No live Steam round-trip is claimed |
+| Apple | OIDC ID-token verifier and optional runtime audience configuration exist | Runtime availability depends on configuration; no authorization-code exchange/refresh-token storage is established here |
+| Google | OIDC ID-token verifier and optional runtime audience configuration exist | Runtime availability depends on configuration |
+| EOS | EOS identity is represented in parts of the provider-neutral contract/schema | No EOS admission/login verifier is wired into this runtime snapshot |
+
+Do not interpret a provider name in a grant schema, identity preference list, interface or architecture document as proof that its authentication flow is enabled. EOS Auth/Connect, Friends, Lobbies, Sessions, Voice/RTC and EAC must be evaluated against the actual required platform flow before building duplicate systems; this snapshot does not establish EOS runtime integration.
+
+### 5.3 Session controls
+
+The session subsystem uses opaque random tokens, stores token digests rather than reusable plaintext tokens, and supports expiry, rotation and revocation. Browser cookie mutations are subject to Origin/CSRF controls. PostgreSQL-backed rate limiting exists for selected authentication/session/linking operations. Exact lifetime and race behavior must be read from the relevant implementation and architecture documents rather than inferred from this summary.
+
+## 6. Admission and Dedicated Server trust
+
+The intended trust boundary is:
+
+1. The player authenticates and the Backend derives the canonical PSZ account from the authenticated session.
+2. The Backend resolves trusted match allocation and linked provider identity; the client cannot choose another account, match, allocation or server.
+3. The Backend issues a signed ES256 admission grant with bounded lifetime and server/match/process-generation binding.
+4. The Dedicated Server verifies the grant and redeems the reservation through the trusted backend path.
+5. PostgreSQL enforces one-time reservation consumption and replay protection transactionally.
+
+The Dedicated Server has separate service credentials from player sessions. Heartbeat and lifecycle messages are authenticated and bound to server/process identity. A missing heartbeat is not proof that a process stopped or that players disconnected.
+
+The backend contains trusted match lifecycle operations for start, rolling lease renewal and completion/release. The documented rolling lease is 120 seconds. Expired allocations/leases are recovered fail-closed; recovery must not invent a win, draw or no-contest result. A server must not be reused merely because a lease expired; process termination/restart requires authoritative provider/process evidence.
+
+No live UE 5.8 Dedicated Server, real player join, or cross-platform end-to-end match is established by this source snapshot.
+
+## 7. Matchmaking contract
+
+The integration line contains durable ticket intake, match formation and atomic allocation components. The intended current official playlist identifier is `containment`, with exactly ten distinct players allocated to one eligible server and randomized 5+5 team slots.
+
+This is not evidence that all product matchmaking rules are implemented. The following are not established by the match-formation implementation described in the existing contract:
+
+- Party grouping and party-size constraints.
+- MMR/rank-confidence balancing or calibration policy.
+- Latency-based scoring or region expansion voting.
+- Disconnect/reconnect gameplay semantics.
+- UE travel, gameplay rules, zombie classes, abilities or match simulation.
+
+The match worker must not be described as a complete competitive matchmaking product. Detailed contract: `docs/architecture/045-matchmaking-ticket-intake.md`, `046-mutation-wars-match-formation-and-allocation.md` (historical filename; check the current playlist migration and later docs), and `048-trusted-match-start-and-lease-renewal.md`.
+
+## 8. Provider provisioning and operational workers
+
+The repository contains durable provider-operation and provisioning orchestration primitives: PostgreSQL outbox/intents, bounded claims, leases, retry/reconciliation and handoff to registration/bootstrap. A fake provider is used for deterministic tests.
+
+A real cloud provider adapter, provider account, VM creation, billing integration, provider secret-manager adapter and production capacity policy are not established by this snapshot. A provider-neutral interface or worker is not a live provisioning integration. Any provider adapter must support idempotent create and authoritative lookup/reconciliation; ambiguous provider outcomes must not trigger duplicate resource creation.
+
+Worker commands are declared in `package.json`, including provider operations, server registration, process bootstrap, matchmaking and provider provisioning. The maintenance command is an executable, not a scheduler. Production scheduling, monitoring and alert delivery require separate configuration and evidence.
+
+## 9. Community Server Directory and Community Agent
+
+The Community Server Directory is separate from official match allocation. The repository includes Valve server-list integration, normalized directory contracts, refresh orchestration, last-known-good snapshot handling and a read-only API. The integration line adds owner-scoped listing routes.
+
+The server-side Community Agent control plane includes pairing/enrollment and authenticated heartbeat/command protocol handling. The Linux Agent material in this integration line includes a one-time enrollment bootstrap utility. It must not be represented as a complete deployed Linux daemon: local durable command execution, systemd supervision, credential rotation/revocation UI, installation on a real VPS and process-control verification belong to separate work and/or later PR stacks.
+
+The Community Agent implementation-status document records its specific routes and remaining blockers: `docs/architecture/055-community-agent-control-plane-implementation.md`.
+
+## 10. PostgreSQL migration inventory and safety
+
+The migration files visible in this snapshot are:
+
+- `001`–`032`: foundational admission, identity, session, registry, provider, bootstrap, matchmaking and recovery schema.
+- `054`: player inventory transition cardinality guards.
+- `055`–`060`: Community Agent control-plane/fencing/retention, account/mobile challenge retention and server maintenance indexes.
+- `061`: rename the official matchmaking playlist to `containment`.
+- `062`–`064`: provider capacity ambiguity marker, provider termination confirmation and provisioning operator audit.
+- `065`: Community Server owner listing.
+- `073`: Steam OpenID login challenges.
+
+Gaps in the visible sequence are not evidence that a version was never used. The integration runbook records conflicting, unmerged migration proposals and version collisions. Versions `067`–`072` were unexplained by the searches recorded in that runbook; that is not proof they are unused. Never fill a gap or renumber a migration based on assumption.
+
+The migration runner has a fail-closed baseline guard: if public relations exist but the migration ledger has no recorded rows, status/plan/up refuse to treat the database as empty. A real target database still requires read-only inventory and an explicit baseline decision before any migration. No production migration is claimed or authorized by this document.
+
+Primary references: `docs/architecture/023-postgres-migrations-and-readiness.md`, `docs/runbooks/legacy-postgres-migration-baseline-audit.md`, and the migration SQL files themselves.
+
+## 11. Security and data-handling principles
+
+The implemented design uses several distinct controls rather than relying on a single authorization check:
+
+- Authenticate the principal and authorize the requested operation separately.
+- Keep provider secrets, service keys, signing keys and encryption keys out of clients and source control.
+- Use parameterized SQL and transactional state transitions.
+- Bind credentials and grants to account/server/process-generation context.
+- Use cryptographic randomness, digests for bearer credentials, signed grants, bounded expiry and atomic one-time consumption.
+- Authenticate service-to-service requests with HMAC and replay-resistant nonce handling where that protocol is used.
+- Apply CSRF/Origin checks to browser cookie-session mutations.
+- Validate external request schemas at HTTP boundaries and bound request sizes.
+- Keep provider side effects outside open database transactions; reconcile ambiguous outcomes using stable operation IDs.
+- Do not treat client telemetry, provider reports, or a missing heartbeat as authoritative proof of gameplay truth or process termination.
+
+This is not a claim that a complete anti-cheat detector, wallhack/aimbot classifier, production SOC, or platform-wide integrity system exists. Those remain separate design/implementation work.
+
+## 12. CI and verification evidence
+
+The package scripts expose type-check, production build, unit/integration tests and deployment-script checks. The repository CI configuration includes PostgreSQL-backed verification and backup/restore checks.
+
+**Exact-snapshot caveat:** PR #154's description says an earlier CI run was still running on an earlier SHA and explicitly requires a new run for its then-current head. PR #156 is a documentation-only change and its description records source/document review, not a new successful runtime CI run for the final stacked head. Therefore this passport does not claim that the exact snapshot commit `3016e4db1f4cca2390e1f0a022dec7d316287e3b` passed the full CI suite. Check the GitHub Checks tab for the exact head before marking it verified.
+
+A passing disposable PostgreSQL test does not prove production database availability, live provider behavior, real VPS process control, UE build integration, cross-platform transport, load capacity or disaster recovery at production RPO/RTO.
+
+## 13. Deployment and release status
+
+This snapshot is a source/integration review line, not a production deployment.
+
+Not established here:
+
+- Production API host, production secrets and final TLS/proxy topology.
+- A selected and exercised cloud provider adapter or paid Dedicated Server fleet.
+- A confirmed production PostgreSQL target and applied migration history.
+- External maintenance scheduler, monitored backup/WAL archive/PITR and successful restore on the actual target.
+- Production metrics, alert routing, on-call procedure and verified spend guard.
+- Compiled UE 5.8 Windows/Android/iOS clients and Linux Dedicated Server.
+- Real Steam, Apple, Google or EOS platform round-trips across all target devices.
+- Live matchmaking, game transport, reconnect, load and crash-recovery tests.
+
+No production deployment, migration, provider resource creation or paid service is authorized by this document.
+
+## 14. Primary navigation
+
+- `README.md` — repository's current Server Directory scope and implementation entry points.
+- `ARCHITECTURE.md` — architecture index; some legacy playlist wording may require later correction.
+- `AGENTS.md` — Backend repository engineering and security instructions.
+- `agent/linux/AGENTS.md` — scoped Linux Agent instructions.
+- `docs/implementation/001-backend-execution-plan.md` — implementation priorities and outstanding vertical-slice work.
+- `docs/architecture/001-server-topology-and-player-flows.md` — logical topology and Steam/EOS/backend ownership boundaries.
+- `docs/architecture/042-pre-release-readiness-gates.md` — pre-release gaps and legal/platform gates.
+- `docs/architecture/055-community-agent-control-plane-implementation.md` — Community Agent implementation boundary.
+- `docs/runbooks/legacy-postgres-migration-baseline-audit.md` — migration history conflict and baseline runbook.
+
+Update this passport when the canonical integration branch changes materially. Keep implementation facts tied to source/tests and keep design-only work explicitly labeled.
