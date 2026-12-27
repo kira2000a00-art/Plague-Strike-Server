@@ -431,6 +431,48 @@ export class PostgresDedicatedServerRegistry {
         }
       }
 
+      // Rotation readiness is stricter than ordinary process readiness. The helper
+      // inspection must already be durable, and this authenticated heartbeat must
+      // be newer than the sequence captured with that inspection. Record the claim
+      // on the operation, but keep the registry non-ready until the worker atomically
+      // finalizes both rows. Lock order remains server row -> operation row.
+      if (heartbeat.status === "ready") {
+        const rotation = await client.query<{
+          operation_id: string;
+          target_process_generation: string;
+          helper_inspection_heartbeat_sequence: string;
+          helper_inspection_ready_heartbeat_sequence: string | null;
+        }>(
+          "SELECT operation_id, target_process_generation, helper_inspection_heartbeat_sequence, " +
+          "helper_inspection_ready_heartbeat_sequence " +
+          "FROM server_credential_rotation_operations " +
+          "WHERE server_instance_id = $1::uuid AND status = 'processing' " +
+          "AND phase = 'start_requested' AND helper_inspection_id IS NOT NULL " +
+          "AND target_process_generation = $2::bigint",
+          [server.server_instance_id, heartbeat.processGeneration],
+        );
+        const activeRotation = rotation.rows[0];
+        if (activeRotation) {
+          if (heartbeat.currentPlayers === 0 &&
+              heartbeat.sequence > Number(activeRotation.helper_inspection_heartbeat_sequence)) {
+            if (activeRotation.helper_inspection_ready_heartbeat_sequence === null) {
+              await client.query(
+                "UPDATE server_credential_rotation_operations " +
+                "SET helper_inspection_ready_heartbeat_sequence = $2::bigint, updated_at = clock_timestamp() " +
+                "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
+                "AND helper_inspection_id IS NOT NULL " +
+                "AND helper_inspection_ready_heartbeat_sequence IS NULL " +
+                "AND helper_inspection_heartbeat_sequence < $2::bigint",
+                [activeRotation.operation_id, heartbeat.sequence],
+              );
+            }
+          }
+          // Offline remains offline; all other non-allocator-owned states remain
+          // non-allocatable until the rotation worker performs finalization.
+          if (!allocatorOwned) nextStatus = server.status === "offline" ? "offline" : "starting";
+        }
+      }
+
       // An expired allocated or in-progress match remains unresolved until the recovery
       // transaction fails it. Do not let a late/restarted process heartbeat
       // make this instance reusable while its old match still owns the server.
