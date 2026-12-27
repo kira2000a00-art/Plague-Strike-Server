@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -153,6 +154,18 @@ def _read_existing_credential() -> bytes:
         os.close(fd)
 
 
+def _wait_until_active(unit: str, stability_seconds: float = 2.0) -> bool:
+    deadline = time.monotonic() + stability_seconds
+    while True:
+        active = _run_systemctl("is-active", "--quiet", unit)
+        if active.returncode != 0:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.1, remaining))
+
+
 def _validate_unit(unit: str) -> None:
     if not UNIT_RE.fullmatch(unit):
         raise HandoffError("unit must be an exact systemd .service unit name")
@@ -258,8 +271,8 @@ def rotate(unit: str, token: bytes) -> None:
                 raise HandoffError("credential write failed and previous credential restoration also failed") from exc
             raise HandoffError("credential write failed; previous credential was restored") from exc
         restarted = _run_systemctl("restart", unit)
-        active = _run_systemctl("is-active", "--quiet", unit)
-        if restarted.returncode == 0 and active.returncode == 0:
+        active = restarted.returncode == 0 and _wait_until_active(unit)
+        if active:
             return
 
         # Restore the previous secret atomically, then attempt to recover the old Agent.
