@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store passed PostgreSQL 19 CI in run #4778. The inbox-to-operation worker and candidate encryption implementation are authored; final CI validation is pending. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store passed PostgreSQL 19 CI in run #4778. The inbox-to-operation worker and candidate encryption implementation passed PostgreSQL 19 CI in run #4806. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -308,7 +308,7 @@ Implementation components:
 - `server-credential-rotation-protector.ts`: generates a `pszproc_` candidate, computes SHA-256, encrypts it using a fresh random 256-bit per-operation DEK and AES-256-GCM, then wraps that DEK with a dedicated 256-bit Operational KEK using AES-256-GCM. Both envelopes bind operation ID, server ID, target generation and purpose as AAD. Ciphertext format is nonce (12 bytes) + tag (16 bytes) + encrypted bytes.
 - Handoff transaction lock order is `server_instances` → inbox request → active helper-key rows. It validates the current lease token/epoch using PostgreSQL time, expected process generation, server lifecycle/player count, initial bootstrap readiness, active allocations/reservations/unresolved matches and both active helper public keys. It inserts the operation and accepts the request in the same transaction.
 - Transient busy/bootstrap/key-enrollment conditions go to bounded `retry_wait`, then `dead_letter` at the configured attempt limit. Terminated servers and stale/exhausted generations are rejected. A stale worker lease cannot create an operation.
-- The worker never sends the candidate to a helper, never fences or starts a process, and never updates `server_instances.process_generation`.
+- The worker never sends the candidate to a helper, never fences or starts a process, and never updates `server_instances.process_generation`. Expired leases that have already exhausted the configured attempt budget are moved to `dead_letter` during claim; stale lease epochs cannot be used for handoff.
 
 Worker-only environment:
 - `SERVER_CREDENTIAL_ROTATION_OPERATIONAL_KEK_BASE64`: canonical Base64 for exactly 32 random bytes. It must be a dedicated key, distinct from the registration and admission-token encryption keys, and provisioned only to this worker.
