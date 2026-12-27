@@ -179,6 +179,11 @@ A dead-letter or recovery-required operation must block a new rotation for that 
 
 ### Required CHECK constraints
 
+The authored migration also includes narrow update guards:
+- Enrollment token identity, token hash, challenge nonce hash, server binding and expiry cannot be rewritten. An open token can transition once to consumed or revoked; a terminal token cannot be changed.
+- Helper key identity and public-key bytes are immutable. Key lifecycle transitions are one-way: pending to active/revoked, active to retired/revoked, and retired to revoked.
+- A rotation operation in ready or cancelled state cannot be reopened. A phase-ready row must also have status ready and ready_at set.
+
 The authored migration includes named CHECK constraints for:
 
 1. Generation arithmetic: expected generation is less than BIGINT max and target equals expected + 1.
