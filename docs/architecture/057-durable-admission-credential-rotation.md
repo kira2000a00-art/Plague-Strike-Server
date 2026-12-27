@@ -181,6 +181,8 @@ A dead-letter or recovery-required operation must block a new rotation for that 
 
 ### Required CHECK constraints
 
+A `BEFORE INSERT` guard on rotation operations locks the target `server_instances` row, requires the submitted expected process generation to equal the registry's current generation, and takes share locks while confirming both referenced helper keys are active. This closes the stale-generation and concurrent key-retirement window at operation creation. The application must still revalidate lifecycle and helper receipts while processing; this insert guard is not a substitute for worker-side checks.
+
 The authored migration also includes narrow update guards:
 - Enrollment token identity, token hash, challenge nonce hash, server binding and expiry cannot be rewritten. An open token can transition once to consumed or revoked; a terminal token cannot be changed.
 - Helper key identity and public-key bytes are immutable. Key lifecycle transitions are one-way: pending to active/revoked, active to retired/revoked, and retired to revoked.
