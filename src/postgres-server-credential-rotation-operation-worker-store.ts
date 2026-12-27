@@ -509,9 +509,9 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
         active_allocations: number; active_reservations: number; unresolved_matches: number;
       }>(
         "SELECT " +
-        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1 " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1::text " +
         "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
-        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1 " +
+        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1::text " +
         "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
         "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
         "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
