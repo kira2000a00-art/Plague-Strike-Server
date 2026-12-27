@@ -168,20 +168,45 @@ export class PostgresServerCredentialRotationRequestStore {
         : "";
       if (code === "23505") {
         const duplicate = await this.pool.query<{
+          operation_id: string;
           server_instance_id: string;
           expected_process_generation: string;
+          request_status: ServerCredentialRotationRequestState["requestStatus"];
+          operation_status: string | null;
+          phase: string | null;
         }>(
-          "SELECT server_instance_id, expected_process_generation " +
-          "FROM server_credential_rotation_requests WHERE operation_id = $1::uuid",
+          "SELECT r.operation_id, r.server_instance_id, r.expected_process_generation, r.status AS request_status, " +
+          "o.status AS operation_status, o.phase " +
+          "FROM server_credential_rotation_requests r " +
+          "LEFT JOIN server_credential_rotation_operations o ON o.operation_id = r.operation_id " +
+          "WHERE r.operation_id = $1::uuid",
           [input.operationId],
         );
         const duplicateRow = duplicate.rows[0];
         if (duplicateRow) {
-          return duplicateRow.server_instance_id === input.serverInstanceId &&
-            Number(duplicateRow.expected_process_generation) === input.expectedProcessGeneration
-            ? { status: "already_pending" }
-            : { status: "idempotency_conflict" };
+          if (duplicateRow.server_instance_id !== input.serverInstanceId ||
+              Number(duplicateRow.expected_process_generation) !== input.expectedProcessGeneration) {
+            return { status: "idempotency_conflict" };
+          }
+          return {
+            status: "existing",
+            request: {
+              operationId: duplicateRow.operation_id,
+              serverInstanceId: duplicateRow.server_instance_id,
+              expectedProcessGeneration: Number(duplicateRow.expected_process_generation),
+              requestStatus: duplicateRow.request_status,
+              ...(duplicateRow.operation_status ? { operationStatus: duplicateRow.operation_status } : {}),
+              ...(duplicateRow.phase ? { phase: duplicateRow.phase } : {}),
+            },
+          };
         }
+        const activeRequest = await this.pool.query(
+          "SELECT 1 FROM server_credential_rotation_requests " +
+          "WHERE server_instance_id = $1::uuid " +
+          "AND status IN ('pending', 'processing', 'retry_wait', 'dead_letter') LIMIT 1",
+          [input.serverInstanceId],
+        );
+        if (activeRequest.rowCount) return { status: "already_pending" };
         throw error;
       }
       throw error;
