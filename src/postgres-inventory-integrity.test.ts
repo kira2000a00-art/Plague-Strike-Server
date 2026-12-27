@@ -38,8 +38,8 @@ test(
     ) => {
       await client.query(
         "INSERT INTO player_inventory_items " +
-        "(item_instance_id, account_id, cosmetic_id, origin, grant_idempotency_key) " +
-        "VALUES ($1, $2, 'outfit_alpha', 'reward', $3)",
+        "(item_instance_id, account_id, cosmetic_id, ownership_authority, origin, grant_idempotency_key) " +
+        "VALUES ($1, $2, 'outfit_alpha', 'psz', 'reward', $3)",
         [itemId, accountId, key],
       );
       await client.query(
