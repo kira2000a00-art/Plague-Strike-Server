@@ -1,10 +1,10 @@
 # Plague-Strike-Zombie Backend — Technical Passport
 
 **Document type:** implementation snapshot and navigation index  
-**Snapshot branch:** `fix/backend-agents-guidance` plus its base integration line `integration/backend-full-with-steam-openid`  
-**Snapshot commit:** `3016e4db1f4cca2390e1f0a022dec7d316287e3b` (this document's parent branch)  
+**Audited branch:** `docs/backend-technical-passport`, stacked on `fix/backend-agents-guidance` and the Backend integration line  
+**Source baseline:** parent integration commit `3016e4db1f4cca2390e1f0a022dec7d316287e3b`; subsequent contents are checked against the exact PR #195 head  
 **Status:** documentation snapshot; not a production-readiness declaration  
-**Scope:** Backend source and the Linux Community Agent enrollment bootstrap present in this integration line. Later, separate, unmerged PR stacks are not silently treated as part of this snapshot.
+**Scope:** Backend source, PostgreSQL migrations, Linux Community Agent daemon and its control plane present in this branch. Separate unmerged PR stacks are not silently treated as integrated.
 
 ## 1. How to read this document
 
@@ -22,13 +22,13 @@ The root `AGENTS.md` and `agent/linux/AGENTS.md` remain the developer/agent inst
 
 ## 2. Snapshot provenance and scope boundary
 
-The integration line combines the owner-scoped Community Server listing API, Linux Agent one-time enrollment bootstrap, Steam OpenID browser authentication, API/runtime composition, and migration-runner safety changes.
+The audited branch includes the owner-scoped Community Server listing API, Steam OpenID browser authentication, API/runtime composition, migration-runner safety changes, and the full Linux Community Agent daemon/control plane described in section 9. It does not include the separate inventory feature chain from PR #69.
 
-The PR metadata for the source integration line identifies head `5e755babdf9d2e81a929f55716534a72a0987fcc`; PR #154's description also contains an older source-head value. The documentation branch carrying the existing repository guidance is based on the PR #154 integration head and has snapshot commit `3016e4db1f4cca2390e1f0a022dec7d316287e3b`. Use GitHub branch/commit metadata, not stale prose in older PR descriptions, when selecting the exact source revision.
+PR #154's source integration head was `5e755babdf9d2e81a929f55716534a72a0987fcc`; PR #156 adds repository guidance, and PR #195 carries this passport on top. Use live GitHub branch/commit metadata rather than stale PR body text when selecting the exact revision. The passport branch head is recorded in PR #195.
 
-The repository default branch `main` is not equivalent to this integration snapshot. At the time of this review it pointed to `04da1c6a6df0c30056512924701aff6dd377946d`, which predates the integration work summarized here.
+The repository default branch `main` is not equivalent to this integration snapshot. The earlier inspected main SHA was `04da1c6a6df0c30056512924701aff6dd377946d`, which predates the integration work summarized here.
 
-This passport deliberately excludes unrelated open PR stacks unless they are explicitly integrated into this snapshot. In particular, do not infer that a separate Windows Agent, a full Linux Agent daemon, newer migration proposals, cosmetic/inventory work, or later Community Agent hardening PRs are included merely because their branches exist.
+This passport excludes unrelated, unmerged PR stacks unless explicitly integrated. In particular, a separate Windows Agent and PR #69's inventory feature chain are not included merely because their branches exist. The Linux Community Agent daemon is included in this audited branch and must not be described as bootstrap-only.
 
 ## 3. Technology and runtime
 
@@ -39,7 +39,7 @@ This passport deliberately excludes unrelated open PR stacks unless they are exp
 | PostgreSQL | PostgreSQL 19 target; `pg` 8.23.x driver | Implemented |
 | JWT / JOSE | `jose` 6.x for signed admission grants and token verification | Implemented |
 | Redis | No Redis client or Redis dependency in `package.json` | Not implemented in this snapshot |
-| Linux enrollment utility | Go 1.23 bootstrap CLI under `agent/linux` | Implemented as enrollment bootstrap only |
+| Linux Community Agent | Go 1.23+ daemon, systemd unit, installer and durable command journal under `agent/linux` | Implemented in repository; real-VPS installation not verified |
 | Unreal Engine integration | `ue-client-reference/` is reference code, not a compiled UE project | Not integrated / not device-tested |
 
 Primary dependency and script source: `package.json`. The API creates a shared PostgreSQL pool, performs a startup `SELECT 1`, composes the runtime, starts the HTTP listener, and closes the listener and pool on SIGINT/SIGTERM. PostgreSQL TLS verification is enabled when `DATABASE_SSL=true`; configuration must be set appropriately by the deployment operator.
@@ -201,21 +201,27 @@ Implementation status and historical CI evidence are documented in `docs/archite
 
 ## 10. PostgreSQL migration inventory and safety
 
-The migration files visible in this snapshot are:
+The migration files visible in this branch are:
 
 - `001`–`032`: foundational admission, identity, session, registry, provider, bootstrap, matchmaking and recovery schema.
-- `054`: player inventory transition cardinality guards.
+- `054`: player-inventory transition-cardinality function replacement.
 - `055`–`060`: Community Agent control-plane/fencing/retention, account/mobile challenge retention and server maintenance indexes.
 - `061`: rename the official matchmaking playlist to `containment`.
 - `062`–`064`: provider capacity ambiguity marker, provider termination confirmation and provisioning operator audit.
 - `065`: Community Server owner listing.
 - `073`: Steam OpenID login challenges.
 
-Gaps in the visible sequence are not evidence that a version was never used. The integration runbook records conflicting, unmerged migration proposals and version collisions. Versions `067`–`072` were unexplained by the searches recorded in that runbook; that is not proof they are unused. Never fill a gap or renumber a migration based on assumption.
+**Audit finding — versions 046–053 are absent.** The only migration files in the requested 046–065 range are 054–065. The existing legacy migration-baseline runbook explains that 046–053 belong to a separate inventory proposal chain. In this branch, migration 054 replaces `require_player_inventory_state_event()` but its prerequisite inventory schema/function chain is absent; no corresponding inventory service or inventory test files were found in the source tree. Treat 054 as an orphaned partial feature, not as an operational inventory capability. Do not import PR #69 migrations automatically: versions 055–065 collide with selected Community Agent, retention, maintenance and provider migrations in this integration line.
 
-The migration runner has a fail-closed baseline guard: if public relations exist but the migration ledger has no recorded rows, status/plan/up refuse to treat the database as empty. A real target database still requires read-only inventory and an explicit baseline decision before any migration. No production migration is claimed or authorized by this document.
+Static review of 055–065 confirms their intended schema changes and dependencies, but does not prove application to a target database. In particular, 061 updates legacy `mutation-wars` ticket/match rows to `containment`; 062 conservatively marks pending/dead-letter provisioning operations as potentially existing provider resources; 063 adds provider termination evidence fields and a consistency constraint while allowing legacy completed rows with no evidence (the application must still refuse to treat those as confirmed); 064 intentionally keeps operator audit history independent of provisioning-row retention; and 065 adds owner-controlled listing metadata, hidden by default.
 
-Primary references: `docs/architecture/023-postgres-migrations-and-readiness.md`, `docs/runbooks/legacy-postgres-migration-baseline-audit.md`, and the migration SQL files themselves.
+Gaps `033`–`053` and `066`–`072` are not proof that a version was never used. The integration runbook records conflicting, unmerged migration proposals and version collisions. Never fill a gap, import a competing migration, or renumber a migration based on assumption.
+
+The migration runner validates filenames and duplicate versions, uses a PostgreSQL advisory lock, records SHA-256 checksums, rejects unknown or changed applied versions, and commits each migration with its ledger row in one transaction. Its tests cover duplicate versions, checksum drift and refusal to treat an untracked populated public schema as empty. The PostgreSQL-backed migration test is skipped when `DATABASE_URL` is absent; no live database run or exact-head CI result is claimed here.
+
+A real target database still requires a read-only inventory and an explicit baseline decision before any migration. No production migration is claimed or authorized by this document.
+
+Primary references: `docs/architecture/023-postgres-migrations-and-readiness.md`, `docs/runbooks/legacy-postgres-migration-baseline-audit.md`, `src/migration-runner.ts`, `src/migration-runner.test.ts`, and the migration SQL files themselves.
 
 ## 11. Security and data-handling principles
 
