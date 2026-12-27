@@ -23,6 +23,7 @@ This file is the repository-level architecture index. Detailed behavior and cont
 - Provider provisioning intent/reconciliation worker: `src/postgres-provider-provisioning-store.ts`, `src/provider-provisioning-worker.ts`, `src/provider-provisioning-worker-main.ts`; contract: `docs/architecture/035-durable-provider-provisioning.md`.
 - Provider lifecycle termination outbox worker: `src/provider-operation-worker-main.ts`, `src/provider-operation-worker.ts`.
 - Orchestrator registration outbox and retry worker: `src/postgres-server-registration-store.ts`, `src/server-registration-worker-main.ts`, `src/server-registration-worker.ts`.
+- Dedicated Server admission-credential rotation design (not implemented): `docs/architecture/057-durable-admission-credential-rotation.md`.
 - Dedicated Server secret delivery and process bootstrap worker: `src/postgres-server-process-bootstrap-store.ts`, `src/server-process-bootstrap-worker.ts`, `src/server-process-bootstrap-worker-main.ts`; provider contract: `src/dedicated-server-process-bootstrap-provider.ts`, architecture: `docs/architecture/036-dedicated-server-process-bootstrap.md`.
 - Community server directory is separate from the official Dedicated Server fleet.
 
