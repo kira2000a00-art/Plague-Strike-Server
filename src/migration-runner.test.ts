@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerCredentialRotationRequestStore } from "./postgres-server-credential-rotation-request-store.js";
+import { PostgresServerCredentialRotationWorkerStore } from "./postgres-server-credential-rotation-worker-store.js";
+import { createAdmissionCredentialCandidate, protectCredentialCandidate } from "./server-credential-rotation-protector.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -540,6 +543,103 @@ test("durable credential rotation request store preserves idempotency and single
       expectedProcessGeneration: 1,
     }), { status: "generation_conflict" });
   } finally {
+    await pool.end();
+  }
+});
+
+
+test("credential rotation worker atomically hands off a fenced inbox lease into one encrypted operation", { skip: !databaseUrl }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const serverId = randomUUID();
+  const operationId = randomUUID();
+  const workerIdA = randomUUID();
+  const workerIdB = randomUUID();
+  const hpkeKeyId = "rotation-hpke-" + randomUUID();
+  const signingKeyId = "rotation-sign-" + randomUUID();
+  const kek = randomBytes(32);
+  try {
+    await pool.query(
+      `INSERT INTO server_instances
+        (server_instance_id, provider_server_id, region, build_id, game_port,
+         max_players, current_players, heartbeat_token_hash, process_generation, status)
+       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, repeat('a', 64), 1, 'offline')`,
+      [serverId, "rotation-worker-provider-" + randomUUID(), 27121],
+    );
+    await pool.query(
+      `INSERT INTO server_credential_helper_keys
+        (server_instance_id, key_id, key_purpose, algorithm, public_key,
+         public_key_sha256, status, activated_at)
+       VALUES
+        ($1, $2, 'hpke_x25519', 'X25519', decode(repeat('11', 32), 'hex'), repeat('b', 64), 'active', clock_timestamp()),
+        ($1, $3, 'receipt_ed25519', 'Ed25519', decode(repeat('22', 32), 'hex'), repeat('c', 64), 'active', clock_timestamp())`,
+      [serverId, hpkeKeyId, signingKeyId],
+    );
+    const inbox = new PostgresServerCredentialRotationRequestStore(pool);
+    assert.equal((await inbox.enqueue({
+      serverInstanceId: serverId, operationId, expectedProcessGeneration: 1,
+    })).status, "queued");
+
+    const store = new PostgresServerCredentialRotationWorkerStore(pool);
+    const [firstLease] = await store.claim({ workerId: workerIdA, operationId, limit: 1, leaseSeconds: 60 });
+    assert.ok(firstLease);
+    assert.equal(firstLease.leaseEpoch, 1);
+
+    await pool.query(
+      "UPDATE server_credential_rotation_requests SET locked_until = clock_timestamp() - INTERVAL '1 second' WHERE operation_id = $1",
+      [operationId],
+    );
+    const [secondLease] = await store.claim({ workerId: workerIdB, operationId, limit: 1, leaseSeconds: 60 });
+    assert.ok(secondLease);
+    assert.equal(secondLease.leaseEpoch, 2);
+    assert.equal(secondLease.attempt, 2);
+
+    const staleCredential = createAdmissionCredentialCandidate();
+    const staleMaterial = protectCredentialCandidate({
+      credential: staleCredential, operationId, serverInstanceId: serverId,
+      targetGeneration: 2, operationalKek: kek,
+    });
+    const stale = await store.handoff({
+      request: firstLease,
+      material: { ...staleMaterial, encryptionKeyId: "test-kek-v1", encryptionVersion: 1 },
+    });
+    assert.deepEqual(stale, { status: "lease_lost" });
+
+    const credential = createAdmissionCredentialCandidate();
+    const protectedMaterial = protectCredentialCandidate({
+      credential, operationId, serverInstanceId: serverId,
+      targetGeneration: 2, operationalKek: kek,
+    });
+    const accepted = await store.handoff({
+      request: secondLease,
+      material: { ...protectedMaterial, encryptionKeyId: "test-kek-v1", encryptionVersion: 1 },
+    });
+    assert.deepEqual(accepted, { status: "accepted", targetProcessGeneration: 2 });
+
+    const persisted = await pool.query<{
+      status: string; phase: string; admission_credential_hash: string;
+      candidate_ciphertext: Buffer; wrapped_dek: Buffer; expected_process_generation: string;
+    }>(
+      "SELECT status, phase, admission_credential_hash, candidate_ciphertext, wrapped_dek, expected_process_generation" +
+      " FROM server_credential_rotation_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.equal(persisted.rowCount, 1);
+    assert.equal(persisted.rows[0]?.status, "pending");
+    assert.equal(persisted.rows[0]?.phase, "prepared");
+    assert.equal(persisted.rows[0]?.expected_process_generation, "1");
+    assert.equal(persisted.rows[0]?.admission_credential_hash, protectedMaterial.credentialHash);
+    assert.deepEqual(persisted.rows[0]?.candidate_ciphertext, protectedMaterial.candidateCiphertext);
+    assert.deepEqual(persisted.rows[0]?.wrapped_dek, protectedMaterial.wrappedDek);
+    assert.equal(persisted.rows[0]?.candidate_ciphertext.includes(Buffer.from(credential)), false);
+
+    const request = await pool.query<{ status: string; worker_id: string | null; locked_by: string | null }>(
+      "SELECT status, worker_id, locked_by FROM server_credential_rotation_requests WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.deepEqual(request.rows[0], { status: "accepted", worker_id: null, locked_by: null });
+    assert.equal((await store.claim({ workerId: workerIdA, operationId, limit: 1 })).length, 0);
+  } finally {
+    kek.fill(0);
     await pool.end();
   }
 });
