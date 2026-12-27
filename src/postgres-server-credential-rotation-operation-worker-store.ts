@@ -791,13 +791,14 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       const operationResult = await client.query<{
         target_process_generation: string; phase: string; status: string;
         worker_id: string | null; locked_by: string | null; lease_epoch: string;
-        locked_until: Date | null; helper_inspection_id: string | null;
+        locked_until: Date | null; lease_live: boolean; helper_inspection_id: string | null;
         helper_inspection_target_generation: string | null;
         helper_inspection_observed_generation: string | null;
         helper_inspection_process_state: string | null; helper_inspection_healthy: boolean | null;
         helper_inspection_ready_heartbeat_sequence: string | null;
       }>(
         "SELECT target_process_generation, phase, status, worker_id, locked_by, lease_epoch, locked_until, " +
+        "locked_until > clock_timestamp() AS lease_live, " +
         "helper_inspection_id, helper_inspection_target_generation, helper_inspection_observed_generation, " +
         "helper_inspection_process_state, helper_inspection_healthy, " +
         "helper_inspection_ready_heartbeat_sequence " +
@@ -819,7 +820,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       if (operation.phase !== "start_requested" || operation.status !== "processing" ||
           operation.worker_id !== input.workerId || operation.locked_by !== input.leaseToken ||
           BigInt(operation.lease_epoch) !== input.leaseEpoch ||
-          operation.locked_until === null || operation.locked_until.getTime() <= Date.now()) {
+          operation.locked_until === null || operation.lease_live !== true) {
         throw new Error("Credential rotation readiness finalization lease or phase lost.");
       }
       if (operation.helper_inspection_id === null ||
