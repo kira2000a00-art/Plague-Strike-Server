@@ -293,7 +293,7 @@ async function startMutualTlsHelper(response: {
   };
 }
 
-function validMtlsConfig(origin: string, serverId = SERVER_ID) {
+function validMtlsConfig(origin: string) {
   return {
     resolveHelperOrigin: () => origin,
     caBundlePem: mtlsFixture.caCertificatePem,
