@@ -46,7 +46,10 @@ export class PostgresServerCredentialRotationWorkerStore {
     const limit = input.limit ?? 5;
     const leaseSeconds = input.leaseSeconds ?? 120;
     const maxAttempts = input.maxAttempts ?? 12;
-    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {\n      throw new TypeError("maxAttempts is outside safe bounds.");\n    }\n    if (!UUID.test(input.workerId) || (input.operationId !== undefined && !UUID.test(input.operationId))) {
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts is outside safe bounds.");
+    }
+    if (!UUID.test(input.workerId) || (input.operationId !== undefined && !UUID.test(input.operationId))) {
       throw new TypeError("workerId and optional operationId must be UUIDs.");
     }
     bounds(limit, leaseSeconds);
