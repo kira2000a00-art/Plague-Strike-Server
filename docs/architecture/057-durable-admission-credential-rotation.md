@@ -114,6 +114,10 @@ Create three related tables in migration 057: `server_credential_helper_enrollme
 
 The receipt columns store receipt identifiers, digests and sequence numbers, not plaintext secrets or arbitrary helper response JSON. The service must verify the signed canonical receipt against the pinned helper key before writing these values. The database checks receipt shape and immutability, but does not cryptographically verify receipt signatures. The exact canonical receipt format and signature input are protocol implementation prerequisites.
 
+
+
+**Current branch implementation status:** the SQL migration file is authored and the existing PostgreSQL migration integration test now exercises its schema, unique constraints, lease invariant, receipt immutability, phase monotonicity and cancellation finality. The test explicitly requires PostgreSQL 19 and rolls back its fixtures. Neither the migration nor the test has been executed in this environment; the CI workflow has PostgreSQL 19 configured, but this branch has not had a CI run.
+
 ### Helper enrollment tables
 
 **`server_credential_helper_enrollment_tokens`** — one-time server-bound enrollment challenge:
@@ -142,6 +146,8 @@ The receipt columns store receipt identifiers, digests and sequence numbers, not
 - Key replacement inserts new pending keys, verifies proof of possession and test delivery, activates new keys and retires old keys transactionally. Do not overwrite key rows; preserve key history.
 
 The rotation operation table must pin the exact `recipient_helper_key_id` and `helper_signing_key_id` used when the operation is prepared. Include `recipient_helper_key_purpose` fixed to `hpke_x25519` and `helper_signing_key_purpose` fixed to `receipt_ed25519`, with composite foreign keys `(server_instance_id, recipient_helper_key_id, recipient_helper_key_purpose)` and `(server_instance_id, helper_signing_key_id, helper_signing_key_purpose)` to `server_credential_helper_keys(server_instance_id, key_id, key_purpose)`. This prevents an operation from silently following a later key replacement. Before registry commit, the worker must reject a pinned key that has been revoked; retired keys may be accepted only for an already prepared operation under an explicit rotation policy.
+
+The partial unique index treats every unconsumed, unrevoked token as open, including one whose expiry time has passed. Before issuing a replacement token, the enrollment transaction must lock the server's open-token row, mark any expired token revoked, then insert the new token. This avoids relying on a time-dependent partial-index predicate.
 
 Enrollment challenges are one-use and time-bound. The backend must not mark a key active merely because an Agent reports it; activation requires cryptographic proof of possession by the helper and successful test-envelope round trip.
 
@@ -173,7 +179,7 @@ A dead-letter or recovery-required operation must block a new rotation for that 
 
 ### Required CHECK constraints
 
-The draft migration includes named CHECK constraints for:
+The authored migration includes named CHECK constraints for:
 
 1. Generation arithmetic: expected generation is less than BIGINT max and target equals expected + 1.
 2. Credential digest and receipt digest: exactly 64 lowercase hexadecimal characters.
@@ -217,7 +223,7 @@ Do not add a unique index on candidate digest: the existing unique active-digest
 
 **Ready:** do not mark ready from a helper receipt alone. Require helper start receipt and a fresh authenticated Dedicated Server heartbeat for the exact target generation. Update operation phase/status to `ready` and set `ready_at`.
 
-### Migration review gates before SQL is authored
+### Migration review gates before SQL execution
 
 - Confirm all named constraints and indexes against actual PostgreSQL 19 syntax and repository naming conventions.
 - Decide and document the caller idempotency-key contract (the proposed table uses `operation_id` as that key).
