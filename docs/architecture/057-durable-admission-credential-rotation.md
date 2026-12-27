@@ -487,7 +487,17 @@ Certificate issuance, renewal, revocation distribution, and CA private-key custo
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
-### PSZR receipt persistence store
+### PostgreSQL receipt write guard (migration 060)
+
+**File:** `migrations/060_server_credential_rotation_receipt_lease_guard.sql`.
+
+Migration 060 adds a database trigger that independently checks every receipt metadata mutation. It requires a processing operation with non-null worker/lock identities, an unchanged lease epoch and lock deadline, and a lease deadline that is still in the future. Exactly one receipt triplet may be added per UPDATE, and it must be paired with its exact one-step phase transition. The guard checks the required PSZH envelope and locks the pinned active Ed25519 helper-key row `FOR SHARE` while the receipt update is committed, preventing a concurrent key lifecycle update from racing that statement.
+
+The PostgreSQL integration test now verifies that a direct receipt UPDATE fails after the operation lease is released, succeeds after a new live lease is claimed, and rejects adding a later-action receipt without its matching phase transition.
+
+**Security boundary:** the trigger validates that the row has a live lease; it cannot independently authenticate possession of the opaque `locked_by` token by an arbitrary SQL client. The application worker UPDATE still includes exact worker ID, lock token, lease epoch and expiry predicates. Preventing any other database principal from issuing UPDATEs requires restrictive table privileges and a narrowly scoped stored procedure/role boundary; the repository's current migration set does not yet establish that DB-role contract. Therefore this guard is a database invariant, not a substitute for least-privilege database grants.
+
+PSZR receipt persistence store
 
 **File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `persistReceipt()`.
 
