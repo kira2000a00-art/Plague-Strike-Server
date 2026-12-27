@@ -143,11 +143,36 @@ The match worker must not be described as a complete competitive matchmaking pro
 
 ## 8. Provider provisioning and operational workers
 
-The repository contains durable provider-operation and provisioning orchestration primitives: PostgreSQL outbox/intents, bounded claims, leases, retry/reconciliation and handoff to registration/bootstrap. A fake provider is used for deterministic tests.
+The repository contains separate durable PostgreSQL workflows for provider resource creation, server registration, process bootstrap and provider-side termination. These are orchestration implementations with injected adapter contracts; they are not concrete cloud integrations.
 
-A real cloud provider adapter, provider account, VM creation, billing integration, provider secret-manager adapter and production capacity policy are not established by this snapshot. A provider-neutral interface or worker is not a live provisioning integration. Any provider adapter must support idempotent create and authoritative lookup/reconciliation; ambiguous provider outcomes must not trigger duplicate resource creation.
+### 8.1 Resource creation and registration
 
-Worker commands are declared in `package.json`, including provider operations, server registration, process bootstrap, matchmaking and provider provisioning. The maintenance command is an executable, not a scheduler. Production scheduling, monitoring and alert delivery require separate configuration and evidence.
+- Provisioning intent is committed before any provider call. The idempotency UUID is also the provider correlation key; retries must reconcile by exact operation metadata before issuing create.
+- The worker accepts `authoritatively_absent` only with a validated provider confirmation ID. Generic not-found, eventual-consistency, timeout and ambiguous lookup outcomes must fail/retry, not trigger create.
+- Before create, it commits `resource_may_exist = true`. This deliberately reserves capacity across a lost provider response or worker crash. The next attempt must rediscover the same resource; it must not blindly create another.
+- A discovered/created resource is inspected and checked against PSZ ownership metadata and the immutable requested spec before its provider ID is persisted.
+- The resource is handed to the idempotent server-registration outbox. Provisioning is marked complete only after registration reports a completed row and returns the matching PSZ `serverInstanceId`.
+- Worker defaults include a 5-second poll, batch size 5, 60-second operation timeout, 120-second lease and 12 attempts; bounds are validated. These are code defaults, not deployed operating values.
+
+### 8.2 Process bootstrap and readiness
+
+After provisioning and registration both complete, the bootstrap worker creates one durable initial-start operation for the matching server and process generation. It retrieves encrypted registration credentials from the registration store, decrypts them in worker memory, and passes them to the injected adapter for delivery to a protected target-side secret store. It then requests process start using a stable idempotency key and polls provider process state.
+
+Bootstrap is marked ready only when the provider reports the expected process generation as ready **and** the registry has received a fresh authenticated PSZ `ready` heartbeat for that same generation. A provider-side ready state alone is insufficient; an early heartbeat before the persisted start receipt does not make the server allocatable. Raw credentials are not intended to enter provider metadata, receipts, logs or API responses.
+
+This workflow is still provider-neutral. The repository includes a deterministic in-memory fake bootstrap adapter, not an actual cloud secret manager, VM user-data integration, Linux service installer, UE process launcher or UE heartbeat client. The lifecycle-agent library and bootstrap orchestration are separate components; neither proves a real UE Dedicated Server is running.
+
+### 8.3 Termination and provider confirmation
+
+Termination is queued only after the registry accepts a server in `draining` or `offline`; expired allocations/reservations are cleaned up and active use is checked. The provider worker supports only `terminate_server`, uses a stable operation ID, bounded lease/retry and a timeout, and accepts completion only with a structured provider confirmation of `terminated` or `already_absent` plus a confirmation ID. The PostgreSQL store persists confirmation status, ID and timestamp. If provider termination succeeded but the worker lost its response or crashed before acknowledgement, the operation remains recoverable by lease expiry and must be reconciled idempotently. Dead-letter operations require explicit operator retry with an audit record.
+
+The worker process integration test uses a fake adapter that records a provider-side effect, kills the worker after that effect, then verifies a restarted worker reconciles the operation without repeating the side effect and exits on SIGTERM. This is useful evidence for the orchestration/recovery pattern, not evidence of real provider termination.
+
+### 8.4 What is not implemented or proven
+
+No concrete cloud provider adapter is included for create, inspect, secret delivery, process start/status or termination. No provider account, VM creation, billing integration, real secret manager, vendor-specific region/machine/image allowlists, deployed autoscaling policy or production capacity policy is established by this snapshot. A provider-neutral interface or worker is not a live provisioning integration. Any real adapter must prove vendor-specific idempotency and authoritative lookup semantics, secret handling, stop confirmation and cleanup in an explicitly approved disposable environment before production use.
+
+Worker commands are declared in `package.json`, including provider operations, server registration, process bootstrap, matchmaking and provider provisioning. Their presence does not establish that these workers are deployed or scheduled. The maintenance command is an executable, not a scheduler. Production scheduling, monitoring, alert delivery, provider credentials, network policy, cost limits and deployment evidence require separate verification.
 
 ## 9. Community Server Directory and Community Agent
 
