@@ -41,10 +41,12 @@ export class PostgresServerCredentialRotationWorkerStore {
     if (!pool) throw new TypeError("A PostgreSQL pool is required.");
   }
 
-  async claim(input: { workerId: string; limit?: number; leaseSeconds?: number }): Promise<ClaimedCredentialRotationRequest[]> {
+  async claim(input: { workerId: string; limit?: number; leaseSeconds?: number; operationId?: string }): Promise<ClaimedCredentialRotationRequest[]> {
     const limit = input.limit ?? 5;
     const leaseSeconds = input.leaseSeconds ?? 120;
-    if (!UUID.test(input.workerId)) throw new TypeError("workerId must be a UUID.");
+    if (!UUID.test(input.workerId) || (input.operationId !== undefined && !UUID.test(input.operationId))) {
+      throw new TypeError("workerId and optional operationId must be UUIDs.");
+    }
     bounds(limit, leaseSeconds);
     const result = await this.pool.query<{
       operation_id: string;
@@ -56,8 +58,9 @@ export class PostgresServerCredentialRotationWorkerStore {
     }>(
       "WITH candidates AS (" +
       " SELECT operation_id FROM server_credential_rotation_requests" +
-      " WHERE (status IN ('pending', 'retry_wait') AND available_at <= clock_timestamp())" +
-      " OR (status = 'processing' AND locked_until <= clock_timestamp())" +
+      " WHERE ((status IN ('pending', 'retry_wait') AND available_at <= clock_timestamp())" +
+      " OR (status = 'processing' AND locked_until <= clock_timestamp()))" +
+      " AND ($4::uuid IS NULL OR operation_id = $4::uuid)" +
       " ORDER BY CASE WHEN status = 'processing' THEN locked_until ELSE available_at END, created_at" +
       " LIMIT $1 FOR UPDATE SKIP LOCKED" +
       ") UPDATE server_credential_rotation_requests AS request SET status = 'processing'," +
@@ -67,7 +70,7 @@ export class PostgresServerCredentialRotationWorkerStore {
       " FROM candidates WHERE request.operation_id = candidates.operation_id" +
       " RETURNING request.operation_id, request.server_instance_id, request.expected_process_generation," +
       " request.attempts, request.locked_by, request.lease_epoch",
-      [limit, leaseSeconds, input.workerId],
+      [limit, leaseSeconds, input.workerId, input.operationId ?? null],
     );
     return result.rows.map(row => ({
       operationId: row.operation_id,
