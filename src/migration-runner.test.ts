@@ -460,7 +460,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
           [operationId],
         ),
         "23514",
-        "invalid envelope digests are rejected by the storage constraint",
+        "persisted envelope digest cannot be changed independently",
       );
       await testClient.query(
         `UPDATE server_credential_rotation_operations
