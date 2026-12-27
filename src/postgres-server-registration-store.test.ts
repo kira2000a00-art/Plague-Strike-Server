@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -485,6 +485,28 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       heartbeatToken: bootstrapQueued.command.heartbeatToken,
       admissionCredential: bootstrapQueued.command.admissionCredential,
     });
+    const expectedAdmissionHash = createHash("sha256")
+      .update(bootstrapQueued.command.admissionCredential, "utf8")
+      .digest("hex");
+    await pool.query(
+      "UPDATE server_instances SET admission_credential_hash = $2 WHERE server_instance_id = $1::uuid",
+      [bootstrapServer.serverInstanceId, "f".repeat(64)],
+    );
+    assert.notEqual(expectedAdmissionHash, "f".repeat(64));
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    }), null, "bootstrap must reject an admission credential whose digest no longer matches the server registry");
+    await pool.query(
+      "UPDATE server_instances SET admission_credential_hash = $2 WHERE server_instance_id = $1::uuid",
+      [bootstrapServer.serverInstanceId, expectedAdmissionHash],
+    );
+    assert.deepEqual(await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    }), bootstrapMaterial, "bootstrap must recover only after the registry digest is restored");
     await pool.query(
       "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
       [bootstrapServer.serverInstanceId],
