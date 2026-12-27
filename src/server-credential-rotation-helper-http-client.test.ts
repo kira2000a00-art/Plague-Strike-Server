@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:https";
+import { createServer } from "node:https";
+import type { IncomingMessage } from "node:http";
 import type { TLSSocket } from "node:tls";
 import { test } from "node:test";
 import {
