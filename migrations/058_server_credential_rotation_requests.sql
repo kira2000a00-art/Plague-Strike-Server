@@ -192,6 +192,23 @@ CREATE TRIGGER server_credential_rotation_request_update_guard
   FOR EACH ROW
   EXECUTE FUNCTION enforce_server_credential_rotation_request_update();
 
+-- Request identity is the durable idempotency tombstone, including rejected/cancelled requests.
+-- Do not delete it until a separate tombstone archive with equivalent uniqueness is implemented.
+CREATE FUNCTION prevent_server_credential_rotation_request_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+  RAISE EXCEPTION 'server credential rotation request idempotency tombstones cannot be deleted'
+    USING ERRCODE = '23514';
+END;
+$;
+
+CREATE TRIGGER server_credential_rotation_request_delete_guard
+  BEFORE DELETE ON server_credential_rotation_requests
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_server_credential_rotation_request_delete();
+
 -- Every durable operation must be created from its matching, leased inbox request.
 -- The worker inserts the operation and marks the request accepted in the same transaction.
 CREATE FUNCTION validate_server_credential_rotation_operation_request_handoff()
