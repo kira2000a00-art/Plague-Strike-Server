@@ -672,3 +672,81 @@ test("Helper inspection persistence rejects unhealthy or mismatched generations 
   }));
   assert.equal(connected, false);
 });
+
+
+test("readiness finalization locks server before operation and atomically publishes ready", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql.includes("SELECT server_instance_id FROM server_credential_rotation_operations")) {
+        return { rows: [{ server_instance_id: SERVER }] };
+      }
+      if (sql.includes("FROM server_instances WHERE server_instance_id") && sql.includes("FOR UPDATE")) {
+        return { rows: [{ status: "starting", process_generation: "8", heartbeat_sequence: "12", current_players: 0 }] };
+      }
+      if (sql.includes("FROM server_credential_rotation_operations WHERE operation_id") && sql.includes("FOR UPDATE")) {
+        return { rows: [{
+          target_process_generation: "8", phase: "start_requested", status: "processing",
+          worker_id: WORKER, locked_by: LEASE, lease_epoch: "4",
+          locked_until: new Date(Date.now() + 60_000), lease_live: true,
+          helper_inspection_id: "inspect-8", helper_inspection_target_generation: "8",
+          helper_inspection_observed_generation: "8", helper_inspection_process_state: "running",
+          helper_inspection_healthy: true, helper_inspection_ready_heartbeat_sequence: "12",
+        }] };
+      }
+      if (sql.startsWith("UPDATE server_credential_rotation_operations")) return { rowCount: 1, rows: [] };
+      if (sql.startsWith("UPDATE server_instances")) return { rowCount: 1, rows: [] };
+      return { rowCount: 0, rows: [] };
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.finalizeReadiness({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+  });
+  assert.deepEqual(result, {
+    operationId: OP, serverInstanceId: SERVER, processGeneration: 8n, alreadyFinalized: false,
+  });
+  const serverLock = statements.findIndex(sql => sql.includes("FROM server_instances WHERE server_instance_id") && sql.includes("FOR UPDATE"));
+  const operationLock = statements.findIndex(sql => sql.includes("FROM server_credential_rotation_operations WHERE operation_id") && sql.includes("FOR UPDATE"));
+  assert.ok(serverLock >= 0 && operationLock > serverLock, "lock order must be server row before operation row");
+  assert.ok(statements.some(sql => sql.startsWith("UPDATE server_credential_rotation_operations") && sql.includes("phase = 'ready'")));
+  assert.ok(statements.some(sql => sql.startsWith("UPDATE server_instances") && sql.includes("status = 'ready'")));
+  assert.equal(statements.at(-1), "COMMIT");
+});
+
+test("readiness finalization rejects a heartbeat newer than the recorded ready heartbeat", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql.includes("SELECT server_instance_id FROM server_credential_rotation_operations")) {
+        return { rows: [{ server_instance_id: SERVER }] };
+      }
+      if (sql.includes("FROM server_instances WHERE server_instance_id") && sql.includes("FOR UPDATE")) {
+        return { rows: [{ status: "starting", process_generation: "8", heartbeat_sequence: "13", current_players: 0 }] };
+      }
+      if (sql.includes("FROM server_credential_rotation_operations WHERE operation_id") && sql.includes("FOR UPDATE")) {
+        return { rows: [{
+          target_process_generation: "8", phase: "start_requested", status: "processing",
+          worker_id: WORKER, locked_by: LEASE, lease_epoch: "4",
+          locked_until: new Date(Date.now() + 60_000), lease_live: true,
+          helper_inspection_id: "inspect-8", helper_inspection_target_generation: "8",
+          helper_inspection_observed_generation: "8", helper_inspection_process_state: "running",
+          helper_inspection_healthy: true, helper_inspection_ready_heartbeat_sequence: "12",
+        }] };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.finalizeReadiness({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+  }), /Latest registry heartbeat/);
+  assert.equal(statements.some(sql => sql.startsWith("UPDATE server_credential_rotation_operations")), false);
+  assert.equal(statements.at(-1), "ROLLBACK");
+});
