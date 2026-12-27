@@ -621,7 +621,9 @@ test("Helper inspection persistence locks registry before operation and stores a
   assert.match(update, /lease_epoch = \$4::bigint/);
   assert.match(update, /locked_until > clock_timestamp\(\)/);
   assert.match(update, /helper_inspection_id IS NULL/);
-  assert.deepEqual(values.at(-1)?.slice(0, 4), [OP, WORKER, LEASE, "4"]);
+  const updateIndex = statements.findIndex(sql => sql.startsWith("UPDATE server_credential_rotation_operations"));
+  assert.ok(updateIndex >= 0);
+  assert.deepEqual(values[updateIndex]?.slice(0, 4), [OP, WORKER, LEASE, "4"]);
   assert.equal(statements.at(-1), "COMMIT");
 });
 
