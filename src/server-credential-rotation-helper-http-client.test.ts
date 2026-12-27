@@ -255,3 +255,81 @@ test("helper HTTP client rejects receipt bodies above the protocol size bound", 
 });
 
 // Test-only TLS fixtures are isolated from production certificate configuration.
+
+
+test("Helper generation inspection uses mTLS read-only endpoint and binds exact operation and target generation", async () => {
+  const body = Buffer.from(JSON.stringify({
+    version: 1,
+    inspection_id: "inspect-generation-8",
+    operation_id: OPERATION_ID,
+    server_instance_id: SERVER_ID,
+    target_generation: "8",
+    observed_generation: "8",
+    process_state: "running",
+    healthy: true,
+    observed_at: "2026-12-27T11:59:00.000Z",
+  }));
+  const helper = await startMutualTlsHelper({
+    body,
+    contentType: "application/vnd.psz.helper-generation-inspection-v1+json",
+  });
+  try {
+    const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+    const result = await client.inspectGeneration({
+      operationId: OPERATION_ID, serverInstanceId: SERVER_ID, targetGeneration: 8n,
+    });
+    assert.equal(result.inspectionId, "inspect-generation-8");
+    assert.equal(result.targetGeneration, 8n);
+    assert.equal(result.observedGeneration, 8n);
+    assert.equal(result.processState, "running");
+    assert.equal(result.healthy, true);
+    assert.equal(result.observedAt.toISOString(), "2026-12-27T11:59:00.000Z");
+    assert.deepEqual(result.response, body);
+    assert.equal(helper.observed.path,
+      `/v1/credential-rotations/${OPERATION_ID}/generation-inspection?target_generation=8`);
+    assert.equal(helper.observed.tls, "TLSv1.3");
+    assert.ok(helper.observed.peerSan?.includes(`URI:spiffe://psz/backend/credential-rotation-worker`));
+    assert.equal(helper.observed.headers?.accept, "application/vnd.psz.helper-generation-inspection-v1+json");
+    assert.equal(helper.observed.headers?.["cache-control"], "no-store");
+  } finally {
+    await helper.close();
+  }
+});
+
+test("Helper generation inspection rejects mismatched, unhealthy and stale observations", async () => {
+  const invalidBodies = [
+    {
+      version: 1, inspection_id: "inspect-8", operation_id: OPERATION_ID, server_instance_id: SERVER_ID,
+      target_generation: "8", observed_generation: "7", process_state: "running", healthy: true,
+      observed_at: "2026-12-27T11:59:00.000Z",
+    },
+    {
+      version: 1, inspection_id: "inspect-8", operation_id: OPERATION_ID, server_instance_id: SERVER_ID,
+      target_generation: "8", observed_generation: "8", process_state: "stopped", healthy: false,
+      observed_at: "2026-12-27T11:59:00.000Z",
+    },
+    {
+      version: 1, inspection_id: "inspect-8", operation_id: OPERATION_ID, server_instance_id: SERVER_ID,
+      target_generation: "8", observed_generation: "8", process_state: "running", healthy: true,
+      observed_at: "2026-12-27T11:00:00.000Z",
+    },
+  ];
+  for (const value of invalidBodies) {
+    const helper = await startMutualTlsHelper({
+      body: Buffer.from(JSON.stringify(value)),
+      contentType: "application/vnd.psz.helper-generation-inspection-v1+json",
+    });
+    try {
+      const client = new CredentialRotationHelperHttpClient(validMtlsConfig(helper.origin) as never);
+      await assert.rejects(
+        () => client.inspectGeneration({
+          operationId: OPERATION_ID, serverInstanceId: SERVER_ID, targetGeneration: 8n,
+        }),
+        error => error instanceof CredentialRotationHelperTransportError &&
+          error.code === "invalid_helper_response",
+      );
+    } finally {
+      await helper.close();
+    }
+  }
+});
