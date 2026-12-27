@@ -44,6 +44,10 @@ The API unit loads it through `LoadCredential=`. Do not put it in `api.env`, sou
 
 Current defaults in code: pairing lifetime 600 seconds, command lifetime 120 seconds, rate-limit window 60 seconds, heartbeat interval advertised as 15 seconds. These values are initial implementation defaults, not load-tested capacity guarantees.
 
+## Credential-domain boundary
+
+Community Agent bearer credentials and `community_agent_credentials` are separate from official Dedicated Server admission credentials. The Community Agent is not the root credential helper and must not receive official server secrets, helper private keys or generic decryption privileges. The planned official-server rotation/helper boundary is documented separately in [057 — Durable Dedicated Server admission-credential rotation](057-durable-admission-credential-rotation.md); it is not implemented by this Community Agent control plane.
+
 ## Remaining release blockers
 
 1. Command polling currently responds immediately; the RFC's 25-second long-poll behavior is not implemented.
