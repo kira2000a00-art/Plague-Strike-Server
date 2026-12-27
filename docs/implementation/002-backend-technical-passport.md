@@ -83,7 +83,7 @@ The internal PSZ account is the canonical account identity. External provider su
 | Steam OpenID 2.0 | Verifier, PostgreSQL challenge/response-nonce stores and browser-auth HTTP handler are implemented | Runtime route is composed only when `STEAM_OPENID_MANAGER_ORIGIN` is configured and also allowed; no live Steam round-trip is claimed |
 | Apple | OIDC ID-token verifier and native/browser login + account-linking composition are implemented when an audience is configured | Uses pinned Apple issuer/JWKS and ES256; no authorization-code exchange or refresh-token storage is established here |
 | Google | OIDC ID-token verifier and native/browser login + account-linking composition are implemented when an audience is configured | Uses pinned Google issuer/JWKS and RS256; no authorization-code exchange or refresh-token storage is established here |
-| EOS | EOS identity is represented in parts of the provider-neutral contract/schema | No EOS admission/login verifier is wired into this runtime snapshot |
+| EOS | EOS is accepted by the provider-neutral admission claim schema and can be selected as a previously stored identity by player admission | No EOS Auth/Connect login verifier or EOS account-link proof verifier is wired into this runtime; a schema value or legacy identity row is not an enabled EOS login flow |
 
 Do not interpret a provider name in a grant schema, identity preference list, interface or architecture document as proof that its authentication flow is enabled. EOS Auth/Connect, Friends, Lobbies, Sessions, Voice/RTC and EAC must be evaluated against the actual required platform flow before building duplicate systems; this snapshot does not establish EOS runtime integration.
 
@@ -93,15 +93,15 @@ The session subsystem issues 256-bit random opaque bearer tokens with the `pszs_
 
 ## 6. Admission and Dedicated Server trust
 
-The intended trust boundary is:
+The implemented trust boundary is:
 
-1. The player authenticates and the Backend derives the canonical PSZ account from the authenticated session.
-2. The Backend resolves trusted match allocation and linked provider identity; the client cannot choose another account, match, allocation or server.
-3. The Backend issues a signed ES256 admission grant with bounded lifetime and server/match/process-generation binding.
-4. The Dedicated Server verifies the grant and redeems the reservation through the trusted backend path.
-5. PostgreSQL enforces one-time reservation consumption and replay protection transactionally.
+1. The player-facing admission route authenticates a PSZ session and derives the canonical account from that session. It rejects browser-origin requests using Bearer transport and requires Origin/CSRF validation for cookie transport.
+2. The Backend chooses a previously linked provider identity from trusted storage (preference order: Steam, Apple, Google, EOS), and loads the active allocation and build from PostgreSQL. The client supplies only build ID and protocol version; it cannot choose account, provider subject, match, allocation or server.
+3. The Backend issues an ES256 JWT with protected type `psz-admission+jwt`, configured issuer/audience, JTI, account subject, match/server/process-generation/reservation bindings and protocol version. Issuance lifetime is configurable but bounded to 1–300 seconds in the issuer.
+4. The Dedicated Server authenticates with a process-generation-scoped credential and a timestamped one-use nonce (30-second timestamp skew), verifies the grant using a preconfigured public key, and checks its server and process-generation binding.
+5. PostgreSQL atomically consumes the reservation and inserts the unique grant JTI in the same transaction. A consumed reservation or duplicate JTI cannot admit a second time.
 
-The Dedicated Server has separate service credentials from player sessions. Heartbeat and lifecycle messages are authenticated and bound to server/process identity. A missing heartbeat is not proof that a process stopped or that players disconnected.
+The older service-to-service reservation-issue path is separately authenticated and currently wires a Steam proof verifier; it must not be confused with the player-session admission route. The Dedicated Server has separate service credentials from player sessions. Heartbeat and lifecycle messages are authenticated and bound to server/process identity. A missing heartbeat is not proof that a process stopped or that players disconnected.
 
 The backend contains trusted match lifecycle operations for start, rolling lease renewal and completion/release. The documented rolling lease is 120 seconds. Expired allocations/leases are recovered fail-closed; recovery must not invent a win, draw or no-contest result. A server must not be reused merely because a lease expired; process termination/restart requires authoritative provider/process evidence.
 
@@ -109,9 +109,9 @@ No live UE 5.8 Dedicated Server, real player join, or cross-platform end-to-end 
 
 ## 7. Matchmaking contract
 
-The integration line contains durable ticket intake, match formation and atomic allocation components. The intended current official playlist identifier is `containment`, with exactly ten distinct players allocated to one eligible server and randomized 5+5 team slots.
+The integration line contains durable ticket intake, match formation, allocation worker and atomic allocation components. Queue intake accepts only `containment`; the default ticket lifetime is 180 seconds. The formation worker waits for at least ten waiting tickets with the same region and build, locks ten distinct accounts, and randomly assigns five players to each team. The allocator validates the persisted 5+5 roster and creates all ten allocations transactionally on one fresh, ready, idle server matching region/build and capacity (at least ten slots). The match allocation window is 15 minutes in the formation store. The worker uses bounded leases/retries; its defaults are a 60-second lease and up to 12 attempts.
 
-This is not evidence that all product matchmaking rules are implemented. The following are not established by the match-formation implementation described in the existing contract:
+This proves only the queue-to-server-allocation backend slice, not the complete competitive product. The following are not established by the match-formation implementation:
 
 - Party grouping and party-size constraints.
 - MMR/rank-confidence balancing or calibration policy.
