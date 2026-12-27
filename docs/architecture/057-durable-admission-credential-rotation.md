@@ -369,7 +369,63 @@ Use RFC 9180 HPKE with a fixed suite for protocol version 1:
 - AEAD: AES-256-GCM, ID 0x0002.
 - Mode: Base mode, with sender authentication provided separately by an Ed25519 signature over the complete canonical envelope.
 
-The envelope binds protocol version, operation ID, server instance ID, recipient helper key ID, expected and target generation, issue/expiry times, HPKE encapsulated key and ciphertext, plus backend signing key ID and signature. HPKE `info` and AEAD AAD bind the server, operation, generation and recipient key identity. The exact canonical serialization and signature input must be specified byte-for-byte before implementation; signing ad-hoc JSON serialization is not acceptable.
+The envelope binds protocol version, operation ID, server instance ID, recipient helper key ID, expected and target generation, issue/expiry times, HPKE encapsulated key and ciphertext, plus backend signing key ID and signature. HPKE `info` and AEAD AAD bind the server, operation, generation and recipient key identity. The exact wire contract is fixed below; JSON serialization is not part of the protocol.
+
+#### PSZH binary envelope v1
+
+All multibyte integers are unsigned big-endian. UUIDs are the 16 bytes represented by the canonical UUID hex digits with hyphens removed, in network/display order. No padding, optional fields, alternate encodings or trailing bytes are permitted.
+
+| Order | Field | Encoding / constraint |
+|---:|---|---|
+| 1 | Magic | 4 bytes ASCII `PSZH` |
+| 2 | Version | u16 = 1 |
+| 3 | KEM ID | u16 = `0x0020` (DHKEM(X25519, HKDF-SHA256)) |
+| 4 | KDF ID | u16 = `0x0001` (HKDF-SHA256) |
+| 5 | AEAD ID | u16 = `0x0002` (AES-256-GCM) |
+| 6 | Flags | u16 = 0; any other value is rejected |
+| 7 | Issued-at | u64 Unix seconds UTC |
+| 8 | Expires-at | u64 Unix seconds UTC |
+| 9 | Expected generation | u64 |
+| 10 | Target generation | u64; must equal expected + 1 |
+| 11 | Operation ID | 16-byte UUID |
+| 12 | Server instance ID | 16-byte UUID |
+| 13 | Recipient helper key ID | u16 byte length (1–128), then ASCII bytes matching `[A-Za-z0-9._:-]+` |
+| 14 | Backend signing key ID | Same length and character rules |
+| 15 | HPKE encapsulated key `enc` | Exactly 32 raw X25519 public-key bytes |
+| 16 | HPKE ciphertext length | u32; 16–4096 bytes |
+| 17 | HPKE ciphertext | Exact declared length; includes the 16-byte AES-GCM tag appended by RFC 9180 AEAD |
+| 18 | Signature | Exactly 64 bytes, Ed25519 |
+
+The signature is Ed25519 over the exact byte string `ASCII("psz-credential-rotation-envelope-signature-v1") || 0x00 || envelope_bytes[0..signature_offset)`. It is not a signature over decoded fields or reserialized data. The signature is the final 64 bytes. The backend signing key ID selects a trusted Ed25519 public key from helper/backend trust configuration; it is not itself a trust assertion.
+
+HPKE Base mode uses RFC 9180 suite IDs above. The recipient key is the helper's raw 32-byte X25519 public key. The HPKE `info` is the concatenation, without length prefixes except the key ID, of:
+
+```text
+ASCII("psz-credential-rotation-hpke-v1") || 0x00
+operation_id[16] || server_instance_id[16]
+expected_generation[u64] || target_generation[u64]
+recipient_key_id_length[u16] || recipient_key_id[ASCII]
+```
+
+The AEAD AAD is:
+
+```text
+ASCII("psz-credential-rotation-envelope-aad-v1") || 0x00
+version[u16] || kem_id[u16] || kdf_id[u16] || aead_id[u16]
+operation_id[16] || server_instance_id[16]
+expected_generation[u64] || target_generation[u64]
+issued_at[u64] || expires_at[u64]
+recipient_key_id_length[u16] || recipient_key_id[ASCII]
+backend_signing_key_id_length[u16] || backend_signing_key_id[ASCII]
+```
+
+HPKE plaintext is exactly the UTF-8 bytes of the generated Dedicated Server admission credential; no JSON wrapper or trailing NUL is included. The existing at-rest AES-256-GCM candidate and DEK-wrap formats are decrypted by the backend delivery component using the same operation/server/target-generation AAD established by the candidate protector. The plaintext candidate is held only in process memory, then sealed to the pinned helper X25519 key. The component returns only the binary envelope and its digest; it does not return the plaintext candidate.
+
+#### Time and receiver validation
+
+Times are integer Unix seconds in UTC. For a newly received operation, the helper must reject if `issued_at > now + 30s`, `issued_at < now - 300s`, `expires_at <= now`, `expires_at <= issued_at`, or `expires_at - issued_at > 300s`. The backend envelope builder enforces the same bounds. Expiry is exclusive: an envelope is expired at the instant `now == expires_at`. The helper validates the Ed25519 signature and trusted signing-key ID before HPKE decryption, then checks the expected server ID, recipient key ID, generation transition and local process generation. It rejects unknown versions/suites/flags, malformed lengths, non-canonical key IDs, trailing bytes and invalid GCM authentication.
+
+An operation already accepted into the helper's durable journal is not re-authorized as a new delivery after expiry: a query/recovery by the same operation ID and exact envelope digest returns its existing state/receipt. Expiry never permits the same operation ID to be rebound to different bytes.
 
 HPKE encryption does not itself provide durable replay protection or operation idempotency. Those are enforced by the helper journal and backend state machine. The helper rejects a wrong server/key/generation, invalid signature, expired new envelope, invalid ciphertext, stale generation, or operation ID reused with a different envelope digest.
 
@@ -383,6 +439,12 @@ The helper's X25519 private key and Ed25519 private key are distinct. Do not ass
 - Backend verifies token freshness, one-time consumption, signature and proof of possession before registering the public keys as pending.
 - A test envelope and signed receipt must succeed before the recipient key becomes active.
 - Key replacement requires proof by the current signing key and proof of possession by the new key, followed by a test delivery. If the old key is lost, use a controlled operator re-enrollment flow after fencing the old process/key; do not trust a replacement key solely because the Agent delivered it.
+
+### Binary envelope implementation status
+
+**Implemented in source, not yet wired into the rotation phase worker:** `src/server-credential-rotation-delivery-envelope.ts` provides PSZH v1 encoding, RFC 9180 HPKE Base-mode sealing, Ed25519 signing, strict parsing, signature verification and freshness/server/key/generation checks. It unwraps the per-operation DEK and decrypts the at-rest candidate using the existing protector AAD, verifies the stored SHA-256 digest and candidate format, seals the candidate to the pinned helper X25519 public key, and clears plaintext/DEK buffers after use. The module does not perform HTTP delivery, read signing keys from environment, or change operation phases.
+
+Tests in `src/server-credential-rotation-delivery-envelope.test.ts` cover helper-side HPKE decryption of a generated envelope, Ed25519 verification, canonical parse round-trip, signature tampering, truncation, wrong server binding and expiry. These tests are source-level coverage; the current CI result must be checked before treating them as passed. A real independent helper implementation and RFC 9180 test-vector interoperability are still required before production use.
 
 ## Root helper and systemd contract
 
