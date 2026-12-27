@@ -7,7 +7,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 export type CredentialRotationOperationPhase =
   | "prepared" | "process_fenced" | "secrets_staged" | "registry_committed"
-  | "credential_activated" | "start_requested";
+  | "credential_activated" | "start_requested" | "ready";
 
 export interface ClaimedCredentialRotationOperation {
   operationId: string;
@@ -77,6 +77,13 @@ export interface CommittedCredentialRotationRegistry {
   serverInstanceId: string;
   processGeneration: bigint;
   alreadyCommitted: boolean;
+}
+
+export interface FinalizedCredentialRotationReadiness {
+  operationId: string;
+  serverInstanceId: string;
+  processGeneration: bigint;
+  alreadyFinalized: boolean;
 }
 
 export interface PersistedCredentialRotationHelperReceipt {
@@ -746,6 +753,128 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
     }
   }
 
+
+
+  /**
+   * Publishes matchmaking readiness only after a durable Helper inspection and
+   * the latest authenticated ready heartbeat for the exact target generation.
+   * Lock order is server row -> operation row, matching heartbeat and inspection
+   * persistence. Both state changes commit in one PostgreSQL transaction.
+   */
+  async finalizeReadiness(input: CommitCredentialRotationRegistryInput): Promise<FinalizedCredentialRotationReadiness> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        input.leaseEpoch > 9223372036854775807n) {
+      throw new TypeError("Credential rotation readiness finalization lease input is invalid.");
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const identity = await client.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM server_credential_rotation_operations WHERE operation_id = $1",
+        [input.operationId],
+      );
+      const serverInstanceId = identity.rows[0]?.server_instance_id;
+      if (!serverInstanceId) throw new Error("Credential rotation operation does not exist.");
+
+      const serverResult = await client.query<{
+        status: string; process_generation: string; heartbeat_sequence: string; current_players: number;
+      }>(
+        "SELECT status, process_generation, heartbeat_sequence, current_players " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const server = serverResult.rows[0];
+      if (!server) throw new Error("Credential rotation target server does not exist.");
+
+      const operationResult = await client.query<{
+        target_process_generation: string; phase: string; status: string;
+        worker_id: string | null; locked_by: string | null; lease_epoch: string;
+        locked_until: Date | null; helper_inspection_id: string | null;
+        helper_inspection_target_generation: string | null;
+        helper_inspection_observed_generation: string | null;
+        helper_inspection_process_state: string | null; helper_inspection_healthy: boolean | null;
+        helper_inspection_ready_heartbeat_sequence: string | null;
+      }>(
+        "SELECT target_process_generation, phase, status, worker_id, locked_by, lease_epoch, locked_until, " +
+        "helper_inspection_id, helper_inspection_target_generation, helper_inspection_observed_generation, " +
+        "helper_inspection_process_state, helper_inspection_healthy, " +
+        "helper_inspection_ready_heartbeat_sequence " +
+        "FROM server_credential_rotation_operations WHERE operation_id = $1 FOR UPDATE",
+        [input.operationId],
+      );
+      const operation = operationResult.rows[0];
+      if (!operation) throw new Error("Credential rotation operation does not exist.");
+      const targetGeneration = BigInt(operation.target_process_generation);
+
+      if (operation.phase === "ready" && operation.status === "ready") {
+        if (BigInt(server.process_generation) !== targetGeneration || server.status !== "ready") {
+          throw new Error("Finalized credential rotation diverges from the server registry.");
+        }
+        await client.query("COMMIT");
+        return { operationId: input.operationId, serverInstanceId, processGeneration: targetGeneration, alreadyFinalized: true };
+      }
+
+      if (operation.phase !== "start_requested" || operation.status !== "processing" ||
+          operation.worker_id !== input.workerId || operation.locked_by !== input.leaseToken ||
+          BigInt(operation.lease_epoch) !== input.leaseEpoch ||
+          operation.locked_until === null || operation.locked_until.getTime() <= Date.now()) {
+        throw new Error("Credential rotation readiness finalization lease or phase lost.");
+      }
+      if (operation.helper_inspection_id === null ||
+          operation.helper_inspection_target_generation === null ||
+          BigInt(operation.helper_inspection_target_generation) !== targetGeneration ||
+          operation.helper_inspection_observed_generation === null ||
+          BigInt(operation.helper_inspection_observed_generation) !== targetGeneration ||
+          operation.helper_inspection_process_state !== "running" ||
+          operation.helper_inspection_healthy !== true ||
+          operation.helper_inspection_ready_heartbeat_sequence === null) {
+        throw new Error("Credential rotation lacks a durable healthy target-generation inspection and ready heartbeat.");
+      }
+      const readyHeartbeatSequence = BigInt(operation.helper_inspection_ready_heartbeat_sequence);
+      if (BigInt(server.process_generation) !== targetGeneration ||
+          BigInt(server.heartbeat_sequence) !== readyHeartbeatSequence ||
+          server.current_players !== 0 ||
+          (server.status !== "starting" && server.status !== "offline")) {
+        throw new Error("Latest registry heartbeat is not the recorded zero-player ready heartbeat for the target generation.");
+      }
+
+      const operationUpdate = await client.query(
+        "UPDATE server_credential_rotation_operations SET phase = 'ready', status = 'ready', " +
+        "ready_at = clock_timestamp(), worker_id = NULL, locked_by = NULL, locked_until = NULL, " +
+        "updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1 AND phase = 'start_requested' AND status = 'processing' " +
+        "AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp() " +
+        "AND helper_inspection_id IS NOT NULL " +
+        "AND helper_inspection_ready_heartbeat_sequence = $5::bigint",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString(),
+          readyHeartbeatSequence.toString()],
+      );
+      if (operationUpdate.rowCount !== 1) {
+        throw new Error("Credential rotation operation lost its lease during readiness finalization.");
+      }
+
+      const serverUpdate = await client.query(
+        "UPDATE server_instances SET status = 'ready', updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid AND process_generation = $2::bigint " +
+        "AND heartbeat_sequence = $3::bigint AND current_players = 0 AND status IN ('starting', 'offline')",
+        [serverInstanceId, targetGeneration.toString(), readyHeartbeatSequence.toString()],
+      );
+      if (serverUpdate.rowCount !== 1) {
+        throw new Error("Credential rotation server registry changed during readiness finalization.");
+      }
+
+      await client.query("COMMIT");
+      return { operationId: input.operationId, serverInstanceId, processGeneration: targetGeneration, alreadyFinalized: false };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
 
   /**
    * Releases a failed operation under its exact lease. Once an envelope exists,
