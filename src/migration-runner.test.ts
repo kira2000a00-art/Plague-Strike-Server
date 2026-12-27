@@ -153,10 +153,6 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "23514",
         "a rotation cannot use a helper key that is not active",
       );
-      await testClient.query(
-        "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
-        [serverId],
-      );
       await expectPgError(
         () => testClient.query(
           `INSERT INTO server_credential_rotation_operations
@@ -173,6 +169,11 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       await testClient.query(insertOperation, operationValues);
+
+      await testClient.query(
+        "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
+        [serverId],
+      );
 
       await expectPgError(
         () => testClient.query(
