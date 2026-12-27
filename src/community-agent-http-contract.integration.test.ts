@@ -295,3 +295,42 @@ test("Community Agent ACK and result endpoints reject malformed result codes bef
   assert.equal(ackCalls, 0);
   assert.equal(resultCalls, 0);
 });
+
+test("Community Agent poll endpoint rejects unsupported lastAcknowledgedSequence before store access", async () => {
+  const token = "psza_" + "g".repeat(43);
+  const identity = { communityServerId: randomUUID(), credentialId: randomUUID() };
+  const processGeneration = randomUUID();
+  let pollCalls = 0;
+  const handler = createCommunityAgentHttpHandler({
+    store: {
+      async authenticateAgent(value: string) { return value === token ? identity : null; },
+      async consumeRateLimit() { return true; },
+      async pollCommand() { pollCalls += 1; return null; },
+    } as unknown as PostgresCommunityAgentStore,
+    async authenticate() { return null; },
+    async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example.test"],
+    getTrustedClientKey() { return "poll-sequence-contract-test"; },
+  });
+
+  const response = await handler(new Request(
+    "https://api.example.test/v1/community-agent/commands/poll",
+    {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        processGeneration,
+        lastAcknowledgedSequence: 0,
+        waitSeconds: 0,
+      }),
+    },
+  ));
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  assert.equal(pollCalls, 0);
+});
