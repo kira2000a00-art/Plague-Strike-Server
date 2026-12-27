@@ -531,6 +531,19 @@ Migration 061 adds a trigger for `secrets_staged -> registry_committed`. It inde
 
 The integration test first attempts the phase-only UPDATE while the server row still has the old generation/digest and confirms PostgreSQL rejects it. The subsequent `commitRegistry()` transaction updates the registry and phase together and passes the same trigger. Migration 061 and this PostgreSQL 19 integration test passed CI run #4894.
 
+Operation failure settlement
+
+**File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `settleFailure()`.
+
+Failure settlement is fenced by operation ID, worker ID, lock token, lease epoch and unexpired lease. It increments `failure_attempts`, stores only a bounded machine error code, clears the lease, and selects a durable outcome:
+- retryable failure below the attempt limit -> `retry_wait` with bounded caller-supplied backoff;
+- permanent failure or exhausted attempts while still `prepared` and with no persisted PSZH envelope -> `dead_letter`;
+- permanent failure or exhausted attempts after an envelope exists, or after any later phase -> `recovery_required`.
+
+The envelope-presence rule is intentional: a helper call may have succeeded even when its HTTP response was lost. Once the immutable envelope exists, the backend cannot prove that no remote side effect occurred, so it must not classify the operation as safely dead-lettered. Stale workers cannot settle a replacement worker's lease.
+
+Unit tests cover retry scheduling, safe pre-envelope dead-letter, post-envelope recovery-required, and stale-lease rejection. CI verification is pending.
+
 Atomic registry commit store
 
 **File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `commitRegistry()`.
