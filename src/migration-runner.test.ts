@@ -253,6 +253,66 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
         [serverId],
       );
+
+      const leaseTestServerId = "57000000-0000-4000-8000-000000000010";
+      const leaseTestRequestId = "57000000-0000-4000-8000-000000000011";
+      await testClient.query(
+        `INSERT INTO server_instances
+          (server_instance_id, provider_server_id, region, build_id, game_port,
+           max_players, heartbeat_token_hash, process_generation)
+         VALUES ($1, 'migration-058-lease-test-provider', 'europe', 'test-build', 27017,
+                 16, repeat('a', 64), 0)`,
+        [leaseTestServerId],
+      );
+      await testClient.query(
+        `INSERT INTO server_credential_rotation_requests
+          (operation_id, server_instance_id, expected_process_generation)
+         VALUES ($1, $2, 0)`,
+        [leaseTestRequestId, leaseTestServerId],
+      );
+      await leaseRotationRequest(leaseTestRequestId);
+      await expectPgError(
+        () => testClient.query(
+          `UPDATE server_credential_rotation_requests
+           SET attempts = attempts + 1, lease_epoch = lease_epoch + 1,
+               worker_id = '58000000-0000-4000-8000-000000000003',
+               locked_by = '58000000-0000-4000-8000-000000000004',
+               locked_until = clock_timestamp() + interval '2 minutes'
+           WHERE operation_id = $1`,
+          [leaseTestRequestId],
+        ),
+        "23514",
+        "an unexpired request lease cannot be stolen",
+      );
+      await testClient.query(
+        "UPDATE server_credential_rotation_requests SET locked_until = clock_timestamp() - interval '1 second' WHERE operation_id = $1",
+        [leaseTestRequestId],
+      );
+      await testClient.query(
+        `UPDATE server_credential_rotation_requests
+         SET attempts = attempts + 1, lease_epoch = lease_epoch + 1,
+             worker_id = '58000000-0000-4000-8000-000000000003',
+             locked_by = '58000000-0000-4000-8000-000000000004',
+             locked_until = clock_timestamp() + interval '2 minutes'
+         WHERE operation_id = $1`,
+        [leaseTestRequestId],
+      );
+      await testClient.query(
+        `UPDATE server_credential_rotation_requests
+         SET status = 'cancelled', cancelled_at = clock_timestamp(),
+             worker_id = NULL, locked_by = NULL, locked_until = NULL
+         WHERE operation_id = $1`,
+        [leaseTestRequestId],
+      );
+      await expectPgError(
+        () => testClient.query(
+          "UPDATE server_credential_rotation_requests SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
+          [leaseTestRequestId],
+        ),
+        "23514",
+        "cancelled request idempotency tombstones cannot be reopened",
+      );
+
       const cancellationServerId = "57000000-0000-4000-8000-000000000009";
       await testClient.query(
         `INSERT INTO server_instances
