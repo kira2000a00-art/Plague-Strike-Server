@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
+import { PostgresServerCredentialRotationRequestStore } from "./postgres-server-credential-rotation-request-store.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -472,6 +473,67 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     );
     const pending = await pool.query("SELECT 1 FROM public.schema_migrations WHERE version = '999'");
     assert.equal(pending.rowCount, 0);
+  } finally {
+    await pool.end();
+  }
+});
+
+
+test("durable credential rotation request store preserves idempotency and single-flight semantics", { skip: !databaseUrl }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 3 });
+  try {
+    const serverId = "58000000-0000-4000-8000-000000000010";
+    const otherServerId = "58000000-0000-4000-8000-000000000011";
+    const operationId = "58000000-0000-4000-8000-000000000012";
+    await pool.query(
+      `INSERT INTO server_instances
+        (server_instance_id, provider_server_id, region, build_id, game_port,
+         max_players, heartbeat_token_hash, process_generation)
+       VALUES
+        ($1, 'rotation-request-store-provider-a', 'europe', 'test-build', 27031, 16, repeat('a', 64), 0),
+        ($2, 'rotation-request-store-provider-b', 'europe', 'test-build', 27032, 16, repeat('b', 64), 0)`,
+      [serverId, otherServerId],
+    );
+
+    const store = new PostgresServerCredentialRotationRequestStore(pool);
+    const input = { serverInstanceId: serverId, operationId, expectedProcessGeneration: 0 };
+    assert.deepEqual(await store.enqueue(input), {
+      status: "queued",
+      request: {
+        operationId,
+        serverInstanceId: serverId,
+        expectedProcessGeneration: 0,
+        requestStatus: "pending",
+      },
+    });
+    assert.deepEqual(await store.enqueue(input), {
+      status: "existing",
+      request: {
+        operationId,
+        serverInstanceId: serverId,
+        expectedProcessGeneration: 0,
+        requestStatus: "pending",
+      },
+    });
+    assert.deepEqual(await store.enqueue({ ...input, expectedProcessGeneration: 1 }), {
+      status: "idempotency_conflict",
+    });
+    assert.deepEqual(await store.enqueue({ ...input, serverInstanceId: otherServerId }), {
+      status: "idempotency_conflict",
+    });
+    assert.deepEqual(await store.enqueue({
+      ...input,
+      operationId: "58000000-0000-4000-8000-000000000013",
+    }), { status: "already_pending" });
+    assert.deepEqual(await store.enqueue({
+      ...input,
+      serverInstanceId: "58000000-0000-4000-8000-000000000099",
+    }), { status: "not_found" });
+    assert.deepEqual(await store.enqueue({
+      ...input,
+      operationId: "58000000-0000-4000-8000-000000000014",
+      expectedProcessGeneration: 1,
+    }), { status: "generation_conflict" });
   } finally {
     await pool.end();
   }
