@@ -52,8 +52,6 @@ CREATE TABLE server_credential_helper_keys (
       OR
       (key_purpose = 'receipt_ed25519' AND algorithm = 'Ed25519' AND octet_length(public_key) = 32)
     ),
-  CONSTRAINT server_credential_helper_key_fingerprint_ck
-    CHECK (public_key_sha256 = encode(digest(public_key, 'sha256'), 'hex')),
   CONSTRAINT server_credential_helper_key_lifecycle_ck
     CHECK (
       (status = 'pending' AND activated_at IS NULL AND retired_at IS NULL AND revoked_at IS NULL)
@@ -346,6 +344,16 @@ BEGIN
 
   IF new_phase_rank < old_phase_rank OR new_phase_rank > old_phase_rank + 1 THEN
     RAISE EXCEPTION 'server credential rotation phase must advance monotonically by one step'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF (
+    (OLD.process_fenced_receipt_id IS NOT NULL AND ROW(NEW.process_fenced_receipt_id, NEW.process_fenced_receipt_digest, NEW.process_fenced_receipt_sequence) IS DISTINCT FROM ROW(OLD.process_fenced_receipt_id, OLD.process_fenced_receipt_digest, OLD.process_fenced_receipt_sequence))
+    OR (OLD.secrets_staged_receipt_id IS NOT NULL AND ROW(NEW.secrets_staged_receipt_id, NEW.secrets_staged_receipt_digest, NEW.secrets_staged_receipt_sequence) IS DISTINCT FROM ROW(OLD.secrets_staged_receipt_id, OLD.secrets_staged_receipt_digest, OLD.secrets_staged_receipt_sequence))
+    OR (OLD.credential_activated_receipt_id IS NOT NULL AND ROW(NEW.credential_activated_receipt_id, NEW.credential_activated_receipt_digest, NEW.credential_activated_receipt_sequence) IS DISTINCT FROM ROW(OLD.credential_activated_receipt_id, OLD.credential_activated_receipt_digest, OLD.credential_activated_receipt_sequence))
+    OR (OLD.start_requested_receipt_id IS NOT NULL AND ROW(NEW.start_requested_receipt_id, NEW.start_requested_receipt_digest, NEW.start_requested_receipt_sequence) IS DISTINCT FROM ROW(OLD.start_requested_receipt_id, OLD.start_requested_receipt_digest, OLD.start_requested_receipt_sequence))
+  ) THEN
+    RAISE EXCEPTION 'server credential rotation receipts are immutable once recorded'
       USING ERRCODE = '23514';
   END IF;
 
