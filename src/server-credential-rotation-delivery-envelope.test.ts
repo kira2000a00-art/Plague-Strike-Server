@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey,
+  createDecipheriv, createHmac, createPublicKey,
   diffieHellman, generateKeyPairSync,
 } from "node:crypto";
 import { test } from "node:test";
@@ -45,15 +45,6 @@ function u16(n: number): Buffer { const b = Buffer.alloc(2); b.writeUInt16BE(n);
 function u64(n: bigint): Buffer { const b = Buffer.alloc(8); b.writeBigUInt64BE(n); return b; }
 function uuid(s: string): Buffer { return Buffer.from(s.replaceAll("-", ""), "hex"); }
 function lp(s: string): Buffer { const b = Buffer.from(s); return Buffer.concat([u16(b.length), b]); }
-function receiverOpen(input: {
-  privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"];
-  envelope: ReturnType<typeof parseCredentialRotationDeliveryEnvelope>;
-}): Buffer {
-  const p = input.envelope;
-  const recipientPublic = input.privateKey; // Private key is used only for DH; public key is carried by the key pair in caller.
-  void recipientPublic;
-  throw new Error("receiverOpen requires recipient public bytes");
-}
 function openEnvelope(input: {
   recipientPrivateKey: import("node:crypto").KeyObject;
   recipientPublicKey: Buffer;
