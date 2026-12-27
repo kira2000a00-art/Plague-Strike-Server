@@ -52,65 +52,149 @@ The Community Agent must not receive the Dedicated Server admission secret, the 
 
 The Dedicated Server process receives only its own admission credential through the systemd credential mechanism. The helper does not expose plaintext credential values through its API, command-line arguments, environment variables, logs, audit events or receipts.
 
-## Durable database contract
+## Durable database contract and migration 057 design
 
-The proposed next schema migration is `migrations/057_server_credential_rotation_operations.sql`. **It is not written in this change.** The table is new; migrations 022 and 027 remain unchanged.
+**Migration file name reserved for this design:** `migrations/057_server_credential_rotation_operations.sql`. The SQL file has not been created or executed. This section is the schema contract to review before writing it.
 
-### Proposed table
+### Relationship to existing schema
 
-`server_credential_rotation_operations` should contain:
+The table references `server_instances(server_instance_id)` as UUID with `ON DELETE RESTRICT`. It does not alter `server_instances`, `server_process_bootstrap_operations`, `server_registration_outbox`, or `provider_provisioning_operations`.
 
-- `operation_id UUID PRIMARY KEY`.
-- `server_instance_id UUID NOT NULL REFERENCES server_instances(server_instance_id) ON DELETE RESTRICT`.
-- `expected_process_generation BIGINT NOT NULL` and `target_process_generation BIGINT NOT NULL`, with target exactly expected + 1 and both non-negative.
-- `admission_credential_hash CHAR(64) NOT NULL`, constrained to lowercase hexadecimal SHA-256.
-- `candidate_ciphertext BYTEA NOT NULL`, `wrapped_dek BYTEA NOT NULL`, `encryption_key_id TEXT NOT NULL`, and `encryption_version SMALLINT NOT NULL`.
-- `status`, `attempts`, `failure_attempts`, `available_at`, `worker_id`, `locked_by`, `locked_until`, `last_error_code`, `created_at`, `updated_at`, and terminal timestamps.
-- Non-secret receipt identifiers for process fencing, credential staging, credential activation and process start. Store a receipt digest or bounded opaque receipt ID, not an untrusted free-form response body.
-- Optional bounded helper identity/key ID and receipt sequence fields needed to bind receipts to the enrolled helper.
+Existing conventions to preserve:
 
-The candidate is immutable after insertion. The encrypted payload contains the exact generated candidate credential; the database stores its digest separately for registry activation. No plaintext credential, private key, HPKE plaintext, or DEK is stored in PostgreSQL.
+- `server_instances.process_generation` is `BIGINT NOT NULL DEFAULT 0`; generation arithmetic must remain within signed PostgreSQL BIGINT range.
+- `server_instances.admission_credential_hash` is `CHAR(64)`, lowercase SHA-256 hex, with a unique partial index for active hashes.
+- Existing durable workers use `status`, `attempts`, `failure_attempts`, `available_at`, `worker_id`, `locked_by`, `locked_until`, `last_error_code`, `created_at` and `updated_at`.
+- Existing migration runner applies each numbered SQL file in its own transaction under a PostgreSQL advisory lock and rejects changed checksums. Migration 057 must be additive and immutable after it is applied.
 
-Required indexes and constraints:
+### Proposed table columns
 
-- Unique `(server_instance_id, target_process_generation)`.
-- One active operation per server, enforced by a partial unique index. `dead_letter` and `recovery_required` continue to block a second rotation until explicitly resolved; only `ready` and a safely cancelled pre-commit operation are terminal.
-- Lease consistency: all lease fields are either null or all present.
-- Phase/receipt consistency: each advanced phase requires the receipts from all preceding external actions.
-- Candidate immutability and monotonic phase transitions are enforced in store methods and transaction predicates; a CHECK constraint alone cannot enforce cross-row history.
-- Foreign keys use `ON DELETE RESTRICT`; server identity and rotation history must not disappear while operations are recoverable.
+Create one table, `server_credential_rotation_operations`, with the following columns and types:
 
-The migration must be compatible with the repository's PostgreSQL 19 target and existing migration runner. It must not add a trigger that bypasses the registry's transactional state transition.
+| Column | Type / rule | Purpose |
+|---|---|---|
+| `operation_id` | `UUID PRIMARY KEY` | Stable idempotency identity created before first request. |
+| `server_instance_id` | `UUID NOT NULL REFERENCES server_instances ON DELETE RESTRICT` | Target official Dedicated Server. |
+| `expected_process_generation` | `BIGINT NOT NULL CHECK (>= 0)` | Generation observed before rotation. |
+| `target_process_generation` | `BIGINT NOT NULL CHECK (>= 1)` | Must equal expected + 1. |
+| `admission_credential_hash` | `CHAR(64) NOT NULL`, lowercase SHA-256 hex | Digest to activate at registry commit. |
+| `candidate_ciphertext` | `BYTEA NOT NULL CHECK (octet_length > 0)` | AES-256-GCM encrypted candidate credential. |
+| `wrapped_dek` | `BYTEA NOT NULL CHECK (octet_length > 0)` | Per-operation DEK wrapped by the operational KEK. |
+| `encryption_key_id` | `TEXT NOT NULL`, bounded identifier | KEK lookup/version identity; never the key itself. |
+| `encryption_version` | `SMALLINT NOT NULL CHECK (> 0)` | At-rest envelope format version. |
+| `recipient_helper_key_id` | `TEXT NOT NULL`, bounded identifier | Exact enrolled helper HPKE recipient key pinned to this operation. |
+| `helper_signing_key_id` | `TEXT NOT NULL`, bounded identifier | Helper identity expected to sign receipts. |
+| `phase` | `TEXT NOT NULL` with fixed CHECK set | Last durably completed protocol phase. |
+| `status` | `TEXT NOT NULL` with fixed CHECK set | Queue/operator lifecycle, separate from protocol phase. |
+| `attempts`, `failure_attempts` | `INTEGER NOT NULL DEFAULT 0 CHECK (>= 0)` | Claim and failed-attempt counters. |
+| `available_at` | `TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()` | Earliest retry/claim time. |
+| `worker_id`, `locked_by` | `UUID` nullable | Worker identity and unguessable lease token. |
+| `locked_until` | `TIMESTAMPTZ` nullable | Lease expiry. |
+| `lease_epoch` | `BIGINT NOT NULL DEFAULT 0 CHECK (>= 0)` | Monotonic fencing counter incremented on every claim/takeover. |
+| `process_fenced_receipt_id` | bounded `TEXT` nullable | Opaque helper receipt identity. |
+| `process_fenced_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
+| `process_fenced_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
+| `secrets_staged_receipt_id` | bounded `TEXT` nullable | Durable stage receipt identity. |
+| `secrets_staged_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
+| `secrets_staged_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
+| `credential_activated_receipt_id` | bounded `TEXT` nullable | Activation receipt identity. |
+| `credential_activated_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
+| `credential_activated_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
+| `start_requested_receipt_id` | bounded `TEXT` nullable | Start receipt identity. |
+| `start_requested_receipt_digest` | `CHAR(64)` nullable, lowercase hex | Digest of canonical signed receipt. |
+| `start_requested_receipt_sequence` | `BIGINT` nullable, >= 0 | Helper journal sequence. |
+| `last_error_code` | bounded lowercase identifier nullable | Sanitized machine-readable failure code only. |
+| `created_at`, `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()` | Record timestamps. |
+| `ready_at` | `TIMESTAMPTZ` nullable | Set only when phase/status become ready. |
+| `dead_lettered_at` | `TIMESTAMPTZ` nullable | Set only for dead-letter state. |
+| `recovery_required_at` | `TIMESTAMPTZ` nullable | Set only for recovery-required state. |
+| `cancelled_at` | `TIMESTAMPTZ` nullable | Set only for safe pre-fence cancellation. |
 
-### Atomic registry commit
+The receipt columns store receipt identifiers, digests and sequence numbers, not plaintext secrets or arbitrary helper response JSON. The service verifies the signed canonical receipt against the pinned helper key before writing these values. The exact canonical receipt format and signature input are protocol implementation prerequisites.
 
-The transition that changes the accepted credential is one PostgreSQL transaction:
+### Separate protocol phase from queue status
 
-1. Lock the `server_instances` row and the matching rotation operation.
-2. Verify operation ID, server ID, expected generation, target generation, immutable candidate digest, current phase and valid lease/fencing token.
-3. Recheck server status, zero players, no unexpired allocated reservations, no active allocations and no unresolved matches.
-4. Require a durable process-fenced receipt and a credential-staged receipt from the enrolled helper for this exact operation and target generation.
-5. Update `server_instances.admission_credential_hash`, `process_generation`, `heartbeat_sequence = 0` and `admission_credential_issued_at`.
-6. Change the operation to `registry_committed` in the same transaction.
-7. Commit.
+Do not encode `retry_wait` or `dead_letter` as protocol phases. Doing so would erase the last completed external action and make recovery ambiguous. Use two independent fields.
 
-No provider/helper network call occurs while this transaction is open. If the commit response is lost, the worker reads the operation and registry rows; it does not generate a new candidate or guess whether the commit happened.
+Allowed `phase` values, in strictly monotonic order:
 
-## Rotation state machine
+1. `prepared`
+2. `process_fenced`
+3. `secrets_staged`
+4. `registry_committed`
+5. `credential_activated`
+6. `start_requested`
+7. `ready`
 
-The worker processes one operation using a renewable lease and a fencing token. Every helper call uses the stable `operation_id` and target generation as its idempotency identity.
+Allowed `status` values:
 
-1. **`prepared`** — candidate generated once; digest and encrypted candidate persisted. The server registry is unchanged.
-2. **`process_fenced`** — helper confirms the old process is stopped and cannot restart under the old generation. A stale heartbeat or a database status change is not proof of process fencing.
-3. **`secrets_staged`** — helper validates and decrypts the signed HPKE envelope, encrypts the candidate for systemd credentials and durably stages it. The old process remains stopped; the staged credential is not yet active.
-4. **`registry_committed`** — atomic transaction above advances the registry digest and generation. The old credential is now rejected by the backend.
-5. **`credential_activated`** — helper activates the staged systemd credential for the next process start.
-6. **`start_requested`** — helper confirms start was requested idempotently for the target generation.
-7. **`ready`** — backend observes a fresh authenticated heartbeat using the new credential and exact target generation, and helper inspection confirms the target process is ready.
+- `pending` — eligible for initial claim.
+- `processing` — held by a worker with a valid lease.
+- `retry_wait` — temporary failure; resume from the stored phase after `available_at`.
+- `dead_letter` — automatic retry stopped; operation continues to reserve the server.
+- `recovery_required` — automatic progress is unsafe; operation continues to reserve the server.
+- `ready` — successful terminal state; requires phase `ready`.
+- `cancelled` — permitted only while phase is `prepared`, before any stop/fence side effect.
 
-Retry states are `retry_wait` and `dead_letter`. `recovery_required` means automatic progress is unsafe and operator action is required. `cancelled` is permitted only before registry commit and only after the helper proves no replacement process can start with the staged candidate.
+A dead-letter or recovery-required operation must block a new rotation for that server. It cannot silently release the unique active-operation slot.
 
-After `registry_committed`, do not roll back by restoring the old hash. The old credential is revoked. Recovery must move forward through a controlled replacement generation or explicit operator recovery procedure.
+### Required CHECK constraints
+
+The migration should include named CHECK constraints for:
+
+1. Generation arithmetic: expected generation is less than BIGINT max and target equals expected + 1.
+2. Credential digest and receipt digest: exactly 64 lowercase hexadecimal characters.
+3. Non-empty encrypted payload and wrapped DEK.
+4. Bounded identifier formats and lengths for key IDs, receipt IDs and error codes.
+5. Valid phase and status enumerations.
+6. Lease consistency: `status = 'processing'` if and only if `worker_id`, `locked_by` and `locked_until` are all non-null; for every other status all three are null.
+7. Phase/receipt consistency:
+   - `prepared`: no action receipts.
+   - `process_fenced`: process-fenced receipt required; later receipts absent.
+   - `secrets_staged`: process-fenced and staged receipts required; later receipts absent.
+   - `registry_committed`: process-fenced and staged receipts required; activation/start receipts absent.
+   - `credential_activated`: process-fenced, staged and activation receipts required; start receipt absent.
+   - `start_requested`: process-fenced, staged, activation and start receipts required.
+   - `ready`: all four receipts and `ready_at` required.
+   Each receipt triplet (ID, digest, sequence) must be either wholly null or wholly non-null.
+8. Receipt sequence monotonicity: each later receipt sequence must be greater than the preceding receipt sequence.
+9. Status/timestamp consistency: `ready` iff phase is `ready` and `ready_at` is non-null; `dead_letter` iff `dead_lettered_at` is non-null; `recovery_required` iff `recovery_required_at` is non-null; `cancelled` iff `cancelled_at` is non-null and phase is `prepared`. Other states must not carry those terminal timestamps.
+
+A CHECK constraint cannot enforce immutable values across UPDATEs or monotonic transitions across successive rows. Implement a small database trigger that rejects changes to operation identity, server ID, generations, credential digest, ciphertext, wrapped DEK, encryption metadata and pinned helper key IDs after INSERT. The trigger must also reject phase regression and illegal phase jumps. It must not update `server_instances`, call external systems or bypass the explicit registry-commit transaction. The store still uses guarded `UPDATE ... WHERE phase = $expected AND locked_by = $lease_token AND lease_epoch = $expected_epoch` predicates; trigger checks are defense in depth, not a replacement for transaction logic.
+
+### Required indexes and uniqueness
+
+- `UNIQUE (server_instance_id, target_process_generation)` — no two rotation operations can claim the same generation.
+- Partial unique index on `server_instance_id` for statuses `pending`, `processing`, `retry_wait`, `dead_letter` and `recovery_required`. This enforces one unresolved rotation and deliberately keeps stuck operations blocking new ones.
+- Claim index on `(available_at, created_at)` for `pending` and `retry_wait`.
+- Expired-lease index on `(locked_until, created_at)` for `processing`.
+- History index on `(server_instance_id, created_at DESC)`.
+
+Do not add a unique index on candidate digest: the existing unique active-digest index on `server_instances` is the final collision guard, and an operation's candidate digest is not an active credential until registry commit.
+
+### Transactional behavior required from the store
+
+**Create operation:** generate operation ID and candidate once; calculate SHA-256; encrypt candidate and wrap the DEK; pin currently enrolled helper key IDs; insert phase `prepared` and status `pending`. A repeated caller idempotency key must resolve to the existing operation, not create a new candidate. The operation ID therefore must be the caller-visible idempotency key or be protected by a separate unique idempotency-key column. The implementation must choose one model before SQL is written; preferred model is caller-supplied `operation_id` as the idempotency key.
+
+**Claim:** atomically claim eligible `pending`/`retry_wait` rows using `FOR UPDATE SKIP LOCKED`, set `status='processing'`, lease fields, increment `lease_epoch` and `attempts`. Expired `processing` rows are reclaimable only after lease expiry, with a new `locked_by` and incremented `lease_epoch`. Every state update must match the current lease token and epoch.
+
+**External actions:** never hold a PostgreSQL transaction open across helper/network calls. Persist each verified receipt and phase advance in a short transaction, guarded by the expected prior phase and current lease.
+
+**Registry commit:** in one transaction, lock `server_instances` and the operation; verify the lease/epoch, phase `secrets_staged`, expected generation, pinned helper receipts, server lifecycle/occupancy and no active allocations/reservations/unresolved matches. Update active digest, process generation, heartbeat sequence and issue timestamp on `server_instances`; set operation phase to `registry_committed`. Either both changes commit or neither does.
+
+**Ready:** do not mark ready from a helper receipt alone. Require helper start receipt and a fresh authenticated Dedicated Server heartbeat for the exact target generation. Update operation phase/status to `ready` and set `ready_at`.
+
+### Migration review gates before SQL is authored
+
+- Confirm all named constraints and indexes against actual PostgreSQL 19 syntax and repository naming conventions.
+- Decide and document the caller idempotency-key contract (the proposed table uses `operation_id` as that key).
+- Decide whether signed helper receipt bytes must be retained for forensic verification; current design stores canonical receipt digest/ID/sequence after cryptographic verification. If full receipt retention is required, define a bounded, versioned, non-secret receipt payload column explicitly.
+- Define the trigger function and legal transition matrix; test phase monotonicity and immutable-column enforcement.
+- Test that the partial unique index blocks a second operation in `dead_letter` and `recovery_required`, but permits a new operation after `ready` or safe `cancelled`.
+- Test lease claim/takeover with `SKIP LOCKED` and fencing epochs.
+- Test that the registry-commit transaction cannot advance if any prerequisite receipt or generation check is missing.
+- Run migration `status` and `plan` against a disposable PostgreSQL 19 database before any `up`; `plan` must not modify schema.
+- Preserve every existing migration checksum. Do not alter migrations 014, 022, 023, 025, 026 or 027.
 
 ## Cryptographic profile and key hierarchy
 
