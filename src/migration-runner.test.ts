@@ -27,26 +27,27 @@ test("migration runner applies ordered migrations once and rejects checksum drif
 
     // Exercise migration 057 against real PostgreSQL constraints and triggers.
     // A rollback keeps the shared CI database clean for the remaining test suite.
-    await pool.query("BEGIN");
+    const testClient = await pool.connect();
+    await testClient.query("BEGIN");
     try {
       const expectPgError = async (
         query: () => Promise<unknown>,
         code: string,
         message: string,
       ): Promise<void> => {
-        await pool.query("SAVEPOINT migration_057_expected_error");
+        await testClient.query("SAVEPOINT migration_057_expected_error");
         try {
           await assert.rejects(query(), { code }, message);
         } finally {
-          await pool.query("ROLLBACK TO SAVEPOINT migration_057_expected_error");
-          await pool.query("RELEASE SAVEPOINT migration_057_expected_error");
+          await testClient.query("ROLLBACK TO SAVEPOINT migration_057_expected_error");
+          await testClient.query("RELEASE SAVEPOINT migration_057_expected_error");
         }
       };
 
       const serverId = "57000000-0000-4000-8000-000000000001";
       const hpkeKeyId = "test-hpke-key";
       const signingKeyId = "test-signing-key";
-      await pool.query(
+      await testClient.query(
         `INSERT INTO server_instances
           (server_instance_id, provider_server_id, region, build_id, game_port,
            max_players, heartbeat_token_hash)
@@ -55,7 +56,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         [serverId],
       );
 
-      await pool.query(
+      await testClient.query(
         `INSERT INTO server_credential_helper_keys
           (server_instance_id, key_id, key_purpose, algorithm, public_key,
            public_key_sha256, status, activated_at)
@@ -66,14 +67,14 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       const enrollmentId = "57000000-0000-4000-8000-000000000002";
-      await pool.query(
+      await testClient.query(
         `INSERT INTO server_credential_helper_enrollment_tokens
           (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
          VALUES ($1, $2, repeat('d', 64), repeat('e', 64), clock_timestamp() + interval '5 minutes')`,
         [enrollmentId, serverId],
       );
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           `INSERT INTO server_credential_helper_enrollment_tokens
             (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
            VALUES ('57000000-0000-4000-8000-000000000003', $1, repeat('f', 64), repeat('1', 64),
@@ -85,18 +86,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_helper_enrollment_tokens SET token_hash = repeat('9', 64) WHERE enrollment_id = $1",
           [enrollmentId],
         ),
         "23514",
         "enrollment token hashes cannot be replaced",
       );
-      await pool.query(
+      await testClient.query(
         "UPDATE server_credential_helper_enrollment_tokens SET consumed_at = clock_timestamp() WHERE enrollment_id = $1",
         [enrollmentId],
       );
-      await pool.query(
+      await testClient.query(
         `INSERT INTO server_credential_helper_enrollment_tokens
           (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
          VALUES ('57000000-0000-4000-8000-000000000003', $1, repeat('f', 64), repeat('1', 64),
@@ -105,7 +106,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_helper_keys SET public_key = decode(repeat('03', 32), 'hex') WHERE server_instance_id = $1 AND key_id = $2",
           [serverId, hpkeKeyId],
         ),
@@ -124,16 +125,16 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          recipient_helper_key_id, helper_signing_key_id)
         VALUES ($1, $2, 0, 1, repeat('2', 64), decode('01', 'hex'),
                 decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
-      await pool.query(insertOperation, operationValues);
+      await testClient.query(insertOperation, operationValues);
 
       await expectPgError(
-        () => pool.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
+        () => testClient.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
         "23505",
         "a server cannot have two unresolved credential rotations",
       );
 
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET status = 'processing' WHERE operation_id = $1",
           [operationId],
         ),
@@ -141,7 +142,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "processing status requires a complete worker lease",
       );
 
-      await pool.query(
+      await testClient.query(
         `UPDATE server_credential_rotation_operations
          SET phase = 'process_fenced',
              process_fenced_receipt_id = 'fence-1',
@@ -151,7 +152,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         [operationId],
       );
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET phase = 'prepared' WHERE operation_id = $1",
           [operationId],
         ),
@@ -159,7 +160,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "rotation phases cannot move backwards",
       );
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET process_fenced_receipt_id = 'replacement' WHERE operation_id = $1",
           [operationId],
         ),
@@ -168,7 +169,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET status = 'ready', ready_at = clock_timestamp() WHERE operation_id = $1",
           [operationId],
         ),
@@ -177,15 +178,15 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
 
       const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
-      await pool.query(insertOperation, [cancelledOperationId, serverId, hpkeKeyId, signingKeyId]);
-      await pool.query(
+      await testClient.query(insertOperation, [cancelledOperationId, serverId, hpkeKeyId, signingKeyId]);
+      await testClient.query(
         `UPDATE server_credential_rotation_operations
          SET status = 'cancelled', cancelled_at = clock_timestamp()
          WHERE operation_id = $1`,
         [cancelledOperationId],
       );
       await expectPgError(
-        () => pool.query(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
           [cancelledOperationId],
         ),
@@ -193,7 +194,8 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "cancelled operations cannot be reopened",
       );
     } finally {
-      await pool.query("ROLLBACK");
+      await testClient.query("ROLLBACK");
+      testClient.release();
     }
 
     const second = await runMigrations(pool, migrations, "up");
