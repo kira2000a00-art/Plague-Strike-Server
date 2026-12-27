@@ -47,6 +47,19 @@ export interface PersistCredentialRotationReceiptInput {
   operationId: string; workerId: string; leaseToken: string; leaseEpoch: bigint;
   action: CredentialRotationReceiptAction; receipt: Uint8Array; nowUnixSeconds?: number;
 }
+export interface CommitCredentialRotationRegistryInput {
+  operationId: string;
+  workerId: string;
+  leaseToken: string;
+  leaseEpoch: bigint;
+}
+export interface CommittedCredentialRotationRegistry {
+  operationId: string;
+  serverInstanceId: string;
+  processGeneration: bigint;
+  alreadyCommitted: boolean;
+}
+
 export interface PersistedCredentialRotationHelperReceipt {
   operationId: string; action: CredentialRotationReceiptAction; receiptId: string;
   receiptDigest: string; sequence: bigint; phase: CredentialRotationOperationPhase; alreadyPersisted: boolean;
@@ -392,6 +405,156 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
     }
     throw new Error('Credential rotation receipt lease lost or phase transition conflict.');
   }
+
+  /**
+   * Atomically activates the candidate digest and target generation in the
+   * authoritative server registry while advancing the operation to registry_committed.
+   * No plaintext credential is loaded or returned by this method.
+   */
+  async commitRegistry(input: CommitCredentialRotationRegistryInput): Promise<CommittedCredentialRotationRegistry> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        input.leaseEpoch > 9223372036854775807n) {
+      throw new TypeError("Credential rotation registry commit lease input is invalid.");
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const operationResult = await client.query<{
+        server_instance_id: string;
+        expected_process_generation: string;
+        target_process_generation: string;
+        admission_credential_hash: string;
+        phase: string;
+        status: string;
+        helper_signing_key_id: string;
+      }>(
+        "SELECT server_instance_id, expected_process_generation, target_process_generation, " +
+        "admission_credential_hash, phase, status, helper_signing_key_id " +
+        "FROM server_credential_rotation_operations " +
+        "WHERE operation_id = $1 AND status = 'processing' AND worker_id = $2::uuid " +
+        "AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp() FOR UPDATE",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
+      );
+      const operation = operationResult.rows[0];
+      if (!operation) throw new Error("Credential rotation registry commit lease lost.");
+
+      const expectedGeneration = BigInt(operation.expected_process_generation);
+      const targetGeneration = BigInt(operation.target_process_generation);
+      if (targetGeneration !== expectedGeneration + 1n ||
+          !/^[0-9a-f]{64}$/.test(operation.admission_credential_hash)) {
+        throw new Error("Credential rotation operation generation or candidate digest is invalid.");
+      }
+
+      const serverResult = await client.query<{
+        status: string; process_generation: string; admission_credential_hash: string | null;
+        current_players: number;
+      }>(
+        "SELECT status, process_generation, admission_credential_hash, current_players " +
+        "FROM server_instances WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [operation.server_instance_id],
+      );
+      const server = serverResult.rows[0];
+      if (!server) throw new Error("Credential rotation target server no longer exists.");
+
+      const alreadyCommittedPhases = new Set(["registry_committed", "credential_activated", "start_requested", "ready"]);
+      if (alreadyCommittedPhases.has(operation.phase)) {
+        if (BigInt(server.process_generation) !== targetGeneration ||
+            server.admission_credential_hash !== operation.admission_credential_hash) {
+          throw new Error("Credential rotation registry state diverges from its committed operation.");
+        }
+        await client.query("COMMIT");
+        return {
+          operationId: input.operationId, serverInstanceId: operation.server_instance_id,
+          processGeneration: targetGeneration, alreadyCommitted: true,
+        };
+      }
+      if (operation.phase !== "secrets_staged") {
+        throw new Error("Credential rotation registry commit requires the secrets_staged phase.");
+      }
+      if (BigInt(server.process_generation) !== expectedGeneration) {
+        throw new Error("Credential rotation registry generation conflict.");
+      }
+      if (server.status === "terminated") {
+        throw new Error("Credential rotation target server is terminated.");
+      }
+      if ((server.status !== "provisioning" && server.status !== "offline") || server.current_players !== 0) {
+        throw new Error("Credential rotation target server is busy.");
+      }
+
+      const helperKey = await client.query<{ status: string }>(
+        "SELECT status FROM server_credential_helper_keys " +
+        "WHERE server_instance_id = $1::uuid AND key_id = $2 " +
+        "AND key_purpose = 'receipt_ed25519' FOR SHARE",
+        [operation.server_instance_id, operation.helper_signing_key_id],
+      );
+      if (helperKey.rows[0]?.status !== "active") {
+        throw new Error("Credential rotation helper signing key is no longer active.");
+      }
+
+      const bootstrap = await client.query<{ managed: boolean; ready: boolean }>(
+        "SELECT " +
+        "EXISTS (SELECT 1 FROM provider_provisioning_operations WHERE server_instance_id = $1::uuid) AS managed, " +
+        "EXISTS (SELECT 1 FROM server_process_bootstrap_operations " +
+        "WHERE server_instance_id = $1::uuid AND process_generation = 1 AND status = 'ready') AS ready",
+        [operation.server_instance_id],
+      );
+      if (bootstrap.rows[0]?.managed === true && bootstrap.rows[0]?.ready !== true) {
+        throw new Error("Credential rotation is blocked until initial server bootstrap is ready.");
+      }
+
+      const usage = await client.query<{
+        active_allocations: number; active_reservations: number; unresolved_matches: number;
+      }>(
+        "SELECT " +
+        "(SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1::uuid " +
+        "AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations, " +
+        "(SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1::uuid " +
+        "AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations, " +
+        "(SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid " +
+        "AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
+        [operation.server_instance_id],
+      );
+      const counts = usage.rows[0];
+      if (!counts || counts.active_allocations !== 0 || counts.active_reservations !== 0 ||
+          counts.unresolved_matches !== 0) {
+        throw new Error("Credential rotation target server has active allocations, reservations, or matches.");
+      }
+
+      await client.query(
+        "UPDATE server_instances SET process_generation = $2::bigint, admission_credential_hash = $3, " +
+        "heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
+        "WHERE server_instance_id = $1::uuid AND process_generation = $4::bigint",
+        [operation.server_instance_id, targetGeneration.toString(), operation.admission_credential_hash,
+          expectedGeneration.toString()],
+      );
+
+      const phaseUpdate = await client.query(
+        "UPDATE server_credential_rotation_operations SET phase = 'registry_committed', updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1 AND status = 'processing' AND worker_id = $2::uuid " +
+        "AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp() AND phase = 'secrets_staged'",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
+      );
+      if (phaseUpdate.rowCount !== 1) {
+        throw new Error("Credential rotation registry commit lost its lease or phase fence.");
+      }
+
+      await client.query("COMMIT");
+      return {
+        operationId: input.operationId, serverInstanceId: operation.server_instance_id,
+        processGeneration: targetGeneration, alreadyCommitted: false,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
 
 
 }
