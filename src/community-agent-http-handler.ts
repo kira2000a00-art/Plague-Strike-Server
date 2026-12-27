@@ -279,17 +279,31 @@ export function createCommunityAgentHttpHandler(dependencies: CommunityAgentHttp
           ["protocolVersion", "agentVersion", "processGeneration", "sequence", "serverProcessState"],
           ["serverBuild", "currentMap", "currentMode", "playerCount", "telemetry"]) ||
           value.protocolVersion !== 1 ||
-          (value.serverBuild !== undefined && typeof value.serverBuild !== "string") ||
-          (value.currentMap !== undefined && typeof value.currentMap !== "string") ||
-          (value.currentMode !== undefined && typeof value.currentMode !== "string") ||
-          (value.playerCount !== undefined && typeof value.playerCount !== "number") ||
+          typeof value.agentVersion !== "string" || !/^[A-Za-z0-9._+-]{1,64}$/.test(value.agentVersion) ||
+          typeof value.processGeneration !== "string" || !UUID.test(value.processGeneration) ||
+          !Number.isSafeInteger(value.sequence) || (value.sequence as number) < 0 ||
+          !["stopped", "starting", "running", "stopping", "failed", "unknown"].includes(String(value.serverProcessState)) ||
+          (value.serverBuild !== undefined &&
+            (typeof value.serverBuild !== "string" || !/^[A-Za-z0-9._+-]{1,64}$/.test(value.serverBuild))) ||
+          (value.currentMap !== undefined &&
+            (typeof value.currentMap !== "string" || !/^[A-Za-z0-9._-]{1,96}$/.test(value.currentMap))) ||
+          (value.currentMode !== undefined &&
+            (typeof value.currentMode !== "string" || !/^[A-Za-z0-9._-]{1,48}$/.test(value.currentMode))) ||
+          (value.playerCount !== undefined &&
+            (!Number.isSafeInteger(value.playerCount) || (value.playerCount as number) < 0 || (value.playerCount as number) > 512)) ||
           (value.telemetry !== undefined &&
             (typeof value.telemetry !== "object" || value.telemetry === null || Array.isArray(value.telemetry)))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const telemetry = (value.telemetry ?? {}) as Record<string, unknown>;
         if (Object.keys(telemetry).some(keyName => !["cpuPercent", "memoryBytes", "diskFreeBytes"].includes(keyName)) ||
-            Object.values(telemetry).some(metric => typeof metric !== "number")) {
+            (telemetry.cpuPercent !== undefined &&
+              (typeof telemetry.cpuPercent !== "number" || !Number.isFinite(telemetry.cpuPercent) ||
+               telemetry.cpuPercent < 0 || telemetry.cpuPercent > 100)) ||
+            (telemetry.memoryBytes !== undefined &&
+              (typeof telemetry.memoryBytes !== "number" || !Number.isSafeInteger(telemetry.memoryBytes) || telemetry.memoryBytes < 0)) ||
+            (telemetry.diskFreeBytes !== undefined &&
+              (typeof telemetry.diskFreeBytes !== "number" || !Number.isSafeInteger(telemetry.diskFreeBytes) || telemetry.diskFreeBytes < 0))) {
           return json({ error: "INVALID_REQUEST_BODY" }, 400);
         }
         const heartbeat: CommunityAgentHeartbeat = {
