@@ -331,7 +331,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "request idempotency tombstones cannot be deleted",
       );
       await expectPgError(
-        () => testClient.query("TRUNCATE server_credential_rotation_requests"),
+        () => testClient.query("TRUNCATE server_credential_rotation_requests CASCADE"),
         "23514",
         "request idempotency tombstones cannot be truncated",
       );
