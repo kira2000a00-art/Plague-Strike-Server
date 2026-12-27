@@ -766,3 +766,13 @@ Verified cases:
 **Server Directory CI #4962** completed successfully on 2026-12-27. The workflow verified PostgreSQL major version 19, deployment-script checks, dependency installation, TypeScript type-check, production build, the complete test suite including the PostgreSQL finalization integration cases, and disposable PostgreSQL 19 backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52108935970`.
 
 This is CI verification against a disposable PostgreSQL 19 database, not evidence of applying migrations to an operational database or testing a real VPS Helper/systemd process. The VPS Helper endpoint, durable helper journal, live mTLS transport, and end-to-end credential activation remain `NOT IMPLEMENTED` or `NOT VERIFIED`. No operational migration, merge, or deployment was performed.
+
+## Verification record — CI #4964 (heartbeat/finalization concurrency)
+
+**Status: VERIFIED BY CI.** The PostgreSQL 19 integration test now deterministically exercises the server-row serialization point shared by the registry heartbeat path and `finalizeReadiness()`.
+
+The test holds the `server_instances` row lock in a heartbeat transaction, advances the registry heartbeat sequence beyond the operation's recorded ready-heartbeat marker, starts finalization and confirms through `pg_stat_activity` that finalization is waiting on that row lock. After the heartbeat transaction commits, finalization observes the newer sequence and rejects readiness. The persisted state remains `start_requested/processing` with the server `starting`; the heartbeat sequence remains advanced. This verifies that a heartbeat winning the row-lock race cannot be overwritten by stale finalization.
+
+**Server Directory CI #4964** completed successfully on 2026-12-27. PostgreSQL 19 verification, deployment-script checks, dependency installation, TypeScript type-check, production build, the complete test suite including the deterministic concurrency case, and disposable PostgreSQL 19 backup/restore all passed. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52110077272`.
+
+The test uses a PostgreSQL transaction to model the heartbeat's server-row lock/update boundary; it does not invoke the full HTTP heartbeat handler or exercise a live helper/VPS. The end-to-end helper transport and systemd activation remain unimplemented/unverified. No operational database migration, merge, or deployment was performed.
