@@ -813,10 +813,11 @@ test("credential rotation registry commit atomically activates the staged candid
     }), { status: "accepted", targetProcessGeneration: 8 });
 
     const operationStore = new PostgresServerCredentialRotationOperationWorkerStore(pool);
-    const [operationLease] = await operationStore.claim({
-      workerId: operationWorkerId, operationId, limit: 1, leaseSeconds: 120,
+    const claimedOperations = await operationStore.claim({
+      workerId: operationWorkerId, limit: 25, leaseSeconds: 120,
     });
-    assert.ok(operationLease);
+    const operationLease = claimedOperations.find(item => item.operationId === operationId);
+    assert.ok(operationLease, "the newly handed-off operation must be claimable by the phase worker");
 
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
