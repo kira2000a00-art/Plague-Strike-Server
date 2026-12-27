@@ -241,6 +241,14 @@ Do not add a unique index on candidate digest: the existing unique active-digest
 
 **Create operation:** generate operation ID and candidate once; calculate SHA-256; encrypt candidate and wrap the DEK; pin currently enrolled helper key IDs; insert phase `prepared` and status `pending`. A repeated caller idempotency key must resolve to the existing operation, not create a new candidate. The operation ID therefore must be the caller-visible idempotency key or be protected by a separate unique idempotency-key column. The implementation must choose one model before SQL is written; preferred model is caller-supplied `operation_id` as the idempotency key.
 
+**Creation-authority decision still required:** the operational KEK is specified as available only to the Credential Worker, but the current legacy HTTP handler is hosted in the API process and the migration's operation row requires the candidate ciphertext, wrapped DEK and credential digest at INSERT time. The current design does not yet specify how an API request becomes that fully prepared row without giving the API process the worker-only KEK or returning plaintext candidate material to the caller.
+
+Before implementing the replacement endpoint, select and document one concrete ingress model:
+1. a separate durable rotation-request inbox consumed by the Credential Worker, which generates and encrypts the candidate and creates the operation row; or
+2. a narrowly defined worker-owned creation interface that accepts an idempotent request and performs candidate generation, encryption and operation insertion inside the worker trust boundary.
+
+Do not silently give the API process the operational KEK. The caller-visible idempotency key must be persisted before candidate generation can be repeated, and a retry after an uncertain response must resolve to the same operation without generating a second candidate. If a request inbox is selected, specify its schema, retention, lease/retry rules and atomic handoff to the operation row before changing migration 057. This is an unresolved design gate, not an implemented feature.
+
 **Claim:** atomically claim eligible `pending`/`retry_wait` rows using `FOR UPDATE SKIP LOCKED`, set `status='processing'`, lease fields, increment `lease_epoch` and `attempts`. Expired `processing` rows are reclaimable only after lease expiry, with a new `locked_by` and incremented `lease_epoch`. Every state update must match the current lease token and epoch.
 
 **External actions:** never hold a PostgreSQL transaction open across helper/network calls. Persist each verified receipt and phase advance in a short transaction, guarded by the expected prior phase and current lease.
