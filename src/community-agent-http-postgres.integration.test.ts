@@ -25,6 +25,8 @@ test("PostgreSQL-backed Community Agent enrollment, heartbeat, poll, ACK and res
         "055_community_agent_control_plane.sql",
         "056_community_agent_fencing_and_rate_limits.sql",
         "057_community_agent_owner_command_rate_limit.sql",
+        "058_community_agent_credential_revocation.sql",
+        "059_community_agent_credential_rotation.sql",
       ]) {
         const sql = await readFile(new URL("../migrations/" + migrationName, import.meta.url), "utf8");
         await pool.query(sql);
