@@ -485,7 +485,7 @@ The helper rejects a backend client certificate with any other URI SAN. The back
 
 Certificate issuance, renewal, revocation distribution, and CA private-key custody are separate PKI lifecycle work and remain unimplemented. Until that PKI and helper endpoint exist, no live transport call is permitted.
 
-**Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest and clock bounds. The codec/verifier does not perform HTTP transport or write operation phase state.
+**Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. These newest receipt-codec tests have been committed but their full CI run has not yet been observed; do not mark them verified until the run completes. The codec/verifier does not perform HTTP transport or write operation phase state.
 
 ### Operation-phase worker claim store status
 
