@@ -70,3 +70,11 @@ test("PSZR v1 rejects replay, wrong operation/action/generation/digest and expir
  assert.throws(()=>verifyCredentialRotationHelperReceipt({...verifyInput(makeReceipt({issued:1_699_999_699n}))}));
  assert.throws(()=>verifyCredentialRotationHelperReceipt({...verifyInput(makeReceipt({issued:1_700_000_031n}))}));
 });
+
+test("PSZR v1 process-fenced receipt requires zero action digest and observed old generation",()=>{
+ const fenced=makeReceipt({action:"process_fenced",digest:"00".repeat(32),sequence:1n});
+ const input={...verifyInput(fenced),expectedAction:"process_fenced" as const,
+  expectedActionContextDigest:"00".repeat(32),minimumSequenceExclusive:0n};
+ assert.equal(verifyCredentialRotationHelperReceipt(input).sequence,1n);
+ assert.throws(()=>verifyCredentialRotationHelperReceipt({...input,expectedObservedProcessGeneration:8n}));
+});
