@@ -28,7 +28,7 @@ export async function runCredentialRotationWorker(input: {
       !/^[A-Za-z0-9._:-]{1,128}$/.test(input.encryptionKeyId)) {
     throw new TypeError("Credential rotation worker configuration is invalid.");
   }
-  const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\\n"));
+  const log = input.log ?? (entry => process.stdout.write(JSON.stringify(entry) + "\n"));
   log({ event: "credential_rotation_worker_started", workerId: config.workerId });
   let failures = 0;
   try {
