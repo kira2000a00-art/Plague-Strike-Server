@@ -264,6 +264,27 @@ The API uses a new additive route, `POST /internal/servers/{serverInstanceId}/cr
 
 API insert and idempotency resolution occur in one PostgreSQL transaction. The API may check that the server exists and that the expected generation is current for early feedback, but that check is advisory only: the worker must repeat the authoritative generation, lifecycle, active-helper-key and unresolved-operation checks while holding relevant row locks before inserting the operation. The legacy direct mutation route remains separate during rollout; disable it only after the new route is deployed, observed and proven.
 
+#### Durable API ingress contract
+
+The API exposes the additive route:
+
+`POST /internal/servers/{serverInstanceId}/credential-rotation-requests`
+
+Authorization is the existing service HMAC permission `server:credential:rotate`. The strict JSON body contains exactly `operationId` (UUID) and `expectedProcessGeneration` (non-negative safe integer). It must never contain a plaintext credential, ciphertext, wrapped DEK, helper key, or candidate digest.
+
+The route delegates to `PostgresServerCredentialRotationRequestStore`. The store opens one transaction, locks `server_instances` first, resolves the caller-supplied idempotency key against the inbox and operation table, validates the observed generation for a new key, checks for an unresolved operation, inserts the inbox row, and commits. The migration's insert trigger repeats the generation and unresolved-operation checks under the same server-row lock. The API transaction does not generate a candidate or create a rotation operation.
+
+Responses:
+- `202` with `status: queued` for a newly inserted request.
+- `202` with the existing request/operation state for an exact idempotent retry; no secret material is returned.
+- `404 SERVER_NOT_FOUND` for an unknown server.
+- `409 SERVER_PROCESS_GENERATION_CONFLICT` for a stale generation.
+- `409 IDEMPOTENCY_KEY_CONFLICT` when an operation ID is reused with a different server or expected generation.
+- `409 ROTATION_ALREADY_PENDING` when another unresolved request/operation already owns the server.
+- `400 INVALID_REQUEST_BODY` for extra fields, malformed UUIDs or invalid generation values.
+
+The handler is wired into the PostgreSQL API runtime. The legacy direct-rotation endpoint remains separate and unchanged; the new route only queues intent and does not perform rotation.
+
 #### Migration 058 database enforcement
 
 Migration `058_server_credential_rotation_requests.sql` implements this inbox contract additively. Its database guards enforce:
