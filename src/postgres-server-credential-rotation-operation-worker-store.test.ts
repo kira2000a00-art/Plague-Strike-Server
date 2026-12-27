@@ -264,12 +264,12 @@ test("PSZR process-fenced receipt is verified and phase plus receipt metadata pe
   assert.equal(result.alreadyPersisted, false);
   assert.equal(result.receiptId, "receipt-1");
   assert.equal(result.receiptDigest, createHash("sha256").update(receipt).digest("hex"));
-  assert.match(updateSql, /phase = \\$6/);
-  assert.match(updateSql, /process_fenced_receipt_id = \\$7/);
-  assert.match(updateSql, /worker_id = \\$2::uuid/);
-  assert.match(updateSql, /locked_by = \\$3::uuid/);
-  assert.match(updateSql, /lease_epoch = \\$4::bigint/);
-  assert.match(updateSql, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(updateSql, /phase = \$6/);
+  assert.match(updateSql, /process_fenced_receipt_id = \$7/);
+  assert.match(updateSql, /worker_id = \$2::uuid/);
+  assert.match(updateSql, /locked_by = \$3::uuid/);
+  assert.match(updateSql, /lease_epoch = \$4::bigint/);
+  assert.match(updateSql, /locked_until > clock_timestamp\(\)/);
   assert.match(updateSql, /key_row.status = 'active'/);
   assert.deepEqual(updateValues.slice(0, 6), [OP, WORKER, LEASE, "4", "prepared", "process_fenced"]);
   assert.equal(updateValues[8], "1");
@@ -292,8 +292,8 @@ test("PSZR staged receipt binds the immutable envelope digest and requires the p
   const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
   const result = await store.persistReceipt(receiptLeaseInput("secrets_staged", receipt));
   assert.equal(result.phase, "secrets_staged");
-  assert.match(updateSql, /secrets_staged_receipt_id = \\$7/);
-  assert.match(updateSql, /process_fenced_receipt_sequence = \\$10::bigint/);
+  assert.match(updateSql, /secrets_staged_receipt_id = \$7/);
+  assert.match(updateSql, /process_fenced_receipt_sequence = \$10::bigint/);
   assert.equal(updateValues[9], "1");
 });
 
