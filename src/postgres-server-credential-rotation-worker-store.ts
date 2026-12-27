@@ -215,12 +215,13 @@ export class PostgresServerCredentialRotationWorkerStore {
           material.credentialHash, Buffer.from(material.candidateCiphertext), Buffer.from(material.wrappedDek),
           material.encryptionKeyId, material.encryptionVersion, hpkeKey.key_id, signingKey.key_id],
       );
-      await client.query(
+      const accepted = await client.query(
         "UPDATE server_credential_rotation_requests SET status = 'accepted', accepted_at = clock_timestamp()," +
         " worker_id = NULL, locked_by = NULL, locked_until = NULL, last_error_code = NULL" +
         " WHERE operation_id = $1::uuid AND status = 'processing' AND locked_by = $2::uuid AND lease_epoch = $3",
         [request.operationId, request.leaseToken, request.leaseEpoch],
       );
+      if (accepted.rowCount !== 1) throw new Error("Rotation request lease was lost during operation handoff.");
       await client.query("COMMIT");
       return { status: "accepted", targetProcessGeneration };
     } catch (error) {
