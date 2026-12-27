@@ -39,8 +39,6 @@ export interface PersistCredentialRotationEnvelopeInput {
   envelope: Uint8Array;
   backendSigningPublicKeyPem: string;
   expectedBackendSigningKeyId: string;
-  expectedRecipientHelperKeyId: string;
-  expectedProcessGeneration: bigint;
   nowUnixSeconds?: number;
 }
 
@@ -181,22 +179,27 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
         input.envelope.byteLength > 65536 ||
         typeof input.backendSigningPublicKeyPem !== "string" ||
         typeof input.expectedBackendSigningKeyId !== "string" ||
-        typeof input.expectedRecipientHelperKeyId !== "string" ||
-        typeof input.expectedProcessGeneration !== "bigint" || input.expectedProcessGeneration < 0n) {
+        typeof input.expectedBackendSigningKeyId !== "string") {
       throw new TypeError("Credential rotation envelope persistence input is invalid.");
     }
 
     const envelope = Buffer.from(input.envelope);
+    const operation = await this.pool.query<{
+      server_instance_id: string; expected_process_generation: string; recipient_helper_key_id: string;
+    }>(
+      "SELECT server_instance_id, expected_process_generation, recipient_helper_key_id" +
+      " FROM server_credential_rotation_operations WHERE operation_id = $1",
+      [input.operationId],
+    );
+    const pinned = operation.rows[0];
+    if (!pinned) throw new Error("Credential rotation operation does not exist.");
     const parsed = verifyCredentialRotationDeliveryEnvelope({
       envelope,
       backendSigningPublicKeyPem: input.backendSigningPublicKeyPem,
       expectedBackendSigningKeyId: input.expectedBackendSigningKeyId,
-      expectedServerInstanceId: (await this.pool.query<{ server_instance_id: string }>(
-        "SELECT server_instance_id FROM server_credential_rotation_operations WHERE operation_id = $1",
-        [input.operationId],
-      )).rows[0]?.server_instance_id ?? "",
-      expectedRecipientHelperKeyId: input.expectedRecipientHelperKeyId,
-      expectedProcessGeneration: input.expectedProcessGeneration,
+      expectedServerInstanceId: pinned.server_instance_id,
+      expectedRecipientHelperKeyId: pinned.recipient_helper_key_id,
+      expectedProcessGeneration: BigInt(pinned.expected_process_generation),
       nowUnixSeconds: input.nowUnixSeconds,
     });
     const digest = createHash("sha256").update(envelope).digest("hex");
