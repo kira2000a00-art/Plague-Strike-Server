@@ -487,7 +487,17 @@ Certificate issuance, renewal, revocation distribution, and CA private-key custo
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
-### PSZH envelope persistence store
+### PSZR receipt persistence store
+
+**File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `persistReceipt()`.
+
+The store loads the operation's pinned helper Ed25519 public key and all prior receipt sequence metadata under the current live worker lease. It verifies the canonical PSZR v1 signature and binds the receipt to the operation ID, server ID, helper signing key ID, expected/target/observed generations, action, and action-context digest. For `process_fenced`, the required action-context digest is 32 zero bytes; for `secrets_staged`, `credential_activated`, and `start_requested`, it is the immutable PSZH envelope SHA-256. The receipt sequence must be strictly greater than the preceding action's sequence and fit PostgreSQL BIGINT.
+
+After verification, one conditional UPDATE writes the action's receipt ID, SHA-256 digest and sequence while advancing the protocol phase. The UPDATE is fenced by worker ID, lease token, lease epoch, unexpired lease, expected current phase, previous receipt sequence and active pinned helper signing key. This keeps receipt metadata and phase advancement atomic. A retry is accepted only when the exact receipt ID, digest and sequence already exist; a different receipt conflicts and cannot overwrite the first one.
+
+The schema intentionally stores receipt metadata and the digest of the canonical signed receipt, not arbitrary helper response JSON or receipt payload bytes. The cryptographic verifier remains responsible for signature validation. The new worker-store tests cover process-fenced persistence, staged-receipt envelope binding, monotonic sequence, idempotent replay, invalid signatures and stale leases. CI verification is pending.
+
+PSZH envelope persistence store
 
 **File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `persistEnvelope()`.
 
