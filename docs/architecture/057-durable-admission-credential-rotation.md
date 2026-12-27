@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store are authored and awaiting final CI validation. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store are authored and passed PostgreSQL 19 CI in run #4778. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -297,7 +297,7 @@ Migration `058_server_credential_rotation_requests.sql` implements this inbox co
 - The inbox cannot become `accepted` until the matching operation exists, and cannot be cancelled after operation creation.
 - Request idempotency tombstones cannot be deleted or truncated.
 
-The migration and its PostgreSQL integration tests passed CI run [#4761](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52096339878), including type-check, production build, full test suite, and disposable PostgreSQL 19 backup/restore. This validates schema/trigger behavior only; it does not validate a live API, worker, concurrent production workload, or operational database rollout.
+The migration and its PostgreSQL integration tests passed CI run [#4761](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52096339878), including type-check, production build, full test suite, and disposable PostgreSQL 19 backup/restore. The API/store implementation and PostgreSQL idempotency tests passed CI run [#4778](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52097091591). This validates schema, trigger, API contract and store behavior in CI; it does not validate a live production workload, worker, helper, or operational database rollout.
 
 #### Worker claim and atomic handoff
 
