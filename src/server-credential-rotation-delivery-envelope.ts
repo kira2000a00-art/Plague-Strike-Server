@@ -90,7 +90,7 @@ function hkdfExtract(salt: Uint8Array, ikm: Uint8Array): Buffer {
 function hkdfExpand(prk: Uint8Array, info: Uint8Array, length: number): Buffer {
   if (!Number.isInteger(length) || length < 0 || length > 255 * 32) return fail();
   const blocks: Buffer[] = [];
-  let previous: Buffer = Buffer.alloc(0);
+  let previous: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   for (let counter = 1; Buffer.concat(blocks).length < length; counter++) {
     previous = hmacSha256(prk, Buffer.concat([previous, Buffer.from(info), Buffer.from([counter])]));
     blocks.push(previous);
