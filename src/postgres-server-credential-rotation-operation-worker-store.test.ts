@@ -112,8 +112,7 @@ function leaseInput(envelope: Buffer, publicPem: string) {
     operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
     envelope, backendSigningPublicKeyPem: publicPem,
     expectedBackendSigningKeyId: BACKEND_KEY_ID,
-    expectedRecipientHelperKeyId: HELPER_KEY_ID,
-    expectedProcessGeneration: 7n, nowUnixSeconds: NOW,
+    nowUnixSeconds: NOW,
   };
 }
 
@@ -125,7 +124,7 @@ test("PSZH persistence validates signature and stores exact bytes behind the ful
   const pool = {
     query: async (sql: string, values: unknown[] = []) => {
       calls++;
-      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER, expected_process_generation: "7", recipient_helper_key_id: HELPER_KEY_ID }] };
       updateSql = sql; updateValues = values;
       return { rows: [{
         operation_id: OP, delivery_envelope: fixture.envelope,
