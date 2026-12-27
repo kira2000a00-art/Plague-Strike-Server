@@ -129,7 +129,7 @@ export class PostgresServerCredentialRotationRequestStore {
         };
       }
 
-      if (Number(server.process_generation) !== input.expectedProcessGeneration) {
+      if (BigInt(server.process_generation) !== BigInt(input.expectedProcessGeneration)) {
         await client.query("COMMIT");
         return { status: "generation_conflict" };
       }
@@ -167,7 +167,6 @@ export class PostgresServerCredentialRotationRequestStore {
         ? String((error as { code: unknown }).code)
         : "";
       if (code === "23505") return { status: "already_pending" };
-      if (code === "23514") return { status: "generation_conflict" };
       throw error;
     } finally {
       client.release();
