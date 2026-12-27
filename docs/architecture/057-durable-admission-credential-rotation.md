@@ -721,3 +721,17 @@ A lease takeover must not invalidate a side effect already accepted by the helpe
 - systemd-creds: https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html — `encrypt` input/output behavior, host key and TPM2 key protection modes.
 
 These references define primitives and systemd behavior; they do not prove that the project's future helper implementation is secure. That requires implementation review and tests on the target VPS environment.
+
+## Post-inspection heartbeat gate — migration 063
+
+**Status: IMPLEMENTED IN SOURCE; NOT VERIFIED BY CI OR POSTGRESQL 19.**
+
+Migration `063_server_credential_rotation_ready_heartbeat.sql` adds `helper_inspection_ready_heartbeat_sequence`. The marker is write-once and database-guarded: it requires an existing durable Helper inspection, a sequence strictly greater than the inspection snapshot, the unchanged live operation lease, and the operation remaining in `processing/start_requested`.
+
+`PostgresDedicatedServerRegistry.heartbeat()` now checks for a matching rotation operation only when the authenticated process reports `ready`. If the operation is at `start_requested` and has a persisted inspection for this exact target generation, a zero-player heartbeat with a strictly later sequence records the first ready-heartbeat marker. The server registry status remains `starting` (or remains `offline`); it is not published as `ready` by that heartbeat. The marker update is fenced by the live lease and uses BIGINT-safe comparison.
+
+This gate is scoped to a matching inspected rotation operation. When no such operation exists, the existing bootstrap gate, legacy direct credential-rotation heartbeat behavior, allocator-owned state handling and ordinary readiness path remain unchanged.
+
+**Important remaining boundary:** this is only the anti-premature-readiness gate. The worker-side finalization method is still required to lock the server row before the operation row, verify the exact target generation, durable inspection, post-inspection ready-heartbeat marker and live lease, then atomically set operation phase/status to `ready` and server status to `ready`. Until that method and its PostgreSQL 19 concurrency tests exist, the rotation cannot complete to matchmaking readiness.
+
+Migration 063 has been committed to the development branch but has not been applied to any operational database. No merge or deployment was performed.
