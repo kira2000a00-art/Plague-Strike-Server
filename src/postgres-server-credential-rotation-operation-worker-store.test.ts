@@ -568,3 +568,107 @@ test("operation failure settlement reports lease loss without changing an operat
   assert.equal(outcome, "lease_lost");
   assert.match(sql, /locked_until > clock_timestamp\(\)/);
 });
+
+
+test("Helper inspection persistence locks registry before operation and stores a hashed exact-generation observation", async () => {
+  const statements: string[] = [];
+  const values: unknown[][] = [];
+  const client = {
+    query: async (sql: string, params: unknown[] = []) => {
+      statements.push(sql); values.push(params);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: null };
+      if (sql.startsWith("SELECT server_instance_id FROM server_credential_rotation_operations")) {
+        return { rows: [{ server_instance_id: SERVER }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT process_generation, heartbeat_sequence")) {
+        return { rows: [{ process_generation: "8", heartbeat_sequence: "19" }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT helper_inspection_id")) return {
+        rows: [{ helper_inspection_id: null, helper_inspection_sha256: null,
+          helper_inspection_target_generation: null, helper_inspection_observed_generation: null,
+          helper_inspection_process_state: null, helper_inspection_healthy: null,
+          helper_inspection_observed_at: null, helper_inspection_heartbeat_sequence: null }],
+        rowCount: 1,
+      };
+      if (sql.startsWith("UPDATE server_credential_rotation_operations")) {
+        return { rows: [{ helper_inspection_heartbeat_sequence: "19" }], rowCount: 1 };
+      }
+      throw new Error("Unexpected inspection persistence SQL: " + sql);
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const response = Buffer.from('{"inspection":"authenticated-helper-observation"}');
+  const observedAt = new Date("2026-12-27T09:00:00.000Z");
+  const result = await store.persistInspection({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    inspectionId: "inspection-8", response, targetGeneration: 8n,
+    observedGeneration: 8n, processState: "running", healthy: true, observedAt,
+  });
+  assert.equal(result.responseSha256, createHash("sha256").update(response).digest("hex"));
+  assert.equal(result.heartbeatSequence, 19n);
+  assert.equal(result.alreadyPersisted, false);
+  const serverLockIndex = statements.findIndex(sql => sql.startsWith("SELECT process_generation, heartbeat_sequence"));
+  const operationLockIndex = statements.findIndex(sql => sql.startsWith("SELECT helper_inspection_id"));
+  assert.ok(serverLockIndex > 0 && operationLockIndex > serverLockIndex);
+  assert.match(statements[serverLockIndex], /FOR UPDATE/);
+  assert.match(statements[operationLockIndex], /FOR UPDATE/);
+  const update = statements.find(sql => sql.startsWith("UPDATE server_credential_rotation_operations")) ?? "";
+  assert.match(update, /phase = 'start_requested'/);
+  assert.match(update, /worker_id = \$2::uuid/);
+  assert.match(update, /locked_by = \$3::uuid/);
+  assert.match(update, /lease_epoch = \$4::bigint/);
+  assert.match(update, /locked_until > clock_timestamp\(\)/);
+  assert.match(update, /helper_inspection_id IS NULL/);
+  assert.deepEqual(values.at(-1)?.slice(0, 4), [OP, WORKER, LEASE, "4"]);
+  assert.equal(statements.at(-1), "COMMIT");
+});
+
+test("Helper inspection persistence accepts exact retry and rejects changed observation bytes", async () => {
+  const response = Buffer.from('{"inspection":"same-observation"}');
+  const digest = createHash("sha256").update(response).digest("hex");
+  const observedAt = new Date("2026-12-27T09:00:00.000Z");
+  const makePool = (savedDigest: string) => {
+    const client = {
+      query: async (sql: string) => {
+        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: null };
+        if (sql.startsWith("SELECT server_instance_id FROM server_credential_rotation_operations")) return { rows: [{ server_instance_id: SERVER }] };
+        if (sql.startsWith("SELECT process_generation, heartbeat_sequence")) return { rows: [{ process_generation: "8", heartbeat_sequence: "21" }] };
+        if (sql.startsWith("SELECT helper_inspection_id")) return { rows: [{
+          helper_inspection_id: "inspection-8", helper_inspection_sha256: savedDigest,
+          helper_inspection_target_generation: "8", helper_inspection_observed_generation: "8",
+          helper_inspection_process_state: "running", helper_inspection_healthy: true,
+          helper_inspection_observed_at: observedAt, helper_inspection_heartbeat_sequence: "19",
+        }] };
+        throw new Error("An exact retry must not issue an UPDATE.");
+      },
+      release: () => undefined,
+    };
+    return { connect: async () => client } as unknown as Pool;
+  };
+  const input = {
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    inspectionId: "inspection-8", response, targetGeneration: 8n,
+    observedGeneration: 8n, processState: "running" as const, healthy: true as const, observedAt,
+  };
+  const retry = await new PostgresServerCredentialRotationOperationWorkerStore(makePool(digest)).persistInspection(input);
+  assert.equal(retry.alreadyPersisted, true);
+  assert.equal(retry.heartbeatSequence, 19n);
+  await assert.rejects(
+    () => new PostgresServerCredentialRotationOperationWorkerStore(makePool("f".repeat(64))).persistInspection(input),
+    /immutable persisted observation/,
+  );
+});
+
+test("Helper inspection persistence rejects unhealthy or mismatched generations before database access", async () => {
+  let connected = false;
+  const pool = { connect: async () => { connected = true; throw new Error("unexpected connection"); } } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.persistInspection({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    inspectionId: "inspection-8", response: Buffer.from("x"), targetGeneration: 8n,
+    observedGeneration: 7n, processState: "running", healthy: true, observedAt: new Date(),
+  }));
+  assert.equal(connected, false);
+});
