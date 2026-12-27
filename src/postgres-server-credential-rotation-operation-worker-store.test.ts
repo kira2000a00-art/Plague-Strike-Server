@@ -337,3 +337,109 @@ test("PSZR invalid signatures and stale leases cannot advance the durable operat
   const staleStore = new PostgresServerCredentialRotationOperationWorkerStore(stalePool);
   await assert.rejects(() => staleStore.persistReceipt(receiptLeaseInput("process_fenced", valid)), /lease lost/);
 });
+
+
+test("registry commit atomically updates the server digest/generation and operation phase under the same lease", async () => {
+  const statements: string[] = [];
+  const operation = {
+    server_instance_id: SERVER, expected_process_generation: "7", target_process_generation: "8",
+    admission_credential_hash: "d".repeat(64), phase: "secrets_staged", status: "processing",
+    helper_signing_key_id: RECEIPT_KEY_ID,
+  };
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: null };
+      if (sql.startsWith("SELECT server_instance_id, expected_process_generation")) return { rows: [operation], rowCount: 1 };
+      if (sql.startsWith("SELECT status, process_generation")) return {
+        rows: [{ status: "offline", process_generation: "7", admission_credential_hash: "c".repeat(64), current_players: 0 }],
+        rowCount: 1,
+      };
+      if (sql.startsWith("SELECT status FROM server_credential_helper_keys")) return { rows: [{ status: "active" }], rowCount: 1 };
+      if (sql.startsWith("SELECT EXISTS")) return { rows: [{ managed: false, ready: false }], rowCount: 1 };
+      if (sql.startsWith("SELECT (SELECT COUNT(*)")) return {
+        rows: [{ active_allocations: 0, active_reservations: 0, unresolved_matches: 0 }], rowCount: 1,
+      };
+      if (sql.startsWith("UPDATE server_instances")) return { rows: [], rowCount: 1 };
+      if (sql.startsWith("UPDATE server_credential_rotation_operations")) return { rows: [], rowCount: 1 };
+      throw new Error("Unexpected registry commit SQL: " + sql);
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.commitRegistry({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+  });
+  assert.deepEqual(result, {
+    operationId: OP, serverInstanceId: SERVER, processGeneration: 8n, alreadyCommitted: false,
+  });
+  assert.equal(statements[0], "BEGIN");
+  assert.equal(statements.at(-1), "COMMIT");
+  assert.ok(statements.indexOf("UPDATE server_instances SET process_generation = $2::bigint, admission_credential_hash = $3, heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() WHERE server_instance_id = $1::uuid AND process_generation = $4::bigint") <
+    statements.findIndex(sql => sql.startsWith("UPDATE server_credential_rotation_operations")));
+  assert.match(statements.find(sql => sql.startsWith("SELECT server_instance_id, expected_process_generation")) ?? "", /locked_by = \$3::uuid/);
+  assert.match(statements.find(sql => sql.startsWith("SELECT status FROM server_credential_helper_keys")) ?? "", /FOR SHARE/);
+});
+
+test("registry commit is idempotent after the registry transaction committed but its response was lost", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: null };
+      if (sql.startsWith("SELECT server_instance_id, expected_process_generation")) return {
+        rows: [{
+          server_instance_id: SERVER, expected_process_generation: "7", target_process_generation: "8",
+          admission_credential_hash: "d".repeat(64), phase: "registry_committed", status: "processing",
+          helper_signing_key_id: RECEIPT_KEY_ID,
+        }], rowCount: 1,
+      };
+      if (sql.startsWith("SELECT status, process_generation")) return {
+        rows: [{ status: "offline", process_generation: "8", admission_credential_hash: "d".repeat(64), current_players: 0 }],
+        rowCount: 1,
+      };
+      throw new Error("Idempotent registry commit must not execute writes: " + sql);
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.commitRegistry({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+  });
+  assert.equal(result.alreadyCommitted, true);
+  assert.equal(result.processGeneration, 8n);
+  assert.equal(statements.at(-1), "COMMIT");
+  assert.equal(statements.some(sql => sql.startsWith("UPDATE")), false);
+});
+
+test("registry commit rolls back without changing registry when the target server is busy", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: null };
+      if (sql.startsWith("SELECT server_instance_id, expected_process_generation")) return {
+        rows: [{
+          server_instance_id: SERVER, expected_process_generation: "7", target_process_generation: "8",
+          admission_credential_hash: "d".repeat(64), phase: "secrets_staged", status: "processing",
+          helper_signing_key_id: RECEIPT_KEY_ID,
+        }], rowCount: 1,
+      };
+      if (sql.startsWith("SELECT status, process_generation")) return {
+        rows: [{ status: "offline", process_generation: "7", admission_credential_hash: "c".repeat(64), current_players: 2 }],
+        rowCount: 1,
+      };
+      throw new Error("Busy server must stop before any registry write: " + sql);
+    },
+    release: () => undefined,
+  };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.commitRegistry({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+  }), /server is busy/);
+  assert.equal(statements.at(-1), "ROLLBACK");
+  assert.equal(statements.some(sql => sql.startsWith("UPDATE")), false);
+});
