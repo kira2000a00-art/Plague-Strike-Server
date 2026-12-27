@@ -84,6 +84,35 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "only one unconsumed, unrevoked enrollment token may exist per server",
       );
 
+      await expectPgError(
+        () => pool.query(
+          "UPDATE server_credential_helper_enrollment_tokens SET token_hash = repeat('9', 64) WHERE enrollment_id = $1",
+          [enrollmentId],
+        ),
+        "23514",
+        "enrollment token hashes cannot be replaced",
+      );
+      await pool.query(
+        "UPDATE server_credential_helper_enrollment_tokens SET consumed_at = clock_timestamp() WHERE enrollment_id = $1",
+        [enrollmentId],
+      );
+      await pool.query(
+        `INSERT INTO server_credential_helper_enrollment_tokens
+          (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
+         VALUES ('57000000-0000-4000-8000-000000000003', $1, repeat('f', 64), repeat('1', 64),
+                 clock_timestamp() + interval '5 minutes')`,
+        [serverId],
+      );
+
+      await expectPgError(
+        () => pool.query(
+          "UPDATE server_credential_helper_keys SET public_key = decode(repeat('03', 32), 'hex') WHERE server_instance_id = $1 AND key_id = $2",
+          [serverId, hpkeKeyId],
+        ),
+        "23514",
+        "enrolled helper public-key material cannot be overwritten",
+      );
+
       const operationId = "57000000-0000-4000-8000-000000000004";
       const operationValues = [
         operationId, serverId, hpkeKeyId, signingKeyId,
@@ -136,6 +165,15 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         ),
         "23514",
         "a recorded helper receipt is immutable",
+      );
+
+      await expectPgError(
+        () => pool.query(
+          "UPDATE server_credential_rotation_operations SET status = 'ready', ready_at = clock_timestamp() WHERE operation_id = $1",
+          [operationId],
+        ),
+        "23514",
+        "an operation cannot be marked ready before all required phases and receipts",
       );
 
       const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
