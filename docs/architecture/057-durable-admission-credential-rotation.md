@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store are authored and passed PostgreSQL 19 CI in run #4778. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The durable rotation request API and PostgreSQL store passed PostgreSQL 19 CI in run #4778. The inbox-to-operation worker and candidate encryption implementation are authored; final CI validation is pending. The Credential Worker, VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -298,6 +298,24 @@ Migration `058_server_credential_rotation_requests.sql` implements this inbox co
 - Request idempotency tombstones cannot be deleted or truncated.
 
 The migration and its PostgreSQL integration tests passed CI run [#4761](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52096339878), including type-check, production build, full test suite, and disposable PostgreSQL 19 backup/restore. The API/store implementation and PostgreSQL idempotency tests passed CI run [#4778](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52097091591). This validates schema, trigger, API contract and store behavior in CI; it does not validate a live production workload, worker, helper, or operational database rollout.
+
+#### Credential Rotation Worker — inbox-to-operation implementation
+
+The first worker stage is implemented as a separate process entrypoint, `worker:credential-rotation`. It has no provider adapter, VPS helper client, systemd integration, or registry mutation capability. Its only successful side effect is the atomic creation of a `prepared` rotation operation and transition of its matching inbox request to `accepted`.
+
+Implementation components:
+- `PostgresServerCredentialRotationWorkerStore`: claims eligible inbox rows with `FOR UPDATE SKIP LOCKED`, fresh UUID lease tokens, incremented attempts and monotonic lease epochs. Expired processing leases are reclaimed only after PostgreSQL reports expiry.
+- `server-credential-rotation-protector.ts`: generates a `pszproc_` candidate, computes SHA-256, encrypts it using a fresh random 256-bit per-operation DEK and AES-256-GCM, then wraps that DEK with a dedicated 256-bit Operational KEK using AES-256-GCM. Both envelopes bind operation ID, server ID, target generation and purpose as AAD. Ciphertext format is nonce (12 bytes) + tag (16 bytes) + encrypted bytes.
+- Handoff transaction lock order is `server_instances` → inbox request → active helper-key rows. It validates the current lease token/epoch using PostgreSQL time, expected process generation, server lifecycle/player count, initial bootstrap readiness, active allocations/reservations/unresolved matches and both active helper public keys. It inserts the operation and accepts the request in the same transaction.
+- Transient busy/bootstrap/key-enrollment conditions go to bounded `retry_wait`, then `dead_letter` at the configured attempt limit. Terminated servers and stale/exhausted generations are rejected. A stale worker lease cannot create an operation.
+- The worker never sends the candidate to a helper, never fences or starts a process, and never updates `server_instances.process_generation`.
+
+Worker-only environment:
+- `SERVER_CREDENTIAL_ROTATION_OPERATIONAL_KEK_BASE64`: canonical Base64 for exactly 32 random bytes. It must be a dedicated key, distinct from the registration and admission-token encryption keys, and provisioned only to this worker.
+- `SERVER_CREDENTIAL_ROTATION_ENCRYPTION_KEY_ID`: stable key identifier stored with the wrapped DEK.
+- Worker pool, poll, batch, lease and max-attempt bounds are documented in `.env.example`.
+
+The worker's integration test exercises lease expiry and takeover, stale-lease rejection, helper-key selection, operation/request atomic handoff, encrypted material persistence, and terminal idempotency against PostgreSQL 19. Crypto tests decrypt both envelopes using the exact AAD context and verify that changing the bound generation fails authentication.
 
 #### Worker claim and atomic handoff
 
