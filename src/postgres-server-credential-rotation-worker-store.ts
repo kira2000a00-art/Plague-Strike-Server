@@ -119,7 +119,7 @@ export class PostgresServerCredentialRotationWorkerStore {
         current_players: number;
       }>(
         "SELECT status, process_generation, current_players FROM server_instances" +
-        " WHERE server_instance_id = $1::uuid FOR UPDATE",
+        " WHERE server_instance_id::text = $1::text FOR UPDATE",
         [request.serverInstanceId],
       );
       const server = serverResult.rows[0];
@@ -179,7 +179,7 @@ export class PostgresServerCredentialRotationWorkerStore {
 
       const existingOperation = await client.query(
         "SELECT 1 FROM server_credential_rotation_operations" +
-        " WHERE server_instance_id = $1::uuid" +
+        " WHERE server_instance_id::text = $1::text" +
         " AND status IN ('pending', 'processing', 'retry_wait', 'dead_letter', 'recovery_required')" +
         " LIMIT 1",
         [request.serverInstanceId],
@@ -191,9 +191,9 @@ export class PostgresServerCredentialRotationWorkerStore {
       }
 
       const bootstrap = await client.query<{ managed: boolean; ready: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM provider_provisioning_operations WHERE server_instance_id = $1::uuid) AS managed," +
+        "SELECT EXISTS (SELECT 1 FROM provider_provisioning_operations WHERE server_instance_id::text = $1::text) AS managed," +
         " EXISTS (SELECT 1 FROM server_process_bootstrap_operations" +
-        " WHERE server_instance_id = $1::uuid AND process_generation = 1 AND status = 'ready') AS ready",
+        " WHERE server_instance_id::text = $1::text AND process_generation = 1 AND status = 'ready') AS ready",
         [request.serverInstanceId],
       );
       if (bootstrap.rows[0]?.managed && !bootstrap.rows[0]?.ready) return await defer("bootstrap_not_ready");
@@ -202,11 +202,11 @@ export class PostgresServerCredentialRotationWorkerStore {
         active_allocations: number; active_reservations: number; unresolved_matches: number;
       }>(
         "SELECT" +
-        " (SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id = $1::uuid" +
+        " (SELECT COUNT(*)::int FROM match_allocations WHERE server_instance_id::text = $1::text" +
         " AND status = 'allocated' AND expires_at > clock_timestamp()) AS active_allocations," +
-        " (SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id = $1::uuid" +
+        " (SELECT COUNT(*)::int FROM admission_reservations WHERE server_instance_id::text = $1::text" +
         " AND status = 'reserved' AND expires_at > clock_timestamp()) AS active_reservations," +
-        " (SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id = $1::uuid" +
+        " (SELECT COUNT(*)::int FROM matchmaking_matches WHERE server_instance_id::text = $1::text" +
         " AND status IN ('allocated', 'in_progress')) AS unresolved_matches",
         [request.serverInstanceId],
       );
@@ -216,7 +216,7 @@ export class PostgresServerCredentialRotationWorkerStore {
 
       const keys = await client.query<{ key_id: string; key_purpose: "hpke_x25519" | "receipt_ed25519" }>(
         "SELECT key_id, key_purpose FROM server_credential_helper_keys" +
-        " WHERE server_instance_id = $1::uuid AND status = 'active'" +
+        " WHERE server_instance_id::text = $1::text AND status = 'active'" +
         " AND key_purpose IN ('hpke_x25519', 'receipt_ed25519') FOR SHARE",
         [request.serverInstanceId],
       );
