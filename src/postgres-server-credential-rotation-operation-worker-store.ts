@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
+import { verifyCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -26,6 +28,30 @@ export interface ClaimedCredentialRotationOperation {
   helperSigningKeyId: string;
   helperReceiptPublicKey: Buffer;
   helperReceiptKeyStatus: "active" | "retired" | "revoked" | "pending";
+}
+
+
+export interface PersistCredentialRotationEnvelopeInput {
+  operationId: string;
+  workerId: string;
+  leaseToken: string;
+  leaseEpoch: bigint;
+  envelope: Uint8Array;
+  backendSigningPublicKeyPem: string;
+  expectedBackendSigningKeyId: string;
+  expectedRecipientHelperKeyId: string;
+  expectedProcessGeneration: bigint;
+  nowUnixSeconds?: number;
+}
+
+export interface PersistedCredentialRotationEnvelope {
+  operationId: string;
+  envelope: Buffer;
+  envelopeSha256: string;
+  issuedAtUnixSeconds: bigint;
+  expiresAtUnixSeconds: bigint;
+  backendSigningKeyId: string;
+  alreadyPersisted: boolean;
 }
 
 function validateClaimInput(input: {
@@ -143,4 +169,96 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       };
     });
   }
+  /**
+   * Persists the exact verified PSZH bytes before any helper network side effect.
+   * The first write is fenced by the complete current lease identity. A retry with
+   * byte-identical content is idempotent; different content is always a conflict.
+   */
+  async persistEnvelope(input: PersistCredentialRotationEnvelopeInput): Promise<PersistedCredentialRotationEnvelope> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        !(input.envelope instanceof Uint8Array) || input.envelope.byteLength < 1 ||
+        input.envelope.byteLength > 65536 ||
+        typeof input.backendSigningPublicKeyPem !== "string" ||
+        typeof input.expectedBackendSigningKeyId !== "string" ||
+        typeof input.expectedRecipientHelperKeyId !== "string" ||
+        typeof input.expectedProcessGeneration !== "bigint" || input.expectedProcessGeneration < 0n) {
+      throw new TypeError("Credential rotation envelope persistence input is invalid.");
+    }
+
+    const envelope = Buffer.from(input.envelope);
+    const parsed = verifyCredentialRotationDeliveryEnvelope({
+      envelope,
+      backendSigningPublicKeyPem: input.backendSigningPublicKeyPem,
+      expectedBackendSigningKeyId: input.expectedBackendSigningKeyId,
+      expectedServerInstanceId: (await this.pool.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM server_credential_rotation_operations WHERE operation_id = $1",
+        [input.operationId],
+      )).rows[0]?.server_instance_id ?? "",
+      expectedRecipientHelperKeyId: input.expectedRecipientHelperKeyId,
+      expectedProcessGeneration: input.expectedProcessGeneration,
+      nowUnixSeconds: input.nowUnixSeconds,
+    });
+    const digest = createHash("sha256").update(envelope).digest("hex");
+
+    const updated = await this.pool.query<{
+      operation_id: string; delivery_envelope: Buffer; delivery_envelope_sha256: string;
+      delivery_envelope_issued_at_unix_seconds: string; delivery_envelope_expires_at_unix_seconds: string;
+      backend_signing_key_id: string;
+    }>(
+      "UPDATE server_credential_rotation_operations SET" +
+      " delivery_envelope = $6, delivery_envelope_sha256 = $7," +
+      " delivery_envelope_issued_at_unix_seconds = $8, delivery_envelope_expires_at_unix_seconds = $9," +
+      " backend_signing_key_id = $10, updated_at = clock_timestamp()" +
+      " WHERE operation_id = $1 AND server_instance_id = $2 AND status = 'processing'" +
+      " AND phase = 'prepared' AND worker_id = $3::uuid AND locked_by = $4::uuid" +
+      " AND lease_epoch = $5::bigint AND locked_until > clock_timestamp()" +
+      " AND delivery_envelope IS NULL" +
+      " RETURNING operation_id, delivery_envelope, delivery_envelope_sha256," +
+      " delivery_envelope_issued_at_unix_seconds, delivery_envelope_expires_at_unix_seconds, backend_signing_key_id",
+      [input.operationId, parsed.serverInstanceId, input.workerId, input.leaseToken,
+        input.leaseEpoch.toString(), envelope, digest, parsed.issuedAtUnixSeconds.toString(),
+        parsed.expiresAtUnixSeconds.toString(), parsed.backendSigningKeyId],
+    );
+
+    if (updated.rows.length === 1) {
+      const row = updated.rows[0];
+      return {
+        operationId: row.operation_id, envelope: Buffer.from(row.delivery_envelope),
+        envelopeSha256: row.delivery_envelope_sha256.trim(),
+        issuedAtUnixSeconds: BigInt(row.delivery_envelope_issued_at_unix_seconds),
+        expiresAtUnixSeconds: BigInt(row.delivery_envelope_expires_at_unix_seconds),
+        backendSigningKeyId: row.backend_signing_key_id, alreadyPersisted: false,
+      };
+    }
+
+    const existing = await this.pool.query<{
+      operation_id: string; server_instance_id: string; phase: CredentialRotationOperationPhase;
+      delivery_envelope: Buffer | null; delivery_envelope_sha256: string | null;
+      delivery_envelope_issued_at_unix_seconds: string | null;
+      delivery_envelope_expires_at_unix_seconds: string | null; backend_signing_key_id: string | null;
+    }>(
+      "SELECT operation_id, server_instance_id, phase, delivery_envelope, delivery_envelope_sha256," +
+      " delivery_envelope_issued_at_unix_seconds, delivery_envelope_expires_at_unix_seconds, backend_signing_key_id" +
+      " FROM server_credential_rotation_operations WHERE operation_id = $1",
+      [input.operationId],
+    );
+    const row = existing.rows[0];
+    if (!row || row.server_instance_id !== parsed.serverInstanceId || row.phase !== "prepared" ||
+        !row.delivery_envelope || !row.delivery_envelope.equals(envelope) ||
+        row.delivery_envelope_sha256?.trim() !== digest ||
+        row.delivery_envelope_issued_at_unix_seconds === null ||
+        row.delivery_envelope_expires_at_unix_seconds === null ||
+        row.backend_signing_key_id !== parsed.backendSigningKeyId) {
+      throw new Error("Credential rotation envelope lease lost or immutable-envelope conflict.");
+    }
+    return {
+      operationId: row.operation_id, envelope: Buffer.from(row.delivery_envelope),
+      envelopeSha256: row.delivery_envelope_sha256.trim(),
+      issuedAtUnixSeconds: BigInt(row.delivery_envelope_issued_at_unix_seconds),
+      expiresAtUnixSeconds: BigInt(row.delivery_envelope_expires_at_unix_seconds),
+      backendSigningKeyId: row.backend_signing_key_id, alreadyPersisted: true,
+    };
+  }
+
 }
