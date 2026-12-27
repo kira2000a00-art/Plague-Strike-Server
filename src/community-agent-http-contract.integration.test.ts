@@ -139,3 +139,69 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
     assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
   }
 });
+
+
+test("Community Agent HTTP handler rejects oversized, malformed and non-UTF-8 JSON bodies", async () => {
+  const token = "psza_" + "d".repeat(43);
+  let heartbeatCalls = 0;
+  const handler = createCommunityAgentHttpHandler({
+    store: {
+      async authenticateAgent(receivedToken: string) {
+        return receivedToken === token
+          ? { communityServerId: randomUUID(), credentialId: randomUUID() }
+          : null;
+      },
+      async consumeRateLimit() { return true; },
+      async heartbeat() {
+        heartbeatCalls += 1;
+        return { status: "accepted" as const, serverTime: new Date().toISOString() };
+      },
+    } as unknown as PostgresCommunityAgentStore,
+    async authenticate() { return null; },
+    async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example.test"],
+    getTrustedClientKey() { return "body-limit-test"; },
+  });
+
+  const endpoint = "https://api.example.test/v1/community-agent/heartbeat";
+  const headers = {
+    authorization: "Bearer " + token,
+    "content-type": "application/json",
+  };
+  const oversizedRequest = new Request(endpoint, {
+    method: "POST",
+    headers,
+    body: " ".repeat(16 * 1024 + 1),
+  });
+  // Exercise the streaming byte counter rather than relying on Content-Length.
+  assert.equal(oversizedRequest.headers.has("content-length"), false);
+  const oversized = await handler(oversizedRequest);
+  assert.equal(oversized.status, 400);
+  assert.deepEqual(await oversized.json(), { error: "INVALID_REQUEST_BODY" });
+
+  const malformed = await handler(new Request(endpoint, {
+    method: "POST",
+    headers,
+    body: "{",
+  }));
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { error: "INVALID_REQUEST_BODY" });
+
+  const invalidUtf8 = await handler(new Request(endpoint, {
+    method: "POST",
+    headers,
+    body: new Blob([new Uint8Array([0xff, 0xfe, 0xfd])]),
+  }));
+  assert.equal(invalidUtf8.status, 400);
+  assert.deepEqual(await invalidUtf8.json(), { error: "INVALID_REQUEST_BODY" });
+
+  const oversizedDeclaration = await handler(new Request(endpoint, {
+    method: "POST",
+    headers: { ...headers, "content-length": String(16 * 1024 + 1) },
+    body: "{}",
+  }));
+  assert.equal(oversizedDeclaration.status, 400);
+  assert.deepEqual(await oversizedDeclaration.json(), { error: "INVALID_REQUEST_BODY" });
+
+  assert.equal(heartbeatCalls, 0);
+});
