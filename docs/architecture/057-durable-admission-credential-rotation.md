@@ -502,8 +502,8 @@ Every action request carries the exact same immutable PSZH v1 envelope bytes:
 A successful completed action returns HTTP 200 with the exact canonical signed PSZR v1 bytes and `Content-Type: application/vnd.psz.pszr-v1`. The backend accepts no redirect, alternate content type, oversized body, or non-200 response as a receipt. Error responses may contain only a bounded, sanitized machine-readable error code; their body is never treated as a receipt. The client does not invent retries: the durable worker retries the same operation ID and byte-identical envelope after transport ambiguity.
 
 Helper action semantics:
-1. `process-fenced`: verify and durably journal the envelope, decrypt candidate only in helper memory, stop/fence the old process generation, then return PSZR action 1. Its action-context digest is 32 zero bytes as specified by PSZR v1.
-2. `secrets-staged`: durably stage the candidate in the helper's protected credential store without activating it; return PSZR action 2 bound to the PSZH SHA-256.
+1. `process-fenced`: verify and durably journal the envelope, stop/fence the old process generation, and return PSZR action 1. Do not decrypt or write the candidate during this action. Its action-context digest is 32 zero bytes as specified by PSZR v1.
+2. `secrets-staged`: decrypt the candidate only in helper memory, pipe it directly to the protected systemd credential-encryption path, and durably stage the resulting encrypted credential without activating it; return PSZR action 2 bound to the PSZH SHA-256.
 3. `credential-activated`: only after backend registry commit, atomically make the staged credential the active systemd credential while keeping the process stopped; return PSZR action 3 bound to the PSZH SHA-256.
 4. `start-requested`: request systemd start for the target generation and durably record the request before returning PSZR action 4 bound to the PSZH SHA-256. This receipt confirms the start request, not process readiness.
 
