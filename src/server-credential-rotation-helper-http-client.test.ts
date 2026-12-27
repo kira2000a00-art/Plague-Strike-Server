@@ -176,6 +176,22 @@ test("helper HTTP client sends exact PSZH bytes over TLS 1.3 mTLS and returns ra
   }
 });
 
+test("helper HTTP client rejects a valid certificate whose URI SAN is not the backend worker identity", async () => {
+  const client = new CredentialRotationHelperHttpClient({
+    ...validMtlsConfig("https://localhost:9443"),
+    backendClientCertificatePem: mtlsFixture.helperServerCertificatePem,
+    backendClientPrivateKeyPem: mtlsFixture.helperServerPrivateKeyPem,
+  } as never);
+  await assert.rejects(
+    () => client.performAction({
+      operationId: OPERATION_ID, serverInstanceId: SERVER_ID,
+      action: "process_fenced", envelope: Buffer.from("PSZH"),
+    }),
+    error => error instanceof CredentialRotationHelperTransportError &&
+      error.code === "invalid_client_identity",
+  );
+});
+
 test("helper HTTP client rejects a helper certificate whose SPIFFE identity names another server", async () => {
   const helper = await startMutualTlsHelper();
   try {
