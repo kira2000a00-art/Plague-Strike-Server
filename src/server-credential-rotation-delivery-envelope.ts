@@ -254,7 +254,8 @@ export function parseCredentialRotationDeliveryEnvelope(bytes: Uint8Array): Pars
   const ciphertext = Buffer.from(take(cipherLength));
   const signedEnd = p;
   const signature = Buffer.from(take(64));
-  if (p !== b.length || target !== expected + 1n || expires <= issued ||\n      expected > 9223372036854775806n || target > 9223372036854775807n) return fail();
+  if (p !== b.length || target !== expected + 1n || expires <= issued ||
+      expected > 9223372036854775806n || target > 9223372036854775807n) return fail();
   return {
     operationId, serverInstanceId, expectedProcessGeneration: expected, targetProcessGeneration: target,
     issuedAtUnixSeconds: issued, expiresAtUnixSeconds: expires, recipientHelperKeyId, backendSigningKeyId,
