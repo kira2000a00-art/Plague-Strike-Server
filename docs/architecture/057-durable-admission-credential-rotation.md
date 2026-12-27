@@ -751,3 +751,18 @@ Store tests were added for server-before-operation lock order, atomic dual-row u
 The heartbeat schema-compatibility guard and corrected inspection persistence test were verified by **Server Directory CI #4956**. Type-check, production build, all tests, and the disposable PostgreSQL 19 backup/restore job completed successfully.
 
 A separate PostgreSQL 19 integration test for migrations 063–064 now passes in **Server Directory CI #4960**. It exercises strictly increasing post-inspection heartbeat markers, rejects non-increasing updates, and rejects marker updates under an expired operation lease. Type-check, production build, the complete test suite, and disposable PostgreSQL 19 backup/restore all completed successfully.
+
+## Verification record — CI #4962 (atomic readiness finalization)
+
+**Status: IMPLEMENTED IN SOURCE; VERIFIED BY CI.** This record supersedes the earlier "CI verification pending" statements in the atomic readiness finalization section above.
+
+The PostgreSQL 19 integration test in `src/server-credential-rotation-readiness-migration.test.ts` now exercises the actual `PostgresServerCredentialRotationOperationWorkerStore.finalizeReadiness()` method against an isolated database schema after applying migrations 063–064.
+
+Verified cases:
+- A healthy durable inspection for the exact target generation, with a post-inspection ready heartbeat matching the current registry heartbeat sequence and zero players, atomically transitions both the rotation operation and `server_instances` to `ready`.
+- Repeating finalization after the commit returns the idempotent `alreadyFinalized` result.
+- A stale ready-heartbeat marker (the registry heartbeat sequence has advanced) rejects finalization; the transaction leaves the operation at `start_requested/processing` and the server at `starting`.
+
+**Server Directory CI #4962** completed successfully on 2026-12-27. The workflow verified PostgreSQL major version 19, deployment-script checks, dependency installation, TypeScript type-check, production build, the complete test suite including the PostgreSQL finalization integration cases, and disposable PostgreSQL 19 backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52108935970`.
+
+This is CI verification against a disposable PostgreSQL 19 database, not evidence of applying migrations to an operational database or testing a real VPS Helper/systemd process. The VPS Helper endpoint, durable helper journal, live mTLS transport, and end-to-end credential activation remain `NOT IMPLEMENTED` or `NOT VERIFIED`. No operational migration, merge, or deployment was performed.
