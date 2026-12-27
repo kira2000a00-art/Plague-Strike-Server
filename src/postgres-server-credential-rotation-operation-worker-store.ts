@@ -523,13 +523,16 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
         throw new Error("Credential rotation target server has active allocations, reservations, or matches.");
       }
 
-      await client.query(
+      const registryUpdate = await client.query(
         "UPDATE server_instances SET process_generation = $2::bigint, admission_credential_hash = $3, " +
         "heartbeat_sequence = 0, admission_credential_issued_at = clock_timestamp(), updated_at = clock_timestamp() " +
         "WHERE server_instance_id = $1::uuid AND process_generation = $4::bigint",
         [operation.server_instance_id, targetGeneration.toString(), operation.admission_credential_hash,
           expectedGeneration.toString()],
       );
+      if (registryUpdate.rowCount !== 1) {
+        throw new Error("Credential rotation registry generation changed during commit.");
+      }
 
       const phaseUpdate = await client.query(
         "UPDATE server_credential_rotation_operations SET phase = 'registry_committed', updated_at = clock_timestamp() " +
