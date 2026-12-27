@@ -160,7 +160,7 @@ test("PSZH persistence accepts byte-identical retry and rejects conflicting or u
   };
   const pool = {
     query: async (sql: string) => {
-      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER, expected_process_generation: "7", recipient_helper_key_id: HELPER_KEY_ID }] };
       if (sql.startsWith("UPDATE")) return { rows: [] };
       return { rows: [stored] };
     },
