@@ -83,7 +83,9 @@ Create three related tables in migration 057: `server_credential_helper_enrollme
 | `encryption_key_id` | `TEXT NOT NULL`, bounded identifier | KEK lookup/version identity; never the key itself. |
 | `encryption_version` | `SMALLINT NOT NULL CHECK (> 0)` | At-rest envelope format version. |
 | `recipient_helper_key_id` | `TEXT NOT NULL`, bounded identifier | Exact enrolled helper HPKE recipient key pinned to this operation. |
+| `recipient_helper_key_purpose` | `TEXT NOT NULL DEFAULT 'hpke_x25519' CHECK (= 'hpke_x25519')` | Purpose discriminator for the composite helper-key foreign key. |
 | `helper_signing_key_id` | `TEXT NOT NULL`, bounded identifier | Helper identity expected to sign receipts. |
+| `helper_signing_key_purpose` | `TEXT NOT NULL DEFAULT 'receipt_ed25519' CHECK (= 'receipt_ed25519')` | Purpose discriminator for the composite helper-key foreign key. |
 | `phase` | `TEXT NOT NULL` with fixed CHECK set | Last durably completed protocol phase. |
 | `status` | `TEXT NOT NULL` with fixed CHECK set | Queue/operator lifecycle, separate from protocol phase. |
 | `attempts`, `failure_attempts` | `INTEGER NOT NULL DEFAULT 0 CHECK (>= 0)` | Claim and failed-attempt counters. |
@@ -135,11 +137,11 @@ The receipt columns store receipt identifiers, digests and sequence numbers, not
 - `status TEXT NOT NULL CHECK IN ('pending', 'active', 'retired', 'revoked')`.
 - `created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()`, plus nullable `activated_at`, `retired_at`, `revoked_at`.
 - Composite primary key `(server_instance_id, key_id, key_purpose)`; CHECK that lifecycle timestamps match the status.
-- Partial unique index on `(server_instance_id, key_purpose)` where status is `active`: exactly one active HPKE key and one active receipt-signing key per server.
+- Partial unique index on `(server_instance_id, key_purpose)` where status is `active`: at most one active HPKE key and one active receipt-signing key per server. Enrollment must not complete until both purposes have one active key.
 - Index on `(server_instance_id, status, key_purpose)` for enrollment and rotation lookup.
 - Key replacement inserts new pending keys, verifies proof of possession and test delivery, activates new keys and retires old keys transactionally. Do not overwrite key rows; preserve key history.
 
-The rotation operation table must pin the exact `recipient_helper_key_id` and `helper_signing_key_id` used when the operation is prepared. Add `recipient_helper_key_purpose` fixed to `hpke_x25519` and `helper_signing_key_purpose` fixed to `receipt_ed25519`, with composite foreign keys to `server_credential_helper_keys(server_instance_id, key_id, key_purpose)`. This prevents an operation from silently following a later key replacement. Before registry commit, the worker must reject a pinned key that has been revoked; retired keys may be accepted only for an already prepared operation under an explicit rotation policy.
+The rotation operation table must pin the exact `recipient_helper_key_id` and `helper_signing_key_id` used when the operation is prepared. Include `recipient_helper_key_purpose` fixed to `hpke_x25519` and `helper_signing_key_purpose` fixed to `receipt_ed25519`, with composite foreign keys `(server_instance_id, recipient_helper_key_id, recipient_helper_key_purpose)` and `(server_instance_id, helper_signing_key_id, helper_signing_key_purpose)` to `server_credential_helper_keys(server_instance_id, key_id, key_purpose)`. This prevents an operation from silently following a later key replacement. Before registry commit, the worker must reject a pinned key that has been revoked; retired keys may be accepted only for an already prepared operation under an explicit rotation policy.
 
 Enrollment challenges are one-use and time-bound. The backend must not mark a key active merely because an Agent reports it; activation requires cryptographic proof of possession by the helper and successful test-envelope round trip.
 
