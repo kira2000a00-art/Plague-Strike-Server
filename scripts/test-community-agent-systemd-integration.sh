@@ -10,6 +10,8 @@ CREDENTIAL_PATH="$CREDENTIAL_DIR/COMMUNITY_AGENT_TOKEN"
 LOCK_PATH="$CREDENTIAL_DIR/.COMMUNITY_AGENT_TOKEN.lock"
 UNIT=psz-community-agent-integration-test.service
 UNIT_PATH="/etc/systemd/system/$UNIT"
+FAILURE_UNIT=psz-community-agent-integration-failure-test.service
+FAILURE_UNIT_PATH="/etc/systemd/system/$FAILURE_UNIT"
 HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rotate-community-agent-credential.py"
 
 fail() { echo "integration test: $*" >&2; exit 1; }
@@ -25,17 +27,28 @@ systemctl show --property=Version --value >/dev/null 2>&1 || fail "systemd syste
 [[ ! -e "$UNIT_PATH" && ! -L "$UNIT_PATH" ]] || fail "$UNIT already exists; refusing to overwrite it"
 [[ -z "$(systemctl list-units --all --full --no-legend "$UNIT" 2>/dev/null)" ]] || fail "$UNIT is already loaded; refusing to touch it"
 [[ -z "$(systemctl list-unit-files --all --no-legend "$UNIT" 2>/dev/null)" ]] || fail "$UNIT is already installed; refusing to touch it"
+[[ ! -e "$FAILURE_UNIT_PATH" && ! -L "$FAILURE_UNIT_PATH" ]] || fail "$FAILURE_UNIT already exists; refusing to overwrite it"
+[[ -z "$(systemctl list-units --all --full --no-legend "$FAILURE_UNIT" 2>/dev/null)" ]] || fail "$FAILURE_UNIT is already loaded; refusing to touch it"
+[[ -z "$(systemctl list-unit-files --all --no-legend "$FAILURE_UNIT" 2>/dev/null)" ]] || fail "$FAILURE_UNIT is already installed; refusing to touch it"
 [[ ! -e "$CREDENTIAL_PATH" && ! -L "$CREDENTIAL_PATH" ]] || fail "credential path already exists; refusing to overwrite it"
 
 created_plague_dir=0
 created_credential_dir=0
 created_credential=0
 created_unit=0
+created_failure_unit=0
 cleanup() {
   if [[ "$created_unit" -eq 1 ]]; then
     systemctl stop "$UNIT" >/dev/null 2>&1 || true
     systemctl disable "$UNIT" >/dev/null 2>&1 || true
     rm -f "$UNIT_PATH"
+  fi
+  if [[ "$created_failure_unit" -eq 1 ]]; then
+    systemctl stop "$FAILURE_UNIT" >/dev/null 2>&1 || true
+    systemctl disable "$FAILURE_UNIT" >/dev/null 2>&1 || true
+    rm -f "$FAILURE_UNIT_PATH"
+  fi
+  if [[ "$created_unit" -eq 1 || "$created_failure_unit" -eq 1 ]]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   if [[ "$created_credential" -eq 1 ]]; then rm -f "$CREDENTIAL_PATH"; fi
@@ -105,18 +118,31 @@ printf '%s\n' "$TOKEN_NEW" | python3 "$HELPER" --unit "$UNIT"
 [[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "helper did not install the replacement credential"
 systemctl is-active --quiet "$UNIT" || fail "fixture unit is not active after credential reload"
 
-# Force the fixture service to reject TOKEN_REJECTED. The helper must restore
-# TOKEN_NEW even though the rollback restart also fails against this fixture hash.
-write_fixture_unit "$(hash_token "$TOKEN_REJECTED")"
+# A separate fixture unit fails synchronously in ExecStartPre. This makes
+# restart failure deterministic and lets the helper exercise credential rollback.
+write_failure_fixture_unit() {
+  created_failure_unit=1
+  cat > "$FAILURE_UNIT_PATH" <<UNITFILE
+[Unit]
+Description=Disposable Plague-Strike-Zombie Community Agent failure fixture
+[Service]
+Type=simple
+LoadCredential=COMMUNITY_AGENT_TOKEN:$CREDENTIAL_PATH
+ExecStartPre=/usr/bin/false
+ExecStart=/usr/bin/python3 -c "import time; time.sleep(3600)"
+UNITFILE
+  chmod 0644 "$FAILURE_UNIT_PATH"
+  systemctl daemon-reload
+}
+write_failure_fixture_unit
 set +e
-printf '%s\n' "$TOKEN_REJECTED" | python3 "$HELPER" --unit "$UNIT"
+printf '%s\\n' "$TOKEN_REJECTED" | python3 "$HELPER" --unit "$FAILURE_UNIT"
 handoff_status=$?
 set -e
 [[ "$handoff_status" -ne 0 ]] || fail "helper unexpectedly accepted the deliberately rejected credential"
 [[ "$(cat "$CREDENTIAL_PATH")" == "$TOKEN_NEW" ]] || fail "failed restart did not restore the prior credential"
 
-# Restore the fixture's expected digest and prove systemd can load the restored value.
-write_fixture_unit "$(hash_token "$TOKEN_NEW")"
+# The original fixture must still restart with the restored credential.
 systemctl restart "$UNIT"
 systemctl is-active --quiet "$UNIT" || fail "fixture unit did not recover with the restored credential"
 
