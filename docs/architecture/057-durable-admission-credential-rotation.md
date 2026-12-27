@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: PARTIAL IMPLEMENTATION.** Migrations 057–060, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, PSZH v1 binary envelope builder/verifier and PostgreSQL envelope persistence, PSZR v1 parser/verifier and lease-fenced receipt persistence, and the initial atomic registry-commit store method are authored on this branch. PSZR receipt-guard PostgreSQL 19 CI run #4880 and atomic registry-commit PostgreSQL 19 CI run #4891 passed type-check, production build, all tests and disposable-database backup/restore. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: PARTIAL IMPLEMENTATION.** Migrations 057–061, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, PSZH v1 binary envelope builder/verifier and PostgreSQL envelope persistence, PSZR v1 parser/verifier and lease-fenced receipt persistence, and the atomic registry-commit store method are authored on this branch. PSZR receipt-guard PostgreSQL 19 CI run #4880 and atomic registry-commit PostgreSQL 19 CI run #4891 passed type-check, production build, all tests and disposable-database backup/restore. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -487,7 +487,13 @@ Certificate issuance, renewal, revocation distribution, and CA private-key custo
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
-### Atomic registry commit store
+### PostgreSQL registry-commit guard (migration 061)
+
+Migration 061 adds a trigger for `secrets_staged -> registry_committed`. It independently requires the live unchanged operation lease, the immutable PSZH envelope, both prerequisite PSZR receipts, and the pinned active helper signing key. It locks the helper key and authoritative server row, then verifies that the server row already contains the operation's exact target generation and candidate digest, heartbeat sequence zero, an idle provisioning/offline state, no active allocations/reservations/unresolved matches, and completed initial bootstrap for provider-managed servers.
+
+The integration test first attempts the phase-only UPDATE while the server row still has the old generation/digest and confirms PostgreSQL rejects it. The subsequent `commitRegistry()` transaction updates the registry and phase together and must pass the same trigger. CI verification for migration 061 is pending.
+
+Atomic registry commit store
 
 **File:** `src/postgres-server-credential-rotation-operation-worker-store.ts`, method `commitRegistry()`.
 
