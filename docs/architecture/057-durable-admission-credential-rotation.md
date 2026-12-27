@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and is authored but awaits CI validation. The Credential Worker, VPS helper, enrollment runtime, rotation API, and production integration remain `NOT IMPLEMENTED`. SQL authoring and disposable CI tests are in scope; applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: DESIGN + SQL AUTHORING.** Migration 057 is authored and was validated by PostgreSQL 19 disposable-database CI. Migration 058 adds the durable request inbox and passed PostgreSQL 19 disposable-database CI in run #4761. The Credential Worker, VPS helper, enrollment runtime, rotation API, and production integration remain `NOT IMPLEMENTED`. SQL authoring and disposable CI tests are in scope; applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -263,6 +263,20 @@ Proposed table: `server_credential_rotation_requests`.
 The API uses a new additive route, `POST /internal/servers/{serverInstanceId}/credential-rotation-requests`, protected by the existing `server:credential:rotate` permission. Request body is exactly `operationId` and `expectedProcessGeneration`; it contains no credential. A successful first insert returns `202 Accepted` with the operation ID and queued state. A retry with the same operation ID and identical server/generation returns the existing request or operation state. Reusing the ID with a different server or generation returns `409 IDEMPOTENCY_KEY_CONFLICT`. Idempotency lookup must check both the inbox and the operation table so the key remains bound after inbox-retention cleanup. A different operation ID for the same server while another request or rotation is unresolved returns `409 ROTATION_ALREADY_PENDING`.
 
 API insert and idempotency resolution occur in one PostgreSQL transaction. The API may check that the server exists and that the expected generation is current for early feedback, but that check is advisory only: the worker must repeat the authoritative generation, lifecycle, active-helper-key and unresolved-operation checks while holding relevant row locks before inserting the operation. The legacy direct mutation route remains separate during rollout; disable it only after the new route is deployed, observed and proven.
+
+#### Migration 058 database enforcement
+
+Migration `058_server_credential_rotation_requests.sql` implements this inbox contract additively. Its database guards enforce:
+
+- One unresolved inbox request per server, plus rejection when an unresolved operation already exists.
+- Current-generation validation while locking the `server_instances` row; request admission and operation creation serialize on that same row.
+- Immutable request identity (`operation_id`, server and expected generation) and final `accepted`, `rejected` and `cancelled` states.
+- A claim must increment both attempt count and lease epoch; an in-place processing lease takeover requires the old lease to have expired and a new epoch/token.
+- An operation row must have a matching, currently leased `processing` inbox request; the operation ID has a restrictive foreign key to the inbox row.
+- The inbox cannot become `accepted` until the matching operation exists, and cannot be cancelled after operation creation.
+- Request idempotency tombstones cannot be deleted or truncated.
+
+The migration and its PostgreSQL integration tests passed CI run [#4761](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52096339878), including type-check, production build, full test suite, and disposable PostgreSQL 19 backup/restore. This validates schema/trigger behavior only; it does not validate a live API, worker, concurrent production workload, or operational database rollout.
 
 #### Worker claim and atomic handoff
 
