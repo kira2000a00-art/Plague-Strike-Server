@@ -81,10 +81,25 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
       return "requeued" as const;
     },
   };
+  const rotationRequests = {
+    async enqueue(input: { serverInstanceId: string; operationId: string; expectedProcessGeneration: number }) {
+      calls.push({ method: "enqueueRotationRequest", args: [input] });
+      return {
+        status: "queued" as const,
+        request: {
+          operationId: input.operationId,
+          serverInstanceId: input.serverInstanceId,
+          expectedProcessGeneration: input.expectedProcessGeneration,
+          requestStatus: "pending" as const,
+        },
+      };
+    },
+  };
   const handler = createDedicatedServerControlHttpHandler({
     authenticator,
     registry,
     operations,
+    rotationRequests,
     staleAfterSeconds: 30,
     provisioningTimeoutSeconds: 300,
   });
@@ -105,6 +120,106 @@ function setup(options: { permissions?: string[]; registrationConflict?: boolean
   }
   return { handler, request, calls, authenticator };
 }
+
+test("durable credential rotation endpoint accepts only an operation ID and expected generation", async () => {
+  const { handler, request, calls } = setup();
+  const operationId = "40000000-0000-4000-8000-000000000004";
+  const path = "/internal/servers/" + serverId + "/credential-rotation-requests";
+  const response = await handler(request(path, { operationId, expectedProcessGeneration: 7 }));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), {
+    status: "queued",
+    operationId,
+    serverInstanceId: serverId,
+  });
+  assert.deepEqual(calls, [{
+    method: "enqueueRotationRequest",
+    args: [{ serverInstanceId: serverId, operationId, expectedProcessGeneration: 7 }],
+  }]);
+
+  const invalid = await handler(request(path, {
+    operationId,
+    expectedProcessGeneration: 7,
+    admissionCredential: "pszproc_" + "S".repeat(43),
+  }));
+  assert.equal(invalid.status, 400);
+  assert.equal(calls.length, 1);
+});
+
+test("durable credential rotation endpoint returns existing operation state without secret material", async () => {
+  const base = setup();
+  const operationId = "40000000-0000-4000-8000-000000000005";
+  const handler = createDedicatedServerControlHttpHandler({
+    authenticator: base.authenticator,
+    registry: {
+      async provision() { throw new Error("not used"); },
+      async markStale() { return 0; },
+      async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential() { return "busy" as const; },
+      async markTerminated() { return "still_in_use" as const; },
+    },
+    operations: {
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+      async retryDeadLetter() { return "not_found" as const; },
+    },
+    rotationRequests: {
+      async enqueue(input) {
+        return {
+          status: "existing" as const,
+          request: {
+            ...input,
+            requestStatus: "accepted" as const,
+            operationStatus: "processing",
+            phase: "process_fenced",
+          },
+        };
+      },
+    },
+    staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
+  });
+  const response = await handler(base.request(
+    "/internal/servers/" + serverId + "/credential-rotation-requests",
+    { operationId, expectedProcessGeneration: 7 },
+  ));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), {
+    status: "accepted",
+    operationId,
+    serverInstanceId: serverId,
+    operationStatus: "processing",
+    phase: "process_fenced",
+  });
+});
+
+test("durable credential rotation endpoint maps idempotency and active-request conflicts", async () => {
+  const base = setup();
+  const buildHandler = (result: unknown) => createDedicatedServerControlHttpHandler({
+    authenticator: base.authenticator,
+    registry: {
+      async provision() { throw new Error("not used"); },
+      async markStale() { return 0; },
+      async markDraining() { return "draining" as const; },
+      async rotateAdmissionCredential() { return "busy" as const; },
+      async markTerminated() { return "still_in_use" as const; },
+    },
+    operations: {
+      async getSummary() { return { pending: 0, processing: 0, completed: 0, deadLetter: 0, expiredLeases: 0, oldestPendingAgeSeconds: null }; },
+      async retryDeadLetter() { return "not_found" as const; },
+    },
+    rotationRequests: { async enqueue() { return result as never; } },
+    staleAfterSeconds: 30,
+    provisioningTimeoutSeconds: 300,
+  });
+  const path = "/internal/servers/" + serverId + "/credential-rotation-requests";
+  const body = { operationId: "40000000-0000-4000-8000-000000000006", expectedProcessGeneration: 7 };
+  const idempotency = await buildHandler({ status: "idempotency_conflict" }).call(null, base.request(path, body));
+  assert.equal(idempotency.status, 409);
+  assert.deepEqual(await idempotency.json(), { error: "IDEMPOTENCY_KEY_CONFLICT" });
+  const active = await buildHandler({ status: "already_pending" })(base.request(path, body));
+  assert.equal(active.status, 409);
+  assert.deepEqual(await active.json(), { error: "ROTATION_ALREADY_PENDING" });
+});
 
 test("orchestrator registers a provider-created server and receives its heartbeat credential once", async () => {
   const { handler, request, calls } = setup();
