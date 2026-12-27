@@ -25,7 +25,7 @@ test("PostgreSQL 19 enforces strictly increasing post-inspection ready heartbeat
       "phase TEXT NOT NULL, status TEXT NOT NULL, worker_id UUID, locked_by UUID, " +
       "lease_epoch BIGINT NOT NULL, locked_until TIMESTAMPTZ, " +
       "helper_inspection_id TEXT, helper_inspection_heartbeat_sequence BIGINT, " +
-      "helper_inspection_ready_heartbeat_sequence BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
+      "updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())",
     );
     for (const name of [
       "063_server_credential_rotation_ready_heartbeat.sql",
