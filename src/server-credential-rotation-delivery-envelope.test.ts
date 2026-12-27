@@ -140,6 +140,10 @@ test("PSZH v1 rejects signature tampering, truncation, wrong server and expired 
   }));
   assert.throws(() => parseCredentialRotationDeliveryEnvelope(envelope.envelope.subarray(0, -1)));
   assert.throws(() => verifyCredentialRotationDeliveryEnvelope({
+    envelope: envelope.envelope, backendSigningPublicKeyPem: publicPem, expectedBackendSigningKeyId: "untrusted-signing-key", expectedServerInstanceId: SERVER,
+    expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
+  }));
+  assert.throws(() => verifyCredentialRotationDeliveryEnvelope({
     envelope: envelope.envelope, backendSigningPublicKeyPem: publicPem, expectedBackendSigningKeyId: SIGNING_KEY_ID, expectedServerInstanceId: OP,
     expectedRecipientHelperKeyId: RECIPIENT_KEY_ID, expectedProcessGeneration: 7n, nowUnixSeconds: 1_050,
   }));
