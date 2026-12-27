@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { verifyCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
-import { parseCredentialRotationHelperReceipt, verifyCredentialRotationHelperReceipt, type CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
+import { verifyCredentialRotationHelperReceipt, type CredentialRotationReceiptAction } from "./server-credential-rotation-helper-receipt.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -328,7 +328,6 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       throw new Error('Pinned credential rotation helper receipt key is invalid.');
     }
     const receipt = Buffer.from(input.receipt);
-    const parsed = parseCredentialRotationHelperReceipt(receipt);
     const receiptDigest = createHash('sha256').update(receipt).digest('hex');
     const currentReceiptId = state[fields.idColumn];
     const currentReceiptDigest = state[fields.digestColumn]?.trim() ?? null;
