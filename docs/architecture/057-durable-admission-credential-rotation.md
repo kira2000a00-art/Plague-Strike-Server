@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Status: PARTIAL IMPLEMENTATION.** Migration 057 and 058, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, and PSZH v1 binary envelope builder/verifier are authored and have passed PostgreSQL 19 CI. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
+**Status: PARTIAL IMPLEMENTATION.** Migrations 057 and 058, the durable request API/store, inbox-to-operation worker, at-rest candidate protection, PSZH v1 binary envelope builder/verifier, PSZR v1 receipt parser/verifier, and migration 059 durable-envelope schema are authored on this branch. Migrations 057–058 and the PSZH/PSZR components have passed PostgreSQL 19 CI. Migration 059 and its new PostgreSQL integration assertions are committed but awaiting their CI run. PSZH v1 implementation passed run #4821 (type-check, production build, all tests, PostgreSQL 19 and backup/restore). The envelope component is not yet connected to an operation-phase delivery worker or live helper transport. VPS helper, enrollment runtime and end-to-end production integration remain `NOT IMPLEMENTED`. Applying migrations to an operational database, merging, deploying, or performing a production credential operation are not authorized.
 
 This workflow applies only to the official Dedicated Server fleet. It does not rotate Community Agent bearer credentials, community-server credentials, heartbeat tokens, service-to-service HMAC keys, or player admission grants.
 
@@ -486,6 +486,22 @@ The helper rejects a backend client certificate with any other URI SAN. The back
 Certificate issuance, renewal, revocation distribution, and CA private-key custody are separate PKI lifecycle work and remain unimplemented. Until that PKI and helper endpoint exist, no live transport call is permitted.
 
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
+
+### Migration 059 — durable PSZH envelope storage
+
+**File:** `migrations/059_server_credential_rotation_envelope_storage.sql`.
+
+Migration 059 adds nullable, all-or-none envelope fields to `server_credential_rotation_operations`:
+- `delivery_envelope BYTEA`: exact PSZH v1 bytes, bounded to 1–65,536 bytes;
+- `delivery_envelope_sha256 CHAR(64)`: lowercase SHA-256 hex over the complete byte sequence, including backend signature;
+- `delivery_envelope_issued_at_unix_seconds BIGINT` and `delivery_envelope_expires_at_unix_seconds BIGINT`: bounded to a positive interval of at most 300 seconds;
+- `backend_signing_key_id TEXT`: bounded key identifier embedded in the PSZH envelope.
+
+The bundle is initially absent. It may be written only in a separate UPDATE after operation creation, while the operation is still in `prepared`, has `status='processing'`, and has a live worker lease. This is deliberately separate from inbox-to-operation handoff. The first successful write is immutable: the envelope bytes, digest, timestamps and signing-key ID cannot be replaced, cleared or independently edited. A retry must load and transmit the stored bytes unchanged; it must not call the envelope sealer again for that operation. The database enforces bundle completeness, size, identifier syntax, digest syntax and time-window bounds. The worker/store must additionally compute SHA-256 over the exact bytes and compare it before every send; the migration does not assume the optional PostgreSQL `pgcrypto` extension.
+
+The schema does not claim that arbitrary bytes are a valid PSZH envelope: strict PSZH parser/signature verification remains an application responsibility before persistence and again before transport. The backend signing private key is not stored in this row. The persisted key ID is metadata only.
+
+Migration 059 is additive; migrations 057 and 058 are not modified. The new SQL and migration-runner PostgreSQL 19 assertions are committed. CI verification is pending; the migration has not been applied to an operational database.
 
 ### Operation-phase worker claim store status
 
