@@ -234,7 +234,7 @@ export class PostgresServerCredentialRotationWorkerStore {
       );
       if (accepted.rowCount !== 1) throw new Error("Rotation request lease was lost during operation handoff.");
       await client.query("COMMIT");
-      return { status: "accepted", targetProcessGeneration };
+      return { status: "accepted", targetProcessGeneration: targetGeneration };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
