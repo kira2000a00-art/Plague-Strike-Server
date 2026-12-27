@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import test from "node:test";
@@ -37,8 +37,10 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
 
     const persisted = await pool.query<{
       heartbeat_token_ciphertext: string; admission_credential_ciphertext: string;
+      admission_credential_hash: string | null;
     }>(
-      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext FROM server_registration_outbox WHERE registration_request_id = $1",
+      "SELECT heartbeat_token_ciphertext, admission_credential_ciphertext, admission_credential_hash " +
+      "FROM server_registration_outbox WHERE registration_request_id = $1",
       [registrationRequestId],
     );
     assert.equal(persisted.rowCount, 1);
@@ -46,6 +48,20 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
     assert.notEqual(persisted.rows[0]?.admission_credential_ciphertext, first.command.admissionCredential);
     assert.equal(persisted.rows[0]?.heartbeat_token_ciphertext.includes(first.command.heartbeatToken), false);
     assert.equal(persisted.rows[0]?.admission_credential_ciphertext.includes(first.command.admissionCredential), false);
+    assert.equal(persisted.rows[0]?.admission_credential_hash, null,
+      "nullable hash must preserve compatibility with outbox rows created before hash population");
+    await pool.query(
+      "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1",
+      [registrationRequestId, "a".repeat(64)],
+    );
+    await assert.rejects(
+      pool.query(
+        "UPDATE server_registration_outbox SET admission_credential_hash = $2 WHERE registration_request_id = $1",
+        [registrationRequestId, "A".repeat(64)],
+      ),
+      { code: "23514" },
+      "migration 095 must reject non-lowercase or non-hex SHA-256 representations",
+    );
 
     const repeated = await store.enqueue(input);
     assert.equal(repeated.status, "existing");
@@ -469,6 +485,28 @@ test("server registration outbox encrypts secrets, deduplicates provider events 
       heartbeatToken: bootstrapQueued.command.heartbeatToken,
       admissionCredential: bootstrapQueued.command.admissionCredential,
     });
+    const expectedAdmissionHash = createHash("sha256")
+      .update(bootstrapQueued.command.admissionCredential, "utf8")
+      .digest("hex");
+    await pool.query(
+      "UPDATE server_instances SET admission_credential_hash = $2 WHERE server_instance_id = $1::uuid",
+      [bootstrapServer.serverInstanceId, "f".repeat(64)],
+    );
+    assert.notEqual(expectedAdmissionHash, "f".repeat(64));
+    assert.equal(await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    }), null, "bootstrap must reject an admission credential whose digest no longer matches the server registry");
+    await pool.query(
+      "UPDATE server_instances SET admission_credential_hash = $2 WHERE server_instance_id = $1::uuid",
+      [bootstrapServer.serverInstanceId, expectedAdmissionHash],
+    );
+    assert.deepEqual(await store.getBootstrapMaterial({
+      registrationRequestId: bootstrapQueued.command.registrationRequestId,
+      serverInstanceId: bootstrapServer.serverInstanceId,
+      processGeneration: 1,
+    }), bootstrapMaterial, "bootstrap must recover only after the registry digest is restored");
     await pool.query(
       "UPDATE server_instances SET status = 'draining' WHERE server_instance_id = $1::uuid",
       [bootstrapServer.serverInstanceId],
