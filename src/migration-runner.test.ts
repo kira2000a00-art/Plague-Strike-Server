@@ -175,6 +175,24 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
         [serverId],
       );
+      const cancellationServerId = "57000000-0000-4000-8000-000000000009";
+      await testClient.query(
+        `INSERT INTO server_instances
+          (server_instance_id, provider_server_id, region, build_id, game_port,
+           max_players, heartbeat_token_hash, process_generation)
+         VALUES ($1, 'migration-057-cancel-test-provider', 'europe', 'test-build', 27016,
+                 16, repeat('7', 64), 0)`,
+        [cancellationServerId],
+      );
+      await testClient.query(
+        `INSERT INTO server_credential_helper_keys
+          (server_instance_id, key_id, key_purpose, algorithm, public_key,
+           public_key_sha256, status, activated_at)
+         VALUES
+          ($1, $2, 'hpke_x25519', 'X25519', $3, repeat('8', 64), 'active', clock_timestamp()),
+          ($1, $4, 'receipt_ed25519', 'Ed25519', $5, repeat('9', 64), 'active', clock_timestamp())`,
+        [cancellationServerId, hpkeKeyId, Buffer.alloc(32, 8), signingKeyId, Buffer.alloc(32, 9)],
+      );
       await testClient.query(
         `INSERT INTO server_credential_rotation_operations
           (operation_id, server_instance_id, expected_process_generation,
@@ -183,7 +201,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
            recipient_helper_key_id, helper_signing_key_id)
          VALUES ($1, $2, 1, 2, repeat('6', 64), decode('07', 'hex'),
                  decode('08', 'hex'), 'test-kek-v1', 1, $3, $4)`,
-        [cancelledOperationId, serverId, hpkeKeyId, signingKeyId],
+        [cancelledOperationId, cancellationServerId, hpkeKeyId, signingKeyId],
       );
       await testClient.query(
         `UPDATE server_credential_rotation_operations
