@@ -28,7 +28,7 @@ The design was checked against `main` at `04da1c6a6df0c30056512924701aff6dd37794
 | Bootstrap worker/provider | Supports initial credential delivery, process start and inspect; provider interface has no stop/fence or rotation-specific staged delivery contract. | Rotation needs its own worker and helper/provider contract. |
 | Migration runner | Sorts numbered migrations, checks immutable SHA-256 checksums and applies each migration inside its own transaction under a PostgreSQL advisory lock. | A future migration must be a new immutable numbered file and must not rewrite prior migrations. |
 
-The current migration inventory on this `main` ends at `056_community_agent_fencing_and_rate_limits.sql`. There is no migration 057 in this baseline. There is also no existing architecture document 057 in `docs/architecture/`.
+The verified baseline `main` inventory ends at `056_community_agent_fencing_and_rate_limits.sql`. This branch now adds migration 057 as an unexecuted draft; no existing migration was edited. The architecture document 057 is also maintained on this branch.
 
 ## Authority and trust boundaries
 
@@ -54,7 +54,7 @@ The Dedicated Server process receives only its own admission credential through 
 
 ## Durable database contract and migration 057 design
 
-**Migration file name reserved for this design:** `migrations/057_server_credential_rotation_and_helper_enrollment.sql`. The SQL file has not been created or executed. This migration must create the enrollment trust records as well as the rotation operation table: rotation cannot pin or verify helper keys if the backend has nowhere durable to store enrolled public keys.
+**Migration file:** `migrations/057_server_credential_rotation_and_helper_enrollment.sql`. A draft SQL file has been authored on the documentation branch. It has not been applied to any database and has not yet passed execution against PostgreSQL 19. This migration creates the enrollment trust records as well as the rotation operation table: rotation cannot pin or verify helper keys if the backend has nowhere durable to store enrolled public keys.
 
 ### Relationship to existing schema
 
@@ -112,7 +112,7 @@ Create three related tables in migration 057: `server_credential_helper_enrollme
 | `recovery_required_at` | `TIMESTAMPTZ` nullable | Set only for recovery-required state. |
 | `cancelled_at` | `TIMESTAMPTZ` nullable | Set only for safe pre-fence cancellation. |
 
-The receipt columns store receipt identifiers, digests and sequence numbers, not plaintext secrets or arbitrary helper response JSON. The service verifies the signed canonical receipt against the pinned helper key before writing these values. The exact canonical receipt format and signature input are protocol implementation prerequisites.
+The receipt columns store receipt identifiers, digests and sequence numbers, not plaintext secrets or arbitrary helper response JSON. The service must verify the signed canonical receipt against the pinned helper key before writing these values. The database checks receipt shape and immutability, but does not cryptographically verify receipt signatures. The exact canonical receipt format and signature input are protocol implementation prerequisites.
 
 ### Helper enrollment tables
 
@@ -173,7 +173,7 @@ A dead-letter or recovery-required operation must block a new rotation for that 
 
 ### Required CHECK constraints
 
-The migration should include named CHECK constraints for:
+The draft migration includes named CHECK constraints for:
 
 1. Generation arithmetic: expected generation is less than BIGINT max and target equals expected + 1.
 2. Credential digest and receipt digest: exactly 64 lowercase hexadecimal characters.
@@ -343,7 +343,7 @@ A lease takeover must not invalidate a side effect already accepted by the helpe
 ## Implementation sequence
 
 1. Finalize this architecture contract and its migration/store invariants.
-2. Write migration 057 only after reviewing this document against the migration runner and existing PostgreSQL test harness; do not modify migrations 022 or 027.
+2. Execute the authored migration 057 against a disposable PostgreSQL 19 database and add migration/store tests; do not modify migrations 022 or 027.
 3. Implement the PostgreSQL rotation store and concurrency/transaction tests.
 4. Replace the direct registry mutation endpoint with an idempotent durable-operation API; do not return a newly generated credential from an unjournaled path.
 5. Implement the credential worker, envelope signing/HPKE delivery and helper enrollment contract.
