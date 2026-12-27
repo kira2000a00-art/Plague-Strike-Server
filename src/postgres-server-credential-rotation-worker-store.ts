@@ -22,7 +22,8 @@ export type CredentialRotationHandoffResult =
   | { status: "accepted"; targetProcessGeneration: number }
   | { status: "lease_lost" }
   | { status: "rejected"; reason: "server_terminated" | "generation_conflict" | "generation_exhausted" }
-  | { status: "deferred"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" }\n  | { status: "dead_letter"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" };
+  | { status: "deferred"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" }
+  | { status: "dead_letter"; reason: "server_busy" | "bootstrap_not_ready" | "helper_keys_unavailable" };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ERROR_CODE = /^[a-z0-9][a-z0-9_.-]{0,127}$/;
@@ -86,6 +87,7 @@ export class PostgresServerCredentialRotationWorkerStore {
     request: ClaimedCredentialRotationRequest;
     material: CredentialRotationCandidateMaterial;
     retryDelaySeconds?: number;
+    maxAttempts?: number;
   }): Promise<CredentialRotationHandoffResult> {
     const request = input.request;
     const material = input.material;
@@ -99,6 +101,10 @@ export class PostgresServerCredentialRotationWorkerStore {
       throw new TypeError("Invalid credential rotation handoff input.");
     }
     const retryDelaySeconds = input.retryDelaySeconds ?? 30;
+    const maxAttempts = input.maxAttempts ?? 12;
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+      throw new TypeError("maxAttempts is outside safe bounds.");
+    }
     if (!Number.isSafeInteger(retryDelaySeconds) || retryDelaySeconds < 1 || retryDelaySeconds > 3600) {
       throw new TypeError("retryDelaySeconds is outside safe bounds.");
     }
@@ -123,9 +129,11 @@ export class PostgresServerCredentialRotationWorkerStore {
         worker_id: string | null;
         locked_by: string | null;
         locked_until: Date | null;
+        lease_valid: boolean;
         lease_epoch: string;
       }>(
-        "SELECT status, expected_process_generation, worker_id, locked_by, locked_until," +\n        " (locked_until > clock_timestamp()) AS lease_valid, lease_epoch" +
+        "SELECT status, expected_process_generation, worker_id, locked_by, locked_until," +
+        " (locked_until > clock_timestamp()) AS lease_valid, lease_epoch" +
         " FROM server_credential_rotation_requests WHERE operation_id = $1::uuid FOR UPDATE",
         [request.operationId],
       );
