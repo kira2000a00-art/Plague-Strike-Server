@@ -213,7 +213,8 @@ test("durable credential rotation endpoint maps idempotency and active-request c
   });
   const path = "/internal/servers/" + serverId + "/credential-rotation-requests";
   const body = { operationId: "40000000-0000-4000-8000-000000000006", expectedProcessGeneration: 7 };
-  const idempotency = await buildHandler({ status: "idempotency_conflict" }).call(null, base.request(path, body));
+  const idempotencyHandler = buildHandler({ status: "idempotency_conflict" });
+  const idempotency = await idempotencyHandler(base.request(path, body));
   assert.equal(idempotency.status, 409);
   assert.deepEqual(await idempotency.json(), { error: "IDEMPOTENCY_KEY_CONFLICT" });
   const active = await buildHandler({ status: "already_pending" })(base.request(path, body));
@@ -376,6 +377,13 @@ test("orchestrator endpoint rejects missing credentials, wrong permissions and r
   }));
   assert.equal(forbiddenRotation.status, 403);
   assert.deepEqual(await forbiddenRotation.json(), { error: "SERVICE_PERMISSION_DENIED" });
+
+  const forbiddenDurableRotation = await handler(request(
+    "/internal/servers/" + serverId + "/credential-rotation-requests",
+    { operationId: "40000000-0000-4000-8000-000000000007", expectedProcessGeneration: 1 },
+  ));
+  assert.equal(forbiddenDurableRotation.status, 403);
+  assert.deepEqual(await forbiddenDurableRotation.json(), { error: "SERVICE_PERMISSION_DENIED" });
 
   const authorizedSetup = setup();
   const first = authorizedSetup.request("/internal/servers/sweep-stale", {});
