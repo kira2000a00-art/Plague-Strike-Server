@@ -66,6 +66,15 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         [serverId, hpkeKeyId, Buffer.alloc(32, 1), signingKeyId, Buffer.alloc(32, 2)],
       );
 
+      const pendingHpkeKeyId = "test-hpke-pending";
+      await testClient.query(
+        `INSERT INTO server_credential_helper_keys
+          (server_instance_id, key_id, key_purpose, algorithm, public_key,
+           public_key_sha256, status)
+         VALUES ($1, $2, 'hpke_x25519', 'X25519', $3, repeat('6', 64), 'pending')`,
+        [serverId, pendingHpkeKeyId, Buffer.alloc(32, 6)],
+      );
+
       const enrollmentId = "57000000-0000-4000-8000-000000000002";
       await testClient.query(
         `INSERT INTO server_credential_helper_enrollment_tokens
@@ -139,6 +148,30 @@ test("migration runner applies ordered migrations once and rejects checksum drif
          recipient_helper_key_id, helper_signing_key_id)
         VALUES ($1, $2, 0, 1, repeat('2', 64), decode('01', 'hex'),
                 decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
+      await expectPgError(
+        () => testClient.query(insertOperation, [operationId, serverId, pendingHpkeKeyId, signingKeyId]),
+        "23514",
+        "a rotation cannot use a helper key that is not active",
+      );
+      await testClient.query(
+        "UPDATE server_instances SET process_generation = 1 WHERE server_instance_id = $1",
+        [serverId],
+      );
+      await expectPgError(
+        () => testClient.query(
+          `INSERT INTO server_credential_rotation_operations
+            (operation_id, server_instance_id, expected_process_generation,
+             target_process_generation, admission_credential_hash, candidate_ciphertext,
+             wrapped_dek, encryption_key_id, encryption_version,
+             recipient_helper_key_id, helper_signing_key_id)
+           VALUES ('57000000-0000-4000-8000-000000000008', $1, 1, 2, repeat('5', 64),
+                   decode('05', 'hex'), decode('06', 'hex'), 'test-kek-v1', 1, $2, $3)`,
+          [serverId, hpkeKeyId, signingKeyId],
+        ),
+        "23514",
+        "a rotation cannot be prepared against a stale process generation",
+      );
+
       await testClient.query(insertOperation, operationValues);
 
       await expectPgError(
