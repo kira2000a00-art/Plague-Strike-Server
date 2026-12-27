@@ -566,5 +566,5 @@ test("operation failure settlement reports lease loss without changing an operat
     errorCode: "helper_timeout", retryable: true, retryDelaySeconds: 30, maxAttempts: 12,
   });
   assert.equal(outcome, "lease_lost");
-  assert.match(sql, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(sql, /locked_until > clock_timestamp\(\)/);
 });
