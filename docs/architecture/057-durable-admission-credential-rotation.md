@@ -116,6 +116,8 @@ The receipt columns store receipt identifiers, digests and sequence numbers, not
 
 
 
+**PostgreSQL 19 execution status:** the repository CI workflow provisions `postgres:19` and runs `npm test` with `DATABASE_URL`, but its push branch filter does not include `docs/durable-admission-credential-rotation`. The workflow does include pull requests targeting `main`. No workflow run exists for the current branch head. Do not add a push trigger or dispatch a run without explicit approval because this consumes the repository's Actions allowance. The safe test command, when an isolated PostgreSQL 19 database is available, is `DATABASE_URL=postgres://… npm test`; the migration runner test applies migrations in that disposable database and rolls back only its migration-057 fixture transaction.
+
 **Current branch implementation status:** the SQL migration file is authored and the existing PostgreSQL migration integration test now exercises its schema, unique constraints, lease invariant, receipt immutability, phase monotonicity and cancellation finality. The test explicitly requires PostgreSQL 19 and rolls back its fixtures. Neither the migration nor the test has been executed in this environment; the CI workflow has PostgreSQL 19 configured, but this branch has not had a CI run.
 
 ### Helper enrollment tables
