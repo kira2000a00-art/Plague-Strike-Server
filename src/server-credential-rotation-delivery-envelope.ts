@@ -234,7 +234,7 @@ export function createCredentialRotationDeliveryEnvelope(input: CredentialRotati
 
 /** Strict parser: rejects trailing bytes, non-canonical lengths, unknown suites and malformed identifiers. */
 export function parseCredentialRotationDeliveryEnvelope(bytes: Uint8Array): ParsedCredentialRotationEnvelope {
-  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 4 + 10 + 32 + 64 + 32 + 4 + 16 + 64) return fail();
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 4 + 10 + 32 + 32 + 6 + 32 + 4 + 16 + 64) return fail();
   const b = Buffer.from(bytes);
   let p = 0;
   const take = (n: number) => { if (!Number.isInteger(n) || n < 0 || p + n > b.length) return fail(); const v = b.subarray(p, p + n); p += n; return v; };
@@ -254,7 +254,7 @@ export function parseCredentialRotationDeliveryEnvelope(bytes: Uint8Array): Pars
   const ciphertext = Buffer.from(take(cipherLength));
   const signedEnd = p;
   const signature = Buffer.from(take(64));
-  if (p !== b.length || target !== expected + 1n || expires <= issued) return fail();
+  if (p !== b.length || target !== expected + 1n || expires <= issued ||\n      expected > 9223372036854775806n || target > 9223372036854775807n) return fail();
   return {
     operationId, serverInstanceId, expectedProcessGeneration: expected, targetProcessGeneration: target,
     issuedAtUnixSeconds: issued, expiresAtUnixSeconds: expires, recipientHelperKeyId, backendSigningKeyId,
