@@ -114,4 +114,28 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
     "result:succeeded",
   ]);
   assert.equal(commandStatus, "succeeded");
+
+  for (const invalidOptionalField of [
+    { playerCount: "0" },
+    { serverBuild: 123 },
+    { telemetry: { cpuPercent: "4.5" } },
+  ]) {
+    const response = await handler(new Request("https://api.example.test/v1/community-agent/heartbeat", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        agentVersion: "0.1.0",
+        processGeneration,
+        sequence: 1,
+        serverProcessState: "running",
+        ...invalidOptionalField,
+      }),
+    }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
 });
