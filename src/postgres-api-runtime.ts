@@ -42,6 +42,7 @@ import { createMatchmakingTicketHttpHandler } from "./matchmaking-ticket-http-ha
 import { PostgresDedicatedServerRegistry } from "./dedicated-server-registry.js";
 import { createDedicatedServerHeartbeatHttpHandler } from "./dedicated-server-heartbeat-http-handler.js";
 import { createDedicatedServerControlHttpHandler } from "./dedicated-server-control-http-handler.js";
+import { PostgresServerCredentialRotationRequestStore } from "./postgres-server-credential-rotation-request-store.js";
 import { PostgresProviderOperationStore } from "./postgres-provider-operation-store.js";
 import { PostgresProviderWorkerRegistry } from "./postgres-provider-worker-registry.js";
 import { PostgresCommunityAgentStore } from "./postgres-community-agent-store.js";
@@ -211,6 +212,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
   const dedicatedServerRegistry = new PostgresDedicatedServerRegistry(config.pool);
   const providerOperationStore = new PostgresProviderOperationStore(config.pool);
   const providerWorkerRegistry = new PostgresProviderWorkerRegistry(config.pool);
+  const credentialRotationRequestStore = new PostgresServerCredentialRotationRequestStore(config.pool);
   const dedicatedServerHeartbeatHandler = createDedicatedServerHeartbeatHttpHandler({
     registry: dedicatedServerRegistry,
   });
@@ -270,6 +272,7 @@ export async function createPostgresApiRuntime(config: PostgresApiRuntimeConfig)
         registry: dedicatedServerRegistry,
         operations: providerOperationStore,
         workers: providerWorkerRegistry,
+        rotationRequests: credentialRotationRequestStore,
         staleAfterSeconds: config.serverHeartbeatMaxAgeSeconds,
         provisioningTimeoutSeconds: config.serverProvisioningTimeoutSeconds,
       })
