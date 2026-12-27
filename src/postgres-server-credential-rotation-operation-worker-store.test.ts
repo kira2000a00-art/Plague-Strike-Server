@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { PostgresServerCredentialRotationOperationWorkerStore } from "./postgres-server-credential-rotation-operation-worker-store.js";
+import { createCredentialRotationDeliveryEnvelope } from "./server-credential-rotation-delivery-envelope.js";
+import { createAdmissionCredentialCandidate, protectCredentialCandidate } from "./server-credential-rotation-protector.js";
 
 const row = {
   operation_id: "3f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10",
@@ -68,4 +71,135 @@ test("operation claim rejects invalid bounds before touching PostgreSQL", async 
     limit: 26, leaseSeconds: 60, maxAttempts: 9,
   }));
   assert.equal(called, false);
+});
+
+const OP = "3f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10";
+const SERVER = "4f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10";
+const WORKER = "6f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10";
+const LEASE = "5f4b3f3d-9d4b-4b3a-8b7c-6a3f0c9b4e10";
+const BACKEND_KEY_ID = "backend-ed25519-test";
+const HELPER_KEY_ID = "helper-hpke-test";
+const NOW = 1_800_000_000;
+
+function makeEnvelope() {
+  const recipient = generateKeyPairSync("x25519");
+  const recipientRaw = Buffer.from(recipient.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+  const backend = generateKeyPairSync("ed25519");
+  const privatePem = backend.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  const publicPem = backend.publicKey.export({ format: "pem", type: "spki" }).toString();
+  const kek = Buffer.alloc(32, 0x5a);
+  const candidate = createAdmissionCredentialCandidate();
+  const protectedCandidate = protectCredentialCandidate({
+    credential: candidate, operationId: OP, serverInstanceId: SERVER,
+    targetGeneration: 8, operationalKek: kek,
+  });
+  const sealed = createCredentialRotationDeliveryEnvelope({
+    operationId: OP, serverInstanceId: SERVER, expectedProcessGeneration: 7n,
+    targetProcessGeneration: 8n, issuedAtUnixSeconds: NOW - 5,
+    expiresAtUnixSeconds: NOW + 120, nowUnixSeconds: NOW,
+    recipientHelperKeyId: HELPER_KEY_ID, recipientHpkePublicKey: recipientRaw,
+    backendSigningKeyId: BACKEND_KEY_ID, backendSigningPrivateKeyPem: privatePem,
+    operationalKek: kek, wrappedDek: protectedCandidate.wrappedDek,
+    candidateCiphertext: protectedCandidate.candidateCiphertext,
+    expectedCredentialHash: protectedCandidate.credentialHash,
+  });
+  kek.fill(0);
+  return { ...sealed, publicPem };
+}
+
+function leaseInput(envelope: Buffer, publicPem: string) {
+  return {
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 4n,
+    envelope, backendSigningPublicKeyPem: publicPem,
+    expectedBackendSigningKeyId: BACKEND_KEY_ID,
+    expectedRecipientHelperKeyId: HELPER_KEY_ID,
+    expectedProcessGeneration: 7n, nowUnixSeconds: NOW,
+  };
+}
+
+test("PSZH persistence validates signature and stores exact bytes behind the full live lease fence", async () => {
+  const fixture = makeEnvelope();
+  let calls = 0;
+  let updateSql = "";
+  let updateValues: unknown[] = [];
+  const pool = {
+    query: async (sql: string, values: unknown[] = []) => {
+      calls++;
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      updateSql = sql; updateValues = values;
+      return { rows: [{
+        operation_id: OP, delivery_envelope: fixture.envelope,
+        delivery_envelope_sha256: fixture.envelopeDigest,
+        delivery_envelope_issued_at_unix_seconds: String(NOW - 5),
+        delivery_envelope_expires_at_unix_seconds: String(NOW + 120),
+        backend_signing_key_id: BACKEND_KEY_ID,
+      }] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const result = await store.persistEnvelope(leaseInput(fixture.envelope, fixture.publicPem));
+  assert.equal(result.alreadyPersisted, false);
+  assert.deepEqual(result.envelope, fixture.envelope);
+  assert.equal(result.envelopeSha256, fixture.envelopeDigest);
+  assert.match(updateSql, /worker_id = \$3::uuid/);
+  assert.match(updateSql, /locked_by = \$4::uuid/);
+  assert.match(updateSql, /lease_epoch = \$5::bigint/);
+  assert.match(updateSql, /locked_until > clock_timestamp\(\)/);
+  assert.match(updateSql, /delivery_envelope IS NULL/);
+  assert.deepEqual(updateValues.slice(0, 5), [OP, SERVER, WORKER, LEASE, "4"]);
+  assert.equal(calls, 2);
+});
+
+test("PSZH persistence accepts byte-identical retry and rejects conflicting or unfenced writes", async () => {
+  const fixture = makeEnvelope();
+  const stored = {
+    operation_id: OP, server_instance_id: SERVER, phase: "prepared",
+    delivery_envelope: fixture.envelope, delivery_envelope_sha256: fixture.envelopeDigest,
+    delivery_envelope_issued_at_unix_seconds: String(NOW - 5),
+    delivery_envelope_expires_at_unix_seconds: String(NOW + 120),
+    backend_signing_key_id: BACKEND_KEY_ID,
+  };
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      if (sql.startsWith("UPDATE")) return { rows: [] };
+      return { rows: [stored] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const retry = await store.persistEnvelope(leaseInput(fixture.envelope, fixture.publicPem));
+  assert.equal(retry.alreadyPersisted, true);
+  assert.deepEqual(retry.envelope, fixture.envelope);
+
+  const replacement = makeEnvelope();
+  await assert.rejects(() => store.persistEnvelope(leaseInput(replacement.envelope, fixture.publicPem)),
+    /lease lost or immutable-envelope conflict/);
+
+  const noEnvelopePool = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      if (sql.startsWith("UPDATE")) return { rows: [] };
+      return { rows: [{ ...stored, delivery_envelope: null, delivery_envelope_sha256: null }] };
+    },
+  } as unknown as Pool;
+  const noEnvelopeStore = new PostgresServerCredentialRotationOperationWorkerStore(noEnvelopePool);
+  await assert.rejects(() => noEnvelopeStore.persistEnvelope(leaseInput(fixture.envelope, fixture.publicPem)),
+    /lease lost or immutable-envelope conflict/);
+});
+
+test("PSZH persistence rejects invalid signature before attempting the database write", async () => {
+  const fixture = makeEnvelope();
+  const tampered = Buffer.from(fixture.envelope);
+  tampered[24] ^= 1;
+  let updateAttempted = false;
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT server_instance_id")) return { rows: [{ server_instance_id: SERVER }] };
+      updateAttempted = true;
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.persistEnvelope(leaseInput(tampered, fixture.publicPem)));
+  assert.equal(updateAttempted, false);
 });
