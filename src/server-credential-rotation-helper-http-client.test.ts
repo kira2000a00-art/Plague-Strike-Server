@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { test } from "node:test";
@@ -99,7 +100,7 @@ async function readFixture(name: string): Promise<Buffer> {
 }
 
 async function createMutualTlsTestServer(
-  handler: Parameters<typeof createServer>[1],
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
 ) {
   const [ca, certificate, privateKey] = await Promise.all([
     readFixture("credential-rotation-mtls-ca.pem.b64"),
