@@ -212,6 +212,33 @@ test("PostgreSQL-backed Community Agent enrollment, heartbeat, poll, ACK and res
         telemetry: { cpuPercent: 4.5, memoryBytes: 1024 * 1024, diskFreeBytes: 10 * 1024 * 1024 },
       });
       assert.equal(rotatedHeartbeat.nextHeartbeatSeconds, 15);
+
+      const rotatedServer = await pool.query(
+        "SELECT process_generation, heartbeat_sequence::text, agent_version FROM community_servers " +
+        "WHERE community_server_id = $1::uuid",
+        [enrollment.communityServerId],
+      );
+      assert.equal(rotatedServer.rowCount, 1);
+      assert.notEqual(rotatedServer.rows[0]?.process_generation, processGeneration);
+      assert.equal(rotatedServer.rows[0]?.heartbeat_sequence, "1");
+      assert.equal(rotatedServer.rows[0]?.agent_version, "0.1.1");
+
+      const credentialCounts = await pool.query(
+        "SELECT count(*) FILTER (WHERE revoked_at IS NULL)::integer AS active_count, " +
+        "count(*)::integer AS total_count FROM community_agent_credentials WHERE community_server_id = $1::uuid",
+        [enrollment.communityServerId],
+      );
+      assert.deepEqual(credentialCounts.rows[0], { active_count: 1, total_count: 2 });
+
+      const rotationAudit = await pool.query(
+        "SELECT event_type, actor_account_id, outcome_code FROM community_server_audit_events " +
+        "WHERE community_server_id = $1::uuid ORDER BY occurred_at",
+        [enrollment.communityServerId],
+      );
+      assert.equal(rotationAudit.rows.some(row =>
+        row.event_type === "agent.credential_rotated" &&
+        row.actor_account_id === ownerAccountId &&
+        row.outcome_code === "owner_pairing"), true);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
