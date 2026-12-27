@@ -39,9 +39,6 @@ CREATE FUNCTION enforce_server_credential_rotation_delivery_envelope()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
-DECLARE
-  old_bundle ROWTYPE;
-  new_bundle ROWTYPE;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.delivery_envelope IS NOT NULL
