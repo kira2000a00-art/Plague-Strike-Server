@@ -158,6 +158,58 @@ test("PostgreSQL-backed Community Agent enrollment, heartbeat, poll, ACK and res
         communityServerId: enrollment.communityServerId,
         credentialId: enrollment.credentialId,
       });
+
+      const rotationChallengeResponse = await ownerPost("/v1/community-agent/pairing-challenges", {
+        serverLabel: "PostgreSQL HTTP integration fixture",
+        communityServerId: enrollment.communityServerId,
+      });
+      assert.equal(rotationChallengeResponse.status, 201);
+      const rotationChallenge = await rotationChallengeResponse.json() as {
+        pairingCode: string;
+        purpose: string;
+      };
+      assert.equal(rotationChallenge.purpose, "credential_rotation");
+      const rotationResponse = await fetcher("https://api.example.test/v1/community-agent/enroll", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ protocolVersion: "1", pairingCode: rotationChallenge.pairingCode }),
+        redirect: "error",
+        cache: "no-store",
+      });
+      assert.equal(rotationResponse.status, 201);
+      assert.equal(rotationResponse.headers.get("cache-control"), "no-store");
+      const rotated = await rotationResponse.json() as {
+        communityServerId: string;
+        credentialId: string;
+        agentCredential: string;
+        protocolVersion: number;
+      };
+      assert.equal(rotated.communityServerId, enrollment.communityServerId);
+      assert.notEqual(rotated.credentialId, enrollment.credentialId);
+      assert.equal(rotated.protocolVersion, 1);
+      assert.match(rotated.agentCredential, /^psza_[A-Za-z0-9_-]{43}$/);
+      assert.equal(await store.authenticateAgent(enrollment.agentCredential), null);
+      assert.deepEqual(await store.authenticateAgent(rotated.agentCredential), {
+        communityServerId: enrollment.communityServerId,
+        credentialId: rotated.credentialId,
+      });
+
+      const rotatedClient = new CommunityAgentHttpClient({
+        apiOrigin: "https://api.example.test",
+        agentCredential: rotated.agentCredential,
+        processGeneration,
+        fetcher,
+      });
+      const rotatedHeartbeat = await rotatedClient.heartbeat({
+        agentVersion: "0.1.1",
+        serverProcessState: "running",
+        serverBuild: "integration-build",
+        currentMap: "psz_test_map",
+        currentMode: "containment",
+        playerCount: 0,
+        telemetry: { cpuPercent: 4.5, memoryBytes: 1024 * 1024, diskFreeBytes: 10 * 1024 * 1024 },
+      });
+      assert.equal(rotatedHeartbeat.nextHeartbeatSeconds, 15);
     } finally {
       await pool.end();
       await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
