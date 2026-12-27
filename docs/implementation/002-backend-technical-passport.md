@@ -317,3 +317,17 @@ No production deployment, migration, provider resource creation or paid service 
 - `docs/runbooks/legacy-postgres-migration-baseline-audit.md` — migration history conflict and baseline runbook.
 
 Update this passport when the canonical integration branch changes materially. Keep implementation facts tied to source/tests and keep design-only work explicitly labeled.
+
+## 15. PR #165 inventory migration port — verification evidence
+
+PR #165 ports the 21 SQL files from source migrations 046–066 to destination migrations 075–095. A blob-SHA comparison on the reviewed source and destination snapshots found 21/21 exact SQL-content matches; the migration filenames/versions are shifted by +29. This is a content-preservation result, not proof that the new runtime feature set is implemented.
+
+The PR adds `src/postgres-inventory-integrity.test.ts` to exercise real PostgreSQL behavior for the grant-consistency and canonical-payload deferred triggers, worker-role table/function privileges, and category deactivation waiting on the active-definition row lock. The first CI attempt exposed an incomplete fixture (missing required `ownership_authority`); the fixture was corrected to use `ownership_authority = 'psz'` and to apply migration 078 before migration 087.
+
+On PR #165 commit `19159c3d2fbcb5af711e8aedd596b6a92fd6ba01`, Server Directory CI run [52087547184](https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52087547184) passed both `verify` and `linux-community-agent`. The verify job included type-check, production build, PostgreSQL 19-backed test suite, and disposable database backup/restore.
+
+Migration 095 adds a nullable `server_registration_outbox.admission_credential_hash` constrained to lowercase 64-character hexadecimal values. Existing registration runtime code continues to persist and decrypt `admission_credential_ciphertext`; its bootstrap path compares the decrypted credential's SHA-256 digest with `server_instances.admission_credential_hash`. The newly added outbox hash column is not consumed or populated by that runtime code in the reviewed snapshot. This is a schema/runtime integration boundary, not evidence that the existing server-instance credential verification is absent.
+
+A follow-up test was added to `src/postgres-server-registration-store.test.ts` to verify the nullable legacy-compatible value, acceptance of a lowercase 64-character hash, and rejection of an uppercase representation. It is on PR #165 commit `24d096a7becab5069ab458a93ec756bcf4e442bb`; CI run 52087877344 was queued when this passport update was prepared. Do not mark that follow-up test as verified until the exact-commit run completes successfully.
+
+PR #165 remains Draft and unmerged. The inventory SQL port does not implement an inventory HTTP service, command gateway, transactional store, or runtime worker. No production migration or deployment is claimed.
