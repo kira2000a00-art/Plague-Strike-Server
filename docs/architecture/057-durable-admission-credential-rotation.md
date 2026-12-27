@@ -750,4 +750,4 @@ Store tests were added for server-before-operation lock order, atomic dual-row u
 
 The heartbeat schema-compatibility guard and corrected inspection persistence test were verified by **Server Directory CI #4956**. Type-check, production build, all tests, and the disposable PostgreSQL 19 backup/restore job completed successfully.
 
-A separate PostgreSQL 19 integration test has now been added for migrations 063–064. It exercises the database trigger's strictly increasing marker rule and rejects marker updates under an expired operation lease. That new test is pending its own CI run; it is not yet marked verified.
+A separate PostgreSQL 19 integration test for migrations 063–064 now passes in **Server Directory CI #4960**. It exercises strictly increasing post-inspection heartbeat markers, rejects non-increasing updates, and rejects marker updates under an expired operation lease. Type-check, production build, the complete test suite, and disposable PostgreSQL 19 backup/restore all completed successfully.
