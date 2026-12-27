@@ -542,7 +542,7 @@ Failure settlement is fenced by operation ID, worker ID, lock token, lease epoch
 
 The envelope-presence rule is intentional: a helper call may have succeeded even when its HTTP response was lost. Once the immutable envelope exists, the backend cannot prove that no remote side effect occurred, so it must not classify the operation as safely dead-lettered. Stale workers cannot settle a replacement worker's lease.
 
-Unit tests cover retry scheduling, safe pre-envelope dead-letter, post-envelope recovery-required, and stale-lease rejection. CI verification is pending.
+Unit tests cover retry scheduling, safe pre-envelope dead-letter, post-envelope recovery-required, and stale-lease rejection. These changes passed full PostgreSQL 19 CI run #4932, including type-check, production build, all tests and backup/restore.
 
 Atomic registry commit store
 
