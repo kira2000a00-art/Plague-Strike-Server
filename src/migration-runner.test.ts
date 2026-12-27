@@ -781,8 +781,8 @@ test("credential rotation registry commit atomically activates the staged candid
         (server_instance_id, provider_server_id, region, build_id, game_port,
          max_players, current_players, heartbeat_token_hash, admission_credential_hash,
          process_generation, status)
-       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, $4, repeat('a', 64), 7, 'offline')`,
-      [serverId, "rotation-commit-provider-" + randomUUID(), 27221, randomBytes(32).toString("hex")],
+       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, $4, $5, 7, 'offline')`,
+      [serverId, "rotation-commit-provider-" + randomUUID(), 27221, randomBytes(32).toString("hex"), randomBytes(32).toString("hex")],
     );
     await pool.query(
       `INSERT INTO server_credential_helper_keys
