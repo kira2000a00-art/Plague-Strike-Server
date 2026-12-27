@@ -288,6 +288,11 @@ DECLARE
   old_phase_rank INTEGER;
   new_phase_rank INTEGER;
 BEGIN
+  IF OLD.status IN ('ready', 'cancelled') THEN
+    RAISE EXCEPTION 'completed or cancelled server credential rotation cannot be reopened'
+      USING ERRCODE = '23514';
+  END IF;
+
   IF ROW(
     NEW.operation_id,
     NEW.server_instance_id,
