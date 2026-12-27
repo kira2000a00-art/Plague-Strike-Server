@@ -60,22 +60,10 @@ export class PostgresServerCredentialRotationRequestStore {
       [input.operationId],
     );
     const priorRow = prior.rows[0];
-    if (priorRow) {
-      if (priorRow.server_instance_id !== input.serverInstanceId ||
-          Number(priorRow.expected_process_generation) !== input.expectedProcessGeneration) {
-        return { status: "idempotency_conflict" };
-      }
-      return {
-        status: "existing",
-        request: {
-          operationId: priorRow.operation_id,
-          serverInstanceId: priorRow.server_instance_id,
-          expectedProcessGeneration: Number(priorRow.expected_process_generation),
-          requestStatus: priorRow.request_status,
-          ...(priorRow.operation_status ? { operationStatus: priorRow.operation_status } : {}),
-          ...(priorRow.phase ? { phase: priorRow.phase } : {}),
-        },
-      };
+    if (priorRow &&
+        (priorRow.server_instance_id !== input.serverInstanceId ||
+         Number(priorRow.expected_process_generation) !== input.expectedProcessGeneration)) {
+      return { status: "idempotency_conflict" };
     }
 
     const client = await this.pool.connect();
