@@ -79,6 +79,7 @@ test(
       await pool.query(await migration("075_cosmetic_definitions.sql"));
       await pool.query(await migration("076_player_inventory_ownership.sql"));
       await pool.query(await migration("077_player_inventory_operations.sql"));
+      await pool.query(await migration("078_player_inventory_append_only_ledgers.sql"));
       await pool.query(await migration("081_player_inventory_grant_consistency.sql", true));
       await pool.query(await migration("082_player_inventory_payload_consistency.sql", true));
       await pool.query(await migration("087_inventory_event_versioning.sql", true));
