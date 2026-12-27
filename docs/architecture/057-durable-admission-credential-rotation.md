@@ -241,13 +241,40 @@ Do not add a unique index on candidate digest: the existing unique active-digest
 
 **Create operation:** generate operation ID and candidate once; calculate SHA-256; encrypt candidate and wrap the DEK; pin currently enrolled helper key IDs; insert phase `prepared` and status `pending`. A repeated caller idempotency key must resolve to the existing operation, not create a new candidate. The operation ID therefore must be the caller-visible idempotency key or be protected by a separate unique idempotency-key column. The implementation must choose one model before SQL is written; preferred model is caller-supplied `operation_id` as the idempotency key.
 
-**Creation-authority decision still required:** the operational KEK is specified as available only to the Credential Worker, but the current legacy HTTP handler is hosted in the API process and the migration's operation row requires the candidate ciphertext, wrapped DEK and credential digest at INSERT time. The current design does not yet specify how an API request becomes that fully prepared row without giving the API process the worker-only KEK or returning plaintext candidate material to the caller.
+**Creation-authority decision — selected design:** use a separate durable request inbox, consumed only by Credential Worker. The API process persists the caller's intent and never generates a credential, decrypts a DEK, or receives Operational KEK access. The worker generates the candidate, computes its digest, encrypts it and inserts the fully prepared operation row.
 
-Before implementing the replacement endpoint, select and document one concrete ingress model:
-1. a separate durable rotation-request inbox consumed by the Credential Worker, which generates and encrypts the candidate and creates the operation row; or
-2. a narrowly defined worker-owned creation interface that accepts an idempotent request and performs candidate generation, encryption and operation insertion inside the worker trust boundary.
+The request inbox is an additive schema change in a new migration **058**, not a rewrite of migration 057. This preserves migration 057's reviewed checksum and keeps request ingress distinct from the rotation execution state machine.
 
-Do not silently give the API process the operational KEK. The caller-visible idempotency key must be persisted before candidate generation can be repeated, and a retry after an uncertain response must resolve to the same operation without generating a second candidate. If a request inbox is selected, specify its schema, retention, lease/retry rules and atomic handoff to the operation row before changing migration 057. This is an unresolved design gate, not an implemented feature.
+#### Request inbox contract (migration 058 design)
+
+Proposed table: `server_credential_rotation_requests`.
+
+| Column | Contract |
+|---|---|
+| `operation_id UUID PRIMARY KEY` | Caller-supplied idempotency key; reused unchanged as the operation ID in `server_credential_rotation_operations`. |
+| `server_instance_id UUID NOT NULL` | FK to `server_instances`, delete restricted. |
+| `expected_process_generation BIGINT NOT NULL` | Caller precondition; worker rechecks it under lock before operation creation. |
+| `status` | `pending`, `processing`, `retry_wait`, `accepted`, `rejected`, `dead_letter`. |
+| `attempts`, `available_at` | Bounded retry scheduling and claim ordering. |
+| `worker_id`, `locked_by`, `locked_until`, `lease_epoch` | Worker lease and fencing; lease fields exist iff status is `processing`. |
+| `last_error_code` | Bounded non-secret machine-readable reason; no exception text or secret material. |
+| `created_at`, `updated_at`, `accepted_at`, `rejected_at` | Lifecycle timestamps with status consistency checks. |
+
+The API uses a new additive route, `POST /internal/servers/{serverInstanceId}/credential-rotation-requests`, protected by the existing `server:credential:rotate` permission. Request body is exactly `operationId` and `expectedProcessGeneration`; it contains no credential. A successful first insert returns `202 Accepted` with the operation ID and queued state. A retry with the same operation ID and identical server/generation returns the existing request state. Reusing the ID with a different server or generation returns `409 IDEMPOTENCY_KEY_CONFLICT`. A different operation ID for the same server while another request or rotation is unresolved returns `409 ROTATION_ALREADY_PENDING`.
+
+API insert and idempotency resolution occur in one PostgreSQL transaction. The API may check that the server exists and that the expected generation is current for early feedback, but that check is advisory only: the worker must repeat the authoritative generation, lifecycle, active-helper-key and unresolved-operation checks while holding relevant row locks before inserting the operation. The legacy direct mutation route remains separate during rollout; disable it only after the new route is deployed, observed and proven.
+
+#### Worker claim and atomic handoff
+
+1. Worker claims `pending`/`retry_wait` requests, or expired `processing` leases, using `FOR UPDATE SKIP LOCKED`; it increments `lease_epoch` and sets a fresh `locked_by` token.
+2. Worker generates a candidate in memory, computes SHA-256, encrypts with a fresh per-operation DEK, wraps the DEK using the worker-only Operational KEK, and selects/pins currently active helper public-key IDs. No external helper call occurs at this stage.
+3. In one short transaction, worker locks the request, server row and relevant helper-key rows; verifies the current lease token/epoch, expected generation, server eligibility, absence of another unresolved request/operation, and active helper keys; inserts `server_credential_rotation_operations` with the same `operation_id`; then marks the inbox request `accepted` and clears its lease. The operation insert and inbox acceptance either both commit or both roll back.
+4. Only after that transaction commits may the rotation worker claim the operation and perform process fencing or any helper/network side effect.
+5. If the transaction fails or the worker crashes before commit, no candidate has been externally exposed and no operation row exists; the request can be retried and a fresh in-memory candidate generated. If commit succeeds but the response is lost, the unique operation ID and `accepted` inbox row make the retry resolve to the already-created operation; no second candidate is generated or inserted.
+
+The inbox needs a partial unique index allowing at most one unresolved request per server (`pending`, `processing`, `retry_wait`, `dead_letter`), with `dead_letter` deliberately blocking new rotation until an explicit operator retry or cancellation/recovery decision. `accepted` and `rejected` are terminal inbox states; accepted work is governed by the operation table's unresolved-operation index. A permanently invalid generation or server state becomes `rejected`, not an endlessly retried request. Transient DB/worker failures use bounded exponential backoff and then `dead_letter`. Operator retry must revalidate all preconditions; it must not mutate the original operation ID or candidate.
+
+No plaintext candidate, ciphertext envelope, wrapped DEK, private key, or raw exception text is stored in the inbox. Retain terminal request metadata for a bounded audit period (proposed 90 days), then purge only terminal inbox rows; never purge a request with a live lease or a corresponding nonterminal rotation operation. The 90-day period is a proposal and must be aligned with repository retention policy before SQL is authored.
 
 **Claim:** atomically claim eligible `pending`/`retry_wait` rows using `FOR UPDATE SKIP LOCKED`, set `status='processing'`, lease fields, increment `lease_epoch` and `attempts`. Expired `processing` rows are reclaimable only after lease expiry, with a new `locked_by` and incremented `lease_epoch`. Every state update must match the current lease token and epoch.
 
