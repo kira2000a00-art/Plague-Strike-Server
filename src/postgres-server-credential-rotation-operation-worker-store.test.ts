@@ -443,3 +443,71 @@ test("registry commit rolls back without changing registry when the target serve
   assert.equal(statements.at(-1), "ROLLBACK");
   assert.equal(statements.some(sql => sql.startsWith("UPDATE")), false);
 });
+
+
+test("PSZH reload returns the byte-identical persisted envelope under the replacement worker lease", async () => {
+  const fixture = makeEnvelope();
+  const digest = createHash("sha256").update(fixture.envelope).digest("hex");
+  let sql = "";
+  let values: unknown[] = [];
+  const pool = {
+    query: async (query: string, params: unknown[]) => {
+      sql = query; values = params;
+      return { rows: [{
+        operation_id: OP, server_instance_id: SERVER,
+        expected_process_generation: "7", target_process_generation: "8",
+        recipient_helper_key_id: HELPER_KEY_ID, phase: "process_fenced",
+        delivery_envelope: Buffer.from(fixture.envelope),
+        delivery_envelope_sha256: digest,
+        delivery_envelope_issued_at_unix_seconds: String(NOW - 5),
+        delivery_envelope_expires_at_unix_seconds: String(NOW + 120),
+        backend_signing_key_id: BACKEND_KEY_ID,
+      }] };
+    },
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  const loaded = await store.loadEnvelope({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 9n,
+  });
+  assert.equal(loaded.alreadyPersisted, true);
+  assert.deepEqual(loaded.envelope, fixture.envelope);
+  assert.equal(loaded.envelopeSha256, digest);
+  assert.equal(loaded.issuedAtUnixSeconds, BigInt(NOW - 5));
+  assert.equal(loaded.expiresAtUnixSeconds, BigInt(NOW + 120));
+  assert.match(sql, /worker_id = \$2::uuid/);
+  assert.match(sql, /locked_by = \$3::uuid/);
+  assert.match(sql, /lease_epoch = \$4::bigint/);
+  assert.match(sql, /locked_until > clock_timestamp\(\)/);
+  assert.deepEqual(values, [OP, WORKER, LEASE, "9"]);
+});
+
+test("PSZH reload rejects persisted bytes whose SHA-256 no longer matches immutable metadata", async () => {
+  const fixture = makeEnvelope();
+  const originalDigest = createHash("sha256").update(fixture.envelope).digest("hex");
+  const altered = Buffer.from(fixture.envelope);
+  altered[altered.length - 1] ^= 1;
+  const pool = {
+    query: async () => ({ rows: [{
+      operation_id: OP, server_instance_id: SERVER,
+      expected_process_generation: "7", target_process_generation: "8",
+      recipient_helper_key_id: HELPER_KEY_ID, phase: "process_fenced",
+      delivery_envelope: altered, delivery_envelope_sha256: originalDigest,
+      delivery_envelope_issued_at_unix_seconds: String(NOW - 5),
+      delivery_envelope_expires_at_unix_seconds: String(NOW + 120),
+      backend_signing_key_id: BACKEND_KEY_ID,
+    }] }),
+  } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.loadEnvelope({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 9n,
+  }), /immutable digest or operation binding/);
+});
+
+test("PSZH reload rejects a missing or stale worker lease without returning envelope bytes", async () => {
+  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const store = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+  await assert.rejects(() => store.loadEnvelope({
+    operationId: OP, workerId: WORKER, leaseToken: LEASE, leaseEpoch: 9n,
+  }), /unavailable under the current worker lease/);
+});
+
