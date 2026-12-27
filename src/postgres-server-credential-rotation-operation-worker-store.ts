@@ -176,7 +176,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
    */
   async persistEnvelope(input: PersistCredentialRotationEnvelopeInput): Promise<PersistedCredentialRotationEnvelope> {
     if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
-        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n || input.leaseEpoch > 9223372036854775807n ||
         !(input.envelope instanceof Uint8Array) || input.envelope.byteLength < 1 ||
         input.envelope.byteLength > 65536 ||
         typeof input.backendSigningPublicKeyPem !== "string" ||
@@ -225,7 +225,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       const row = updated.rows[0];
       return {
         operationId: row.operation_id, envelope: Buffer.from(row.delivery_envelope),
-        envelopeSha256: row.delivery_envelope_sha256.trim(),
+        envelopeSha256: persistedDigest,
         issuedAtUnixSeconds: BigInt(row.delivery_envelope_issued_at_unix_seconds),
         expiresAtUnixSeconds: BigInt(row.delivery_envelope_expires_at_unix_seconds),
         backendSigningKeyId: row.backend_signing_key_id, alreadyPersisted: false,
