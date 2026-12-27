@@ -42,6 +42,42 @@ export class PostgresServerCredentialRotationRequestStore {
       throw new TypeError("Invalid server credential rotation request.");
     }
 
+    // Resolve an already-used idempotency key before checking the requested server.
+    // A key bound to another server must remain a conflict even if that supplied server ID is unknown.
+    const prior = await this.pool.query<{
+      operation_id: string;
+      server_instance_id: string;
+      expected_process_generation: string;
+      request_status: ServerCredentialRotationRequestState["requestStatus"];
+      operation_status: string | null;
+      phase: string | null;
+    }>(
+      "SELECT r.operation_id, r.server_instance_id, r.expected_process_generation, r.status AS request_status, " +
+      "o.status AS operation_status, o.phase " +
+      "FROM server_credential_rotation_requests r " +
+      "LEFT JOIN server_credential_rotation_operations o ON o.operation_id = r.operation_id " +
+      "WHERE r.operation_id = $1::uuid",
+      [input.operationId],
+    );
+    const priorRow = prior.rows[0];
+    if (priorRow) {
+      if (priorRow.server_instance_id !== input.serverInstanceId ||
+          Number(priorRow.expected_process_generation) !== input.expectedProcessGeneration) {
+        return { status: "idempotency_conflict" };
+      }
+      return {
+        status: "existing",
+        request: {
+          operationId: priorRow.operation_id,
+          serverInstanceId: priorRow.server_instance_id,
+          expectedProcessGeneration: Number(priorRow.expected_process_generation),
+          requestStatus: priorRow.request_status,
+          ...(priorRow.operation_status ? { operationStatus: priorRow.operation_status } : {}),
+          ...(priorRow.phase ? { phase: priorRow.phase } : {}),
+        },
+      };
+    }
+
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
