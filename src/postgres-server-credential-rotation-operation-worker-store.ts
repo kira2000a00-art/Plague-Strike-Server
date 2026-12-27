@@ -178,7 +178,6 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
         !(input.envelope instanceof Uint8Array) || input.envelope.byteLength < 1 ||
         input.envelope.byteLength > 65536 ||
         typeof input.backendSigningPublicKeyPem !== "string" ||
-        typeof input.expectedBackendSigningKeyId !== "string" ||
         typeof input.expectedBackendSigningKeyId !== "string") {
       throw new TypeError("Credential rotation envelope persistence input is invalid.");
     }
@@ -228,7 +227,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       const row = updated.rows[0];
       return {
         operationId: row.operation_id, envelope: Buffer.from(row.delivery_envelope),
-        envelopeSha256: persistedDigest,
+        envelopeSha256: row.delivery_envelope_sha256.trim(),
         issuedAtUnixSeconds: BigInt(row.delivery_envelope_issued_at_unix_seconds),
         expiresAtUnixSeconds: BigInt(row.delivery_envelope_expires_at_unix_seconds),
         backendSigningKeyId: row.backend_signing_key_id, alreadyPersisted: false,
