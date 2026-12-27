@@ -440,6 +440,12 @@ The helper's X25519 private key and Ed25519 private key are distinct. Do not ass
 - A test envelope and signed receipt must succeed before the recipient key becomes active.
 - Key replacement requires proof by the current signing key and proof of possession by the new key, followed by a test delivery. If the old key is lost, use a controlled operator re-enrollment flow after fencing the old process/key; do not trust a replacement key solely because the Agent delivered it.
 
+### Operation-phase worker claim store status
+
+**Implemented as a claim-only persistence boundary; not yet a delivery worker.** `src/postgres-server-credential-rotation-operation-worker-store.ts` claims prepared/retryable operations and expired processing leases with `FOR UPDATE SKIP LOCKED`, a fresh per-claim `locked_by` token and incremented BIGINT `lease_epoch`. It returns immutable operation identity, encrypted candidate material, pinned helper public keys and their lifecycle states. It does not return plaintext, call the helper, verify receipts, or advance an operation phase. Retired pinned public keys remain observable for policy decisions; revoked keys must prevent new external delivery and route the operation to controlled recovery rather than silently substituting a different key.
+
+The associated unit test covers SQL lease fencing markers, public-key/ciphertext shape and BIGINT precision beyond JavaScript's safe integer range. This claim-store addition is awaiting its own full CI result. The next implementation boundary is the signed helper receipt wire contract and transport authentication; only after those are fixed should a phase executor perform `fence_process` and `stage_credential`.
+
 ### Binary envelope implementation status
 
 **Implemented in source and verified by CI; not yet wired into the rotation phase worker:** `src/server-credential-rotation-delivery-envelope.ts` provides PSZH v1 encoding, RFC 9180 HPKE Base-mode sealing, Ed25519 signing, strict parsing, signature verification and freshness/server/key/generation checks. It unwraps the per-operation DEK and decrypts the at-rest candidate using the existing protector AAD, verifies the stored SHA-256 digest and candidate format, seals the candidate to the pinned helper X25519 public key, and clears plaintext/DEK buffers after use. The module does not perform HTTP delivery, read signing keys from environment, or change operation phases.
