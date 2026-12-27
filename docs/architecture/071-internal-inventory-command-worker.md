@@ -52,6 +52,6 @@ Before any staging enablement, an operator must:
 5. Verify loopback reachability, HMAC success, replay rejection, permission denial, database-outage fail-closed behavior, and service restart/shutdown behavior.
 6. Keep the unit disabled until the caller identity and target-account authorization policy have been reviewed.
 
-CI verifies TypeScript, build, HTTP adapter behavior, configuration rejection, PostgreSQL role boundaries, and systemd unit syntax. It does not verify a live deployment, production secrets, external caller connectivity, or target-scale throughput.
+Future CI for this worker must verify TypeScript, build, HTTP adapter behavior, configuration rejection, PostgreSQL role boundaries, and systemd unit syntax. PR #165 does not provide these worker-specific checks because the worker implementation and its deployment artifacts are absent. Even after such CI is added, it will not verify a live deployment, production secrets, external caller connectivity, or target-scale throughput.
 
 The systemd worker unit uses `TimeoutStopSec=150s`, above the maximum configurable 120-second transaction timeout, so graceful shutdown can wait for a bounded in-flight database transaction before destroying the pool. Keep the service stop timeout above the configured transaction timeout.
