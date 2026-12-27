@@ -81,12 +81,12 @@ const BACKEND_KEY_ID = "backend-ed25519-test";
 const HELPER_KEY_ID = "helper-hpke-test";
 const NOW = 1_800_000_000;
 
-function makeEnvelope() {
+function makeEnvelope(signingKeys?: { privatePem: string; publicPem: string }) {
   const recipient = generateKeyPairSync("x25519");
   const recipientRaw = Buffer.from(recipient.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
-  const backend = generateKeyPairSync("ed25519");
-  const privatePem = backend.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-  const publicPem = backend.publicKey.export({ format: "pem", type: "spki" }).toString();
+  const backend = signingKeys ? undefined : generateKeyPairSync("ed25519");
+  const privatePem = signingKeys?.privatePem ?? backend!.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  const publicPem = signingKeys?.publicPem ?? backend!.publicKey.export({ format: "pem", type: "spki" }).toString();
   const kek = Buffer.alloc(32, 0x5a);
   const candidate = createAdmissionCredentialCandidate();
   const protectedCandidate = protectCredentialCandidate({
@@ -104,7 +104,7 @@ function makeEnvelope() {
     expectedCredentialHash: protectedCandidate.credentialHash,
   });
   kek.fill(0);
-  return { ...sealed, publicPem };
+  return { ...sealed, privatePem, publicPem };
 }
 
 function leaseInput(envelope: Buffer, publicPem: string) {
@@ -171,7 +171,7 @@ test("PSZH persistence accepts byte-identical retry and rejects conflicting or u
   assert.equal(retry.alreadyPersisted, true);
   assert.deepEqual(retry.envelope, fixture.envelope);
 
-  const replacement = makeEnvelope();
+  const replacement = makeEnvelope({ privatePem: fixture.privatePem, publicPem: fixture.publicPem });
   await assert.rejects(() => store.persistEnvelope(leaseInput(replacement.envelope, fixture.publicPem)),
     /lease lost or immutable-envelope conflict/);
 
