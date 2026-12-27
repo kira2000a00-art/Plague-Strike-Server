@@ -197,12 +197,12 @@ CREATE TRIGGER server_credential_rotation_request_update_guard
 CREATE FUNCTION prevent_server_credential_rotation_request_delete()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $$
 BEGIN
   RAISE EXCEPTION 'server credential rotation request idempotency tombstones cannot be deleted'
     USING ERRCODE = '23514';
 END;
-$;
+$$;
 
 CREATE TRIGGER server_credential_rotation_request_delete_guard
   BEFORE DELETE ON server_credential_rotation_requests
@@ -212,12 +212,12 @@ CREATE TRIGGER server_credential_rotation_request_delete_guard
 CREATE FUNCTION prevent_server_credential_rotation_request_truncate()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $$
 BEGIN
   RAISE EXCEPTION 'server credential rotation request idempotency tombstones cannot be truncated'
     USING ERRCODE = '23514';
 END;
-$;
+$$;
 
 CREATE TRIGGER server_credential_rotation_request_truncate_guard
   BEFORE TRUNCATE ON server_credential_rotation_requests
