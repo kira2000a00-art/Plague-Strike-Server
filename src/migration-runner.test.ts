@@ -488,6 +488,30 @@ test("migration runner applies ordered migrations once and rejects checksum drif
         backend_signing_key_id: "backend-ed25519-v1",
       });
 
+      // Migration 060: receipt metadata cannot be advanced after the operation lease is released.
+      await expectPgError(
+        () => testClient.query(
+          `UPDATE server_credential_rotation_operations
+           SET phase = 'process_fenced',
+               process_fenced_receipt_id = 'fence-1',
+               process_fenced_receipt_digest = repeat('3', 64),
+               process_fenced_receipt_sequence = 1
+           WHERE operation_id = $1`,
+          [operationId],
+        ),
+        "23514",
+        "PSZR receipt persistence requires a live processing lease",
+      );
+
+      await testClient.query(
+        `UPDATE server_credential_rotation_operations
+         SET status = 'processing', attempts = attempts + 1, lease_epoch = lease_epoch + 1,
+             worker_id = '58000000-0000-4000-8000-000000000031',
+             locked_by = '58000000-0000-4000-8000-000000000032',
+             locked_until = clock_timestamp() + interval '2 minutes'
+         WHERE operation_id = $1`,
+        [operationId],
+      );
       await testClient.query(
         `UPDATE server_credential_rotation_operations
          SET phase = 'process_fenced',
