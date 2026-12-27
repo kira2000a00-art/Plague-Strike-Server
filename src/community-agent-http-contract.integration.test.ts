@@ -139,3 +139,50 @@ test("Community Agent HTTP client and server handler agree on heartbeat, poll, A
     assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
   }
 });
+
+
+test("Community Agent result endpoint rejects unsupported timestamps instead of silently ignoring them", async () => {
+  const token = "psza_" + "e".repeat(43);
+  const identity = { communityServerId: randomUUID(), credentialId: randomUUID() };
+  const processGeneration = randomUUID();
+  const commandId = randomUUID();
+  let resultCalls = 0;
+  const handler = createCommunityAgentHttpHandler({
+    store: {
+      async authenticateAgent(receivedToken: string) {
+        return receivedToken === token ? identity : null;
+      },
+      async consumeRateLimit() { return true; },
+      async reportCommandResult() {
+        resultCalls += 1;
+        return "updated" as const;
+      },
+    } as unknown as PostgresCommunityAgentStore,
+    async authenticate() { return null; },
+    async verifyCsrf() { return false; },
+    allowedOrigins: ["https://owner.example.test"],
+    getTrustedClientKey() { return "timestamp-contract-test"; },
+  });
+
+  for (const unsupportedTimestamp of ["startedAt", "completedAt"] as const) {
+    const response = await handler(new Request(
+      `https://api.example.test/v1/community-agent/commands/${commandId}/result`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          processGeneration,
+          state: "succeeded",
+          [unsupportedTimestamp]: new Date().toISOString(),
+        }),
+      },
+    ));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "INVALID_REQUEST_BODY" });
+  }
+
+  assert.equal(resultCalls, 0);
+});
