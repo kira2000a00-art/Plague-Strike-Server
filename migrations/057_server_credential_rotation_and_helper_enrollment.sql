@@ -20,6 +20,39 @@ CREATE TABLE server_credential_helper_enrollment_tokens (
     CHECK (NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL))
 );
 
+-- Enrollment token bindings are immutable and a token can be consumed or revoked once.
+CREATE FUNCTION enforce_server_credential_helper_enrollment_token_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF ROW(
+    NEW.enrollment_id, NEW.server_instance_id, NEW.token_hash,
+    NEW.challenge_nonce_hash, NEW.expires_at, NEW.created_at
+  ) IS DISTINCT FROM ROW(
+    OLD.enrollment_id, OLD.server_instance_id, OLD.token_hash,
+    OLD.challenge_nonce_hash, OLD.expires_at, OLD.created_at
+  ) THEN
+    RAISE EXCEPTION 'server credential helper enrollment token identity is immutable'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.consumed_at IS NOT NULL OR OLD.revoked_at IS NOT NULL THEN
+    RAISE EXCEPTION 'consumed or revoked server credential helper enrollment token is immutable'
+      USING ERRCODE = '23514';
+  END IF;
+  IF (NEW.consumed_at IS NULL) = (NEW.revoked_at IS NULL) THEN
+    RAISE EXCEPTION 'enrollment token update must consume or revoke exactly once'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER server_credential_helper_enrollment_token_update_guard
+  BEFORE UPDATE ON server_credential_helper_enrollment_tokens
+  FOR EACH ROW
+  EXECUTE FUNCTION enforce_server_credential_helper_enrollment_token_update();
+
 CREATE UNIQUE INDEX server_credential_helper_enrollment_one_open_token_idx
   ON server_credential_helper_enrollment_tokens (server_instance_id)
   WHERE consumed_at IS NULL AND revoked_at IS NULL;
@@ -63,6 +96,45 @@ CREATE TABLE server_credential_helper_keys (
       (status = 'revoked' AND revoked_at IS NOT NULL)
     )
 );
+
+-- Public-key identity and bytes are immutable; lifecycle transitions are one-way.
+CREATE FUNCTION enforce_server_credential_helper_key_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF ROW(
+    NEW.server_instance_id, NEW.key_id, NEW.key_purpose, NEW.algorithm,
+    NEW.public_key, NEW.public_key_sha256, NEW.created_at
+  ) IS DISTINCT FROM ROW(
+    OLD.server_instance_id, OLD.key_id, OLD.key_purpose, OLD.algorithm,
+    OLD.public_key, OLD.public_key_sha256, OLD.created_at
+  ) THEN
+    RAISE EXCEPTION 'server credential helper key identity and material are immutable'
+      USING ERRCODE = '23514';
+  END IF;
+  IF (OLD.activated_at IS NOT NULL AND NEW.activated_at IS DISTINCT FROM OLD.activated_at)
+     OR (OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+     OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at) THEN
+    RAISE EXCEPTION 'server credential helper key lifecycle timestamps are immutable once set'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status <> OLD.status AND NOT (
+    (OLD.status = 'pending' AND NEW.status IN ('active', 'revoked'))
+    OR (OLD.status = 'active' AND NEW.status IN ('retired', 'revoked'))
+    OR (OLD.status = 'retired' AND NEW.status = 'revoked')
+  ) THEN
+    RAISE EXCEPTION 'invalid server credential helper key lifecycle transition'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER server_credential_helper_key_update_guard
+  BEFORE UPDATE ON server_credential_helper_keys
+  FOR EACH ROW
+  EXECUTE FUNCTION enforce_server_credential_helper_key_update();
 
 CREATE UNIQUE INDEX server_credential_helper_keys_active_purpose_idx
   ON server_credential_helper_keys (server_instance_id, key_purpose)
