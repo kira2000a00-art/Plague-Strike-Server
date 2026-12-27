@@ -136,7 +136,7 @@ UNITFILE
 }
 write_failure_fixture_unit
 set +e
-printf '%s\\n' "$TOKEN_REJECTED" | python3 "$HELPER" --unit "$FAILURE_UNIT"
+printf '%s' "$TOKEN_REJECTED" | python3 "$HELPER" --unit "$FAILURE_UNIT"
 handoff_status=$?
 set -e
 [[ "$handoff_status" -ne 0 ]] || fail "helper unexpectedly accepted the deliberately rejected credential"
