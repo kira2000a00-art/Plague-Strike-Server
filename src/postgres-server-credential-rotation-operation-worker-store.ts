@@ -380,6 +380,120 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
     };
   }
 
+  /**
+   * Persists one authenticated Helper generation inspection. The exact response
+   * bytes are hashed but never stored; only a healthy exact-generation observation
+   * is accepted. Server row is locked before the operation update so heartbeat and
+   * inspection persistence share the same lock order.
+   */
+  async persistInspection(input: {
+    operationId: string; workerId: string; leaseToken: string; leaseEpoch: bigint;
+    inspectionId: string; response: Uint8Array; targetGeneration: bigint;
+    observedGeneration: bigint; processState: "running"; healthy: true;
+    observedAt: Date;
+  }): Promise<{ operationId: string; inspectionId: string; responseSha256: string; heartbeatSequence: bigint; alreadyPersisted: boolean }> {
+    if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
+        typeof input.leaseEpoch !== "bigint" || input.leaseEpoch < 1n || input.leaseEpoch > 9223372036854775807n ||
+        typeof input.inspectionId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.inspectionId) ||
+        !(input.response instanceof Uint8Array) || input.response.byteLength < 1 || input.response.byteLength > 4096 ||
+        typeof input.targetGeneration !== "bigint" || input.targetGeneration < 1n ||
+        input.observedGeneration !== input.targetGeneration || input.processState !== "running" ||
+        input.healthy !== true || !(input.observedAt instanceof Date) ||
+        !Number.isFinite(input.observedAt.getTime())) {
+      throw new TypeError("Credential rotation Helper inspection persistence input is invalid.");
+    }
+
+    const response = Buffer.from(input.response);
+    const digest = createHash("sha256").update(response).digest("hex");
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const operation = await client.query<{ server_instance_id: string }>(
+        "SELECT server_instance_id FROM server_credential_rotation_operations " +
+        "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
+        "AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp()",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
+      );
+      const serverInstanceId = operation.rows[0]?.server_instance_id;
+      if (!serverInstanceId) throw new Error("Credential rotation inspection lease lost.");
+
+      const server = await client.query<{ process_generation: string; heartbeat_sequence: string }>(
+        "SELECT process_generation, heartbeat_sequence FROM server_instances " +
+        "WHERE server_instance_id = $1::uuid FOR UPDATE",
+        [serverInstanceId],
+      );
+      const registry = server.rows[0];
+      if (!registry || BigInt(registry.process_generation) !== input.targetGeneration) {
+        throw new Error("Helper inspection target generation does not match the registry.");
+      }
+
+      const existing = await client.query<{
+        helper_inspection_id: string | null; helper_inspection_sha256: string | null;
+        helper_inspection_target_generation: string | null; helper_inspection_observed_generation: string | null;
+        helper_inspection_process_state: string | null; helper_inspection_healthy: boolean | null;
+        helper_inspection_observed_at: Date | null; helper_inspection_heartbeat_sequence: string | null;
+      }>(
+        "SELECT helper_inspection_id, helper_inspection_sha256, helper_inspection_target_generation, " +
+        "helper_inspection_observed_generation, helper_inspection_process_state, helper_inspection_healthy, " +
+        "helper_inspection_observed_at, helper_inspection_heartbeat_sequence " +
+        "FROM server_credential_rotation_operations WHERE operation_id = $1 AND status = 'processing' " +
+        "AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp() FOR UPDATE",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString()],
+      );
+      const saved = existing.rows[0];
+      if (!saved) throw new Error("Credential rotation inspection lease lost.");
+      if (saved.helper_inspection_id !== null) {
+        const exact = saved.helper_inspection_id === input.inspectionId &&
+          saved.helper_inspection_sha256?.trim() === digest &&
+          saved.helper_inspection_target_generation === input.targetGeneration.toString() &&
+          saved.helper_inspection_observed_generation === input.observedGeneration.toString() &&
+          saved.helper_inspection_process_state === input.processState &&
+          saved.helper_inspection_healthy === true &&
+          saved.helper_inspection_observed_at?.getTime() === input.observedAt.getTime();
+        if (!exact || saved.helper_inspection_heartbeat_sequence === null) {
+          throw new Error("Credential rotation Helper inspection conflicts with the immutable persisted observation.");
+        }
+        await client.query("COMMIT");
+        return {
+          operationId: input.operationId, inspectionId: input.inspectionId,
+          responseSha256: digest, heartbeatSequence: BigInt(saved.helper_inspection_heartbeat_sequence),
+          alreadyPersisted: true,
+        };
+      }
+
+      const updated = await client.query<{ helper_inspection_heartbeat_sequence: string }>(
+        "UPDATE server_credential_rotation_operations SET " +
+        "helper_inspection_id = $5, helper_inspection_sha256 = $6, " +
+        "helper_inspection_target_generation = $7::bigint, helper_inspection_observed_generation = $8::bigint, " +
+        "helper_inspection_process_state = $9, helper_inspection_healthy = $10, " +
+        "helper_inspection_observed_at = $11::timestamptz, " +
+        "helper_inspection_heartbeat_sequence = $12::bigint, updated_at = clock_timestamp() " +
+        "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
+        "AND worker_id = $2::uuid AND locked_by = $3::uuid AND lease_epoch = $4::bigint " +
+        "AND locked_until > clock_timestamp() AND helper_inspection_id IS NULL " +
+        "RETURNING helper_inspection_heartbeat_sequence",
+        [input.operationId, input.workerId, input.leaseToken, input.leaseEpoch.toString(),
+          input.inspectionId, digest, input.targetGeneration.toString(), input.observedGeneration.toString(),
+          input.processState, input.healthy, input.observedAt.toISOString(), registry.heartbeat_sequence],
+      );
+      if (updated.rowCount !== 1) throw new Error("Credential rotation inspection lease lost or observation already changed.");
+      await client.query("COMMIT");
+      return {
+        operationId: input.operationId, inspectionId: input.inspectionId,
+        responseSha256: digest,
+        heartbeatSequence: BigInt(updated.rows[0].helper_inspection_heartbeat_sequence),
+        alreadyPersisted: false,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async persistReceipt(input: PersistCredentialRotationReceiptInput): Promise<PersistedCredentialRotationHelperReceipt> {
     if (!UUID.test(input.operationId) || !UUID.test(input.workerId) || !UUID.test(input.leaseToken) ||
         typeof input.leaseEpoch !== 'bigint' || input.leaseEpoch < 1n || input.leaseEpoch > 9223372036854775807n ||
