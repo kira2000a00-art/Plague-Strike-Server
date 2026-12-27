@@ -485,6 +485,34 @@ The helper rejects a backend client certificate with any other URI SAN. The back
 
 Certificate issuance, renewal, revocation distribution, and CA private-key custody are separate PKI lifecycle work and remain unimplemented. Until that PKI and helper endpoint exist, no live transport call is permitted.
 
+#### Helper action HTTP contract — designed, runtime not implemented
+
+The backend-to-helper API uses one operation-scoped action endpoint:
+
+`POST /v1/credential-rotations/{operation_id}/actions/{action}`
+
+Allowed action path segments are `process-fenced`, `secrets-staged`, `credential-activated`, and `start-requested`. The path operation UUID must exactly match the operation ID embedded in the PSZH envelope.
+
+Every action request carries the exact same immutable PSZH v1 envelope bytes:
+- `Content-Type: application/vnd.psz.pszh-v1`
+- `Accept: application/vnd.psz.pszr-v1`
+- `Cache-Control: no-store`
+- no plaintext credential, JSON wrapper, bearer token, or client-supplied generation fields.
+
+A successful completed action returns HTTP 200 with the exact canonical signed PSZR v1 bytes and `Content-Type: application/vnd.psz.pszr-v1`. The backend accepts no redirect, alternate content type, oversized body, or non-200 response as a receipt. Error responses may contain only a bounded, sanitized machine-readable error code; their body is never treated as a receipt. The client does not invent retries: the durable worker retries the same operation ID and byte-identical envelope after transport ambiguity.
+
+Helper action semantics:
+1. `process-fenced`: verify and durably journal the envelope, decrypt candidate only in helper memory, stop/fence the old process generation, then return PSZR action 1. Its action-context digest is 32 zero bytes as specified by PSZR v1.
+2. `secrets-staged`: durably stage the candidate in the helper's protected credential store without activating it; return PSZR action 2 bound to the PSZH SHA-256.
+3. `credential-activated`: only after backend registry commit, atomically make the staged credential the active systemd credential while keeping the process stopped; return PSZR action 3 bound to the PSZH SHA-256.
+4. `start-requested`: request systemd start for the target generation and durably record the request before returning PSZR action 4 bound to the PSZH SHA-256. This receipt confirms the start request, not process readiness.
+
+The helper journal must enforce exact operation/envelope-digest binding and action order. An exact retry for an already completed operation/action returns the original receipt bytes and sequence. A different envelope digest for the same operation, a skipped action, stale generation, invalid signature, or first-time expired envelope is rejected. Repeating the same envelope on every action lets the helper independently bind each call to the immutable operation without introducing a second command-signing format.
+
+There is no PSZR `ready` action. Final readiness is a separate condition: the helper's start action has been acknowledged, the provider/process state is ready where provider-managed, and the registry receives a fresh authenticated heartbeat for the exact target generation. A helper HTTP 200 or `start-requested` receipt alone never marks the operation ready.
+
+**Status:** protocol contract designed in this document; HTTP client, endpoint implementation, PKI lifecycle and live mTLS integration remain `NOT IMPLEMENTED`. No helper call is made by the current worker store.
+
 **Implementation status:** `src/server-credential-rotation-helper-receipt.ts` implements strict PSZR v1 parsing, Ed25519 verification against raw pinned helper public-key bytes, operation/action/server/generation/digest binding, freshness checks and per-operation replay sequence checks. Unit tests cover valid receipts, tampering, truncation, trailing bytes, wrong signer, replay, wrong action/operation/generation/digest, process-fence digest semantics and clock bounds. The receipt codec and tests passed full CI run #4833: PostgreSQL 19 startup/version verification, deployment-script checks, dependency install, strict type-check, production build, all tests and disposable PostgreSQL backup/restore. Run: `https://github.com/kira2000a00-art/Plague-Strike-Server/actions/runs/52099898744`. The codec/verifier does not perform HTTP transport or write operation phase state.
 
 ### PostgreSQL registry-commit guard (migration 061)
