@@ -278,7 +278,8 @@ def rotate(unit: str, token: bytes) -> None:
         # Restore the previous secret atomically, then attempt to recover the old Agent.
         _atomic_replace(previous)
         rollback = _run_systemctl("restart", unit)
-        if rollback.returncode != 0:
+        rollback_active = rollback.returncode == 0 and _wait_until_active(unit)
+        if not rollback_active:
             raise HandoffError(
                 "new credential restart failed; previous credential was restored, "
                 "but the rollback restart also failed"
