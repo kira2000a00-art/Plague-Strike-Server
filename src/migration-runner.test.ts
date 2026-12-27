@@ -523,6 +523,18 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
       await expectPgError(
         () => testClient.query(
+          `UPDATE server_credential_rotation_operations
+           SET secrets_staged_receipt_id = 'stage-without-phase',
+               secrets_staged_receipt_digest = repeat('4', 64),
+               secrets_staged_receipt_sequence = 2
+           WHERE operation_id = $1`,
+          [operationId],
+        ),
+        "23514",
+        "a receipt action cannot be persisted without its matching phase transition",
+      );
+      await expectPgError(
+        () => testClient.query(
           "UPDATE server_credential_rotation_operations SET phase = 'prepared' WHERE operation_id = $1",
           [operationId],
         ),
