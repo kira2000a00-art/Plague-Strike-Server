@@ -454,7 +454,7 @@ export class PostgresDedicatedServerRegistry {
         const activeRotation = rotation.rows[0];
         if (activeRotation) {
           if (heartbeat.currentPlayers === 0 &&
-              heartbeat.sequence > Number(activeRotation.helper_inspection_heartbeat_sequence)) {
+              BigInt(heartbeat.sequence) > BigInt(activeRotation.helper_inspection_heartbeat_sequence)) {
             if (activeRotation.helper_inspection_ready_heartbeat_sequence === null) {
               await client.query(
                 "UPDATE server_credential_rotation_operations " +
@@ -462,6 +462,7 @@ export class PostgresDedicatedServerRegistry {
                 "WHERE operation_id = $1 AND status = 'processing' AND phase = 'start_requested' " +
                 "AND helper_inspection_id IS NOT NULL " +
                 "AND helper_inspection_ready_heartbeat_sequence IS NULL " +
+                "AND locked_until > clock_timestamp() " +
                 "AND helper_inspection_heartbeat_sequence < $2::bigint",
                 [activeRotation.operation_id, heartbeat.sequence],
               );
