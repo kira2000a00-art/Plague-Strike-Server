@@ -227,7 +227,7 @@ export class PostgresServerCredentialRotationOperationWorkerStore {
       const row = updated.rows[0];
       return {
         operationId: row.operation_id, envelope: Buffer.from(row.delivery_envelope),
-        envelopeSha256: row.delivery_envelope_sha256.trim(),
+        envelopeSha256: persistedDigest!,
         issuedAtUnixSeconds: BigInt(row.delivery_envelope_issued_at_unix_seconds),
         expiresAtUnixSeconds: BigInt(row.delivery_envelope_expires_at_unix_seconds),
         backendSigningKeyId: row.backend_signing_key_id, alreadyPersisted: false,
