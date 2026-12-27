@@ -529,10 +529,10 @@ test("operation failure settlement schedules a fenced retry and releases the cur
   });
   assert.equal(outcome, "retry_scheduled");
   assert.match(sql, /status = 'processing'/);
-  assert.match(sql, /worker_id = \\$2::uuid/);
-  assert.match(sql, /locked_by = \\$3::uuid/);
-  assert.match(sql, /lease_epoch = \\$4::bigint/);
-  assert.match(sql, /locked_until > clock_timestamp\\(\\)/);
+  assert.match(sql, /worker_id = \$2::uuid/);
+  assert.match(sql, /locked_by = \$3::uuid/);
+  assert.match(sql, /lease_epoch = \$4::bigint/);
+  assert.match(sql, /locked_until > clock_timestamp\(\)/);
   assert.match(sql, /failure_attempts = failure_attempts \+ 1/);
   assert.match(sql, /delivery_envelope IS NULL/);
   assert.match(sql, /worker_id = NULL, locked_by = NULL, locked_until = NULL/);
