@@ -6,6 +6,7 @@ import test from "node:test";
 import { runMigrations } from "./migration-runner.js";
 import { PostgresServerCredentialRotationRequestStore } from "./postgres-server-credential-rotation-request-store.js";
 import { PostgresServerCredentialRotationWorkerStore } from "./postgres-server-credential-rotation-worker-store.js";
+import { PostgresServerCredentialRotationOperationWorkerStore } from "./postgres-server-credential-rotation-operation-worker-store.js";
 import { createAdmissionCredentialCandidate, protectCredentialCandidate } from "./server-credential-rotation-protector.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -763,3 +764,120 @@ test("credential rotation worker atomically hands off a fenced inbox lease into 
     await pool.end();
   }
 });
+
+
+test("credential rotation registry commit atomically activates the staged candidate generation in PostgreSQL 19", { skip: !databaseUrl }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const serverId = randomUUID();
+  const operationId = randomUUID();
+  const requestWorkerId = randomUUID();
+  const operationWorkerId = randomUUID();
+  const hpkeKeyId = "commit-hpke-" + randomUUID();
+  const signingKeyId = "commit-sign-" + randomUUID();
+  const kek = randomBytes(32);
+  try {
+    await pool.query(
+      `INSERT INTO server_instances
+        (server_instance_id, provider_server_id, region, build_id, game_port,
+         max_players, current_players, heartbeat_token_hash, admission_credential_hash,
+         process_generation, status)
+       VALUES ($1, $2, 'europe', 'test-build', $3, 16, 0, $4, repeat('a', 64), 7, 'offline')`,
+      [serverId, "rotation-commit-provider-" + randomUUID(), 27221, randomBytes(32).toString("hex")],
+    );
+    await pool.query(
+      `INSERT INTO server_credential_helper_keys
+        (server_instance_id, key_id, key_purpose, algorithm, public_key,
+         public_key_sha256, status, activated_at)
+       VALUES
+        ($1, $2, 'hpke_x25519', 'X25519', decode(repeat('11', 32), 'hex'), repeat('b', 64), 'active', clock_timestamp()),
+        ($1, $3, 'receipt_ed25519', 'Ed25519', decode(repeat('22', 32), 'hex'), repeat('c', 64), 'active', clock_timestamp())`,
+      [serverId, hpkeKeyId, signingKeyId],
+    );
+
+    const inbox = new PostgresServerCredentialRotationRequestStore(pool);
+    assert.equal((await inbox.enqueue({
+      serverInstanceId: serverId, operationId, expectedProcessGeneration: 7,
+    })).status, "queued");
+    const requestWorker = new PostgresServerCredentialRotationWorkerStore(pool);
+    const [requestLease] = await requestWorker.claim({
+      workerId: requestWorkerId, operationId, limit: 1, leaseSeconds: 60,
+    });
+    assert.ok(requestLease);
+    const credential = createAdmissionCredentialCandidate();
+    const protectedMaterial = protectCredentialCandidate({
+      credential, operationId, serverInstanceId: serverId, targetGeneration: 8, operationalKek: kek,
+    });
+    assert.deepEqual(await requestWorker.handoff({
+      request: requestLease,
+      material: { ...protectedMaterial, encryptionKeyId: "test-kek-v1", encryptionVersion: 1 },
+    }), { status: "accepted", targetProcessGeneration: 8 });
+
+    const operationStore = new PostgresServerCredentialRotationOperationWorkerStore(pool);
+    const [operationLease] = await operationStore.claim({
+      workerId: operationWorkerId, operationId, limit: 1, leaseSeconds: 120,
+    });
+    assert.ok(operationLease);
+
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `UPDATE server_credential_rotation_operations
+       SET delivery_envelope = $2, delivery_envelope_sha256 = $3,
+           delivery_envelope_issued_at_unix_seconds = $4,
+           delivery_envelope_expires_at_unix_seconds = $5,
+           backend_signing_key_id = 'test-backend-signing'
+       WHERE operation_id = $1`,
+      [operationId, Buffer.from("PSZH-registry-commit-test", "ascii"),
+        "d".repeat(64), now, now + 120],
+    );
+    await pool.query(
+      `UPDATE server_credential_rotation_operations
+       SET phase = 'process_fenced', process_fenced_receipt_id = 'commit-fence',
+           process_fenced_receipt_digest = repeat('1', 64), process_fenced_receipt_sequence = 1
+       WHERE operation_id = $1`,
+      [operationId],
+    );
+    await pool.query(
+      `UPDATE server_credential_rotation_operations
+       SET phase = 'secrets_staged', secrets_staged_receipt_id = 'commit-stage',
+           secrets_staged_receipt_digest = repeat('2', 64), secrets_staged_receipt_sequence = 2
+       WHERE operation_id = $1`,
+      [operationId],
+    );
+
+    const committed = await operationStore.commitRegistry({
+      operationId, workerId: operationWorkerId,
+      leaseToken: operationLease.leaseToken, leaseEpoch: operationLease.leaseEpoch,
+    });
+    assert.deepEqual(committed, {
+      operationId, serverInstanceId: serverId, processGeneration: 8n, alreadyCommitted: false,
+    });
+
+    const registry = await pool.query<{
+      process_generation: string; admission_credential_hash: string; heartbeat_sequence: string;
+    }>(
+      "SELECT process_generation, admission_credential_hash, heartbeat_sequence FROM server_instances WHERE server_instance_id = $1",
+      [serverId],
+    );
+    assert.equal(registry.rows[0]?.process_generation, "8");
+    assert.equal(registry.rows[0]?.admission_credential_hash, protectedMaterial.credentialHash);
+    assert.equal(registry.rows[0]?.heartbeat_sequence, "0");
+
+    const operation = await pool.query<{ phase: string; process_fenced_receipt_sequence: string; secrets_staged_receipt_sequence: string }>(
+      "SELECT phase, process_fenced_receipt_sequence, secrets_staged_receipt_sequence FROM server_credential_rotation_operations WHERE operation_id = $1",
+      [operationId],
+    );
+    assert.deepEqual(operation.rows[0], {
+      phase: "registry_committed", process_fenced_receipt_sequence: "1", secrets_staged_receipt_sequence: "2",
+    });
+
+    const retry = await operationStore.commitRegistry({
+      operationId, workerId: operationWorkerId,
+      leaseToken: operationLease.leaseToken, leaseEpoch: operationLease.leaseEpoch,
+    });
+    assert.equal(retry.alreadyCommitted, true);
+    assert.equal(retry.processGeneration, 8n);
+  } finally {
+    await pool.end();
+  }
+});
+
