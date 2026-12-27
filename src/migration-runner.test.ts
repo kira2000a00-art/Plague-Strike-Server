@@ -21,6 +21,129 @@ test("migration runner applies ordered migrations once and rejects checksum drif
     assert.equal(first.length, migrations.length);
     assert.ok(first.every(item => item.state === "applied"));
 
+    const version = await pool.query<{ server_version_num: string }>("SHOW server_version_num");
+    assert.equal(Math.floor(Number(version.rows[0]?.server_version_num) / 10000), 19,
+      "migration integration tests require PostgreSQL 19");
+
+    // Exercise migration 057 against real PostgreSQL constraints and triggers.
+    // A rollback keeps the shared CI database clean for the remaining test suite.
+    await pool.query("BEGIN");
+    try {
+      const serverId = "57000000-0000-4000-8000-000000000001";
+      const hpkeKeyId = "test-hpke-key";
+      const signingKeyId = "test-signing-key";
+      await pool.query(
+        `INSERT INTO server_instances
+          (server_instance_id, provider_server_id, region, build_id, game_port,
+           max_players, heartbeat_token_hash)
+         VALUES ($1, 'migration-057-test-provider', 'europe', 'test-build', 27015,
+                 16, repeat('a', 64))`,
+        [serverId],
+      );
+
+      await pool.query(
+        `INSERT INTO server_credential_helper_keys
+          (server_instance_id, key_id, key_purpose, algorithm, public_key,
+           public_key_sha256, status, activated_at)
+         VALUES
+          ($1, $2, 'hpke_x25519', 'X25519', $3, repeat('b', 64), 'active', clock_timestamp()),
+          ($1, $4, 'receipt_ed25519', 'Ed25519', $5, repeat('c', 64), 'active', clock_timestamp())`,
+        [serverId, hpkeKeyId, Buffer.alloc(32, 1), signingKeyId, Buffer.alloc(32, 2)],
+      );
+
+      const enrollmentId = "57000000-0000-4000-8000-000000000002";
+      await pool.query(
+        `INSERT INTO server_credential_helper_enrollment_tokens
+          (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
+         VALUES ($1, $2, repeat('d', 64), repeat('e', 64), clock_timestamp() + interval '5 minutes')`,
+        [enrollmentId, serverId],
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO server_credential_helper_enrollment_tokens
+            (enrollment_id, server_instance_id, token_hash, challenge_nonce_hash, expires_at)
+           VALUES ('57000000-0000-4000-8000-000000000003', $1, repeat('f', 64), repeat('1', 64),
+                   clock_timestamp() + interval '5 minutes')`,
+          [serverId],
+        ),
+        { code: "23505" },
+        "only one unconsumed, unrevoked enrollment token may exist per server",
+      );
+
+      const operationId = "57000000-0000-4000-8000-000000000004";
+      const operationValues = [
+        operationId, serverId, hpkeKeyId, signingKeyId,
+      ];
+      const insertOperation = `INSERT INTO server_credential_rotation_operations
+        (operation_id, server_instance_id, expected_process_generation,
+         target_process_generation, admission_credential_hash, candidate_ciphertext,
+         wrapped_dek, encryption_key_id, encryption_version,
+         recipient_helper_key_id, helper_signing_key_id)
+        VALUES ($1, $2, 0, 1, repeat('2', 64), decode('01', 'hex'),
+                decode('02', 'hex'), 'test-kek-v1', 1, $3, $4)`;
+      await pool.query(insertOperation, operationValues);
+
+      await assert.rejects(
+        pool.query(insertOperation, ["57000000-0000-4000-8000-000000000005", serverId, hpkeKeyId, signingKeyId]),
+        { code: "23505" },
+        "a server cannot have two unresolved credential rotations",
+      );
+
+      await assert.rejects(
+        pool.query(
+          "UPDATE server_credential_rotation_operations SET status = 'processing' WHERE operation_id = $1",
+          [operationId],
+        ),
+        { code: "23514" },
+        "processing status requires a complete worker lease",
+      );
+
+      await pool.query(
+        `UPDATE server_credential_rotation_operations
+         SET phase = 'process_fenced',
+             process_fenced_receipt_id = 'fence-1',
+             process_fenced_receipt_digest = repeat('3', 64),
+             process_fenced_receipt_sequence = 1
+         WHERE operation_id = $1`,
+        [operationId],
+      );
+      await assert.rejects(
+        pool.query(
+          "UPDATE server_credential_rotation_operations SET phase = 'prepared' WHERE operation_id = $1",
+          [operationId],
+        ),
+        { code: "23514" },
+        "rotation phases cannot move backwards",
+      );
+      await assert.rejects(
+        pool.query(
+          "UPDATE server_credential_rotation_operations SET process_fenced_receipt_id = 'replacement' WHERE operation_id = $1",
+          [operationId],
+        ),
+        { code: "23514" },
+        "a recorded helper receipt is immutable",
+      );
+
+      const cancelledOperationId = "57000000-0000-4000-8000-000000000006";
+      await pool.query(insertOperation, [cancelledOperationId, serverId, hpkeKeyId, signingKeyId]);
+      await pool.query(
+        `UPDATE server_credential_rotation_operations
+         SET status = 'cancelled', cancelled_at = clock_timestamp()
+         WHERE operation_id = $1`,
+        [cancelledOperationId],
+      );
+      await assert.rejects(
+        pool.query(
+          "UPDATE server_credential_rotation_operations SET status = 'pending', cancelled_at = NULL WHERE operation_id = $1",
+          [cancelledOperationId],
+        ),
+        { code: "23514" },
+        "cancelled operations cannot be reopened",
+      );
+    } finally {
+      await pool.query("ROLLBACK");
+    }
+
     const second = await runMigrations(pool, migrations, "up");
     assert.ok(second.every(item => item.state === "applied"));
 
