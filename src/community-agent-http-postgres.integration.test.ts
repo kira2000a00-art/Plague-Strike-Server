@@ -197,7 +197,9 @@ test("PostgreSQL-backed Community Agent enrollment, heartbeat, poll, ACK and res
       const rotatedClient = new CommunityAgentHttpClient({
         apiOrigin: "https://api.example.test",
         agentCredential: rotated.agentCredential,
-        processGeneration,
+        // Credential rotation restarts the systemd unit; the new process must
+        // use a fresh generation so its heartbeat sequence starts at zero.
+        processGeneration: randomUUID(),
         fetcher,
       });
       const rotatedHeartbeat = await rotatedClient.heartbeat({
