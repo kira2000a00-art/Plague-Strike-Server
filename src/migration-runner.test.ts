@@ -138,7 +138,7 @@ test("migration runner applies ordered migrations once and rejects checksum drif
       );
       await expectPgError(
         () => testClient.query(
-          "UPDATE server_credential_helper_keys SET status = 'retired' WHERE server_instance_id = $1 AND key_id = $2",
+          "UPDATE server_credential_helper_keys SET status = 'retired', activated_at = clock_timestamp(), retired_at = clock_timestamp() WHERE server_instance_id = $1 AND key_id = $2",
           [serverId, pendingHpkeKeyId],
         ),
         "23514",
