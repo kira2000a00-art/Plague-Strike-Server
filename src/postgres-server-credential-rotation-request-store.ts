@@ -166,7 +166,24 @@ export class PostgresServerCredentialRotationRequestStore {
       const code = typeof error === "object" && error !== null && "code" in error
         ? String((error as { code: unknown }).code)
         : "";
-      if (code === "23505") return { status: "already_pending" };
+      if (code === "23505") {
+        const duplicate = await this.pool.query<{
+          server_instance_id: string;
+          expected_process_generation: string;
+        }>(
+          "SELECT server_instance_id, expected_process_generation " +
+          "FROM server_credential_rotation_requests WHERE operation_id = $1::uuid",
+          [input.operationId],
+        );
+        const duplicateRow = duplicate.rows[0];
+        if (duplicateRow) {
+          return duplicateRow.server_instance_id === input.serverInstanceId &&
+            Number(duplicateRow.expected_process_generation) === input.expectedProcessGeneration
+            ? { status: "already_pending" }
+            : { status: "idempotency_conflict" };
+        }
+        throw error;
+      }
       throw error;
     } finally {
       client.release();
